@@ -15,7 +15,7 @@ import type { FrontDoorAccountService, FrontDoorDeviceService } from "./routes/f
 import { assembleIdentityModule, treatAvatar } from "@porchlight/identity";
 import { assembleSocialModule } from "@porchlight/social";
 import { assembleAgentModule } from "@porchlight/agent";
-import { assembleHomeModule, createHttpEngineAdapter, createMqttEngineConsumer, ENGINE_DETECTIONS_PREFIX, DeviceDiscoveries, createMdnsDiscoverer, createSsdpDiscoverer } from "@porchlight/home";
+import { assembleHomeModule, createHttpEngineAdapter, createMqttEngineConsumer, ENGINE_DETECTIONS_PREFIX, DeviceDiscoveries, createMdnsDiscoverer, createSsdpDiscoverer, createCameraScanPipeline } from "@porchlight/home";
 import { TRACKED_CLASSES, extendTrackedVocabulary } from "@porchlight/overwatch";
 import mqtt from "mqtt";
 import { loadConfig, saveConfig } from "@porchlight/shared";
@@ -483,6 +483,12 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
     const discoveries = new DeviceDiscoveries({});
     discoveries.register(createMdnsDiscoverer());
     discoveries.register(createSsdpDiscoverer());
+    // PORCH-160: camera-class discovery of record — ONVIF device discovery
+    // first-class (WS-Discovery probe), the camera-class mDNS/SSDP
+    // advertisements, and the RTSP-class probe of the discovered hosts.
+    // Scanning rides the owner's explicit add-camera request (LAN-first by
+    // construction) and never takes an owner-typed stream URL.
+    const cameraDiscoveries = createCameraScanPipeline();
     const homeModule = assembleHomeModule(options.store, {
       verifySession: (token: string | null) => identityAuth!.verifyAccessTokenWithDevice(token ?? ""),
       registeredDeviceKey: (did: string, deviceId: string) => identityAuth!.activeDeviceRegistration(did, deviceId),
@@ -502,6 +508,8 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       onEngineEvent,
       // PORCH-161: the discovery seam implementations.
       discoveries,
+      // PORCH-160: the camera-class scan pipeline.
+      cameraDiscoveries,
       log: options.log ?? null,
     });
     router.use("/home", homeModule.api);

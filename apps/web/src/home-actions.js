@@ -94,7 +94,6 @@ export function createHomeActions(active, { navigate: _navigate } = {}) {
     },
 
     updateDevice: (deviceId, patch = {}) => signed(`home/devices/${enc(deviceId)}`, patch, "PUT"),
-
     refreshDeviceState: (homeId, deviceId) => request(
       requireConnection(active),
       `home/homes/${enc(homeId)}/devices/${enc(deviceId)}/state`,
@@ -183,6 +182,26 @@ export function createHomeActions(active, { navigate: _navigate } = {}) {
     // reads, the owner's add/validate and recording controls, the scoped
     // view session (minted engine token + standing feed descriptors), and
     // the playback/event reads that render from the engine's contract.
+    // PORCH-160: discovery-first camera onboarding — the POST scan reads the
+    // hub's camera-class scan (owner-only hub-side), and the signed confirm
+    // is the ONE write that joins a discovered camera (nothing auto-joins;
+    // credentials ride the payload only when the camera demands them). The
+    // scan rides the open identity session; the confirm rides the
+    // device-signed write envelope like every other camera mutation.
+    discoverCameras: (homeId) => request(
+      requireConnection(active),
+      `home/homes/${enc(homeId)}/cameras/discovery`,
+      { method: "POST" },
+    ),
+
+    confirmDiscoveredCamera: (homeId, draft = {}) => {
+      const payload = { ...draft };
+      for (const key of Object.keys(payload)) {
+        if (payload[key] === undefined) delete payload[key];
+      }
+      return signed(`home/homes/${enc(homeId)}/cameras/discovery/confirm`, payload);
+    },
+
     loadCameras: (homeId) => request(requireConnection(active), `home/homes/${enc(homeId)}/cameras`),
 
     openViewSession: (homeId) => request(requireConnection(active), `home/homes/${enc(homeId)}/cameras/view`, { method: "POST" }),

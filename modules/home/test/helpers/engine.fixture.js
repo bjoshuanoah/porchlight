@@ -28,6 +28,8 @@ export function engineFixture({ now, interpreter, dedupWindowSec, ...rest } = {}
 
     async validateCamera({ url }) {
       counts.validateCamera += 1;
+      engine.lastValidatedUrl = String(url ?? "");
+      engine.validatedUrls = [...(engine.validatedUrls ?? []), engine.lastValidatedUrl];
       if (engine.nextValidate) return engine.nextValidate({ url });
       const id = `eng_cam${counts.validateCamera}`;
       const doorbell = String(url).includes("doorbell");
