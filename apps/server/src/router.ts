@@ -15,7 +15,7 @@ import type { FrontDoorAccountService, FrontDoorDeviceService } from "./routes/f
 import { assembleIdentityModule, treatAvatar } from "@porchlight/identity";
 import { assembleSocialModule } from "@porchlight/social";
 import { assembleAgentModule } from "@porchlight/agent";
-import { assembleHomeModule, createHttpEngineAdapter, createMqttEngineConsumer, ENGINE_DETECTIONS_PREFIX } from "@porchlight/home";
+import { assembleHomeModule, createHttpEngineAdapter, createMqttEngineConsumer, ENGINE_DETECTIONS_PREFIX, DeviceDiscoveries, createMdnsDiscoverer, createSsdpDiscoverer } from "@porchlight/home";
 import { TRACKED_CLASSES, extendTrackedVocabulary } from "@porchlight/overwatch";
 import mqtt from "mqtt";
 import { loadConfig, saveConfig } from "@porchlight/shared";
@@ -474,6 +474,15 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
           });
         }
       : undefined;
+    // PORCH-161: discovery-first device onboarding — the hub builds the
+    // LAN scan sources of record at the transport layer: the DNS-SD browse
+    // (Matter commissioning candidates first-class, HomeKit, ESPHome) and
+    // the SSDP M-SEARCH. Scanning only ever runs on the owner's explicit
+    // scan request (LAN-first by construction), and a fleet of hub adapters
+    // can add its own protocol scans through the adapter seam.
+    const discoveries = new DeviceDiscoveries({});
+    discoveries.register(createMdnsDiscoverer());
+    discoveries.register(createSsdpDiscoverer());
     const homeModule = assembleHomeModule(options.store, {
       verifySession: (token: string | null) => identityAuth!.verifyAccessTokenWithDevice(token ?? ""),
       registeredDeviceKey: (did: string, deviceId: string) => identityAuth!.activeDeviceRegistration(did, deviceId),
@@ -491,6 +500,8 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       engine,
       engineSecret,
       onEngineEvent,
+      // PORCH-161: the discovery seam implementations.
+      discoveries,
       log: options.log ?? null,
     });
     router.use("/home", homeModule.api);

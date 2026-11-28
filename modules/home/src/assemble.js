@@ -2,6 +2,8 @@ import { HomeService } from "./services/home.service.js";
 import { AreaService } from "./services/area.service.js";
 import { DeviceService } from "./services/device.service.js";
 import { DeviceAdapterManager } from "./services/adapter.registry.js";
+import { DeviceDiscoveries } from "./services/discovery.registry.js";
+import { DiscoveryService } from "./services/discovery.service.js";
 import { SceneService } from "./services/scene.service.js";
 import { AutomationService } from "./services/automation.service.js";
 import { GrantService } from "./services/grant.service.js";
@@ -13,6 +15,7 @@ import { DeviceController } from "./controllers/device.controller.js";
 import { AutomationController } from "./controllers/automation.controller.js";
 import { CameraController } from "./controllers/camera.controller.js";
 import { EventController } from "./controllers/event.controller.js";
+import { DiscoveryController } from "./controllers/discovery.controller.js";
 import { createHomeRouter } from "./routes.js";
 
 /**
@@ -36,6 +39,12 @@ import { createHomeRouter } from "./routes.js";
  *     vendor adapters register here at the transport layer). Absent → an
  *     empty registry: devices register but refuse commands with plain
  *     language until an adapter connects (never a silent no-op).
+ *   discoveries?: import("./services/discovery.registry.js").DeviceDiscoveries,
+ *     PORCH-161: the discovery seam implementations (Matter commissioning
+ *     candidate scan, mDNS/SSDP scans). Absent/empty → discovery fails
+ *     closed with plain language; the owner always has the manual fallback.
+ *     Only-adapter fleets still discover through the adapters' own
+ *     optional discover() scans.
  *   orgId?: (() => string | null) | null,
  *     The hub installation's org of record, stamped on homes.
  *   dark?: (() => boolean | null) | null,
@@ -91,6 +100,11 @@ export function assembleHomeModule(store, options = {}) {
   const cameras = collection("cameras");
   const cameraAccess = collection("camera_access");
   const events = collection("home_events");
+  // PORCH-161: the discovery candidate store and the hub's OWN device
+  // credential store (passwords asked once at confirm, remembered here;
+  // no cloud-hub surface ever holds device credentials).
+  const discoveryCandidates = collection("discovery_candidates");
+  const discoveryCredentials = collection("discovery_credentials");
 
   const audit = new HomeAuditService(homeAudit, now);
   const verifySession = (token) => (options.verifySession ? options.verifySession(token) : Promise.resolve(null));
@@ -150,6 +164,16 @@ export function assembleHomeModule(store, options = {}) {
     ? Math.max(1, Math.floor(options.dedupWindowSec))
     : eventService.dedupWindowSec;
 
+  // PORCH-161: discovery-first device onboarding. The scan seam is
+  // injected at the transport layer (the hub builds the network/protocol
+  // scanners); absent → an empty registry that fails closed with plain
+  // language, manual entry stays the named fallback.
+  const discoveries = options.discoveries ?? new DeviceDiscoveries();
+  const discoveryService = new DiscoveryService(
+    discoveryCandidates, discoveryCredentials, homeService, deviceService,
+    audit, discoveries, { verifySession, registeredDeviceKey }, now,
+  );
+
   if (typeof options.onDeviceEvent === "function") {
     options.onDeviceEvent((event) => automationService.handleEvent(event));
   }
@@ -184,6 +208,7 @@ export function assembleHomeModule(store, options = {}) {
     automation: new AutomationController({ scenes: sceneService, automations: automationService }),
     camera: new CameraController(cameraService),
     event: new EventController(eventService, verifySession),
+    discovery: new DiscoveryController(discoveryService),
   };
 
   // PORCH-149: the surface-list callables surfacesForActor composes — the
@@ -230,6 +255,7 @@ export function assembleHomeModule(store, options = {}) {
     adapters,
     cameraService,
     eventService,
+    discoveryService,
     toolSurface,
   };
 }

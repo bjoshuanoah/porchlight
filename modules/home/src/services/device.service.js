@@ -43,15 +43,25 @@ export class DeviceService {
    * Signed member write. The capability list drives the control surface.
    */
   async register({ accessToken, homeId, payload, signature } = {}) {
-    const authorized = await this.homes.authorize({ accessToken, homeId });
-    if (!isMembership(authorized.access)) {
-      return fail("E_NOT_PERMITTED", ACCESS_OWNER_ONLY);
-    }
-    await requireSignedSession({
+    const { did } = await requireSignedSession({
       accessToken, payload, signature,
       verifySession: this.verifySession,
       registeredDeviceKey: this.registeredDeviceKey,
     });
+    return this.registerForActor({ did, homeId, payload });
+  }
+
+  /**
+   * The registration path with the acting identity already resolved (the
+   * actor-seam pattern; the discovery service's confirmation-gated onboarding
+   * rides this after ITS signed write verified the owner's device signature —
+   * one registration code path, no parallel authorize rules).
+   */
+  async registerForActor({ did, homeId, payload = {} } = {}) {
+    const authorized = await this.homes.authorizeMember({ did, homeId });
+    if (!isMembership(authorized.access)) {
+      return fail("E_NOT_PERMITTED", ACCESS_OWNER_ONLY);
+    }
     const area = await this.#areaOf(homeId, payload?.areaId);
     const name = cleanDeviceName(payload?.name);
     const capabilities = cleanCapabilities(payload?.capabilities);
@@ -68,7 +78,7 @@ export class DeviceService {
       lastCommandAt: null,
       lastCommandResult: null,
       unreachable: null,
-      createdBy: authorized.did,
+      createdBy: did,
       createdAt: this.now(),
     };
     await this.devices.insertOne(device);

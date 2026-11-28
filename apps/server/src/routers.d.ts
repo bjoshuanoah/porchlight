@@ -332,12 +332,49 @@ declare module "@porchlight/home" {
     grantService: unknown;
     auditService: unknown;
     adapters: unknown;
+    /** PORCH-161: the discovery-first onboarding service. */
+    discoveryService: unknown;
     /** PORCH-139: the camera bridge and the family event/alert pipeline. */
     cameraService: CameraServiceLike;
     eventService: unknown;
     /** PORCH-149: the session-free actor tool surface the agent registry rides. */
     toolSurface: Record<string, unknown>;
   }
+  /** PORCH-161: the device-discovery scan seam (a registered discoverer per protocol). */
+  export class DeviceDiscoveries {
+    constructor(options?: { scanTimeoutMs?: number });
+    register(discoverer: { name: string; protocol: string; scan: () => Promise<unknown[]> | unknown[] }): unknown;
+    get size(): number;
+    scan(options?: { timeoutMs?: number }): Promise<{
+      candidates: DiscoveryCandidate[];
+      scans: Array<{ name: string; protocol: string; count: number; error?: string }>;
+    }>;
+  }
+  /** PORCH-161: the discovered-device candidate of record (the TS 1 shape). */
+  export interface DiscoveryCandidate {
+    address: string;
+    protocol: string;
+    adapterName?: string;
+    name?: string | null;
+    vendor?: string | null;
+    deviceClass?: string | null;
+    capabilities?: string[];
+    binding?: string;
+    requiresCredentials?: boolean;
+    credentialFields?: Array<{ name: string; label?: string }>;
+    credentialTransient?: boolean;
+  }
+  /** PORCH-161: the built-in LAN scanners (DNS-SD Matter/mDNS first-class, SSDP). */
+  export function createMdnsDiscoverer(options?: {
+    createSocket?: (type: string) => unknown;
+    timeoutMs?: number;
+    services?: Array<{ service: string; protocol: string; adapterName: string }>;
+  }): { name: string; protocol: string; scan(): Promise<DiscoveryCandidate[]> };
+  export function createSsdpDiscoverer(options?: {
+    createSocket?: (type: string) => unknown;
+    timeoutMs?: number;
+    searchTarget?: string;
+  }): { name: string; protocol: string; scan(): Promise<DiscoveryCandidate[]> };
   /** PORCH-141: the camera bridge subset the hub composes against. */
   export interface CameraServiceLike {
     homeForEngineCamera(engineCameraId: string): Promise<{ homeId: string; cameraId: string; cameraName?: string } | null>;
@@ -389,6 +426,8 @@ declare module "@porchlight/home" {
       engineSecret?: string | null;
       /** PORCH-139: the engine detection bus subscription (both family consumers). */
       onEngineEvent?: (handler: (detection: Record<string, unknown>) => Promise<unknown>) => void;
+      /** PORCH-161: the device-discovery seam implementations; absent/empty fails closed. */
+      discoveries?: DeviceDiscoveries;
       /** PORCH-139: the dedup window seconds override (tests; default 300). */
       dedupWindowSec?: number;
       /** Auth-failure capture sink (PORCH-019 shape). */
