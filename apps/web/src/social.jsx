@@ -9,6 +9,9 @@ import {
 // loads, post submission. The media frame machinery and its stamp fallback
 // (below) are untouched content-surface machinery, per the hierarchy rule.
 import { LanternLoader } from './lantern.jsx';
+// PORCH-159: the standard add-user picker — the group-add flow rides the
+// one shared component.
+import { AddUserPicker } from './picker.jsx';
 import {
   AddReactionOutlined, ArrowDownwardOutlined, ArrowUpwardOutlined, ChevronLeft, ChevronRight,
   FullscreenOutlined, MoreHorizOutlined, MoreVertOutlined, PauseOutlined, PlayArrowOutlined, ReplayOutlined,
@@ -2552,48 +2555,33 @@ function CreateGroupDialog({ data, actions, onClose, onCreate }) {
   </Dialog>;
 }
 
+// PORCH-159: the group-add flow rides the standard add-user picker — the
+// one shared component (name-search, multi-select, confirm) every membership
+// surface renders. The group's reach filter (members already in the group)
+// stays this surface's own concern.
 function AddMembersDialog({ group, actions, onClose, onAdded }) {
-  const [candidates, setCandidates] = useState(null);
-  const [picked, setPicked] = useState(() => new Set());
-  const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
   const groupId = group?._id ?? group?.id;
-  useEffect(() => {
-    let current = true;
-    Promise.resolve().then(() => invoke(actions, 'groupMemberCandidates', ''))
-      .then((result) => { if (current) setCandidates(addableCandidates(result?.candidates, group)); })
-      .catch((cause) => { if (current) setError(messageOf(cause)); });
-    return () => { current = false; };
-  }, [groupId]); // eslint-disable-line react-hooks/exhaustive-deps -- the roster pick rides one group; actions/group by value at open
-  const toggle = (did) => setPicked((current) => {
-    const next = new Set(current);
-    if (next.has(did)) next.delete(did); else next.add(did);
-    return next;
-  });
-  const add = async () => {
+  const loadCandidates = (q) => Promise.resolve().then(() => invoke(actions, 'groupMemberCandidates', typeof q === 'string' ? q : ''));
+  const add = async (rows) => {
+    if (!rows.length) return;
     setSaving(true);
     setError('');
-    try { await invoke(actions, 'addGroupMembers', group._id || group.id, [...picked]); onAdded?.(); }
+    try { await invoke(actions, 'addGroupMembers', group._id || group.id, rows.map((row) => row.did)); onAdded?.(); }
     catch (cause) { setError(messageOf(cause)); setSaving(false); }
   };
-  return <Dialog open onClose={onClose} aria-label="Add group members">
-    <DialogTitle>Add members to {group.name}</DialogTitle>
-    <DialogContent>
-      <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>Members of this network only — a group's membership never outgrows the network's.</Typography>
-      {!candidates && !error && <LanternLoader label="Reading the roster" />}
-      {error && <Alert severity="error">{error}</Alert>}
-      {candidates && (candidates.length
-        ? <List dense>{candidates.map((candidate) => <ListItemButton key={candidate.did} onClick={() => toggle(candidate.did)} selected={picked.has(candidate.did)}>
-            <ListItemText primary={candidate.name ?? candidate.did} secondary={candidate.role === 'owner' ? 'Owner' : undefined} />
-            {picked.has(candidate.did) ? <Chip size="small" label="Adding" /> : null}
-          </ListItemButton>)}</List>
-        : <Alert severity="info">Every member of this network is already in {group.name}.</Alert>)}
-    </DialogContent>
-    <DialogActions>
-      <Button onClick={onClose}>Cancel</Button>
-      <Button variant="contained" disabled={saving || picked.size === 0} onClick={() => void add()}>Add</Button>
-    </DialogActions>
-  </Dialog>;
+  return <AddUserPicker
+    open
+    onClose={onClose}
+    title={`Add members to ${group.name}`}
+    subtitle="Members of this network only — a group's membership never outgrows the network's."
+    loadCandidates={loadCandidates}
+    filter={(candidates) => addableCandidates({ candidates }, group)}
+    busy={saving}
+    onConfirm={add}
+    failure={error || undefined}
+  />;
 }
 
 // Mention rendering (PORCH-037): a reply body carries @Name tokens that the
@@ -2610,7 +2598,7 @@ const canSeeDirectory = (data) => Boolean(data?.identity?.id) && (data?.members 
 function Mention({ text, data, navigate }) {
   const emphasis = { color: 'primary.main', fontWeight: 650, bgcolor: 'porchlight.amberSoft', borderRadius: '4px', px: 0.4 };
   if (canSeeDirectory(data) && typeof navigate === 'function') {
-    return <Typography component="span" onClick={() => navigate('/members')} title="View the family" sx={{ ...emphasis, cursor: 'pointer' }}>{text}</Typography>;
+    return <Typography component="span" onClick={() => navigate('/settings/social/members')} title="View the family" sx={{ ...emphasis, cursor: 'pointer' }}>{text}</Typography>;
   }
   return <Typography component="span" sx={emphasis}>{text}</Typography>;
 }

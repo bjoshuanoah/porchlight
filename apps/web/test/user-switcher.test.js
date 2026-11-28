@@ -30,7 +30,7 @@ function slice(source, from, to) {
 const switcher = slice(identitySource, "export function UserSwitcher(", "\nfunction invitationUrl(");
 const pinEntry = slice(identitySource, "export function IdentityPinEntry(", "export function UserSwitcher(");
 
-test("ac-1: switcher trigger renders for any open session, menu = device faces + Sign out", () => {
+test("ac-1: switcher trigger renders for any open session, menu = device faces + the ruled settings entries + Sign out", () => {
   // The trigger is the open identity's avatar (initials fallback), 36px
   // class, with an accessible name; single-identity devices are not gated
   // out and no shared-device threshold exists in the component.
@@ -41,11 +41,20 @@ test("ac-1: switcher trigger renders for any open session, menu = device faces +
   assert.doesNotMatch(switcher, /sharedDevice/);
 
   // The menu rows are exactly this device's registrations (the WhoIsHere
-  // face filter) plus one Sign out action.
+  // face filter), the ruled settings entries (PORCH-159: User settings,
+  // Settings, Owner settings), and one Sign out action.
   assert.match(switcher, /connection\?\.identity\?\.id && connection\.deviceId/);
   assert.match(switcher, /<Divider \/>/);
+  assert.match(switcher, /aria-label="User settings"/);
+  assert.match(switcher, /aria-label="Settings"/);
+  assert.match(switcher, /aria-label="Owner settings"/);
   assert.match(switcher, /aria-label="Sign out"/);
   assert.match(switcher, /primary="Sign out"/);
+  // User settings lands on the member's own surface; the shell and the
+  // owner's item ride the ruled deep links.
+  assert.match(switcher, /navigate\?\.\('\/settings\/me'\)/);
+  assert.match(switcher, /navigate\?\.\('\/settings'\)/);
+  assert.match(switcher, /navigate\?\.\('\/settings\/platform\/server'\)/);
 
   // No session, no switcher — the guard the front states rely on.
   assert.match(switcher, /if \(!data\?\.identity\?\.id\) return null;/);
@@ -117,16 +126,15 @@ test("ac-4: chrome discipline and copy audit hold", () => {
   // audit.test.js runs that script against the live tree.
 
   // The Profile destination renders as Settings: labels, routes, page
-  // branch, and the retired Profile labels swept member-facing. PORCH-137
-  // prepends the Home tab, so the pinned nav arrays hold the family tabs.
-  // PORCH-140: Overwatch joins the same primary/labels trio as a family tab.
-  // PORCH-141: People & Things follows the Overwatch entry.
-  // PORCH-142: Watchlists appends after People & Things (index 7).
-  assert.match(mainSource, /const primary = \["\/home", "\/timeline", "\/groups", "\/compose", "\/settings", "\/overwatch", "\/people", "\/watchlists", "\/agent"\];/);
-  assert.match(mainSource, /const labels = \["Home", "Timeline", "Groups", "Compose", "Settings", "Overwatch", "People & Things", "Watchlists", "Agent"\];/);
-  assert.match(mainSource, /route === "\/settings"\) page = <Settings/);
-  // Stale /profile deep links land on the renamed destination.
-  assert.match(mainSource, /next === "\/profile" \? "\/settings" : next/);
+  // branch, and the retired Profile labels swept member-facing. PORCH-159
+  // (Nov 28 ruling) reorders the ruled nav of record: Timeline first, then
+  // Groups, Compose, Home, Security, and the member agent by name — the
+  // settings-class entries leave the top level entirely.
+  assert.match(mainSource, /const primary = \["\/timeline", "\/groups", "\/compose", "\/home", "\/security", "\/agent"\];/);
+  assert.match(mainSource, /const labels = \["Timeline", "Groups", "Compose", "Home", "Security", "Agent"\];/);
+  assert.match(mainSource, /route === "\/settings\/me"\) page = <Settings/);
+  // Stale /profile deep links land on the member's own surface.
+  assert.match(mainSource, /next === "\/profile" \? "\/settings\/me" : next/);
   // Nav sweeps to /settings everywhere; the "/profile" string survives only
   // in the deep-link mapping and an unrelated server API path.
   assert.doesNotMatch(mainSource, /navigate\("\/profile"\)/);

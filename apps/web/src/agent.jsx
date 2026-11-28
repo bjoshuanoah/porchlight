@@ -28,6 +28,9 @@ import {
 } from "@mui/material";
 import AddOutlined from "@mui/icons-material/AddOutlined";
 import RefreshOutlined from "@mui/icons-material/RefreshOutlined";
+// PORCH-159: the standard add-user picker and the assignment target it
+// rides; no agent surface collects a Porchlight DID.
+import { AddUserPicker } from "./picker.jsx";
 import {
   PROVIDER_CLASSES, assignmentPayload, assignmentTargetLabel,
   memberStateCopy, profileFormReady, providerClassLabel,
@@ -200,10 +203,10 @@ export function ProfilesAdmin({ profiles, error, busy, onAvailability, onOpenCre
 
 /** One assignment row: target, profile, who/when, and the revoke act that
  * renders the target explicitly unassigned again. */
-export function AssignmentRow({ row, busy, onRevoke }) {
+export function AssignmentRow({ row, busy, onRevoke, names = null }) {
   return (
     <Stack direction={{ xs: "column", sm: "row" }} spacing={{ xs: 0.5, sm: 1.5 }} sx={{ py: 0.75, borderBottom: "1px solid", borderColor: "var(--porch-border)" }} alignItems={{ sm: "center" }}>
-      <Typography variant="body2" sx={{ fontWeight: 600, minWidth: { sm: 200 } }}>{assignmentTargetLabel(row.target)}</Typography>
+      <Typography variant="body2" sx={{ fontWeight: 600, minWidth: { sm: 200 } }}>{assignmentTargetLabel(row.target, names)}</Typography>
       <Typography variant="body2" sx={{ color: "text.secondary", flex: 1 }}>
         {row.profile?.name ? `${row.profile.name} · ${row.profile.modelId} · ${providerClassLabel(row.profile.providerClass)}` : "The assigned profile no longer exists"}
         {` · assigned ${row.assignedAt}`}
@@ -243,11 +246,14 @@ export function TypeAssignmentState({ typeState, error }) {
   );
 }
 
-/** The assign form: exactly one target — the household-member agent type or a
- * member by DID — and the profile to ride. The hub refuses anything else. */
-export function AssignForm({ profiles, busy, error, onAssign }) {
-  const empty = { kind: "agentType", memberId: "", profileId: "" };
+/** The assign form: exactly one target — the household-member agent type or
+ * a member (picked by name through the shared add-user picker; PORCH-159:
+ * no surface accepts or expects a DID) — and the profile to ride. The hub
+ * refuses anything else. */
+export function AssignForm({ profiles, busy, error, onAssign, loadCandidates = null }) {
+  const empty = { kind: "agentType", memberId: "", memberName: "" };
   const [draft, setDraft] = useState(empty);
+  const [pickOpen, setPickOpen] = useState(false);
   const ready = Boolean(draft.profileId) && (draft.kind === "agentType" || draft.memberId.trim().length > 0);
   const submit = async (event) => {
     event.preventDefault();
@@ -264,12 +270,33 @@ export function AssignForm({ profiles, busy, error, onAssign }) {
             onChange={(event) => setDraft((value) => ({ ...value, kind: event.target.value }))}
             aria-label="Assignment target class">
             <MenuItem value="agentType">The household-member agent type</MenuItem>
-            <MenuItem value="memberId">One member (by DID)</MenuItem>
+            <MenuItem value="memberId">One member</MenuItem>
           </Select>
-          {draft.kind === "memberId" && (
-            <TextField size="small" label="Member DID" placeholder="did:porchlight:…" value={draft.memberId}
-              onChange={(event) => setDraft((value) => ({ ...value, memberId: event.target.value }))} />
-          )}
+          {draft.kind === "memberId" && (typeof loadCandidates === "function" ? (
+            <>
+              <Button size="small" variant="outlined" onClick={() => setPickOpen(true)}>
+                {draft.memberId ? `Agent for ${draft.memberName || "this member"}` : "Pick a member…"}
+              </Button>
+              <AddUserPicker
+                open={pickOpen}
+                onClose={() => setPickOpen(false)}
+                title="Assign the profile to…"
+                subtitle="Search the hub's identities by name — the write resolves the name hub-side."
+                confirmLabel="Assign to this member"
+                single
+                loadCandidates={loadCandidates}
+                onConfirm={(rows) => {
+                  const row = rows[0];
+                  setDraft((current) => ({ ...current, memberId: row?.did ?? "", memberName: row?.name ?? "" }));
+                  setPickOpen(false);
+                }}
+              />
+            </>
+          ) : (
+            <Typography variant="body2" sx={{ color: "text.muted" }}>
+              The member picker rides the hub's identity search, which is not wired on this deployment.
+            </Typography>
+          ))}
           <Select size="small" value={draft.profileId} sx={{ minWidth: 220 }} displayEmpty
             onChange={(event) => setDraft((value) => ({ ...value, profileId: event.target.value }))}
             aria-label="Profile to assign">
@@ -294,8 +321,27 @@ export function AssignForm({ profiles, busy, error, onAssign }) {
 
 /** The whole Agent tab: the member card first (every signed-in member),
  * then the admin surfaces — whose reads refuse non-admins hub-side, with the
- * plain-language refusal rendered inline. */
-export function Agent({ actions }) {
+ * plain-language refusal rendered inline. PORCH-159: the settings shell
+ * mounts `scope` parts — "agents" (member card + assignments) and "llm"
+ * (the model profiles) — and the top-level nav item renders the explained
+ * member-agent state (the chat surface belongs to the member agent
+ * experience, PORCH-I-011), never a dead link to a surface that does not
+ * exist yet. */
+export function AgentExplained({ }) {
+  return <Paper elevation={0} sx={surface}>
+    <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>Your member agent</Typography>
+    <Alert severity="info" sx={{ mt: 1 }}>
+      <Typography variant="body2" sx={{ fontWeight: 600 }}>
+        The member agent experience is not available yet.
+      </Typography>
+      <Typography variant="body2">
+        Naming your agent and chatting with it arrive with the member agent experience work. Until then, the model your agent runs lives in Settings → AI → Agents, and the profile definitions live in Settings → AI → LLM Settings.
+      </Typography>
+    </Alert>
+  </Paper>;
+}
+
+export function Agent({ actions, scope = "all" }) {
   const [model, setModel] = useState(null);
   const [profiles, setProfiles] = useState(null);
   const [adminProfiles, setAdminProfiles] = useState(null);
@@ -310,6 +356,7 @@ export function Agent({ actions }) {
   const [createError, setCreateError] = useState("");
   const [adminBusy, setAdminBusy] = useState(false);
   const [assignError, setAssignError] = useState("");
+  const [memberNames, setMemberNames] = useState(null);
 
   const reloadMember = async () => {
     setMemberError("");
@@ -360,6 +407,7 @@ export function Agent({ actions }) {
           setAssignmentsError(messageOf(failure));
         }
       }
+      if (!stale) void loadMemberNamesRows();
     })();
     return () => { stale = true; };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps — one mount pass
@@ -448,38 +496,57 @@ export function Agent({ actions }) {
     }
   };
 
+  const loadCandidates = (q) => {
+    if (typeof actions?.loadMemberNames !== "function") return Promise.resolve({ candidates: [] });
+    return Promise.resolve().then(() => actions.loadMemberNames(typeof q === "string" ? q : ""))
+      .then((result) => ({ candidates: (Array.isArray(result?.members) ? result.members : []).map((row) => ({ did: row.did, name: row.name, role: row.role })) }));
+  };
+  const loadMemberNamesRows = async () => {
+    try {
+      const result = await actions?.loadMemberNames?.();
+      setMemberNames(Array.isArray(result?.members) ? result.members : []);
+    } catch { /* rows render the family-language fallback */ }
+  };
+  const agentsScope = scope === "all" || scope === "agents";
+  const llmScope = scope === "all" || scope === "llm";
   return (
     <Box sx={{ pb: 4 }}>
-      <Typography variant="body2" sx={{ color: "text.secondary", mb: 1.5 }}>
-        Model profiles decide where your household's agents think. The hub admin defines them and keeps them available or withheld; parents narrow what their members' agents may use, inside the family organizer.
-      </Typography>
-      <MyAgentCard
-        model={model}
-        profiles={profiles ?? []}
-        busy={chooseBusy}
-        error={memberError}
-        chooseError={chooseError}
-        onChoose={choose}
-        onRefresh={reloadMember}
-      />
-      <ProfilesAdmin
-        profiles={adminProfiles ?? []}
-        error={adminError}
-        busy={adminBusy}
-        onAvailability={flipAvailability}
-        onOpenCreate={() => { setCreateError(""); setCreateOpen(true); }}
-      />
-      <TypeAssignmentState typeState={typeState} error={assignmentsError} />
-      <AssignForm profiles={adminProfiles ?? []} busy={adminBusy} error={assignError} onAssign={assign} />
-      <Paper elevation={0} sx={surface}>
-        <SectionHeader title="Current assignments" />
-        {!assignmentsError && Array.isArray(assignments) && assignments.length === 0 && (
-          <EmptyLine>Nothing assigned yet — the household-member agent type above names the unassigned state.</EmptyLine>
-        )}
-        {(assignments ?? []).map((row) => (
-          <AssignmentRow key={row._id} row={row} busy={adminBusy} onRevoke={revoke} />
-        ))}
-      </Paper>
+      {agentsScope && (
+        <>
+          <Typography variant="body2" sx={{ color: "text.secondary", mb: 1.5 }}>
+            Model profiles decide where your household's agents think. The hub admin defines them and keeps them available or withheld; parents narrow what their members' agents may use, inside the family organizer.
+          </Typography>
+          <MyAgentCard
+            model={model}
+            profiles={profiles ?? []}
+            busy={chooseBusy}
+            error={memberError}
+            chooseError={chooseError}
+            onChoose={choose}
+            onRefresh={reloadMember}
+          />
+          <TypeAssignmentState typeState={typeState} error={assignmentsError} />
+          <AssignForm profiles={adminProfiles ?? []} busy={adminBusy} error={assignError} onAssign={assign} loadCandidates={loadCandidates} />
+          <Paper elevation={0} sx={surface}>
+            <SectionHeader title="Current assignments" />
+            {!assignmentsError && Array.isArray(assignments) && assignments.length === 0 && (
+              <EmptyLine>Nothing assigned yet — the household-member agent type above names the unassigned state.</EmptyLine>
+            )}
+            {(assignments ?? []).map((row) => (
+              <AssignmentRow key={row._id} row={row} busy={adminBusy} onRevoke={revoke} names={memberNames} />
+            ))}
+          </Paper>
+        </>
+      )}
+      {llmScope && (
+        <ProfilesAdmin
+          profiles={adminProfiles ?? []}
+          error={adminError}
+          busy={adminBusy}
+          onAvailability={flipAvailability}
+          onOpenCreate={() => { setCreateError(""); setCreateOpen(true); }}
+        />
+      )}
       <CreateProfileDialog
         open={createOpen}
         busy={adminBusy}

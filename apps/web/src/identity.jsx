@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Alert, Avatar, Box, Button, Card, CardContent, Collapse, Dialog, DialogActions,
   DialogContent, DialogTitle, Divider, IconButton, Link, List, ListItem, ListItemAvatar, ListItemIcon,
-  ListItemText, Menu, MenuItem, Paper, Stack, Tab, Tabs, TextField, ToggleButton, ToggleButtonGroup, Typography,
+  ListItemText, Menu, MenuItem, Paper, Stack, TextField, ToggleButton, ToggleButtonGroup, Typography,
 } from '@mui/material';
 // PORCH-118: the webp loader family — the boot surface doubles as the
 // loading state for full-screen flows, LanternLoader serves the small
@@ -15,7 +15,7 @@ import { hubOrigin, joinLinkMismatch, parseDeviceGrant, parseJoinCode, readJoinQ
 import { selfGrantArrival } from './front-state.js';
 import { addressPanelModel, draftHost, addressConsequences, addressIntro, addressRerunNote, redirectTarget, arrivalBeatCopy } from './address-panel.js';
 import { joinNameErrors, resumedDetail, setupStage } from './setup-state.js';
-import { copyLink, directoryRows, inviteDialogCopy, inviteRows, viewerIsOwner, viewerRole, roleLabel } from './member-directory.js';
+import { copyLink, viewerRole, roleLabel } from './member-directory.js';
 import { updateCardModel } from './update.js';
 // PORCH-111: the release notes render formatted — the notes' raw markdown
 // (the verbatim payload field, ac-4) parses through the shared constrained
@@ -24,7 +24,9 @@ import { updateCardModel } from './update.js';
 // inside note content stays literal escaped text (ac-2): no raw-node
 // rendering, no inner-HTML writes, anywhere on this surface.
 import { parseMarkdownBlocks } from '@porchlight/shared/markdown';
-import { consoleTabs } from './console-tabs.js';
+// PORCH-159: the standard add-user picker — the one shared identity-picker
+// component; the device-link entry (a member choice) rides it here.
+import { AddUserPicker } from './picker.jsx';
 import { formatStorage, formatStorageMb, ceilingMbToGb, ceilingGbToMb } from './storage-format.js';
 import { Lockup, LampMark } from './brand.jsx';
 import { cssVars } from './theme.js';
@@ -837,15 +839,9 @@ export function Settings({ data, actions, navigate, mode }) {
   const connection = localRegistration(data, identity);
   const hasPin = hasLocalPin(connection);
   const memberships = identity?.memberships || data?.memberships || [];
-  // PORCH-029 discoverability: the member directory is an owner surface, and
-  // the only identity list the SPA can consult is the console members
-  // response (owner-only at the hub) — the viewer seeing themselves as the
-  // owner there is the owner. Non-owners keep riding the origin-membership
-  // surfaces already specced (mention resolution, group members). The owner
-  // console navigation entry (PORCH-040 user-testing follow-up) rides the
-  // same gate: owners reach the console from Profile, non-owners see neither
-  // button.
-  const isOwner = viewerIsOwner(data);
+  // PORCH-159: the user-management entry above gates on the viewer's own
+  // ladder role (owner + delegate reach the Members item); the avatar menu
+  // carries the settings entries everywhere else.
   async function makeCode() {
     const result = await operation.run('createPairingCode');
     if (!result) return;
@@ -881,7 +877,12 @@ export function Settings({ data, actions, navigate, mode }) {
           own plain copy verbatim. */}
       <AvatarPanel account={data?.identityAccount ?? null} actions={actions} name={named(identity)}
         origin={(() => { try { return new URL(data?.server?.url || window.location.origin).origin; } catch { return null; } })()} />
-      <Box sx={{ ...rows, mt: 2 }}><Button onClick={() => setMembershipOpen(value => !value)} aria-expanded={membershipOpen}>Memberships</Button>{isOwner && <Button onClick={() => navigate?.('/members')}>Members</Button>}{isOwner && <Button onClick={() => navigate?.('/owner')}>Owner console</Button>}{typeof actions?.signOut === 'function' && <Button variant="text" disabled={operation.busy} onClick={() => actions.signOut()}>Sign out</Button>}</Box>
+      <Box sx={{ ...rows, mt: 2 }}><Button onClick={() => setMembershipOpen(value => !value)} aria-expanded={membershipOpen}>Memberships</Button>
+        {/* PORCH-159: the ruled IA — user management (owner + delegate) lives
+            inside the settings shell; the standalone console surface retires,
+            and the avatar menu carries the owner-settings entry. */}
+        {['owner', 'delegate'].includes(viewerRole(data)) && <Button onClick={() => navigate?.('/settings/social/members')}>Members</Button>}
+        {typeof actions?.signOut === 'function' && <Button variant="text" disabled={operation.busy} onClick={() => actions.signOut()}>Sign out</Button>}</Box>
       <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>Signing out ends this device's open turn. The device stays connected: the next open shows the family greeting — Who's using Porchlight? — and one tap reopens your place.</Typography>
       <Collapse in={membershipOpen}><Divider sx={{ my: 2 }} /><Typography variant="h6">Your memberships</Typography>
         {memberships.length ? <List dense>{memberships.map((entry, index) => <ListItem key={idOf(entry) || index}><ListItemText primary={named(entry)} secondary={entry.role || entry.server} /></ListItem>)}</List> : <Typography color="text.secondary">No additional memberships are available here.</Typography>}
@@ -1212,6 +1213,21 @@ export function UserSwitcher({ data, actions, navigate }) {
       {operation.error && <MenuItem disabled aria-live="polite">
         <Typography variant="body2" color="error">{operation.error}</Typography>
       </MenuItem>}
+      {/* PORCH-159: the ruled avatar dropdown — User settings, Settings,
+          Owner settings, then Sign out. User settings is the member's own
+          surface; Settings opens the side-navigated shell (Platform /
+          Social Network / Home Management / AI); Owner settings deep-links
+          the owner's group-first item. */}
+      <Divider />
+      <MenuItem onClick={() => { setMenuOpen(false); navigate?.('/settings/me'); }} aria-label="User settings">
+        <ListItemText primary="User settings" />
+      </MenuItem>
+      <MenuItem onClick={() => { setMenuOpen(false); navigate?.('/settings'); }} aria-label="Settings">
+        <ListItemText primary="Settings" />
+      </MenuItem>
+      <MenuItem onClick={() => { setMenuOpen(false); navigate?.('/settings/platform/server'); }} aria-label="Owner settings">
+        <ListItemText primary="Owner settings" />
+      </MenuItem>
       <Divider />
       <MenuItem onClick={signOut} aria-label="Sign out">
         <ListItemIcon><LogoutOutlined fontSize="small" /></ListItemIcon>
@@ -1240,10 +1256,24 @@ export const AUDIT_PAGE = 50;
  * Recent activity (PORCH-058 ac-3): the console's audit log renders newest
  * first, with forward/back paging controls riding the hub's paginated read
  * — later pages load without reloading the console. The boot-loaded page is
- * page one; paging re-fetches through `actions.loadAuditPage(offset)` on the
- * same console surface.
+ * page one; paging re-fetches through `actions.loadAuditPage(offset)` on
+ * the same console surface.
+ * PORCH-159 (DID visibility law): audit rows render actors and subjects by
+ * NAME, never a raw DID — the name resolves against the directory rows the
+ * owner surface holds; a name the directory cannot resolve renders as "A
+ * member", never the identifier.
  */
-function RecentActivity({ audit, actions }) {
+// The audit vocabulary in family language; unknown actions render verbatim.
+const ACTIVITY_LABELS = {
+  identity_reveal: 'Identity revealed',
+  invite_issue: 'Invite issued',
+  invite_revoke: 'Invite revoked',
+  media_root_change: 'Media storage moved',
+  group_create: 'Group created',
+};
+const activityLabel = (action) => ACTIVITY_LABELS[action] || action || 'Activity';
+
+function RecentActivity({ audit, actions, members = null }) {
   // `paged` holds the fetched page once the owner turns past page one;
   // while it stays null the card renders the boot-loaded first page.
   const [paged, setPaged] = useState(null);
@@ -1252,6 +1282,9 @@ function RecentActivity({ audit, actions }) {
   const entries = paged && Array.isArray(paged.events) ? paged.events : audit;
   const offset = paged?.offset ?? 0;
   const more = paged ? Boolean(paged.hasMore) : typeof actions?.loadAuditPage === 'function';
+  // Actor names ride the directory rows (owner + delegate read); the reveal
+  // row's subject name resolvable too — never a DID on this surface.
+  const nameOf = (did) => (Array.isArray(members) ? members.find((entry) => entry?.did === did)?.name : null) || 'A member';
 
   async function page(next) {
     if (busy || typeof actions?.loadAuditPage !== 'function' || next < 0) return;
@@ -1272,7 +1305,11 @@ function RecentActivity({ audit, actions }) {
   return <Card><CardContent><Typography variant="h6" gutterBottom>Recent activity</Typography>
     {entries === null ? <Typography color="text.secondary">Activity status is not available from this hub.</Typography>
       : entries.length ? <>
-        <List dense>{entries.map((entry, index) => <ListItem key={idOf(entry) || index} divider><ListItemText primary={entry.action || 'Activity'} secondary={[entry.did, displayDate(entry.createdAt)].filter(Boolean).join(' · ')} /></ListItem>)}</List>
+        <List dense>{entries.map((entry, index) => {
+          const subjectDid = entry.detail?.memberDid ?? entry.detail?.did ?? null;
+          const subjectLine = subjectDid && subjectDid !== entry.did ? ` · for ${nameOf(subjectDid)}` : '';
+          return <ListItem key={idOf(entry) || index} divider><ListItemText primary={activityLabel(entry.action)} secondary={[nameOf(entry.did), displayDate(entry.createdAt)].filter(Boolean).join(' · ') + subjectLine} /></ListItem>;
+        })}</List>
         {typeof actions?.loadAuditPage === 'function' && <Box sx={{ display: 'flex', gap: 1, justifyContent: 'flex-end', alignItems: 'center', mt: 1 }}>
           {error && <Typography variant="body2" color="error">{error}</Typography>}
           <Button size="small" disabled={busy || offset <= 0} onClick={() => void page(offset - AUDIT_PAGE)}>Newer</Button>
@@ -1283,7 +1320,7 @@ function RecentActivity({ audit, actions }) {
   </CardContent></Card>;
 }
 
-export function OwnerConsole({ data, actions, navigate }) {
+export function OwnerConsole({ data, actions, navigate, initialTab = 'invitations' }) {
   const operation = useOperation(actions);
   const [issued, setIssued] = useState('');
   const [removing, setRemoving] = useState(null);
@@ -1295,13 +1332,22 @@ export function OwnerConsole({ data, actions, navigate }) {
   const [inviteOpen, setInviteOpen] = useState(false);
   const [updating, setUpdating] = useState(false);
   const [updateFeedback, setUpdateFeedback] = useState(null);
-  // PORCH-057: the console's areas render as distinct tabs (the model of
-  // record lives in console-tabs.js). Panels stay mounted while hidden, so
-  // the drafts (limits, media root) survive tab switches.
-  const [tab, setTab] = useState('invitations');
+  // PORCH-159: the ruled IA re-hosts the console's panels inside the
+  // settings shell — one concern per item, zero rebuild. The item mounts
+  // the console with the initialTab it owns; the console renders exactly
+  // that item's panels and no chrome of its own (PORCH-057's tab grouping
+  // and its chrome retire with the IA of record).
+  const tab = initialTab; // the item's single concern; every other panel stays hidden
   const [draftRoot, setDraftRoot] = useState(null);
   const [hostDraft, setHostDraft] = useState('');
   const [moving, setMoving] = useState(false);
+  // PORCH-159 identity reveal (the DID visibility law): the explicit
+  // ask-to-see flow — the actor chooses the action, the reveal is recorded
+  // hub-side, and the DID renders only inside this dialog. The device-link
+  // entry rides the standard add-user picker instead of per-row buttons.
+  const [revealed, setRevealed] = useState(null);
+  const [revealError, setRevealError] = useState('');
+  const [linkPickOpen, setLinkPickOpen] = useState(false);
   const members = available(data, 'members') ? data?.members || [] : null;
   const invites = available(data, 'invites') ? data?.invites || [] : null;
   const disk = available(data, 'disk') ? data?.disk : null;
@@ -1391,18 +1437,23 @@ export function OwnerConsole({ data, actions, navigate }) {
       setMoving(false);
     }
   }
+  // PORCH-159: the audited identity reveal — the ask-to-see write records
+  // the reveal hub-side first; only then does the DID render, inside this
+  // dialog. Refusals (a non-owner/delegate actor, an unknown member) render
+  // the hub's own plain language.
+  const revealDid = async (person) => {
+    setRevealError('');
+    try {
+      const result = await actions.revealMemberDid(person);
+      setRevealed({ name: person.name || 'Member', did: result?.did ?? person.did });
+    } catch (cause) {
+      setRevealError(cause?.body?.error || cause?.message || 'The identity could not be revealed right now.');
+    }
+  };
   return <Box sx={{ maxWidth: 950, mx: 'auto' }}>
-    <Heading title="Owner console" subtitle={`Invitations, members, and trust status for ${networkName(data)}.`} />
+    {/* PORCH-159: the panels re-host inside the settings shell — the shell's
+        side-nav owns navigation, this mount owns ZERO chrome of its own. */}
     <Feedback operation={operation} />
-    <Box sx={{ display: 'flex', justifyContent: 'flex-end', mb: 1 }}>
-      <Button onClick={() => navigate?.('/settings')}>Back to settings</Button>
-    </Box>
-    {/* PORCH-057: the one stacked scroll became distinct tabs. Scrollable
-        variant keeps the bar usable on narrow mobile web (the bar scrolls,
-        the page never does); panels stay mounted while hidden. */}
-    <Tabs value={tab} onChange={(event, value) => setTab(value)} variant="scrollable" scrollButtons={false} aria-label="Owner console sections" sx={{ borderBottom: 1, borderColor: 'divider', mb: 3 }}>
-      {consoleTabs.map(({ id, label }) => <Tab key={id} value={id} label={label} id={`owner-tab-${id}`} aria-controls={`owner-tabpanel-${id}`} />)}
-    </Tabs>
     <div role="tabpanel" id="owner-tabpanel-invitations" aria-labelledby="owner-tab-invitations" hidden={tab !== 'invitations'}>
     <Card sx={section}><CardContent><Typography variant="h6" gutterBottom>Invitations</Typography>
       <Button variant="contained" disabled={operation.busy || typeof actions?.issueInvite !== 'function'} onClick={() => setInviteOpen(true)}>Make a join link</Button>
@@ -1416,12 +1467,24 @@ export function OwnerConsole({ data, actions, navigate }) {
     </div>
     <div role="tabpanel" id="owner-tabpanel-members" aria-labelledby="owner-tab-members" hidden={tab !== 'members'}>
     <Card sx={section}><CardContent><Typography variant="h6" gutterBottom>Members</Typography>
+      {/* PORCH-159: the device-link entry rides the standard add-user picker
+          (one shared component; the surface's per-row buttons retire). */}
+      {typeof actions?.sendDeviceLink === 'function' && members?.length > 0 && (
+        <Box sx={{ mb: 1 }}><Button size="small" variant="outlined" onClick={() => setLinkPickOpen(true)}>Send device link</Button></Box>
+      )}
+      {/* PORCH-159 DID visibility law: roster rows render names — the DID
+          appears only through the per-member "Show identity" reveal below. */}
       {members === null ? <Typography color="text.secondary">Member status is not available from this hub.</Typography>
         : members.length ? <List dense>{members.map(person => {
           const activeDevices = (data.allDevices || []).filter(device => device.did === person.did && device.status === 'active').length;
           return <ListItem key={idOf(person)} divider sx={{ gap: 1, flexWrap: 'wrap' }}>
-            <ListItemText primary={person.name || person.did || 'Member'} secondary={[roleLabel(person.role), person.state, `${activeDevices} device${activeDevices === 1 ? '' : 's'}`, person.admittedAt && `Joined ${displayDate(person.admittedAt)}`, person.revokedAt && `Removed ${displayDate(person.revokedAt)}`].filter(Boolean).join(' · ')} />
-            {person.state === 'active' && typeof actions?.sendDeviceLink === 'function' && <Button size="small" disabled={operation.busy} onClick={() => setLinking(person)}>Send device link</Button>}
+            <ListItemText primary={person.name || 'Member'} secondary={[roleLabel(person.role), person.state, `${activeDevices} device${activeDevices === 1 ? '' : 's'}`, person.admittedAt && `Joined ${displayDate(person.admittedAt)}`, person.revokedAt && `Removed ${displayDate(person.revokedAt)}`].filter(Boolean).join(' · ')} />
+            {/* PORCH-159: the one ask-to-see identity surface of record — the
+                explicit per-member reveal; the reveal is audited hub-side and
+                the DID renders only inside the confirm dialog. */}
+            {person.state === 'active' && typeof actions?.revealMemberDid === 'function' && person.did !== data?.identity?.id && (
+              <Button size="small" disabled={operation.busy} onClick={() => void revealDid(person)}>Show identity</Button>
+            )}
             {/* Role ladder (PORCH-053): promote/demote is owner-only; the
                 row renders the action the viewing member's own capability
                 grants and never for the owner row itself. */}
@@ -1443,7 +1506,9 @@ export function OwnerConsole({ data, actions, navigate }) {
             const revoked = device.status === 'revoked';
             return <ListItem key={idOf(device)} divider sx={{ gap: 1, flexWrap: 'wrap' }}>
               <ListItemText primary={named(device)} secondary={[
-                member ? member.name || member.did : device.did, revoked ? 'Removed' : device.status === 'active' ? 'Connected' : 'Status unavailable',
+                // PORCH-159 DID visibility law: an un-resolvable member renders
+                // as "A member", never the identifier.
+                member ? member.name || 'A member' : 'A member', revoked ? 'Removed' : device.status === 'active' ? 'Connected' : 'Status unavailable',
                 device.createdAt && `Added ${displayDate(device.createdAt)}`,
               ].filter(Boolean).join(' · ')} />
               {!revoked && typeof actions?.revokeAnyDevice === 'function' && <Button color="error" size="small" disabled={operation.busy} onClick={() => void operation.run('revokeAnyDevice', [idOf(device)], 'Device removed.')}>Remove</Button>}
@@ -1455,7 +1520,9 @@ export function OwnerConsole({ data, actions, navigate }) {
       {availability?.deviceLinks === false || !Array.isArray(data?.deviceLinks) ? <Typography color="text.secondary">Device-link status is not available from this hub.</Typography>
         : data.deviceLinks.length === 0 ? <Typography color="text.secondary">No device links have been sent yet.</Typography>
           : <List dense>{data.deviceLinks.map(row => <ListItem key={idOf(row)} divider sx={{ gap: 1, flexWrap: 'wrap' }}>
-            <ListItemText primary={`Link for ${members?.find(entry => entry.did === row.did)?.name || row.did}`} secondary={`Status: ${row.status || 'Unavailable'} · Made ${displayDate(row.createdAt)} · Stops working ${displayDate(row.expiresAt)}`} />
+            {/* PORCH-159: the recipient renders by name; an un-resolvable
+                member renders as "A member", never the identifier. */}
+            <ListItemText primary={`Link for ${members?.find(entry => entry.did === row.did)?.name || 'A member'}`} secondary={`Status: ${row.status || 'Unavailable'} · Made ${displayDate(row.createdAt)} · Stops working ${displayDate(row.expiresAt)}`} />
             {row.status === 'unused' && typeof actions?.revokeDeviceGrant === 'function' && <Button color="error" size="small" disabled={operation.busy} onClick={() => void operation.run('revokeDeviceGrant', [idOf(row)], 'Device link withdrawn.')}>Withdraw</Button>}
           </ListItem>)}</List>}
     </CardContent></Card>
@@ -1559,8 +1626,43 @@ export function OwnerConsole({ data, actions, navigate }) {
     </CardContent></Card>
     </div>
     <div role="tabpanel" id="owner-tabpanel-activity" aria-labelledby="owner-tab-activity" hidden={tab !== 'activity'}>
-    <RecentActivity audit={available(data, 'audit') ? data?.audit || [] : null} actions={actions} />
+    <RecentActivity audit={available(data, 'audit') ? data?.audit || [] : null} actions={actions} members={members} />
     </div>
+    {/* PORCH-159: the device-link member choice rides the standard add-user
+        picker (single); the confirm lands in the same link dialog as before. */}
+    <AddUserPicker
+      open={linkPickOpen}
+      onClose={() => setLinkPickOpen(false)}
+      title="Send device link to…"
+      subtitle="Device links work once, for the member they were made for. Pick the member by name."
+      confirmLabel="Continue"
+      single
+      loadCandidates={(q) => {
+        // The picker searches the same directory the members card renders;
+        // a hub the actor cannot read degrades to the roster rows in hand.
+        if (typeof actions?.mentionCandidates !== 'function') return Promise.resolve({ candidates: (members || []).filter((person) => person.state === 'active') });
+        return actions.mentionCandidates(q).then((result) => ({
+          candidates: (Array.isArray(result?.candidates) ? result.candidates : []),
+        }));
+      }}
+      onConfirm={(rows) => {
+        const chosenRow = rows[0];
+        const linkTarget = chosenRow?.did ? (members || []).find((person) => person.did === chosenRow.did) : null;
+        setLinkPickOpen(false);
+        if (linkTarget) setLinking(linkTarget);
+      }}
+    />
+    {/* PORCH-159: the identity reveal dialog — the DID renders here and
+        nowhere else on any member-facing surface. */}
+    <Dialog open={Boolean(revealed)} onClose={() => { setRevealed(null); setRevealError(''); }} fullWidth maxWidth="xs">
+      <DialogTitle>{revealed?.name || 'This member'}'s identity</DialogTitle>
+      <DialogContent>
+        <Typography sx={{ wordBreak: 'break-all' }}>{revealed?.did}</Typography>
+        {revealError && <Alert severity="warning" sx={{ mt: 2 }}>{revealError}</Alert>}
+        {!revealError && <Typography variant="body2" color="text.secondary" sx={{ mt: 2 }}>Revealed to you just now — this ask is recorded in the hub's activity log.</Typography>}
+      </DialogContent>
+      <DialogActions><Button variant="contained" onClick={() => { setRevealed(null); setRevealError(''); }}>Done</Button></DialogActions>
+    </Dialog>
     <Dialog open={Boolean(linking)} onClose={() => { setLinking(null); setIssuedDeviceLink(''); }} fullWidth maxWidth="xs">
       <DialogTitle>Send a device link to {linking?.name || 'this member'}?</DialogTitle>
       <DialogContent><Typography>The link works once, for 24 hours, and only for this member's place on {networkName(data)} — it never creates a new identity. Share it in a family chat like any other link.</Typography>
@@ -1575,7 +1677,8 @@ export function OwnerConsole({ data, actions, navigate }) {
       </DialogActions>
     </Dialog>
     <Dialog open={Boolean(removing)} onClose={() => setRemoving(null)} fullWidth maxWidth="xs"><DialogTitle>Remove member access?</DialogTitle>
-      <DialogContent><Typography>This ends {removing?.did || 'this member'}'s membership on {networkName(data)}. It does not remove their identity or their posts.</Typography></DialogContent>
+      {/* PORCH-159: conversations address the member by name, never a DID. */}
+      <DialogContent><Typography>This ends {removing?.name || 'this member'}'s membership on {networkName(data)}. It does not remove their identity or their posts.</Typography></DialogContent>
       <DialogActions><Button onClick={() => setRemoving(null)}>Keep member</Button><Button color="error" disabled={operation.busy} onClick={async () => {
         if (await operation.run('revokeMember', [removing], 'Membership removed.')) setRemoving(null);
       }}>Remove access</Button></DialogActions>
@@ -1587,13 +1690,16 @@ export function OwnerConsole({ data, actions, navigate }) {
       <DialogTitle>Delete {purging?.name || 'this member'} and their posts?</DialogTitle>
       <DialogContent>
         <Typography>This cannot be undone. Everything {purging?.name || 'this member'} put on {networkName(data)} is deleted for good — their posts, their photos and videos, and every comment they wrote, on every post in the network. Their membership and their devices are removed too.</Typography>
-        <Typography sx={{ mt: 1 }}>Type their name to confirm: {purging?.name || purging?.did || ''}</Typography>
+        {/* PORCH-159 DID visibility law: the confirmation shows the name to
+            type, never the identifier; when the roster row carries no name
+            the surface degrades to the generic member copy. */}
+        <Typography sx={{ mt: 1 }}>Type their name to confirm: {purging?.name || ''}</Typography>
         <TextField size="small" fullWidth sx={{ mt: 2 }} autoComplete="off" label="Member's name" value={purgeName} onChange={event => setPurgeName(event.target.value)} />
         <Feedback operation={operation} />
       </DialogContent>
       <DialogActions>
         <Button onClick={() => { setPurging(null); setPurgeName(''); }}>Keep member</Button>
-        <Button color="error" variant="contained" disabled={operation.busy || !purging || purgeName.trim().toLowerCase() !== String(purging.name || purging.did || '').trim().toLowerCase()} onClick={async () => {
+        <Button color="error" variant="contained" disabled={operation.busy || !purging?.name || purgeName.trim().toLowerCase() !== String(purging.name).trim().toLowerCase()} onClick={async () => {
           if (await operation.run('purgeMember', [purging, purgeName], 'Member and posts deleted.')) { setPurging(null); setPurgeName(''); }
         }}>Delete for good</Button>
       </DialogActions>
@@ -1612,87 +1718,5 @@ export function OwnerConsole({ data, actions, navigate }) {
         {!issued && <Button variant="contained" disabled={operation.busy} onClick={makeJoinLink}>Make the link</Button>}
       </DialogActions>
     </Dialog>
-  </Box>;
-}
-
-// PORCH-029: the member directory and invite management, a first-class
-// surface inside the network — reachable from Settings (the bottom-tab /
-// top-nav destination; renamed from Profile per PORCH-076), so the owner
-// never needs a console URL. The
-// directory renders every current member with name, role, and join status;
-// invite issuance rides the join-link lifecycle the console already owns
-// (unused / used / revoked, single use, instant revocation).
-export function Members({ data, actions, navigate }) {
-  const operation = useOperation(actions);
-  const [inviteOpen, setInviteOpen] = useState(false);
-  const [issued, setIssued] = useState('');
-  const members = available(data, 'members') ? data?.members || [] : null;
-  const invites = available(data, 'invites') ? data?.invites || [] : null;
-  const directory = members === null ? null : directoryRows(members, data?.identity?.id);
-  const links = invites === null ? null : inviteRows(invites, data?.server?.url);
-  // PORCH-070: the directory's faces load from the hub serving this list —
-  // the console members response is same-origin, so the origin is the view's own.
-  const memberOrigin = (() => { try { return new URL(data?.server?.url || window.location.origin).origin; } catch { return null; } })();
-  async function makeJoinLink() {
-    const result = await operation.run('issueInvite');
-    if (!result) return;
-    const link = invitationUrl(result.invite, data);
-    if (!link) { operation.setError('The hub returned no shareable invitation.'); return; }
-    setIssued(link);
-  }
-  async function copy(text) {
-    const ok = await copyLink(text);
-    if (ok) operation.setNotice('Link copied.');
-    else operation.setError('The link could not be copied automatically. Select it here and copy it yourself.');
-    return ok;
-  }
-  return <Box>
-    <Heading title="Members" subtitle={`Everyone who belongs to ${networkName(data)}.`} />
-    <Card sx={section}><CardContent>
-      <Typography variant="h6" gutterBottom>The family</Typography>
-      {directory === null ? <Typography color="text.secondary">The member directory is not available from this hub.</Typography>
-        : directory.length === 0 ? <Typography color="text.secondary">No members to show yet. Invite a family member below.</Typography>
-          : <List dense>{directory.map(person => <ListItem key={person.id} divider sx={{ minHeight: 56 }}>
-            <ListItemAvatar>
-              {/* PORCH-070: the row's face rides its header rung through the
-                  avatar-face loader; a rung-less row keeps the initials. */}
-              <AvatarFace origin={memberOrigin} did={person.did} metas={person.avatar} kind="header"
-                load={actions?.loadAvatarRendition} sx={{ width: 36, height: 36, fontSize: 15 }}>
-                {person.name.charAt(0).toUpperCase()}
-              </AvatarFace>
-            </ListItemAvatar>
-            <ListItemText primary={person.isSelf ? `${person.name} (you)` : person.name}
-              secondary={[person.role, person.status, person.joined && `Joined ${displayDate(person.joined)}`].filter(Boolean).join(' · ')} />
-          </ListItem>)}</List>}
-    </CardContent></Card>
-    <Card sx={section}><CardContent>
-      <Typography variant="h6" gutterBottom>Invitations</Typography>
-      <Typography color="text.secondary" sx={{ mb: 2 }}>A join link works once and only for the family member you send it to. Withdraw any link that has not been opened yet.</Typography>
-      <Stack sx={rows}>
-        {links === null ? <Typography color="text.secondary">Invitation status is not available from this hub.</Typography>
-          : <Button variant="contained" disabled={operation.busy || typeof actions?.issueInvite !== 'function'} onClick={() => { setIssued(''); setInviteOpen(true); }}>Invite a family member</Button>}
-      </Stack>
-      <Feedback operation={operation} />
-      {links !== null && links.length ? <List dense sx={{ mt: 2 }}>{links.map(item => <ListItem key={item.id} divider sx={{ gap: 1, flexWrap: 'wrap' }}>
-        <ListItemText primary={item.url || 'Invitation'} sx={{ wordBreak: 'break-all' }} secondary={`Status: ${item.status}`} />
-        {item.url && <Button size="small" disabled={operation.busy} onClick={() => copy(item.url)}>Copy</Button>}
-        {item.status === 'unused' && typeof actions?.revokeInvite === 'function' && <Button color="error" size="small" disabled={operation.busy} onClick={() => operation.run('revokeInvite', [item.id], 'Invitation withdrawn.')}>Revoke</Button>}
-      </ListItem>)}</List>
-        : links !== null && <Typography color="text.secondary" sx={{ mt: 2 }}>No invitations have been issued yet.</Typography>}
-    </CardContent></Card>
-    <Dialog open={inviteOpen} onClose={() => { setInviteOpen(false); setIssued(''); }} fullWidth maxWidth="xs">
-      <DialogTitle>Make a join link</DialogTitle>
-      <DialogContent>{!issued ? <Typography>{inviteDialogCopy(networkName(data))}</Typography>
-        : <>
-          <Typography gutterBottom>Send this link to the family member joining {networkName(data)}:</Typography>
-          <Typography sx={{ wordBreak: 'break-all' }}>{issued}</Typography>
-        </>}</DialogContent>
-      <DialogActions>
-        <Button onClick={() => copy(issued)} disabled={!issued}>Copy</Button>
-        <Button onClick={() => { setInviteOpen(false); setIssued(''); }}>{issued ? 'Done' : 'Cancel'}</Button>
-        {!issued && <Button variant="contained" disabled={operation.busy} onClick={makeJoinLink}>Make the link</Button>}
-      </DialogActions>
-    </Dialog>
-    <Box sx={{ mt: 3 }}><Button onClick={() => navigate?.('/settings')}>Back to settings</Button></Box>
   </Box>;
 }

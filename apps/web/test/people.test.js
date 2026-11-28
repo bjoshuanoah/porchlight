@@ -26,6 +26,8 @@ const mainSource = await src("src/main.jsx");
 const homeSource = await src("src/home.jsx");
 const overwatchSource = await src("src/overwatch.jsx");
 const actionsSource = await src("src/people-actions.js");
+// PORCH-159: People & Things mounts under Settings → Home Management.
+const settingsShellSource = await src("src/settings-shell.jsx");
 
 const EXTERNALS = ["react", "react-dom", "@mui/*", "@emotion/*", "@noble/*"];
 
@@ -572,19 +574,19 @@ test("wire ac: every recognition route rides request() with the exact path, meth
 
 /* ---- the wiring of record ---------------------------------------------- */
 
-test("wiring ac: the tab registers exactly where the other screens do", () => {
-  // The dispatch line sits in the shell's routeOf-driven page ladder, right
-  // after the Overwatch entry.
-  assert.match(mainSource, /else if \(route === "\/people"\) page = <People \{\.\.\.props\} \/>;/);
-  assert.match(mainSource, /import \{ People \} from "\.\/people\.jsx";/);
+test("wiring ac: the People & Things surface mounts exactly where the ruled IA places it", () => {
+  // PORCH-159: People & Things leaves the top level into Settings (the
+  // ruled Nov 28 placement); the registry's actions spread stays in the
+  // shell's shared actions set.
   assert.match(mainSource, /import \{ createPeopleActions \} from "\.\/people-actions\.js";/);
   assert.match(mainSource, /\.\.\.createPeopleActions\(\{ active, navigate \}\)/);
-  // The nav affordance rides the same primary/labels/icons trio every family
-  // tab uses, placed AFTER the overwatch entry and the People & Things entry
-  // (PORCH-142 appends Watchlists at index 7, after People & Things).
-  assert.match(mainSource, /"\/settings", "\/overwatch", "\/people", "\/watchlists", "\/agent"\]/);
-  assert.match(mainSource, /"Compose", "Settings", "Overwatch", "People & Things", "Watchlists", "Agent"\]/);
-  assert.match(mainSource, /<FaceOutlined \/>, <LabelOutlined \/>/);
+  assert.match(settingsShellSource, /import \{ People \} from "\.\/people\.jsx";/);
+  assert.match(settingsShellSource, /case 'home\/people':/);
+  assert.match(settingsShellSource, /case 'home\/people':\n {6}return <People data=\{data\} actions=\{actions\} navigate=\{navigate\} \/>;/);
+  // The nav of record: Timeline first, Groups, Compose, Home, Security, the
+  // member agent by name — no People & Things entry at the top level.
+  assert.match(mainSource, /const primary = \["\/timeline", "\/groups", "\/compose", "\/home", "\/security", "\/agent"\];/);
+  assert.match(mainSource, /const labels = \["Timeline", "Groups", "Compose", "Home", "Security", "Agent"\];/);
 });
 
 test("wiring ac-1: the two decorations ride the pure people-model joins", () => {

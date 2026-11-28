@@ -25,6 +25,9 @@ const webRoot = fileURLToPath(new URL("../", import.meta.url));
 const src = async (file) => await readFile(join(webRoot, file), "utf8");
 const mainSource = await src("src/main.jsx");
 const actionsSource = await src("src/overwatch-actions.js");
+// PORCH-159: the ruled IA mounts Overwatch inside both shells.
+const shellSource = await src("src/security-shell.jsx");
+const settingsShellSource = await src("src/settings-shell.jsx");
 
 const EXTERNALS = ["react", "react-dom", "@mui/*", "@emotion/*", "@noble/*"];
 
@@ -518,19 +521,20 @@ test("wire ac: every contract route rides request() with the exact path, method,
 
 /* ---- the wiring of record ---------------------------------------------- */
 
-test("wiring ac: the route registers exactly where the other screens do", () => {
-  // The dispatch line sits in the shell's routeOf-driven page ladder.
-  assert.match(mainSource, /else if \(route === "\/overwatch"\) page = <Overwatch \{\.\.\.props\} \/>;/);
-  assert.match(mainSource, /import \{ Overwatch \} from "\.\/overwatch\.jsx";/);
+test("wiring ac: the Overwatch surface mounts exactly where the ruled IA places it", () => {
+  // PORCH-159: the Overwatch component renders inside the ruled Security
+  // surface AND under Settings → Home Management — one screen per concern,
+  // two entry points; the top-level Overwatch entry leaves the nav.
   assert.match(mainSource, /import \{ createOverwatchActions \} from "\.\/overwatch-actions\.js";/);
   assert.match(mainSource, /\.\.\.createOverwatchActions\(\{ active, navigate \}\)/);
-  // The nav affordance rides the same primary/labels/icons trio every family
-  // tab uses (the header and the mobile bottom navigation both derive);
-  // PORCH-141 places People & Things directly after this entry; PORCH-142
-  // appends Watchlists after People & Things.
-  assert.match(mainSource, /"\/settings", "\/overwatch", "\/people", "\/watchlists", "\/agent"\]/);
-  assert.match(mainSource, /"Compose", "Settings", "Overwatch", "People & Things", "Watchlists", "Agent"\]/);
-  assert.match(mainSource, /<FaceOutlined \/>, <LabelOutlined \/>/);
+  assert.match(shellSource, /import \{ Overwatch \} from "\.\/overwatch\.jsx";/);
+  assert.match(shellSource, /active\.id === 'overwatch' && <Overwatch data=\{data\} actions=\{actions\} navigate=\{navigate\} \/>/);
+  assert.match(settingsShellSource, /import \{ Overwatch \} from "\.\/overwatch\.jsx";/);
+  assert.match(settingsShellSource, /case 'home\/overwatch':/);
+  // The nav of record: Timeline first, Groups, Compose, Home, Security, the
+  // member agent by name.
+  assert.match(mainSource, /const primary = \["\/timeline", "\/groups", "\/compose", "\/home", "\/security", "\/agent"\];/);
+  assert.match(mainSource, /const labels = \["Timeline", "Groups", "Compose", "Home", "Security", "Agent"\];/);
 });
 
 test("wiring ac: the wire file carries the full contract of routes", () => {

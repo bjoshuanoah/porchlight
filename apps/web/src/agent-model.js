@@ -45,9 +45,15 @@ export function assignmentPayload(target, profileId) {
   return { target: {}, profileId };
 }
 
-export function assignmentTargetLabel(target) {
+/** PORCH-159 DID visibility law: an assignment row names its member, never
+ * the identity reference; names resolve against the directory rows the
+ * surface holds (the assignments screen passes the did→name table). */
+export function assignmentTargetLabel(target, names = null, fallback = "A family member") {
   if (target?.agentType) return `Agent type · ${target.agentType}`;
-  if (target?.memberId) return `Member · ${target.memberId}`;
+  if (target?.memberId) {
+    const name = (Array.isArray(names) ? names.find((row) => row?.did === target.memberId)?.name : names?.get?.(target.memberId)) || fallback;
+    return `Member · ${name}`;
+  }
   return "Unknown target";
 }
 
