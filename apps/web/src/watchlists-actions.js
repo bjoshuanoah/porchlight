@@ -1,7 +1,8 @@
 // PORCH-142: the Watchlists surfaces' wire half — one `request(connection,
-// "recognition/watchlists…")` per action, riding the open connection's
-// membership session token exactly the way People & Things does (the
-// established request shape). Path and body shapes are the recognition
+// "recognition/watchlists…")` per action, riding the open identity's
+// device-bound session token (the plane the hub verifies recognition with;
+// agent-actions pattern, not the membership session). Path and body shapes
+// are the recognition
 // plane's watchlists contract verbatim: `?homeId=` everywhere, { homeId,
 // label, frames } to train a class, { homeId, frames, replay? } to retrain,
 // { homeId, cameraId?, trackId? } to feed a flagged event back as a
@@ -14,10 +15,13 @@ import { request } from "./api.js";
 const enc = encodeURIComponent;
 
 function requireConnection(active) {
-  if (!active?.url || !active.token || !active.identity?.id) {
+  // The recognition plane verifies the device-bound IDENTITY session
+  // server-side, so every watchlist call presents the identity's own token
+  // (the agent-actions pattern), not the membership session.
+  if (!active?.url || !active.identityToken || !active.identity?.id) {
     throw new Error("Connect this device to your family's hub to manage Watchlists.");
   }
-  return active;
+  return { ...active, token: active.identityToken };
 }
 
 const queryString = (params) => {

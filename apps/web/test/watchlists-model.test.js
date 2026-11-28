@@ -4,8 +4,12 @@
 // bound statement of record verbatim, the scope chips label honestly, the
 // flag→correction join only ever names a resolvable ground, and the class
 // draft + detections answers refuse junk rather than guess.
-import { test } from "node:test";
+import { test, after } from "node:test";
 import assert from "node:assert/strict";
+import { readFile, rm, mkdir } from "node:fs/promises";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
 
 import {
   ACCURACY_NOTE, TEACHING_COPY, SCOPE_HINTS, THUMBNAIL_CAP,
@@ -216,9 +220,6 @@ test("model ac-6: example-photo counts and the purge receipt count exactly", () 
 
 /* ---- the wiring of record (main.jsx + home.jsx + the wire half) --------- */
 
-const { readFile } = await import("node:fs/promises");
-const { join } = await import("node:path");
-const { fileURLToPath } = await import("node:url");
 const webRoot = fileURLToPath(new URL("../", import.meta.url));
 const src = async (file) => await readFile(join(webRoot, file), "utf8");
 const mainSource = await src("src/main.jsx");
@@ -268,4 +269,83 @@ test("wiring ac-6: the wire file carries the full contract of routes", () => {
   // and `?homeId=` everywhere the contract names it.
   assert.match(actionsSource, /JSON\.stringify\(\{\s*\n\s*homeId,/);
   assert.doesNotMatch(actionsSource, /signDevicePayload/);
+});
+
+/* ---- the wire half (the Nov 27 token-plane law of record) --------------- */
+
+const here = dirname(fileURLToPath(import.meta.url));
+const tmpRoot = join(here, `.tmp142-${process.pid}`);
+await mkdir(tmpRoot, { recursive: true });
+after(async () => { await rm(tmpRoot, { recursive: true, force: true }); });
+
+/** The real watchlists-actions.js, bundled with its api.js import replaced by
+ * an inline recorder — the people.test.js pattern. The /api/ join is proven
+ * (api.js's own job). */
+const ACTIONS_STUB = [
+  'const record = [];',
+  'export { record };',
+  'async function request(connection, path, init = {}) {',
+  '  const target = new URL(`/api/${String(path).replace(/^\\/+/, "")}`, connection.url);',
+  '  record.push({',
+  '    connection,',
+  '    url: target.toString(),',
+  '    method: init.method ?? "GET",',
+  '    body: init.body ? JSON.parse(init.body) : null,',
+  '  });',
+  '  return { ok: true };',
+  '}',
+].join("\n");
+
+async function bundledActions() {
+  const real = await readFile(join(webRoot, "src/watchlists-actions.js"), "utf8");
+  const seeded = real.replace('import { request } from "./api.js";', ACTIONS_STUB);
+  assert.notEqual(seeded, real, "the api.js import is the stub seam");
+  const outfile = join(tmpRoot, "actions.built.mjs");
+  await build({
+    stdin: {
+      contents: `${seeded}\n`,
+      resolveDir: webRoot, loader: "js", sourcefile: "watchlists-actions.js",
+    },
+    bundle: true, format: "esm", platform: "neutral",
+    outfile, logLevel: "silent",
+  });
+  return await import(outfile);
+}
+
+test("wire requeue (Nov 27): every watchlist call rides the identity's device-bound session token", async () => {
+  // The recognition plane (recognition-plane.ts authorize) verifies the
+  // device-bound IDENTITY session — a membership token 401s the owner
+  // (Brian's Nov 27 dev-hub report: the Watchlists tab gated behind the
+  // identity sign-in). The same law people-actions.js rides.
+  const { createWatchlistActions, record } = await bundledActions();
+  const active = { url: "https://hub.family", token: "member-token", identityToken: "identity-token", identity: { id: "did_owner" } };
+
+  const actions = createWatchlistActions({ active });
+  record.length = 0;
+  const run = async (label, promise, expected) => {
+    await promise;
+    const call = record.pop();
+    assert.ok(call, label);
+    assert.equal(call.connection.token, "identity-token", `${label} rides the identity session token (the plane the hub verifies recognition with)`);
+    assert.equal(call.url, expected.url, label);
+    assert.equal(call.method, expected.method ?? "GET", label);
+    if (expected.body) assert.deepEqual(call.body, expected.body, label);
+  };
+  const base = "https://hub.family/api/recognition";
+  await run("classes-list", actions.loadWatchlists("home-1"), { url: `${base}/watchlists?homeId=home-1` });
+  await run("class-read", actions.loadWatchlistClass("wc_1", "home-1"), { url: `${base}/watchlists/wc_1?homeId=home-1` });
+  await run("vocabulary", actions.loadWatchlistVocabulary("home-1"), { url: `${base}/watchlists/vocabulary?homeId=home-1` });
+  await run("detections", actions.loadWatchlistDetections("wc_1", "home-1", 20), { url: `${base}/watchlists/wc_1/detections?homeId=home-1&limit=20` });
+  await run("train", actions.createWatchlistClass({ homeId: "home-1", label: "'63 Chevy Impala", frames: [{ format: "jpeg", data: "x" }] }), {
+    method: "POST", url: `${base}/watchlists`, body: { homeId: "home-1", label: "'63 Chevy Impala", frames: [{ format: "jpeg", data: "x" }] },
+  });
+  await run("retrain", actions.retrainWatchlistClass({ classId: "wc_1", homeId: "home-1", frames: [{ format: "jpeg", data: "x" }] }), {
+    method: "POST", url: `${base}/watchlists/wc_1/retrain`, body: { homeId: "home-1", frames: [{ format: "jpeg", data: "x" }] },
+  });
+  await run("correct", actions.correctFromFlaggedEvent({ homeId: "home-1", cameraId: "cam_1", trackId: "t_1", eventId: "ev_1" }), {
+    method: "POST", url: `${base}/watchlists/corrections`, body: { homeId: "home-1", cameraId: "cam_1", trackId: "t_1", eventId: "ev_1" },
+  });
+  await run("delete", actions.deleteWatchlistClass("wc_1", "home-1"), {
+    method: "DELETE", url: `${base}/watchlists/wc_1?homeId=home-1`,
+  });
 });
