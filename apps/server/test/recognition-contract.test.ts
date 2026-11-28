@@ -5,8 +5,10 @@ import fsDefault from "node:fs";
 import pathDefault from "node:path";
 import osDefault from "node:os";
 import type { Server } from "node:http";
-import type { StoreLike } from "@porchlight/shared";
-import { createMemoryStore } from "@porchlight/shared";
+import type { PorchlightConfig, StoreLike } from "@porchlight/shared";
+import { DEFAULT_CONFIG, createMemoryStore, normalizeConfig } from "@porchlight/shared";
+import { BootstrapService } from "../src/services/bootstrap.service.js";
+import { createServer } from "../src/router.js";
 import type { RecognitionPlane } from "../src/recognition-plane.js";
 import { createRecognitionPlaneRouter } from "../src/recognition-plane.js";
 
@@ -202,4 +204,59 @@ test("recognition vertical: no provider factory = enrollment fails closed with p
 	// Registry surfaces still ride: settings, entries, export.
 	const settingsAfter = (await api(h, "GET", "/api/recognition/settings?homeId=home-1")).body as { settings: { enabled: boolean } };
 	assert.equal(settingsAfter.settings.enabled, true);
+});
+
+/**
+ * PORCH-141 requeue (Nov 28, 2026): the hub's recognition prefix parses
+ * under the plane's own cap of record, never the app-unscoped parser's
+ * ~100 kb default. Measured on the live hub before the fix: 90 KB bodies
+ * parsed and reached the plane (401 identity answer); 120 KB bodies 413'd
+ * from body-parser's raw-body — Brian's "I just get a 413 whenever I try
+ * to add a person or train an item". createServer ships the scoped
+ * recognition parser BEFORE the global one (router.ts), carrying
+ * MAX_BODY_BYTES verbatim from @porchlight/recognition/server.
+ */
+test("recognition parse plan: the hub's recognition prefix parses under the plane's cap of record (contract)", async (t) => {
+	const db = createMemoryStore() as StoreLike;
+	const config = normalizeConfig(JSON.parse(JSON.stringify(DEFAULT_CONFIG)) as PorchlightConfig);
+	const bootstrap = new BootstrapService(db, config, "/tmp/porch-recognition-parse-plan");
+	const app = createServer({
+		store: db,
+		readiness: { mongo: async () => "ok", redis: async () => "ok" },
+		config,
+		bootstrap,
+	});
+	const { promise: port, resolve: resolvePort } = Promise.withResolvers<number>();
+	const server = app.listen(0, "127.0.0.1", () => resolvePort((server.address() as { port: number }).port));
+	t.after(async () => {
+		const { promise: closed, resolve: closeDone } = Promise.withResolvers<void>();
+		server.close(() => closeDone());
+		await closed;
+	});
+	const base = `http://127.0.0.1:${await port}`;
+	// A multi-hundred-KB enrollment body — far over the default that 413'd
+	// on the live hub, under the plane's 10 MiB cap of record — PARSES and
+	// reaches the plane: the plain-language identity refusal answers, not
+	// body-parser's HTML 413.
+	const big = JSON.stringify({ homeId: "home-1", kind: "face", name: "Mom", frames: [{ format: "jpeg", data: "x".repeat(300 * 1024) }] });
+	const reach = await fetch(`${base}/api/recognition/entries?homeId=home-1`, {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: big,
+	});
+	assert.equal(reach.status, 401);
+	assert.match(reach.headers.get("content-type") ?? "", /application\/json/);
+	// The plane's refusal body of record (named cast: the plane's own error shape).
+	const refusalBody = (await reach.json()) as Json;
+	assert.equal(refusalBody.code, "E_MUST_SIGN_IN");
+
+	// Over the cap of record the parse layer still refuses 413 — the plane's
+	// cap never changes, the number stays single (MAX_BODY_BYTES).
+	const over = JSON.stringify({ homeId: "home-1", kind: "face", name: "Mom", frames: [{ format: "jpeg", data: "x".repeat(10_000_001) }] });
+	const capped = await fetch(`${base}/api/recognition/entries?homeId=home-1`, {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: over,
+	});
+	assert.equal(capped.status, 413);
 });

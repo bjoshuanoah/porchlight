@@ -38,8 +38,11 @@ import httpDefault from "node:http";
 import { RegistryError } from "./registry.js";
 import { assertFrame } from "./types.js";
 
-/** Request body cap. Enrollment uploads ride base64 JPEG frames; 10 MiB. */
-const MAX_BODY_BYTES = 10_000_000;
+/** Request body cap. Enrollment uploads ride base64 JPEG frames; 10 MiB.
+ * Exported so the hub's parse plan carries the SAME cap of record on the
+ * recognition prefix — the hub adapter hands Express-parsed bodies over,
+ * so upstream is the only layer that can enforce it there. */
+export const MAX_BODY_BYTES = 10_000_000;
 
 /** Service error codes of record ride their own transport status. */
 const SERVICE_ERROR_STATUS = {

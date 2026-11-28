@@ -158,7 +158,7 @@ export function correctionTargetOf(event) {
  * the hub refuses with, before the wire ever sees it:
  *   - every class needs a name;
  *   - every class needs at least one example photo frame;
- *   - the frames' format of record is "jpeg" (frameFromDataUrl's shape).
+ *   - the frames' format of record is "jpeg" (photo-frames.js's shape).
  * Null = the draft may ride the wire; the hub's own refusals still render
  * verbatim (403 non-owner, 422 plain-language).
  */

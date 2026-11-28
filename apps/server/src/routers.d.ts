@@ -576,6 +576,8 @@ declare module "@porchlight/recognition/server" {
    * (packages/recognition). The services block is the plane's design of
    * record — see server.js.
    */
+  /** The plane's request-body cap of record (base64-frame enrollment JSON); the hub's parse plan carries it verbatim. */
+  export const MAX_BODY_BYTES: 10_000_000;
   export function createRecognitionHandler(parts: {
     services: {
       registry: unknown;

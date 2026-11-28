@@ -28,9 +28,10 @@ import {
   ACCOUNTABILITY_PREFIX, EVIDENCE_UNOPENABLE_COPY, ENROLL_FOR_OPTIONS,
   FACES_TITLE, HEADING, OFF_POSTURE_COPY, SWITCH_LABEL, SWITCH_VIEWER_COPY, VEHICLES_TITLE,
   decisionLabel, enrolledForCopy, entriesOf, entrySubtitle, evidenceWindow,
-  frameFromDataUrl, metricsCopy, sightingCopy, sightingCountCopy, sightingHasEvidence,
+  metricsCopy, sightingCopy, sightingCountCopy, sightingHasEvidence,
   sightedEvent, settingsPosture, validateEnrollDraft, purgeCopy,
 } from "./people-model.js";
+import { framesFromFiles } from "./photo-frames.js";
 import { downloadBlob } from "./share-matrix.js";
 import { eventEvidence, gapCopy, mediaUrl } from "./camera-model.js";
 
@@ -196,24 +197,12 @@ export function EnrollDialog({ kind, open, busy, error, onClose, onSubmit }) {
   };
 
   const pickPhoto = (files) => {
-    const list = Array.from(files ?? []).slice(0, 3);
-    const frames = [];
-    let pending = list.length;
-    let refused = false;
-    for (const file of list) {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const frame = frameFromDataUrl(String(reader.result ?? ""));
-        if (frame) frames.push(frame);
-        else refused = true;
-        pending -= 1;
-        if (pending === 0) {
-          setFrames(frames.slice(0, 3));
-          setFormError(refused && frames.length === 0 ? "Use a JPEG photo." : "");
-        }
-      };
-      reader.readAsDataURL(file);
-    }
+    // The shared photo-frames path (downscale before encode — full phone
+    // JPEGs can exceed the plane's 10 MiB cap of record in base64).
+    void framesFromFiles(files).then(({ frames: picked, refused }) => {
+      setFrames(picked);
+      setFormError(refused && picked.length === 0 ? "Use a JPEG photo." : "");
+    });
   };
 
   const submit = () => {

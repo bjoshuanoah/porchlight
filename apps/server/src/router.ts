@@ -10,6 +10,7 @@ import { createOverwatchPlaneRouter } from "./overwatch-plane.js";
 import type { OverwatchHomeModule } from "./overwatch-plane.js";
 import { createRecognitionPlaneRouter } from "./recognition-plane.js";
 import type { RecognitionHomeModule, VisionProviderLike } from "./recognition-plane.js";
+import { MAX_BODY_BYTES as RECOGNITION_BODY_LIMIT } from "@porchlight/recognition/server";
 import type { FrontDoorAccountService, FrontDoorDeviceService } from "./routes/frontdoor.routes.js";
 import { assembleIdentityModule, treatAvatar } from "@porchlight/identity";
 import { assembleSocialModule } from "@porchlight/social";
@@ -671,6 +672,16 @@ const SERVER_PACKAGE_VERSION: string | null = (() => {
 /** App factory. Null store/readiness = system surfaces only (dependency-less use). */
 export function createServer(options: ServerOptions) {
   const app = express() as ExpressWithRealtime;
+  // The recognition plane's requests parse under the plane's own cap of
+  // record (base64-frame enrollment/training JSON, MAX_BODY_BYTES in
+  // @porchlight/recognition/server). The app-unscoped parser's ~100 kb
+  // default 413'd every real enrollment before the plane ever answered
+  // (Brian, Nov 28, 2026 — "I just get a 413 whenever I try to add a person
+  // or train an item"; measured on the live hub: 90 KB bodies parsed and
+  // reached the plane, 120 KB bodies 413'd from body-parser's raw-body, NOT
+  // the hypothesized 8 MiB express.raw). This parser mounts BEFORE it;
+  // body-parser skips an already-parsed request (`req._body`).
+  app.use("/api/recognition", express.json({ limit: RECOGNITION_BODY_LIMIT }));
   app.use(express.json());
   const routers = createServerRouter(options);
   // PORCH-047: the assembled real-time surface rides the app so the boot

@@ -14,7 +14,7 @@ import { renderToString } from "react-dom/server";
 import {
   annotationsForEntity, annotationsForEvent, annotationsForTrackRow, annotationsForVisit,
   annotationLines, confidencePercent, decisionLabel, decisionLabelOf, entriesOf, entrySubtitle,
-  enrolledForCopy, evidenceWindow, frameFromDataUrl, metricsCopy, namesByEntryId,
+  enrolledForCopy, evidenceWindow, metricsCopy, namesByEntryId,
   OFF_POSTURE_COPY, purgeCopy, sightingCopy, sightingCountCopy, sightingHasEvidence,
   sightedEvent, sightDateCopy, settingsPosture, validateEnrollDraft,
 } from "../src/people-model.js";
@@ -264,11 +264,23 @@ test("model: the client refuses a malformed enrollment draft in plain language",
   assert.equal(validateEnrollDraft(null), "Give this entry a name.");
 });
 
-test("model: only real JPEG data URLs become contract frames", () => {
-  assert.deepEqual(frameFromDataUrl("data:image/jpeg;base64,QUJD"), { format: "jpeg", data: "QUJD" });
-  assert.equal(frameFromDataUrl("data:image/png;base64,QUJD"), null);
-  assert.equal(frameFromDataUrl("QUJD"), null);
-  assert.equal(frameFromDataUrl(null), null);
+test("upload: every People & Things dialog picks photos through the shared downscaling helper", async () => {
+  // The enrollment and watchlist dialogs ride photo-frames.js — the one
+  // file → frame path that downsizes before base64-encoding (full phone
+  // JPEGs can exceed the plane's 10 MiB cap of record). One helper, no
+  // per-dialog FileReader duplicates.
+  for (const [file, needle] of [
+    ["src/people.jsx", "void framesFromFiles(files).then(({ frames: picked, refused })"],
+    ["src/watchlists.jsx", "void framesFromFiles(files).then(({ frames: picked, refused })"],
+    ["src/watchlists.jsx", "import { framesFromFiles } from \"./photo-frames.js\""],
+    ["src/people.jsx", "import { framesFromFiles } from \"./photo-frames.js\""],
+  ]) {
+    const source = await src(file);
+    assert.ok(source.includes(needle), `${file} rides the shared photo-frames path (${needle})`);
+  }
+  const people = await src("src/people.jsx");
+  const watchlists = await src("src/watchlists.jsx");
+  assert.ok(!people.includes("readAsDataURL") && !watchlists.includes("readAsDataURL"), "no per-dialog raw data-URL uploads remain");
 });
 
 /* ---- purge receipt, metrics, evidence joins ----------------------------- */
@@ -492,7 +504,7 @@ async function bundledActions() {
 
 test("wire ac: every recognition route rides request() with the exact path, method, body", async () => {
   const { createPeopleActions, record } = await bundledActions();
-  const active = { url: "https://hub.family", token: "member-token", identity: { id: "did_owner" }, deviceId: "dev" };
+  const active = { url: "https://hub.family", token: "member-token", identityToken: "identity-token", identity: { id: "did_owner" }, deviceId: "dev" };
 
   const actions = createPeopleActions({ active });
   record.length = 0;
@@ -500,7 +512,7 @@ test("wire ac: every recognition route rides request() with the exact path, meth
     await promise;
     const call = record.pop();
     assert.ok(call, label);
-    assert.equal(call.connection, active, label);
+    assert.equal(call.connection.token, "identity-token", `${label} rides the identity session token (the plane the hub verifies recognition with)`);
     assert.equal(call.url, expected.url, label);
     assert.equal(call.method, expected.method ?? "GET", label);
     if (expected.body) assert.deepEqual(call.body, expected.body, label);
