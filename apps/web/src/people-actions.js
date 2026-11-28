@@ -1,7 +1,8 @@
 // PORCH-141: the People & Things surfaces' wire half — one `request(connection,
-// "recognition/…")` per action, riding the open connection's membership
-// session token exactly the way the family's other hub writes do (the
-// established request shape). Body and query shapes are the recognition
+// "recognition/…" per action, riding the open identity's device-bound
+// session token — the plane the hub verifies recognition with
+// (agent-actions pattern, not the membership session). Body and query
+// shapes are the recognition
 // plane's contract verbatim: `?homeId=` everywhere, { enabled } for the
 // switch of record, { homeId, kind, name, frames, plateText, enrolledFor,
 // accountabilityNote } for enrollment, { name?, plateText? } for a rename.
@@ -13,10 +14,13 @@ import { request } from "./api.js";
 const enc = encodeURIComponent;
 
 function requireConnection(active) {
-  if (!active?.url || !active.token || !active.identity?.id) {
+  // The recognition plane verifies the device-bound IDENTITY session
+  // server-side, so every recognition call presents the identity's own
+  // token (the agent-actions pattern), not the membership session.
+  if (!active?.url || !active.identityToken || !active.identity?.id) {
     throw new Error("Connect this device to your family's hub to manage People & Things.");
   }
-  return active;
+  return { ...active, token: active.identityToken };
 }
 
 const queryString = (params) => {
