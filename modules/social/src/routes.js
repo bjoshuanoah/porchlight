@@ -159,6 +159,10 @@ export function createSocialRouter(controllers) {
   router.post("/console/invites/revoke", ownerConsole.revokeInvite);
   router.get("/console/members", ownerConsole.listMembers);
   router.post("/console/members/revoke", ownerConsole.revokeMember);
+  // Audited identity reveal (PORCH-159): the directory answers one member's
+  // DID to the owner/delegate reading it, and the read lands in the audit
+  // trail (action `identity_reveal`) — never a silent reveal.
+  router.post("/console/members/reveal-did", ownerConsole.revealMemberDid);
   // Member administration (PORCH-053): the promote/demote ladder change
   // (owner-only) and the permanent member deletion — the owner-only
   // destructive cascade behind the typed member-name confirmation.

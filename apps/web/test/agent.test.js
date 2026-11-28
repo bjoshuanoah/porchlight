@@ -31,6 +31,8 @@ const mainSource = await src("src/main.jsx");
 const homeSource = await src("src/home.jsx");
 const actionsSource = await src("src/agent-actions.js");
 const agentSource = await src("src/agent.jsx");
+// PORCH-159: the settings shell mounts the ruled AI items.
+const shellAgentSource = await src("src/settings-shell.jsx");
 
 const EXTERNALS = ["react", "react-dom", "@mui/*", "@emotion/*", "@noble/*"];
 
@@ -119,7 +121,18 @@ test("model ac: the assignment payload names exactly one target — an agent typ
   assert.deepEqual(assignmentPayload({ memberId: "did:porchlight:kid" }, "p1"), { target: { memberId: "did:porchlight:kid" }, profileId: "p1" });
   assert.deepEqual(assignmentPayload({}, "p1"), { target: {}, profileId: "p1" }, "the hub refuses anything else");
   assert.equal(assignmentTargetLabel({ agentType: "household-member" }), "Agent type · household-member");
-  assert.equal(assignmentTargetLabel({ memberId: "did:porchlight:kid" }), "Member · did:porchlight:kid");
+  // PORCH-159 DID visibility law: an assignment row names its member. Without
+  // a resolved name the row renders the family-language fallback; the DID
+  // never renders — on any names table it resolves to the member's name.
+  assert.equal(assignmentTargetLabel({ memberId: "did:porchlight:kid" }), "Member · A family member");
+  assert.equal(
+    assignmentTargetLabel({ memberId: "did:porchlight:kid" }, [{ did: "did:porchlight:kid", name: "June" }]),
+    "Member · June",
+  );
+  assert.equal(
+    assignmentTargetLabel({ memberId: "did:porchlight:kid" }, new Map([["did:porchlight:kid", "June"]])),
+    "Member · June",
+  );
 });
 
 test("model ac: the member card copy names the hub's own state, verbatim where the hub spoke", () => {
@@ -271,9 +284,13 @@ test("screen ac: assignments render target, profile, who/when — and the revoke
       profile: { name: "Kids model", modelId: "gemma4:e2b-mlx" },
       assignedBy: "did:porchlight:admin", assignedAt: "2026-11-26T10:00:00Z",
     },
+    names: [{ did: "did:porchlight:kid", name: "June" }],
     busy: false, onRevoke: () => {},
   }));
-  assert.match(row, /Member · did:porchlight:kid/);
+  // PORCH-159 DID visibility law: the row names the member and never renders
+  // the identity reference.
+  assert.match(row, /Member · June/);
+  assert.doesNotMatch(row, /did:porchlight:kid/);
   assert.match(row, /Kids model · gemma4:e2b-mlx/);
   assert.match(row, /Revoke/);
   const form = renderToString(React.createElement(AssignForm, { profiles: adminProfiles, busy: false, error: "", onAssign: async () => true }));
@@ -296,10 +313,16 @@ test("screen ac: the narrowing control renders exactly inside the family organiz
   const wired = renderToString(React.createElement(FamilyCard, {
     family, myDid: "did:porchlight:parent", mutate: async () => {},
     agent: { loadMySelectableProfiles: async () => ({ profiles: [KIDS] }), loadNarrowing: async () => ({ narrowed: false }), setNarrowing: async () => ({}) },
+    names: new Map([["did:porchlight:kid", "June"]]),
+    loadCandidates: async () => ({ candidates: [{ did: "did:porchlight:kid", name: "June" }] }),
   }));
   assert.match(wired, /Model profiles:/);
-  assert.match(wired, /Profiles · /, "one narrowing entry point per member");
-  assert.match(wired, /did:porchlight:kid/);
+  // PORCH-159: the narrowing member choice rides the one shared add-user
+  // picker — a single entry point, and the card renders names, never DIDs.
+  assert.match(wired, /Narrow a member/, "one narrowing entry point per family card");
+  assert.doesNotMatch(wired, /did:porchlight:kid/);
+  assert.match(wired, /parent · You/, "the viewer rides You");
+  assert.match(wired, /member · June/, "members render by name");
   // A non-parent sees no narrowing control at all.
   const memberViewed = renderToString(React.createElement(FamilyCard, {
     family, myDid: "did:porchlight:kid", mutate: async () => {},
@@ -310,7 +333,7 @@ test("screen ac: the narrowing control renders exactly inside the family organiz
   const unwired = renderToString(React.createElement(FamilyCard, {
     family, myDid: "did:porchlight:parent", mutate: async () => {},
   }));
-  assert.doesNotMatch(unwired, /Profiles ·/);
+  assert.doesNotMatch(unwired, /Narrow a member/);
 });
 
 test("screen ac: the narrowing control's options ARE the available set — a withheld profile is never a parental option (ac-2)", async () => {
@@ -410,17 +433,26 @@ test("wire ac: every contract route rides request() with the exact path, method,
 
 /* ---- the wiring of record -------------------------------------------------- */
 
-test("wiring ac: the Agent tab registers exactly where the other screens do", () => {
-  assert.match(mainSource, /else if \(route === "\/agent"\) page = <Agent \{\.\.\.props\} \/>;/);
-  assert.match(mainSource, /import \{ Agent \} from "\.\/agent\.jsx";/);
+test("wiring ac: the agent surfaces register exactly where the ruled IA mounts them", () => {
+  // PORCH-159: the top-level agent item renders the explained member-agent
+  // state (the chat surface belongs to the member agent experience,
+  // PORCH-I-011) — never a dead link; the member card and the assignment
+  // surfaces ride Settings → AI → Agents, the model profiles ride Settings
+  // → AI → LLM Settings.
+  assert.match(mainSource, /else if \(route === "\/agent"\) page = <AgentExplained \{\.\.\.props\} \/>;/);
+  assert.match(mainSource, /import \{ AgentExplained \} from "\.\/agent\.jsx";/);
   assert.match(mainSource, /import \{ createAgentActions \} from "\.\/agent-actions\.js";/);
   assert.match(mainSource, /\.\.\.createAgentActions\(\{ active, navigate \}\)/);
-  // The nav affordance rides the same primary/labels/icons trio every family
-  // tab uses (the header and the mobile bottom navigation both derive);
-  // PORCH-150 appends Agent after Watchlists.
-  assert.match(mainSource, /"\/settings", "\/overwatch", "\/people", "\/watchlists", "\/agent"\]/);
-  assert.match(mainSource, /"Compose", "Settings", "Overwatch", "People & Things", "Watchlists", "Agent"\]/);
-  assert.match(mainSource, /<LabelOutlined \/>, <SmartToyOutlined \/>/);
+  const shellSource = shellAgentSource;
+  assert.match(shellSource, /case 'ai\/agents':/, "the settings item mounts the agents scope");
+  assert.match(shellSource, /<Agent data=\{data\} actions=\{actions\} navigate=\{navigate\} scope="agents" \/>/);
+  assert.match(shellSource, /case 'ai\/llm-settings':/);
+  assert.match(shellSource, /<Agent data=\{data\} actions=\{actions\} navigate=\{navigate\} scope="llm" \/>/);
+  // The nav affordance rides the ruled nav of record: Timeline first, Groups,
+  // Compose, Home, Security, and the member agent by name.
+  assert.match(mainSource, /const primary = \["\/timeline", "\/groups", "\/compose", "\/home", "\/security", "\/agent"\];/);
+  assert.match(mainSource, /const labels = \["Timeline", "Groups", "Compose", "Home", "Security", "Agent"\];/);
+  assert.match(mainSource, /<LockOutlined \/>, <SmartToyOutlined \/>/);
 });
 
 test("wiring ac: the narrowing control rides the agent actions ONLY in home.jsx's FamilyCard (F9)", () => {

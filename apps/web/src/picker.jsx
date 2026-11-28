@@ -1,0 +1,136 @@
+// PORCH-159: the standard add-user picker — the ONE shared component every
+// membership surface rides (the Nov 28 ruling's identity interaction law):
+// name-search over the hub's known identities, multi-select, confirm. The
+// add path resolves names to identities hub-side — the surface renders and
+// collects names; the DID rides the write payload of the adopting surface
+// and never renders anywhere in this component.
+import React, { useEffect, useRef, useState } from "react";
+import {
+  Alert, Button, Checkbox, Chip, CircularProgress, Dialog, DialogActions,
+  DialogContent, DialogTitle, List, ListItemButton, ListItemText,
+  Stack, TextField, Typography,
+} from "@mui/material";
+
+const messageOf = (error) => error?.message || error?.body?.error || "That did not work. Please try again.";
+
+/**
+ * Shared add-user picker.
+ *
+ * @param {boolean} open — dialog presence.
+ * @param {(q: string) => Promise<{candidates?: Array<{did: string, name?: string|null, role?: string}>}>} loadCandidates
+ *   the hub name-search the surface already holds (the add path resolves
+ *   names to identities hub-side; this component never invents a route).
+ * @param {function} [filter] — surface-local reachability trim (e.g. the
+ *   group-add pattern drops members already in the group), applied after
+ *   the hub's answer.
+ * @param {boolean} [single] — one-target mode (device links, one grantee);
+ *   default the ruled multi-select.
+ * @param {(rows: Array<{did: string, name?: string|null, role?: string}>) => *} onConfirm
+ *   receives the chosen rows by name — DID-bearing payloads stay the
+ *   surface's concern.
+ */
+export function AddUserPicker({
+  open, onClose, onConfirm, loadCandidates, filter,
+  title, subtitle, confirmLabel = "Add", single = false, busy = false, failure = null,
+}) {
+  const [query, setQuery] = useState("");
+  const [rows, setRows] = useState(null);
+  const [picked, setPicked] = useState(() => new Map());
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const tokenRef = useRef(0);
+
+  useEffect(() => {
+    if (!open || typeof loadCandidates !== "function") return undefined;
+    let current = true;
+    setLoading(true);
+    setError("");
+    tokenRef.current += 1;
+    const token = tokenRef.current;
+    Promise.resolve()
+      .then(() => loadCandidates(query))
+      .then((result) => {
+        if (!current || token !== tokenRef.current) return;
+        const candidates = (Array.isArray(result?.candidates) ? result.candidates : []).filter((row) => row?.did);
+        setRows(typeof filter === "function" ? filter(candidates) : candidates);
+        setLoading(false);
+      })
+      .catch((cause) => {
+        if (!current || token !== tokenRef.current) return;
+        setRows([]);
+        setError(messageOf(cause));
+        setLoading(false);
+      });
+    return () => { current = false; };
+  }, [open, loadCandidates, filter, query]); // eslint-disable-line react-hooks/exhaustive-deps — one load per open/query
+
+  useEffect(() => {
+    // Each open starts from the picker's own resting draft: an empty search,
+    // no picks, a clean error.
+    if (open) {
+      setQuery("");
+      setPicked(new Map());
+      setError("");
+    }
+  }, [open]);
+
+  // The roster rides the typing like the mention composer: every keystroke
+  // is one hub search for the name being typed; the token above discards any
+  // answer a newer keystroke outran.
+  const runSearch = (value) => setQuery(value);
+
+  const toggle = (row) => {
+    setPicked((current) => {
+      if (single) {
+        // One-target mode: picking a face replaces the standing choice.
+        return current.get(row.did) === row ? new Map() : new Map([[row.did, row]]);
+      }
+      const next = new Map(current);
+      if (next.has(row.did)) next.delete(row.did);
+      else next.set(row.did, row);
+      return next;
+    });
+  };
+
+  const chosen = [...picked.values()];
+  const confirm = () => { if (!busy) onConfirm(chosen); };
+
+  return <Dialog open={open} onClose={onClose} fullWidth maxWidth="xs" aria-label={typeof title === "string" ? title : "Add members"}>
+    <DialogTitle>{title ?? "Add members"}</DialogTitle>
+    <DialogContent>
+      {subtitle && <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>{subtitle}</Typography>}
+      <TextField
+        autoFocus fullWidth size="small" label="Search by name" value={query}
+        onChange={(event) => runSearch(event.target.value)} sx={{ mb: 1 }}
+      />
+      {!rows && !error && loading && <Stack direction="row" spacing={1} alignItems="center" sx={{ py: 1 }}><CircularProgress size={16} /><Typography variant="body2" color="text.secondary">Reading the roster</Typography></Stack>}
+      {error && <Alert severity="error">{error}</Alert>}
+      {failure && <Alert severity="error">{failure}</Alert>}
+      {rows && rows.length > 0 && (
+        <List dense disablePadding>
+          {rows.map((row) => (
+            <ListItemButton key={row.did} onClick={() => toggle(row)} selected={picked.has(row.did)}>
+              <Checkbox size="small" edge="start" checked={picked.has(row.did)} tabIndex={-1} disableRipple sx={{ p: 0.75 }} />
+              <ListItemText primary={row.name || "Unnamed member"} secondary={row.role === "owner" ? "Owner" : undefined} />
+            </ListItemButton>
+          ))}
+        </List>
+      )}
+      {rows && rows.length === 0 && !loading && !error && (
+        <Alert severity="info">No identities match “{query}”.</Alert>
+      )}
+      {chosen.length > 0 && (
+        <Stack direction="row" spacing={0.75} sx={{ mt: 1.5, flexWrap: "wrap", rowGap: 0.75 }} alignItems="center">
+          <Typography variant="body2" color="text.secondary">{single ? "Chosen:" : "Adding:"}</Typography>
+          {chosen.map((row) => <Chip key={row.did} size="small" label={row.name || "Unnamed member"} onDelete={busy ? undefined : () => toggle(row)} />)}
+        </Stack>
+      )}
+    </DialogContent>
+    <DialogActions>
+      <Button onClick={onClose}>Cancel</Button>
+      <Button variant="contained" disabled={busy || chosen.length === 0} onClick={confirm}>{confirmLabel}</Button>
+    </DialogActions>
+  </Dialog>;
+}
+
+export default AddUserPicker;

@@ -225,18 +225,24 @@ const src = async (file) => await readFile(join(webRoot, file), "utf8");
 const mainSource = await src("src/main.jsx");
 const homeSource = await src("src/home.jsx");
 const actionsSource = await src("src/watchlists-actions.js");
+// PORCH-159: the ruled IA mounts Watchlists inside both shells.
+const shellSource = await src("src/security-shell.jsx");
+const settingsShellSource = await src("src/settings-shell.jsx");
 
-test("wiring ac-6: the Watchlists tab registers exactly where the other screens do", () => {
-  assert.match(mainSource, /import \{ Watchlists \} from "\.\/watchlists\.jsx";/);
+test("wiring ac-6: the Watchlists surface mounts exactly where the ruled IA places it", () => {
+  // PORCH-159: the Watchlists component renders inside the ruled Security
+  // surface AND under Settings → Home Management — one screen per concern,
+  // two entry points; the top-level Watchlists entry leaves the nav.
   assert.match(mainSource, /import \{ createWatchlistActions \} from "\.\/watchlists-actions\.js";/);
   assert.match(mainSource, /\.\.\.createWatchlistActions\(\{ active, navigate \}\)/);
-  assert.match(mainSource, /else if \(route === "\/watchlists"\) page = <Watchlists \{\.\.\.props\} \/>;/);
-  // The nav affordance rides the same primary/labels/icons trio, appended
-  // AFTER the People & Things entry (index 7; compose stays special-cased
-  // at index 3).
-  assert.match(mainSource, /"\/settings", "\/overwatch", "\/people", "\/watchlists", "\/agent"\]/);
-  assert.match(mainSource, /"Compose", "Settings", "Overwatch", "People & Things", "Watchlists", "Agent"\]/);
-  assert.match(mainSource, /<FaceOutlined \/>, <LabelOutlined \/>/);
+  assert.match(shellSource, /import \{ Watchlists \} from "\.\/watchlists\.jsx";/);
+  assert.match(shellSource, /active\.id === 'watchlists' && <Watchlists data=\{data\} actions=\{actions\} navigate=\{navigate\} \/>/);
+  assert.match(settingsShellSource, /import \{ Watchlists \} from "\.\/watchlists\.jsx";/);
+  assert.match(settingsShellSource, /case 'home\/watchlists':/);
+  // The nav of record: Timeline first, Groups, Compose, Home, Security, the
+  // member agent by name.
+  assert.match(mainSource, /const primary = \["\/timeline", "\/groups", "\/compose", "\/home", "\/security", "\/agent"\];/);
+  assert.match(mainSource, /const labels = \["Timeline", "Groups", "Compose", "Home", "Security", "Agent"\];/);
 });
 
 test("wiring ac-3: the home flag hook feeds a resolvable correction target back best-effort", () => {

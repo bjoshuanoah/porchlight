@@ -620,6 +620,24 @@ export class MembershipService {
   }
 
   /**
+   * The audited DID reveal (PORCH-159): the membership row of record for
+   * one member on THIS origin network. The member id from the read-only
+   * directory resolves only inside the caller's own network — a foreign or
+   * unknown member id is indistinguishable (same typed plain-language
+   * refusal as the role change), so the reveal never widens the directory's
+   * origin containment.
+   */
+  async resolveMemberDid({ networkId, memberId } = {}) {
+    const membership = memberId
+      ? await this.memberships.findOne({ _id: memberId })
+      : null;
+    if (!membership || membership.networkId !== networkId) {
+      throw typedError("E_MEMBER_NOT_FOUND", "No such member on this network.");
+    }
+    return this.view(membership);
+  }
+
+  /**
    * Final-owner invariant (PORCH-053 ac-5), service-level: an action on
    * `targetMembership` that would retire its owner role (removal, purge,
    * demotion) fails with a typed plain-language error when it would leave

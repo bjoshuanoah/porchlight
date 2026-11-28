@@ -11,7 +11,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert, Box, Button, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent,
   DialogTitle, Divider, FormControl, FormControlLabel, IconButton, InputLabel, MenuItem, Paper,
-  Select, Stack, Switch, TextField, Tooltip, Typography,
+  Select, Stack, Switch, Tab, Tabs, TextField, Tooltip, Typography,
 } from "@mui/material";
 import AddOutlined from "@mui/icons-material/AddOutlined";
 import CheckCircleOutlined from "@mui/icons-material/CheckCircleOutlined";
@@ -37,6 +37,12 @@ import { correctionTargetOf } from "./watchlists-model.js";
 // agent actions' ONE assignment path; the payload shaping is the agent
 // model's, and every rule stays hub-side (no parallel enforcement).
 import { narrowingPayload, providerClassLabel } from "./agent-model.js";
+
+// PORCH-159: the standard add-user picker, the explained empty state, and
+// the shared did→name resolver — the DID visibility law's client half.
+import { AddUserPicker } from "./picker.jsx";
+import { ExplainedEmpty } from "./empty-state.jsx";
+import { memberNameOf, memberNamesByDid } from "./member-directory.js";
 
 const messageOf = (error) => error?.message || "That did not work. Please try again.";
 
@@ -306,7 +312,7 @@ function ScopePickRows({ title, noneText, rows, picks, setPicks }) {
  * per-member distribution editor — the server refuses any hand-out that
  * escapes the envelope, and its refusal renders inline, verbatim. */
 function GrantRow({
-  grant, devices, areas, scenes, myDid, families,
+  grant, devices, areas, scenes, myDid, families, names,
   onRevoke, onDistribute, busy, distributionError,
 }) {
   const summary = summarizeScopes(grant.scopes, devices, areas, scenes).join(" · ") || "Nothing named.";
@@ -357,12 +363,12 @@ function GrantRow({
       </Stack>
 
       {grant.familyRef && isParent && !ended && (
-        <DistributionEditor grant={grant} family={family} devices={devices} areas={areas} scenes={scenes} myDid={myDid}
+        <DistributionEditor grant={grant} family={family} devices={devices} areas={areas} scenes={scenes} myDid={myDid} names={names}
           busy={busy} error={distributionError} onDistribute={onDistribute} />
       )}
       {grant.familyRef && isParent && ended && distribution.length > 0 && (
         <Typography variant="body2" sx={{ color: "text.muted", mt: 1 }}>
-          Handed out during the visit: {distribution.map((row) => `${row.memberIdentityRef} (${summarizeScopes(row.scopes, devices, areas, scenes).join(", ")})`).join(" · ")}
+          Handed out during the visit: {distribution.map((row) => `${row.memberIdentityRef === myDid ? "You" : memberNameOf(names, row.memberIdentityRef)} (${summarizeScopes(row.scopes, devices, areas, scenes).join(", ")})`).join(" · ")}
         </Typography>
       )}
     </Paper>
@@ -373,7 +379,7 @@ function GrantRow({
  * family, tick what part of the visit envelope they reach (the options ARE
  * the envelope — nothing outside it can be offered), save it. Existing shares
  * arrive pre-ticked for their member. */
-function DistributionEditor({ grant, family, devices, areas, scenes, myDid, busy, error, onDistribute }) {
+function DistributionEditor({ grant, family, devices, areas, scenes, myDid, busy, error, onDistribute, names = null }) {
   const members = Array.isArray(family?.memberIdentityRefs) ? family.memberIdentityRefs : [];
   const options = grant.scopes.map((scope) => ({ scope, key: `${scope.resourceType}:${scope.resourceRef}` }));
   const labels = summarizeScopes(grant.scopes, devices, areas, scenes);
@@ -409,8 +415,11 @@ function DistributionEditor({ grant, family, devices, areas, scenes, myDid, busy
           <InputLabel>Family member</InputLabel>
           <Select value={memberDid} label="Family member" onChange={(event) => changeMember(event.target.value)}>
             {members.length === 0 && <MenuItem value=""><em>No members yet</em></MenuItem>}
+            {/* PORCH-159 DID visibility law: the member picker names people —
+                the viewer rides "You", everyone else their family-facing
+                name, never the identity reference. */}
             {members.map((did) => (
-              <MenuItem key={did} value={did}>{did === myDid ? "You" : did}</MenuItem>
+              <MenuItem key={did} value={did}>{did === myDid ? "You" : memberNameOf(names, did)}</MenuItem>
             ))}
           </Select>
         </FormControl>
@@ -456,13 +465,14 @@ function DistributionEditor({ grant, family, devices, areas, scenes, myDid, busy
  * parent). The save rides the ONE assignment path hub-side; its refusal
  * renders verbatim. Narrowing never grants: anything unticked is outside
  * the member's set. */
-export function NarrowingDialog({ family, memberId, open, profiles, picks, busy, error, setPicks, onClose, onSave, onClear }) {
+export function NarrowingDialog({ family, memberId, memberLabel, open, profiles, picks, busy, error, setPicks, onClose, onSave, onClear }) {
   return (
     <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm">
       <DialogTitle>Model profiles this member may run</DialogTitle>
       <DialogContent>
         <Typography variant="body2" sx={{ color: "text.secondary", mb: 1 }}>
-          These are the profiles the hub admin made available. Tick what {memberId === "" ? "this member" : memberId} may run; anything unticked is outside their set. A profile the hub admin withheld never appears here — a parent can narrow, never widen.
+          {/* PORCH-159 DID visibility law: the member renders by name. */}
+          These are the profiles the hub admin made available. Tick what {memberLabel || "this member"} may run; anything unticked is outside their set. A profile the hub admin withheld never appears here — a parent can narrow, never widen.
         </Typography>
         {Array.isArray(profiles) && profiles.length === 0 && (
           <Typography variant="body2" sx={{ color: "text.muted" }}>
@@ -497,13 +507,16 @@ export function NarrowingDialog({ family, memberId, open, profiles, picks, busy,
  * Parents also narrow each member's usable model profiles here — the ONE
  * parental narrowing surface of record (PORCH-150; enforcement is hub-side
  * in the agent module's assignment path). */
-export function FamilyCard({ family, myDid, mutate, agent }) {
-  const [draftDid, setDraftDid] = useState("");
+export function FamilyCard({ family, myDid, mutate, agent, names = null, loadCandidates = null }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const parents = family.parentIdentityRefs ?? [];
   const members = (family.memberIdentityRefs ?? []).filter((did) => !parents.includes(did));
   const isParent = parents.includes(myDid);
+  // The picker entries (PORCH-159): add members, add parents, and the
+  // narrowing member choice all ride the ONE shared add-user picker — no
+  // surface here ever collects a Porchlight DID.
+  const [pickerFor, setPickerFor] = useState(null); // 'members' | 'parents' | 'narrowing' | null
 
   // The narrowing control's state: which member's dialog is open, the
   // available profile set (the hub's member-facing list), the member's
@@ -557,16 +570,65 @@ export function FamilyCard({ family, myDid, mutate, agent }) {
       .finally(() => setBusy(false));
   };
 
+  // One picker confirm can add several identities; each write rides the
+  // family service's own path, and a refusal stops the loop with its
+  // verbatim copy inline.
+  const runEach = async (kind, rows) => {
+    setBusy(true);
+    setError("");
+    try {
+      for (const row of rows) {
+        await mutate(kind, family._id, row.did);
+      }
+    } catch (failure) {
+      setError(failure?.message || "That did not work. Please try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // PORCH-159 DID visibility law: chips render the family-facing name — the
+  // viewer rides "You", everyone else their resolved name, never the
+  // identity reference.
+  const labelOf = (did) => (did === myDid ? "You" : memberNameOf(names, did));
+
   const chip = (did, role) => (
     <Chip
       key={`${role}-${did}`}
       size="small"
       variant="outlined"
-      label={`${role} · ${did === myDid ? "You" : did}`}
+      label={`${role} · ${labelOf(did)}`}
       sx={{ height: 24, fontSize: 12, maxWidth: 280 }}
       onDelete={isParent ? () => run(role === "parent" ? "removeParent" : "removeMember", did) : undefined}
     />
   );
+
+  // The picker's reach: the hub's known identities, minus everyone the
+  // family already carries (for narrowing, exactly the family's members).
+  const familyRefSet = new Set([...parents, ...members]);
+  const addableFilter = (rows) => rows.filter((row) => !familyRefSet.has(row.did));
+  const memberRows = members.map((did) => ({ did, name: labelOf(did) }));
+  const pickerFilter = pickerFor === "narrowing"
+    ? (rows) => rows.filter((row) => members.includes(row.did))
+    : pickerFor === "parents"
+      // Parents of record: the family's existing members first, then hub
+      // identities the family does not carry yet.
+      ? (rows) => {
+          const seen = new Set([...familyRefSet, ...memberRows.map((row) => row.did)]);
+          return [...memberRows, ...rows.filter((row) => !seen.has(row.did))];
+        }
+      : addableFilter;
+
+  const confirmPicker = (rows) => {
+    if (pickerFor === "members") void runEach("addMember", rows);
+    if (pickerFor === "parents") void runEach("addParent", rows);
+    if (pickerFor === "narrowing") {
+      setPickerFor(null);
+      if (rows[0]?.did) void openNarrowing(rows[0].did);
+      return;
+    }
+    setPickerFor(null);
+  };
 
   return (
     <Paper elevation={0} sx={{ p: 2, mb: 1.25, borderRadius: 3, bgcolor: "var(--porch-surface)", border: "1px solid", borderColor: "var(--porch-border)" }}>
@@ -580,22 +642,16 @@ export function FamilyCard({ family, myDid, mutate, agent }) {
       </Stack>
       {isParent && (
         <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} sx={{ mt: 1.5 }} alignItems={{ sm: "center" }}>
-          <TextField
-            size="small" label="Add by Porchlight DID" fullWidth placeholder="did:porchlight:…"
-            value={draftDid} onChange={(event) => setDraftDid(event.target.value)}
-          />
-          <Button size="small" variant="outlined" disabled={busy || !draftDid.trim()} onClick={() => run("addMember", draftDid.trim())}>Add member</Button>
-          <Button size="small" disabled={busy || !draftDid.trim()} onClick={() => run("addParent", draftDid.trim())}>Make parent</Button>
+          <Button size="small" variant="outlined" disabled={busy || typeof loadCandidates !== "function"} onClick={() => setPickerFor("members")}>Add members</Button>
+          <Button size="small" disabled={busy || typeof loadCandidates !== "function"} onClick={() => setPickerFor("parents")}>Add parents</Button>
         </Stack>
       )}
       {isParent && narrowingWired && members.length > 0 && (
         <Stack direction={{ xs: "column", sm: "row" }} spacing={1} sx={{ mt: 1.5, flexWrap: "wrap", rowGap: 1 }} alignItems={{ sm: "center" }}>
           <Typography variant="body2" sx={{ color: "text.secondary" }}>Model profiles:</Typography>
-          {members.map((did) => (
-            <Button key={did} size="small" disabled={narrowBusy} onClick={() => void openNarrowing(did)}>
-              Profiles · {did === myDid ? "you" : did}
-            </Button>
-          ))}
+          <Button size="small" disabled={narrowBusy} onClick={() => setPickerFor("narrowing")}>
+            Narrow a member's profiles…
+          </Button>
         </Stack>
       )}
       {Boolean(error) && <Alert severity="warning" sx={{ mt: 1.5 }}>{error}</Alert>}
@@ -603,6 +659,7 @@ export function FamilyCard({ family, myDid, mutate, agent }) {
         <NarrowingDialog
           family={family}
           memberId={narrowFor ?? ""}
+          memberLabel={narrowFor ? labelOf(narrowFor) : ""}
           open={Boolean(narrowFor)}
           profiles={narrowProfiles ?? []}
           picks={narrowPicks}
@@ -614,6 +671,22 @@ export function FamilyCard({ family, myDid, mutate, agent }) {
           onClear={() => void saveNarrowing([])}
         />
       )}
+      {isParent && typeof loadCandidates === "function" && (
+        <AddUserPicker
+          open={pickerFor === "members" || pickerFor === "parents" || pickerFor === "narrowing"}
+          onClose={() => setPickerFor(null)}
+          title={pickerFor === "parents" ? "Add parents to this family" : pickerFor === "narrowing" ? "Whose profiles?" : "Add members to this family"}
+          subtitle={pickerFor === "narrowing"
+            ? "Pick the family member whose model profiles you want to narrow."
+            : "Search the hub's identities by name — the family's roster stays in sync with the membership you choose."}
+          confirmLabel={pickerFor === "narrowing" ? "Continue" : pickerFor === "parents" ? "Add as parents" : "Add members"}
+          single={pickerFor === "narrowing"}
+          filter={pickerFilter}
+          loadCandidates={loadCandidates}
+          busy={busy || narrowBusy}
+          onConfirm={confirmPicker}
+        />
+      )}
     </Paper>
   );
 }
@@ -623,8 +696,9 @@ export function FamilyCard({ family, myDid, mutate, agent }) {
 function HomeDialogs({
   dialog, busy, dialogError, closeDialog,
   home, areas, controllableDevices, devices, scenes, families,
+  memberNames = null, loadCandidates = null,
   onCreateHome, onRenameHome, onAddArea, onAddDevice, onAddScene, onAddAutomation,
-  onCreateGrant, onCreateFamily,
+  onCreateGrant,
 }) {
   const [name, setName] = useState("");
   const [kind, setKind] = useState("room");
@@ -648,8 +722,12 @@ function HomeDialogs({
   const [scenePicks, setScenePicks] = useState({});
   const [areaPicks, setAreaPicks] = useState({});
   const [checkout, setCheckout] = useState("");
-  const [parentsText, setParentsText] = useState("");
-  const [membersText, setMembersText] = useState("");
+  // PORCH-159: the visit's person entry rides the shared add-user picker —
+  // no grant surface collects a Porchlight DID. The picked grantee's
+  // family-facing name rides beside the DID the write needs; the surface
+  // shows the name, never the identity reference.
+  const [granteeName, setGranteeName] = useState("");
+  const [granteePickOpen, setGranteePickOpen] = useState(false);
 
   useEffect(() => {
     // Each open starts from the dialog's own resting draft.
@@ -667,16 +745,15 @@ function HomeDialogs({
     setTo("");
     setVisitKind("person");
     setGranteeDid("");
+    setGranteeName("");
+    setGranteePickOpen(false);
     setVisitFamilyId("");
     setDevicePicks({});
     setScenePicks({});
     setAreaPicks({});
     setCheckout("");
-    setParentsText("");
-    setMembersText("");
   }, [dialog]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const didsOf = (text) => text.split(",").map((did) => did.trim()).filter(Boolean);
   const pickedScopes = (picks, rows, resourceType) =>
     rows.filter((row) => picks[row._id]).map((row) => ({
       resourceType,
@@ -872,11 +949,16 @@ function HomeDialogs({
             </Select>
           </FormControl>
           {visitKind === "person" ? (
-            <TextField
-              autoFocus margin="dense" label="Porchlight DID" fullWidth value={granteeDid}
-              onChange={(event) => setGranteeDid(event.target.value)} placeholder="did:porchlight:…"
-              helperText="Grants ride the Porchlight identity a person already has."
-            />
+            <Stack direction="row" spacing={1} alignItems="center" sx={{ mt: 1, flexWrap: "wrap", rowGap: 1 }}>
+              <Typography variant="body2" sx={{ color: "text.secondary", flex: 1 }}>
+                {granteeDid
+                  ? `Visit for ${granteeName || memberNameOf(memberNames, granteeDid, "A family member")}`
+                  : "Grant the visit to one person by name."}
+              </Typography>
+              <Button size="small" variant="outlined" onClick={() => setGranteePickOpen(true)} autoFocus={visitKind === "person"}>
+                {granteeDid ? "Choose someone else" : "Choose a person…"}
+              </Button>
+            </Stack>
           ) : (
             <>
               <FormControl fullWidth margin="dense">
@@ -889,7 +971,7 @@ function HomeDialogs({
               </FormControl>
               {(families ?? []).length === 0 && (
                 <Typography variant="body2" sx={{ color: "text.muted" }}>
-                  No families yet — create one in the family organizer below, then grant its visit here.
+                  No families yet — create one in Settings → Social Network → Families, then grant its visit here.
                 </Typography>
               )}
             </>
@@ -926,35 +1008,23 @@ function HomeDialogs({
         </DialogActions>
       </Dialog>
 
-      {/* Create a family in the organizer — session-bound, no device signing. */}
-      <Dialog open={open("create-family")} onClose={closeDialog} fullWidth maxWidth="xs">
-        <DialogTitle>Create a family</DialogTitle>
-        <DialogContent>
-          <TextField autoFocus margin="dense" label="Family name" fullWidth value={name} onChange={(event) => setName(event.target.value)} />
-          <TextField
-            margin="dense" label="Parents (DIDs, comma-separated)" fullWidth value={parentsText}
-            onChange={(event) => setParentsText(event.target.value)}
-            placeholder="did:porchlight:…, did:porchlight:…"
-            helperText="You are the first parent of record — list any others."
-          />
-          <TextField
-            margin="dense" label="Members (DIDs, comma-separated)" fullWidth value={membersText}
-            onChange={(event) => setMembersText(event.target.value)}
-            placeholder="did:porchlight:…"
-          />
-          {errorLine}
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={closeDialog}>Cancel</Button>
-          <Button
-            variant="contained"
-            disabled={busy || !name.trim()}
-            onClick={() => onCreateFamily({ name, parents: didsOf(parentsText), members: didsOf(membersText) })}
-          >
-            {busy ? <CircularProgress size={18} /> : "Create family"}
-          </Button>
-        </DialogActions>
-      </Dialog>
+      {/* PORCH-159: the visit's person choice rides the shared add-user
+          picker; the grant write resolves names to identities hub-side. */}
+      {loadCandidates && <AddUserPicker
+        open={granteePickOpen}
+        onClose={() => setGranteePickOpen(false)}
+        title="Grant the visit to…"
+        subtitle="Search the hub's identities by name."
+        confirmLabel="Grant to this person"
+        single
+        loadCandidates={loadCandidates}
+        onConfirm={(rows) => {
+          const row = rows[0];
+          setGranteeDid(row?.did ?? "");
+          setGranteeName(row?.name ?? "");
+          setGranteePickOpen(false);
+        }}
+      />}
     </>
   );
 }
@@ -1039,9 +1109,11 @@ function CameraViewer({ feed, origin, token, homeId, onClose }) {
   );
 }
 
-function CameraAccessPanel({ home, actions, origin, ownerHere }) {
+function CameraAccessPanel({ home, actions, origin, ownerHere, navigate = null }) {
   const [rows, setRows] = useState([]);
-  const [did, setDid] = useState("");
+  const [names, setNames] = useState(null);
+  const [pickOpen, setPickOpen] = useState(false);
+  const [pendingDid, setPendingDid] = useState("");
   const [error, setError] = useState("");
   const load = async () => {
     try {
@@ -1052,16 +1124,23 @@ function CameraAccessPanel({ home, actions, origin, ownerHere }) {
       setError(messageOf(failure));
     }
   };
+  const loadNames = async () => {
+    if (typeof actions.loadMemberNames !== "function") return;
+    try {
+      const result = await actions.loadMemberNames();
+      setNames(Array.isArray(result?.members) ? result.members : []);
+    } catch { /* the chips degrade to the family-language fallback */ }
+  };
   useEffect(() => {
-    if (ownerHere) load();
+    if (ownerHere) { load(); loadNames(); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [home._id, ownerHere]);
   if (!ownerHere) return null;
-  const grant = async () => {
+  const grant = async (did) => {
     setError("");
     try {
       await actions.grantCameraAccess({ homeId: home._id, did });
-      setDid("");
+      setPendingDid("");
       await load();
     } catch (failure) {
       setError(messageOf(failure));
@@ -1084,15 +1163,37 @@ function CameraAccessPanel({ home, actions, origin, ownerHere }) {
       </Typography>
       {error && <Alert severity="warning" sx={{ mt: 1 }}>{error}</Alert>}
       {rows.map((row) => (
+        // PORCH-159 DID visibility law: an access row renders the member's
+        // family-facing name — never the identity reference.
         <Stack key={row._id} direction="row" spacing={1} alignItems="center" sx={{ mt: 0.75 }}>
-          <Chip size="small" label={row.revokedAt ? `Ended · ${row.did.slice(-8)}` : row.did.slice(0, 20) + (row.did.length > 20 ? "…" : "")} />
+          <Chip size="small" label={row.revokedAt ? `Ended · ${memberNameOf(names, row.did, "A member")}` : memberNameOf(names, row.did, "A member")} />
           {!row.revokedAt && <Button size="small" onClick={() => revoke(row._id)}>End camera access</Button>}
         </Stack>
       ))}
       <Stack direction="row" spacing={1} alignItems="center" sx={{ mt: 1 }}>
-        <TextField size="small" label="Member identity (DID)" value={did} onChange={(e) => setDid(e.target.value)} sx={{ minWidth: 260 }} />
-        <Button size="small" variant="contained" startIcon={<AddOutlined />} onClick={grant}>Camera access</Button>
+        <Typography variant="body2" sx={{ color: "text.secondary", flex: 1 }}>
+          {pendingDid ? `Camera access for ${memberNameOf(names, pendingDid, "A member")}` : "Grant a home member camera access by name."}
+        </Typography>
+        {pendingDid && <Button size="small" variant="outlined" onClick={() => grant(pendingDid)}>Confirm camera access</Button>}
+        <Button size="small" startIcon={<AddOutlined />} onClick={() => setPickOpen(true)}>
+          {pendingDid ? "Choose someone else" : "Choose a member…"}
+        </Button>
       </Stack>
+      {typeof actions.loadMemberNames === "function" && <AddUserPicker
+        open={pickOpen}
+        onClose={() => setPickOpen(false)}
+        title="Grant camera access to…"
+        subtitle="Camera access is its own grant class — separate from visit grants. Pick the member by name."
+        confirmLabel="Choose this member"
+        single
+        filter={(candidates) => candidates.filter((row) => !rows.some((entry) => entry.did === row.did && !entry.revokedAt))}
+        loadCandidates={(q) => actions.loadMemberNames(q).then((result) => ({ candidates: (Array.isArray(result?.members) ? result.members : []).map((member) => ({ did: member.did, name: member.name, role: member.role })) }))}
+        onConfirm={(picked) => {
+          const row = picked[0];
+          setPendingDid(row?.did ?? "");
+          setPickOpen(false);
+        }}
+      />}
     </Box>
   );
 }
@@ -1262,9 +1363,17 @@ function CamerasSurface({ home, areas, actions, ownerHere, origin }) {
         </Box>
       )}
       {!anyCameras && !error && (
-        <Typography variant="body2" sx={{ color: "text.secondary" }}>
-          No cameras yet — the owner adds and validates one through the engine.
-        </Typography>
+        // PORCH-159: the explained empty — never a blank panel; for the
+        // owner the Add camera control above IS the connect path, so the
+        // link points at the settings shelf where camera management lives.
+        <ExplainedEmpty
+          title="Connect cameras to use this"
+          reason={ownerHere
+            ? "No cameras are connected to this home yet — the live grid, playback, and camera activity all ride connected cameras. Add your first camera above."
+            : "No cameras are connected to this home yet. The family's owner connects them in Settings → Home Management → Camera."}
+          to={ownerHere ? null : '/settings/home/camera'}
+          navigate={navigate}
+        />
       )}
       {ownerHere && anyCameras && (
         <Box sx={{ mt: 1 }}>
@@ -1284,7 +1393,7 @@ function CamerasSurface({ home, areas, actions, ownerHere, origin }) {
       )}
 
       {/* Owner's camera-authorization panel — the separate grant scope class. */}
-      <CameraAccessPanel home={home} actions={actions} origin={origin} ownerHere={ownerHere} />
+      <CameraAccessPanel home={home} actions={actions} origin={origin} ownerHere={ownerHere} navigate={navigate} />
 
       {/* Playback: seek to a known time on any recorded camera. */}
       {anyCameras && (
@@ -1412,7 +1521,41 @@ function busyCameras(draft) {
   return !String(draft?.name ?? "").trim() || !String(draft?.rtsp ?? "").trim();
 }
 
-export function HomeDashboard({ data, actions }) {
+// `section` scopes the everyday surface to one ruled sub-nav concern
+// (rooms | devices | cameras | automations); `subNav={false}` renders that
+// section chrome-less inside the settings/Security shells, where the side-nav
+// owns navigation. Access and recent activity stay inside the everyday
+// overview (rooms) — they are member-structure and audit, not ruled sub-nav
+// items.
+const HOME_SECTIONS = [
+  { id: 'rooms', label: 'Rooms and Areas' },
+  { id: 'devices', label: 'Devices' },
+  { id: 'cameras', label: 'Cameras' },
+  { id: 'automations', label: 'Automations' },
+];
+
+export function HomeDashboard({ data, actions, section = null, subNav = true, navigate = null }) {
+  const myDidOuter = data?.identity?.id ?? "";
+  // PORCH-159 DID visibility law: the did→name table every family member
+  // surface on this screen renders from — self from the open identity, the
+  // rest resolved through the hub's identity name-search.
+  const [names, setNames] = useState(() => new Map(
+    myDidOuter && data?.identity?.name ? [[myDidOuter, data.identity.name]] : [],
+  ));
+  const resolveNames = async () => {
+    if (typeof actions?.loadMemberNames !== "function") return;
+    try {
+      const result = await actions.loadMemberNames();
+      setNames((current) => {
+        const next = new Map(current);
+        for (const row of Array.isArray(result?.members) ? result.members : []) {
+          if (row?.did && row.name) next.set(row.did, row.name);
+        }
+        return next;
+      });
+    } catch { /* family-language fallbacks stand in */ }
+  };
+  useEffect(() => { void resolveNames(); /* eslint-disable-line react-hooks/exhaustive-deps — one mount pass */ }, []); // eslint-disable-line
   const origin = originOf(data?.server?.url) || (typeof window !== "undefined" ? window.location.origin : null);
   const storage = typeof window !== "undefined" ? window.localStorage : null;
 
@@ -1449,7 +1592,6 @@ export function HomeDashboard({ data, actions }) {
   const [grantsError, setGrantsError] = useState("");
   const [grantsLoading, setGrantsLoading] = useState(false);
   const [families, setFamilies] = useState([]);
-  const [familiesError, setFamiliesError] = useState("");
   const [revoking, setRevoking] = useState(null);
   const [revokeError, setRevokeError] = useState("");
   const [distributionError, setDistributionError] = useState("");
@@ -1496,30 +1638,16 @@ export function HomeDashboard({ data, actions }) {
     }
   };
 
-  // The family organizer works for any signed-in member, independent of which
-  // home is in view.
+  // The family roster rides the grant rows (a family visit's distribution
+  // editor needs the family's member set); the organizer surface itself is
+  // FamiliesOrganizer (Settings → Social Network → Families).
   const loadFamilies = async () => {
-    setFamiliesError("");
     try {
       const result = await actions.loadFamilies();
       setFamilies(Array.isArray(result?.families) ? result.families : []);
-    } catch (error) {
-      setFamiliesError(messageOf(error));
+    } catch {
+      setFamilies([]); // the grant surfaces name the refused read themselves
     }
-  };
-
-  // One organizer mutation, then the family rows reload — they are the
-  // organizer's own state of record.
-  const mutateFamily = async (kind, familyId, did) => {
-    const route = {
-      addMember: (id, target) => actions.addFamilyMember(id, target),
-      removeMember: (id, target) => actions.removeFamilyMember(id, target),
-      addParent: (id, target) => actions.addFamilyParent(id, target),
-      removeParent: (id, target) => actions.removeFamilyParent(id, target),
-    }[kind];
-    const result = await route(familyId, did);
-    await loadFamilies();
-    return result;
   };
 
   const loadAudit = async (homeId, offset) => {
@@ -1652,16 +1780,26 @@ export function HomeDashboard({ data, actions }) {
     }
   };
 
+  // Renders-scoped submit wrapper (busy state + verbatim inline error),
+  // declared BEFORE its first use: the Access block's consts call it during
+  // the same render pass, and this const's TDZ killed the whole Home tab
+  // on first render ("Cannot access ... before initialization").
+  const submitWith = (action) => async (draft) => {
+    setBusy(true);
+    setDialogError("");
+    try {
+      await action(draft);
+      closeDialog();
+    } catch (error) {
+      reportDialogError(error);
+    }
+  };
+
   // --- Access (PORCH-138) ----------------------------------------------------
 
   const submitCreateGrant = submitWith(async (draft) => {
     await actions.createGrant({ homeId: home._id, ...draft });
     await loadGrants(home._id); // the new visit lands on the surface of record
-  });
-
-  const submitCreateFamily = submitWith(async ({ name: name_, parents, members }) => {
-    await actions.createFamily({ name: name_, parentIdentityRefs: parents, memberIdentityRefs: members });
-    await loadFamilies();
   });
 
   // The confirm-reject flow mirrors the app's other destructive dialogs: the
@@ -1711,15 +1849,12 @@ export function HomeDashboard({ data, actions }) {
     setBusy(false);
   };
 
-  const submitWith = (action) => async (draft) => {
-    setBusy(true);
-    setDialogError("");
-    try {
-      await action(draft);
-      closeDialog();
-    } catch (error) {
-      reportDialogError(error);
-    }
+  // PORCH-159: the name-search the grant dialog's add-user picker rides —
+  // the hub resolves names to identities; the surface never types one.
+  const loadMemberCandidates = async (q) => {
+    if (typeof actions?.loadMemberNames !== 'function') return { candidates: [] };
+    const result = await actions.loadMemberNames(typeof q === 'string' ? q : '');
+    return { candidates: (Array.isArray(result?.members) ? result.members : []).map((row) => ({ did: row.did, name: row.name, role: row.role })) };
   };
 
   const submitCreateHome = submitWith(async ({ name: name_ }) => {
@@ -1828,6 +1963,12 @@ export function HomeDashboard({ data, actions }) {
   }
 
   const anyDevices = devices.length > 0;
+  // The ruled sub-nav — Rooms and Areas, Devices, Cameras, Automations.
+  // With `subNav` (the everyday /home surface) the section rides the route
+  // and no section at all shows everything; the settings/Security shells
+  // mount one section chrome-less (subNav={false}).
+  const activeSection = (HOME_SECTIONS.find((entry) => entry.id === section) ?? HOME_SECTIONS[0]).id;
+  const shows = (id) => (subNav ? (!section || section === id) : section === id);
 
   return (
     <Box sx={{ pb: 4 }}>
@@ -1849,6 +1990,16 @@ export function HomeDashboard({ data, actions }) {
         <Typography variant="h4">{home?.name || "Your home"}</Typography>
         {ownerHere && <Button size="small" onClick={() => openDialog("rename-home")}>Rename</Button>}
       </Stack>
+      {subNav && (
+        // PORCH-159: the everyday surface's own sub-navigation — every step
+        // deep-linkable at /home/<section>, Rooms and Areas the default.
+        <Tabs value={activeSection}
+          onChange={(_event, next) => navigate?.(next === 'rooms' ? '/home' : `/home/${next}`)}
+          aria-label="Home sections" sx={{ borderBottom: 1, borderColor: 'divider', mt: 1, mb: 2 }}>
+          {HOME_SECTIONS.map((entry) => <Tab key={entry.id} value={entry.id} label={entry.label}
+            id={`home-tab-${entry.id}`} aria-controls={`home-panel-${entry.id}`} />)}
+        </Tabs>
+      )}
       {home && (
         <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
           {ownerHere
@@ -1874,137 +2025,149 @@ export function HomeDashboard({ data, actions }) {
         </Stack>
       )}
 
-      {/* Rooms */}
-      <SectionHeader
-        title="Rooms"
-        action={(
-          !visitorAccess && (
-            <Button size="small" startIcon={<AddOutlined />} onClick={() => openDialog("add-area")}>
-              Add area
-            </Button>
-          )
-        )}
-      />
-      <AreaSection groups={grouped.rooms} empty="No rooms yet — add an area to place devices in." renderCard={renderCard} />
+      {shows('rooms') && (<>
+        {/* Rooms */}
+        <SectionHeader
+          title="Rooms"
+          action={(
+            !visitorAccess && (
+              <Button size="small" startIcon={<AddOutlined />} onClick={() => openDialog("add-area")}>
+                Add area
+              </Button>
+            )
+          )}
+        />
+        <AreaSection groups={grouped.rooms} empty="No rooms yet — add an area to place devices in." renderCard={renderCard} />
 
-      {/* Outdoor areas always render as their own section, never mixed in. */}
-      <SectionHeader title="Outdoor areas" />
-      <AreaSection groups={grouped.outdoor} empty="No outdoor areas yet." renderCard={renderCard} />
+        {/* Outdoor areas always render as their own section, never mixed in. */}
+        <SectionHeader title="Outdoor areas" />
+        <AreaSection groups={grouped.outdoor} empty="No outdoor areas yet." renderCard={renderCard} />
+        <Divider sx={{ mt: 3 }} />
+      </>)}
 
       {/* Cameras (PORCH-139): the family surface rides the engine bridge —
           live grid with per-feed audio, playback with explained gaps, and
           the event/alert surface. Owner controls are in the owner's panel. */}
-      {home && !visitorAccess && (
+      {home && !visitorAccess && shows('cameras') && (
         <CamerasSurface home={home} areas={areas} actions={actions} ownerHere={ownerHere} origin={origin} />
       )}
 
-      <Box sx={{ mt: 2 }}>
-        {!visitorAccess && (
-          <Button
-            size="small"
-            startIcon={<AddOutlined />}
-            onClick={() => openDialog("add-device")}
-            disabled={!areas.length}
-          >
-            {anyDevices ? "Register another device" : "Register your first device"}
-          </Button>
-        )}
-      </Box>
+      {shows('devices') && (
+        <Box sx={{ mt: 2 }}>
+          {!visitorAccess && (
+            <Button
+              size="small"
+              startIcon={<AddOutlined />}
+              onClick={() => openDialog("add-device")}
+              disabled={!areas.length}
+            >
+              {anyDevices ? "Register another device" : "Register your first device"}
+            </Button>
+          )}
+        </Box>
+      )}
       <Divider sx={{ mt: 4 }} />
 
       {/* Scenes */}
-      <SectionHeader
-        title="Scenes"
-        action={(
-          !visitorAccess && (
-            <Button
-              size="small"
-              startIcon={<AddOutlined />}
-              onClick={() => openDialog("add-scene")}
-              disabled={!controllableDevices.length}
-            >
-              New scene
-            </Button>
-          )
-        )}
-      />
-      {scenes.length === 0 && <EmptyLine>No scenes yet — group a few device actions into one tap.</EmptyLine>}
-      {scenes.map((scene) => (
-        <Paper key={scene._id} elevation={0} sx={{ p: 2, mb: 1.25, borderRadius: 3, border: "1px solid", borderColor: "var(--porch-border)", bgcolor: "var(--porch-surface)" }}>
-          <Stack direction="row" alignItems="center" justifyContent="space-between">
-            <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>{scene.name}</Typography>
-            <Button size="small" startIcon={<PlayArrowOutlined />} onClick={() => runScene(scene)}>Run</Button>
-          </Stack>
-          <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
-            {(scene.actions ?? []).map((action) => `${deviceName(action.deviceId) ?? "A device"} — ${commandLabel(action.command)}`).join(" · ") || "No actions in this scene yet."}
-          </Typography>
-          {sceneResults[scene._id] && (
-            <Stack direction="row" spacing={1} sx={{ mt: 1.5, flexWrap: "wrap", rowGap: 1 }}>
-              {sceneResults[scene._id].length === 0
-                ? <Typography variant="body2" sx={{ color: "text.secondary" }}>Nothing to run.</Typography>
-                : sceneResults[scene._id].map((result, index) => (
-                  <Chip
-                    key={index}
-                    size="small"
-                    variant="outlined"
-                    icon={result.outcome === "confirmed" ? <CheckCircleOutlined sx={{ color: "var(--porch-vote-up)" }} /> : undefined}
-                    label={result.outcome === "confirmed"
-                      ? `${deviceName(result.deviceId) ?? "A device"}: ${commandLabel(result.command).toLowerCase()} — done`
-                      : `${deviceName(result.deviceId) ?? "A device"}: ${result.reason || "did not respond"}`}
-                    sx={result.outcome === "confirmed" ? {} : { color: "error.main", borderColor: "error.main" }}
-                  />
-                ))}
-            </Stack>
-          )}
-        </Paper>
-      ))}
+      {shows('automations') && (
+        <>
+          <SectionHeader
+            title="Scenes"
+            action={(
+              !visitorAccess && (
+                <Button
+                  size="small"
+                  startIcon={<AddOutlined />}
+                  onClick={() => openDialog("add-scene")}
+                  disabled={!controllableDevices.length}
+                >
+                  New scene
+                </Button>
+              )
+            )}
+          />
+          {scenes.length === 0 && <EmptyLine>No scenes yet — group a few device actions into one tap.</EmptyLine>}
+          {scenes.map((scene) => (
+            <Paper key={scene._id} elevation={0} sx={{ p: 2, mb: 1.25, borderRadius: 3, border: "1px solid", borderColor: "var(--porch-border)", bgcolor: "var(--porch-surface)" }}>
+              <Stack direction="row" alignItems="center" justifyContent="space-between">
+                <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>{scene.name}</Typography>
+                <Button size="small" startIcon={<PlayArrowOutlined />} onClick={() => runScene(scene)}>Run</Button>
+              </Stack>
+              <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
+                {(scene.actions ?? []).map((action) => `${deviceName(action.deviceId) ?? "A device"} — ${commandLabel(action.command)}`).join(" · ") || "No actions in this scene yet."}
+              </Typography>
+              {sceneResults[scene._id] && (
+                <Stack direction="row" spacing={1} sx={{ mt: 1.5, flexWrap: "wrap", rowGap: 1 }}>
+                  {sceneResults[scene._id].length === 0
+                    ? <Typography variant="body2" sx={{ color: "text.secondary" }}>Nothing to run.</Typography>
+                    : sceneResults[scene._id].map((result, index) => (
+                      <Chip
+                        key={index}
+                        size="small"
+                        variant="outlined"
+                        icon={result.outcome === "confirmed" ? <CheckCircleOutlined sx={{ color: "var(--porch-vote-up)" }} /> : undefined}
+                        label={result.outcome === "confirmed"
+                          ? `${deviceName(result.deviceId) ?? "A device"}: ${commandLabel(result.command).toLowerCase()} — done`
+                          : `${deviceName(result.deviceId) ?? "A device"}: ${result.reason || "did not respond"}`}
+                        sx={result.outcome === "confirmed" ? {} : { color: "error.main", borderColor: "error.main" }}
+                      />
+                    ))}
+                </Stack>
+              )}
+            </Paper>
+          ))}
+        </>
+      )}
       <Divider sx={{ mt: 4 }} />
 
       {/* Automations */}
-      <SectionHeader
-        title="Automations"
-        action={(
-          !visitorAccess && (
-            <Button
-              size="small"
-              startIcon={<AddOutlined />}
-              onClick={() => openDialog("add-automation")}
-              disabled={!controllableDevices.length}
-            >
-              New automation
-            </Button>
-          )
-        )}
-      />
-      {automations.length === 0 && <EmptyLine>No automations yet — let the house act on its own.</EmptyLine>}
-      {automations.map((automation) => (
-        <Paper key={automation._id} elevation={0} sx={{ p: 2, mb: 1.25, borderRadius: 3, border: "1px solid", borderColor: "var(--porch-border)", bgcolor: "var(--porch-surface)" }}>
-          <Stack direction="row" alignItems="center" justifyContent="space-between">
-            <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>{automation.name}</Typography>
-            {!visitorAccess && (
-              <FormControlLabel
-                control={<Switch checked={automation.enabled === true} onChange={() => toggleAutomation(automation)} />}
-                label={automation.enabled === true ? "On" : "Off"}
-                labelPlacement="start"
-              />
-            )}
-          </Stack>
-          <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
-            {automationTriggerLabel(automation.trigger, areas)}
-          </Typography>
-          <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.25 }}>
-            {(automation.actions ?? []).map((action) => `${deviceName(action.deviceId) ?? "A device"} — ${commandLabel(action.command)}`).join(" · ") || "No actions in this automation yet."}
-          </Typography>
-          <Typography variant="body2" sx={{ color: "text.muted", mt: 0.5 }}>
-            {automation.lastFiredAt ? `Last fired ${relativeTime(automation.lastFiredAt)}.` : "It has not fired yet."}
-          </Typography>
-        </Paper>
-      ))}
+      {shows('automations') && (<>
+        <SectionHeader
+          title="Automations"
+          action={(
+            !visitorAccess && (
+              <Button
+                size="small"
+                startIcon={<AddOutlined />}
+                onClick={() => openDialog("add-automation")}
+                disabled={!controllableDevices.length}
+              >
+                New automation
+              </Button>
+            )
+          )}
+        />
+        {automations.length === 0 && <EmptyLine>No automations yet — let the house act on its own.</EmptyLine>}
+        {automations.map((automation) => (
+          <Paper key={automation._id} elevation={0} sx={{ p: 2, mb: 1.25, borderRadius: 3, border: "1px solid", borderColor: "var(--porch-border)", bgcolor: "var(--porch-surface)" }}>
+            <Stack direction="row" alignItems="center" justifyContent="space-between">
+              <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>{automation.name}</Typography>
+              {!visitorAccess && (
+                <FormControlLabel
+                  control={<Switch checked={automation.enabled === true} onChange={() => toggleAutomation(automation)} />}
+                  label={automation.enabled === true ? "On" : "Off"}
+                  labelPlacement="start"
+                />
+              )}
+            </Stack>
+            <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
+              {automationTriggerLabel(automation.trigger, areas)}
+            </Typography>
+            <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.25 }}>
+              {(automation.actions ?? []).map((action) => `${deviceName(action.deviceId) ?? "A device"} — ${commandLabel(action.command)}`).join(" · ") || "No actions in this automation yet."}
+            </Typography>
+            <Typography variant="body2" sx={{ color: "text.muted", mt: 0.5 }}>
+              {automation.lastFiredAt ? `Last fired ${relativeTime(automation.lastFiredAt)}.` : "It has not fired yet."}
+            </Typography>
+          </Paper>
+        ))}
+      </>)}
       <Divider sx={{ mt: 4 }} />
 
       {/* Access (PORCH-138): the owner's grant surface of record. A visitor
-          never sees this — they hold the visit, they don't grant it. */}
-      {ownerHere && (
+          never sees this — they hold the visit, they don't grant it. Access
+          is member-structure and rides the everyday overview. */}
+      {ownerHere && shows('rooms') && (
         <>
           <SectionHeader
             title="Access"
@@ -2033,6 +2196,7 @@ export function HomeDashboard({ data, actions }) {
               scenes={scenes}
               myDid={myDid}
               families={families}
+              names={names}
               busy={busy}
               onRevoke={setRevoking}
               onDistribute={distribute(grant)}
@@ -2043,40 +2207,10 @@ export function HomeDashboard({ data, actions }) {
         </>
       )}
 
-      {/* Family organizer (PORCH-138): rides the identity plane, not any one
-          home — any signed-in member may start a family; parents govern it. */}
-      <SectionHeader
-        title="Family organizer"
-        action={(
-          <Button size="small" startIcon={<AddOutlined />} onClick={() => openDialog("create-family")}>
-            New family
-          </Button>
-        )}
-      />
-      <Typography variant="body2" sx={{ color: "text.secondary", mb: 1.5 }}>
-        Families ride the identity this device already holds. A host's family grant gives its parents an envelope to hand out to their members — the organizer keeps the roles straight.
-      </Typography>
-      {familiesError && <Alert severity="warning" sx={{ mb: 1.5 }}>{familiesError}</Alert>}
-      {!familiesError && families.length === 0 && <EmptyLine>No families yet — start one so a visit can be granted to it.</EmptyLine>}
-      {families.map((family) => (
-        <FamilyCard
-          key={family._id}
-          family={family}
-          myDid={myDid}
-          mutate={mutateFamily}
-          agent={{
-            loadMySelectableProfiles: actions.loadMySelectableProfiles,
-            loadNarrowing: actions.loadNarrowing,
-            setNarrowing: actions.setNarrowing,
-          }}
-        />
-      ))}
-      <Divider sx={{ mt: 4 }} />
-
       {/* Recent activity (audit): a member's window. A visitor's read is
           refused hub-side (E_NOT_PERMITTED), so the whole section stays in
           the members' half of the screen. */}
-      {!visitorAccess && (
+      {!visitorAccess && shows('rooms') && (
         <>
           <SectionHeader title="Recent activity" />
           {auditError && <Alert severity="warning" sx={{ mb: 1.5 }}>{auditError}</Alert>}
@@ -2122,7 +2256,8 @@ export function HomeDashboard({ data, actions }) {
         onAddScene={submitAddScene}
         onAddAutomation={submitAddAutomation}
         onCreateGrant={submitCreateGrant}
-        onCreateFamily={submitCreateFamily}
+        memberNames={names}
+        loadCandidates={loadMemberCandidates}
       />
 
       {/* Grant revocation: the app's confirm-reject shape — the consequence
@@ -2151,6 +2286,185 @@ export function HomeDashboard({ data, actions }) {
       )}
     </Box>
   );
+}
+
+// --- organizer --------------------------------------------------------------
+
+// PORCH-159: the family organizer's Settings home — Social Network →
+// Families. The organizer moved here beside Members (the Nov 28 ruling:
+// "members are members wherever they sit; the organizer is member-structure,
+// not home settings"), with PORCH-150's parental narrowing riding along
+// inside each FamilyCard. Any signed-in member may start a family;
+// creation and the member/parent entries ride the shared add-user picker,
+// never a DID field.
+export function FamiliesOrganizer({ data, actions, navigate = null }) {
+  const myDid = data?.identity?.id ?? "";
+  const [families, setFamilies] = useState([]);
+  const [names, setNames] = useState(() => new Map(
+    myDid && data?.identity?.name ? [[myDid, data.identity.name]] : [],
+  ));
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [pickerKind, setPickerKind] = useState(null); // 'parents' | 'members' | null
+  const [name, setName] = useState("");
+  const [parents, setParents] = useState([]);
+  const [members, setMembers] = useState([]);
+
+  const loadFamilies = async () => {
+    try {
+      const result = await actions.loadFamilies();
+      setFamilies(Array.isArray(result?.families) ? result.families : []);
+    } catch (failure) {
+      setError(messageOf(failure));
+    }
+  };
+
+  // The add path resolves names to identities hub-side; the resolver rides
+  // the same identity name-search the picker uses, and the viewer's own
+  // display name covers the self row the search excludes.
+  const absorbNames = (result) => {
+    setNames((current) => {
+      const next = new Map(current);
+      for (const row of Array.isArray(result?.members) ? result.members : []) {
+        if (row?.did && row.name) next.set(row.did, row.name);
+      }
+      return next;
+    });
+  };
+  const resolveNames = async () => {
+    if (typeof actions.loadMemberNames !== "function") return;
+    try { absorbNames(await actions.loadMemberNames()); } catch { /* family-language fallbacks stand in */ }
+  };
+
+  useEffect(() => {
+    void loadFamilies(); // eslint-disable-line react-hooks/exhaustive-deps — one mount pass
+    void resolveNames();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // One organizer mutation, then the family rows reload — they are the
+  // organizer's own state of record.
+  const mutateFamily = async (kind, familyId, did) => {
+    const route = {
+      addMember: (id, target) => actions.addFamilyMember(id, target),
+      removeMember: (id, target) => actions.removeFamilyMember(id, target),
+      addParent: (id, target) => actions.addFamilyParent(id, target),
+      removeParent: (id, target) => actions.removeFamilyParent(id, target),
+    }[kind];
+    const result = await route(familyId, did);
+    await loadFamilies();
+    return result;
+  };
+
+  const loadCandidates = async (q) => {
+    if (typeof actions.loadMemberNames !== "function") return { candidates: [] };
+    const result = await actions.loadMemberNames(q);
+    return { candidates: (Array.isArray(result?.members) ? result.members : []).map((row) => ({ did: row.did, name: row.name, role: row.role })) };
+  };
+
+  const create = async () => {
+    if (busy || !name.trim()) return;
+    setBusy(true);
+    setError("");
+    try {
+      // You are the first parent of record; the picker adds everyone else.
+      const self = myDid && !parents.some((row) => row.did === myDid) ? [myDid] : [];
+      await actions.createFamily({
+        name: name.trim(),
+        parentIdentityRefs: [...self, ...parents.map((row) => row.did)],
+        memberIdentityRefs: members.map((row) => row.did),
+      });
+      setCreateOpen(false);
+      setName("");
+      setParents([]);
+      setMembers([]);
+      await loadFamilies();
+    } catch (failure) {
+      setError(messageOf(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return <Box sx={{ pb: 4 }}>
+    <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 1.5 }}>
+      <Typography variant="h6">Family organizer</Typography>
+      <Button size="small" variant="contained" startIcon={<AddOutlined />} onClick={() => setCreateOpen(true)}>
+        New family
+      </Button>
+    </Stack>
+    <Typography variant="body2" sx={{ color: "text.secondary", mb: 1.5 }}>
+      Families ride the identity this device already holds. A host's family grant gives its parents an envelope to hand out to their members — the organizer keeps the roles straight, and the parental narrowing control lives on each family card.
+    </Typography>
+    {Boolean(error) && <Alert severity="warning" sx={{ mb: 1.5 }}>{error}</Alert>}
+    {!error && families.length === 0 && (
+      <Typography variant="body2" sx={{ color: "text.muted", py: 1 }}>No families yet — start one so a visit can be granted to it.</Typography>
+    )}
+    {families.map((family) => (
+      <FamilyCard
+        key={family._id}
+        family={family}
+        myDid={myDid}
+        mutate={mutateFamily}
+        names={names}
+        loadCandidates={loadCandidates}
+        agent={{
+          loadMySelectableProfiles: actions.loadMySelectableProfiles,
+          loadNarrowing: actions.loadNarrowing,
+          setNarrowing: actions.setNarrowing,
+        }}
+      />
+    ))}
+    <Dialog open={createOpen} onClose={() => { if (!busy) setCreateOpen(false); }} fullWidth maxWidth="xs">
+      <DialogTitle>Create a family</DialogTitle>
+      <DialogContent>
+        <TextField autoFocus margin="dense" label="Family name" fullWidth value={name} onChange={(event) => setName(event.target.value)} />
+        <Stack direction="row" spacing={1} sx={{ mt: 2, flexWrap: "wrap", rowGap: 1 }} alignItems="center">
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>Parents:</Typography>
+          {parents.map((row) => (
+            <Chip key={row.did} size="small" variant="outlined" label={row.name || "A family member"} onDelete={() => setParents((current) => current.filter((entry) => entry.did !== row.did))} />
+          ))}
+          <Button size="small" variant="outlined" onClick={() => setPickerKind("parents")}>Add parents…</Button>
+        </Stack>
+        <Stack direction="row" spacing={1} sx={{ mt: 1.5, flexWrap: "wrap", rowGap: 1 }} alignItems="center">
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>Members:</Typography>
+          {members.map((row) => (
+            <Chip key={row.did} size="small" variant="outlined" label={row.name || "A family member"} onDelete={() => setMembers((current) => current.filter((entry) => entry.did !== row.did))} />
+          ))}
+          <Button size="small" variant="outlined" onClick={() => setPickerKind("members")}>Add members…</Button>
+        </Stack>
+        <Typography variant="body2" sx={{ color: "text.muted", mt: 1.5 }}>
+          You are the first parent of record — the picker adds anyone else by name.
+        </Typography>
+        {Boolean(error) && <Alert severity="warning" sx={{ mt: 1.5 }}>{error}</Alert>}
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={() => setCreateOpen(false)}>Cancel</Button>
+        <Button variant="contained" disabled={busy || !name.trim()} onClick={() => void create()}>
+          {busy ? <CircularProgress size={18} /> : "Create family"}
+        </Button>
+      </DialogActions>
+    </Dialog>
+    {typeof actions.loadMemberNames === "function" && <AddUserPicker
+      open={pickerKind !== null}
+      title={pickerKind === "parents" ? "Add parents to this family" : "Add members to this family"}
+      subtitle="Search the hub's identities by name — creation resolves names to identities on the hub."
+      confirmLabel="Mark them"
+      loadCandidates={loadCandidates}
+      filter={(rows) => {
+        const taken = pickerKind === "parents" ? parents.map((row) => row.did) : members.map((row) => row.did);
+        return rows.filter((row) => !taken.includes(row.did) && row.did !== myDid);
+      }}
+      onClose={() => setPickerKind(null)}
+      onConfirm={(rows) => {
+        if (pickerKind === "parents") setParents(rows);
+        else setMembers(rows);
+        setPickerKind(null);
+      }}
+      busy={busy}
+    />}
+  </Box>;
 }
 
 export default HomeDashboard;

@@ -21,7 +21,6 @@ import {
   clearMediaBlobs,
   mediaBlobCount,
 } from "../src/media-blob.js";
-import { directoryRows } from "../src/member-directory.js";
 import { sha256Hex } from "../src/device-crypto.js";
 
 const webRoot = fileURLToPath(new URL("../", import.meta.url));
@@ -130,19 +129,6 @@ test("PORCH-070: the ingest computes the file's sha256 hex (subtle here, hex64 s
   assert.equal(empty, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
 });
 
-test("PORCH-070: the directory rows keep the member's did and avatar rung verbatim", () => {
-  const rows = directoryRows([
-    { _id: "m1", name: "Ada", role: "owner", did: DID, avatar: METAS, state: "active" },
-    { _id: "m2", name: "Grace", role: "member", did: "did:example:g", avatar: null, state: "active" },
-  ], "did:example:me");
-  const ada = rows.find((row) => row.name === "Ada");
-  const grace = rows.find((row) => row.name === "Grace");
-  assert.deepEqual(ada.avatar, METAS, "the avatar rung map passes through untouched");
-  assert.equal(ada.did, DID);
-  assert.equal(grace.avatar, null);
-  assert.equal(grace.did, "did:example:g");
-});
-
 test("PORCH-070: the profile photo block is wired into the identity card", async () => {
   const identity = await src("src/identity.jsx");
   // The photo block rides the first card and owns its own states.
@@ -178,8 +164,6 @@ test("PORCH-070: the chooser and the directory render faces through the one code
   assert.match(identity, /actions\.readAccount\(face\)/);
   assert.match(identity, /kind="chooser"/);
   assert.match(identity, /loadAvatarRendition\(\{ \.\.\.args, connection: item \}\)/);
-  // The Members directory row rides its header rung.
-  assert.match(identity, /metas=\{person\.avatar\} kind="header"/);
   const social = await src("src/social.jsx");
   assert.match(social, /from '\.\/avatar-face\.js'/);
   // Post header + reply rows: the author's face, metas-beside-authorName.

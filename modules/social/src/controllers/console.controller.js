@@ -222,6 +222,36 @@ export class ConsoleController {
   };
 
   /**
+   * POST /console/members/reveal-did — the audited identity reveal
+   * (PORCH-159): the directory surface answers one member's DID, and the
+   * read is never silent — every reveal lands in the audit trail with the
+   * acting capability holder (actor) and the revealed subject (member +
+   * DID). Read-only otherwise: no membership mutation.
+   */
+  revealMemberDid = async (req, res) => {
+    const perimeter = await this.#requireCapability("members_read", req, res);
+    if (!perimeter) return;
+    const network = await this.networks.get();
+    if (!network) {
+      return res.status(409).json({ error: "No network exists yet" });
+    }
+    const { memberId } = req.body ?? {};
+    try {
+      const member = await this.membership.resolveMemberDid({ networkId: network._id, memberId });
+      await this.audit.record({
+        networkId: network._id,
+        did: perimeter.session.did,
+        action: "identity_reveal",
+        detail: { memberId: member._id, memberDid: member.did },
+      });
+      res.json({ did: member.did });
+    } catch (error) {
+      const status = error.code === "E_MEMBER_NOT_FOUND" ? 404 : 500;
+      res.status(status).json({ error: error.message, code: error.code ?? "E_INTERNAL" });
+    }
+  };
+
+  /**
    * PATCH /console/members/role — promote/demote member↔delegate, owner-only
    * (PORCH-053 ac-2). The change lands immediately in the acting capability
    * surface: the membership row's role drives every read-time check.

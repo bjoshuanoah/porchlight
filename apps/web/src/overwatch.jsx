@@ -22,6 +22,8 @@ import AddOutlined from "@mui/icons-material/AddOutlined";
 import DeleteOutlined from "@mui/icons-material/DeleteOutlined";
 import FlagOutlined from "@mui/icons-material/FlagOutlined";
 import RemoveOutlined from "@mui/icons-material/RemoveOutlined";
+// PORCH-159: the explained empty — the property map's ruled no-cameras state.
+import { ExplainedEmpty } from "./empty-state.jsx";
 import { relativeTime } from "./time.js";
 import {
   adjacencyPairCopy, auditLabel, clampFrameRate, clipGroupCopy, closeToleranceFor,
@@ -555,7 +557,7 @@ function VisitRow({ visit, onOpen, timeline, recognitions }) {
 
 // The screen. Every read is the screen's own mount work — Overwatch never
 // gates on the social bootstrap, matching the Home tab's discipline.
-export function Overwatch({ actions }) {
+export function Overwatch({ actions, navigate }) {
   const [state, setState] = useState(null);
   const [tracked, setTracked] = useState([]);
   const [visits, setVisits] = useState([]);
@@ -785,14 +787,24 @@ export function Overwatch({ actions }) {
       {error && <Alert severity="warning" sx={{ mt: 2 }}>{error}</Alert>}
 
       <SectionHeader title="Property map" />
-      <OverwatchMap
-        zones={zones}
-        viewBox={viewBox}
-        draft={draft}
-        cameraId={cameraId}
-        onCanvasPoint={onCanvasPoint}
-        onDraftVertexMove={onDraftVertexMove}
-      />
+      {/* PORCH-159: the explained empty — the ruled first use. No cameras
+          connected renders the named state with its prerequisite path, never
+          a blank map. */}
+      {cameras.length === 0
+        ? <ExplainedEmpty
+            title="Connect cameras to use this"
+            reason="The property map, tracked objects, and visits all ride connected cameras. The family's owner connects them in Settings → Home Management → Camera."
+            to="/settings/home/camera"
+            navigate={navigate}
+          />
+        : <OverwatchMap
+            zones={zones}
+            viewBox={viewBox}
+            draft={draft}
+            cameraId={cameraId}
+            onCanvasPoint={onCanvasPoint}
+            onDraftVertexMove={onDraftVertexMove}
+          />}
       <ZoneEditorControls
         cameras={cameras}
         cameraId={cameraId}

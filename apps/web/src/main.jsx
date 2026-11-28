@@ -6,10 +6,7 @@ import HomeOutlined from "@mui/icons-material/HomeOutlined";
 import PhotoLibraryOutlined from "@mui/icons-material/PhotoLibraryOutlined";
 import GroupsOutlined from "@mui/icons-material/GroupsOutlined";
 import AddOutlined from "@mui/icons-material/AddOutlined";
-import PersonOutline from "@mui/icons-material/PersonOutline";
-import VideocamOutlined from "@mui/icons-material/VideocamOutlined";
-import FaceOutlined from "@mui/icons-material/FaceOutlined";
-import LabelOutlined from "@mui/icons-material/LabelOutlined";
+import LockOutlined from "@mui/icons-material/LockOutlined";
 import SmartToyOutlined from "@mui/icons-material/SmartToyOutlined";
 import { themeFor, tokenStyles, lightTokens, darkTokens } from "./theme.js";
 import { identityOf } from "./feed-filter.js";
@@ -47,24 +44,23 @@ import { signalMediaRecovery } from "./media-recovery.js";
 import { Timeline, Groups, PostDetail, Albums, Uploads, Search } from "./social.jsx";
 import { Compose, ComposeSheet } from "./compose-sheet.jsx";
 import { MOBILE_CLASS_MAX } from "./compose-sheet.js";
-import { Join, Settings, Pair, DeviceLink, WhoIsHere, OwnerConsole, Members, Setup, UserSwitcher, hasLocalPin, AUDIT_PAGE } from "./identity.jsx";
-import { HomeDashboard } from "./home.jsx";
+import { Join, Settings, Pair, DeviceLink, WhoIsHere, Setup, UserSwitcher, hasLocalPin, AUDIT_PAGE } from "./identity.jsx";
+// PORCH-159: the settings side-nav shell and the Security surface — the
+// ruled IA's two new shells; the settings shell re-hosts the owner console,
+// the family organizer, and the home-management/security components.
+import { SettingsShell } from "./settings-shell.jsx";
+import { SecurityShell } from "./security-shell.jsx";
+import { AgentExplained } from "./agent.jsx";
 import { createHomeActions } from "./home-actions.js";
-// PORCH-140: the family Overwatch surface — zones/tracked/visits/dial.
-import { Overwatch } from "./overwatch.jsx";
+// PORCH-159: the everyday Home surface keeps the route half in this ladder;
+// the settings/Security shells mount their own HomeDashboard instances.
+import { HomeDashboard } from "./home.jsx";
+// PORCH-140/141/142/150: the Overwatch, People & Things, and Watchlists
+// components render inside the Security and settings shells (one screen per
+// concern, two entry points); the wire half rides these actions spreads.
 import { createOverwatchActions } from "./overwatch-actions.js";
-// PORCH-141: the People & Things registry surface — Faces and Vehicles, the
-// recognition switch of record, and the by-reference annotation joins.
-import { People } from "./people.jsx";
 import { createPeopleActions } from "./people-actions.js";
-// PORCH-142: the Watchlists surface (trainable object classes + alert
-// subscription) rides the same three-file discipline next to People & Things.
-import { Watchlists } from "./watchlists.jsx";
 import { createWatchlistActions } from "./watchlists-actions.js";
-// PORCH-150: the Agent surface — the member card (which model is running),
-// the hub-admin profile/assignment screens, alongside the family-organizer
-// narrowing control rendered by FamilyCard with these same actions.
-import { Agent } from "./agent.jsx";
 import { createAgentActions } from "./agent-actions.js";
 import { Lockup } from "./brand.jsx";
 // PORCH-095: the boot surface (first paint, before route resolution) and
@@ -113,9 +109,18 @@ const standaloneBoot = isStandaloneLaunch({
   standaloneQuery: window.matchMedia("(display-mode: standalone)").matches,
 });
 const localIdentities = [...new Set(initialConnections.map((item) => item.identity?.id).filter(Boolean))];
-const primary = ["/home", "/timeline", "/groups", "/compose", "/settings", "/overwatch", "/people", "/watchlists", "/agent"];
-const labels = ["Home", "Timeline", "Groups", "Compose", "Settings", "Overwatch", "People & Things", "Watchlists", "Agent"];
-const icons = [<HomeOutlined />, <PhotoLibraryOutlined />, <GroupsOutlined />, <AddOutlined />, <PersonOutline />, <VideocamOutlined />, <FaceOutlined />, <LabelOutlined />, <SmartToyOutlined />];
+// PORCH-159: the ruled top navigation (Brian's Nov 28, 2026 work-review
+// nav of record): Timeline first, Groups, Compose (+), Home, Security, and
+// the member agent by name. Settings and the admin surfaces leave the top
+// level — Settings rides the avatar dropdown (User settings, Settings,
+// Owner settings, Sign out), and the member agent's chat surface names the
+// item once the member agent experience ships (PORCH-I-011); today the
+// entry is "Agent" and renders the explained not-yet-available state.
+const primary = ["/timeline", "/groups", "/compose", "/home", "/security", "/agent"];
+const labels = ["Timeline", "Groups", "Compose", "Home", "Security", "Agent"];
+const icons = [<PhotoLibraryOutlined />, <GroupsOutlined />, <AddOutlined />, <HomeOutlined />, <LockOutlined />, <SmartToyOutlined />];
+// The one day-use compose action rides index 2 (Compose) on both navs.
+const COMPOSE_INDEX = 2;
 
 /** A photo post's media ids — the same id-extraction the share surfaces use. */
 function mediaRefIds(post) {
@@ -135,8 +140,9 @@ function routeOf() {
     standalone: standaloneBoot,
   });
   // PORCH-076: the Settings rename sweep — a /profile deep link lands on the
-  // renamed destination; the label and route of record is Settings.
-  return next === "/profile" ? "/settings" : next;
+  // renamed destination. PORCH-159: the destination of record is the member's
+  // own settings (User settings); the ruled shell is /settings/<group>/<item>.
+  return next === "/profile" ? "/settings/me" : next;
 }
 // PORCH-125: the in-session update banner. Renders on detection, never on
 // failure (the error-display discipline is not this surface — an
@@ -1301,6 +1307,15 @@ function App() {
       return result ?? { avatar: null };
     },
     issueInvite: async () => { const result = await request(active, "social/console/invites", { method: "POST", body: JSON.stringify({ role: "member", maxUses: 1 }) }); await reload(); return result; },
+    // PORCH-159: the audited identity reveal — the only surface that shows a
+    // DID (Settings → Social Network → Members) asks the hub first; the hub
+    // records the reveal in the network's audit trail, then answers. The
+    // actor saw the DID only after the audit row existed.
+    revealMemberDid: (member) => request(active, "social/console/members/reveal-did", { method: "POST", body: JSON.stringify({ memberId: member._id || member.id }) }),
+    // PORCH-159: the shared identity name-search the standard add-user
+    // picker rides on every membership surface — the hub resolves names to
+    // identities; no surface collects or renders the DID.
+    loadMemberNames: (q = "") => fetchMentionCandidates(active, typeof q === "string" ? q : "").then((result) => ({ members: result?.candidates ?? [] })),
     // Paginated activity read (PORCH-058 ac-3): a newer/older page turn
     // fetches directly from the paginated endpoint — no console reload.
     loadAuditPage: (offset = 0) => request(active, `social/console/audit?limit=${AUDIT_PAGE}&offset=${offset}`),
@@ -1984,29 +1999,31 @@ function App() {
   else if (route === "/pair") page = <Pair {...props} />;
   else if (deviceLinkRoute) page = <DeviceLink {...props} />;
   else if (route === "/who-is-here") page = <WhoIsHere {...props} />;
-  else if (route === "/settings") page = <Settings {...props} />;
+  // PORCH-159: /settings/me is the member's own settings (User settings);
+  // /settings/<group>/<item> is the ruled side-nav shell's deep link, and
+  // bare /settings defaults to the first ruled item.
+  else if (route === "/settings/me") page = <Settings {...props} />;
+  else if (route === "/settings" || route.startsWith("/settings/")) {
+    const parts = route.split("/").filter(Boolean); // ["settings", group?, item?]
+    page = <SettingsShell {...props} group={parts[1]} item={parts[2]} />;
+  }
+  // PORCH-159: the ruled Security surface — /security/<item>, Cameras first.
+  else if (route === "/security" || route.startsWith("/security/")) {
+    const parts = route.split("/").filter(Boolean);
+    page = <SecurityShell {...props} item={parts[1]} />;
+  }
   else if (route === "/groups" || route.startsWith("/groups/")) page = <Groups {...props} id={route.split("/")[2]} />;
   else if (route.startsWith("/posts/")) page = <PostDetail {...props} id={route.split("/")[2]} />;
   else if (route === "/albums" || route.startsWith("/albums/")) page = <Albums {...props} id={route.split("/")[2]} />;
   else if (route === "/search") page = <Search {...props} />;
-  else if (route === "/owner") page = <OwnerConsole {...props} />;
-  else if (route === "/members") page = <Members {...props} />;
-  // PORCH-137: the Home tab renders for any signed-in connection; the home
-  // module fetches on its own mount and never gates on social bootstrap.
-  else if (route === "/home" || route.startsWith("/home/")) page = <HomeDashboard {...props} />;
-  // PORCH-140: the family Overwatch surface (owner-only plane hub-side).
-  else if (route === "/overwatch") page = <Overwatch {...props} />;
-  // PORCH-141: the People & Things registry surface (owner-only mutations
-  // hub-side; the registry reads and renders for every authorized member).
-  else if (route === "/people") page = <People {...props} />;
-  // PORCH-142: the Watchlists surface (owner-only mutations hub-side, like
-  // People & Things; the trained classes and detections render for every
-  // authorized member).
-  else if (route === "/watchlists") page = <Watchlists {...props} />;
-  // PORCH-150: the Agent tab — the member card plus the hub-admin profile
-  // and assignment surfaces; a non-admin's writes refuse hub-side and the
-  // refusal renders inline.
-  else if (route === "/agent") page = <Agent {...props} />;
+  // PORCH-137: the everyday Home tab with its ruled sub-navigation deep
+  // links (/home defaults to Rooms and Areas; /home/<section> for the rest).
+  else if (route === "/home" || route.startsWith("/home/")) page = <HomeDashboard {...props} section={(route.split("/")[2] || "rooms")} />;
+  // PORCH-159: the Overwatch, People & Things, and Watchlists surfaces leave
+  // the top level (Settings / Security host them); the top-level agent item
+  // names the member agent experience, which has not shipped — the explained
+  // state, never a dead link to a surface that does not exist.
+  else if (route === "/agent") page = <AgentExplained {...props} />;
   else if (!connections.length) page = <Join {...props} />;
   else page = <Timeline {...props} />;
   // PORCH-051: which install surface this device earns — capability checks
@@ -2078,7 +2095,7 @@ function App() {
         {/* Brand lockup (PORCH-032): the new lamp mark plus the navy wordmark. */}
         <Lockup onClick={() => navigate("/timeline")} size={30} sx={{ cursor: "pointer", flex: { xs: 1, lg: 0 }, minWidth: { lg: 180 } }} />
         <Stack direction="row" spacing={3} alignItems="center" sx={{ display: { xs: "none", lg: "flex" }, flex: 1, justifyContent: "center" }}>
-          {primary.map((path, index) => index === 3
+          {primary.map((path, index) => index === COMPOSE_INDEX
             ? <IconButton key={path} aria-label="Compose" onClick={openCompose} sx={{ bgcolor: "secondary.main", color: "var(--porch-amber-ink)", boxShadow: "var(--porch-shadow-compose)", "&:hover": { bgcolor: "secondary.dark" } }}><AddOutlined /></IconButton>
             : <Button key={path} onClick={() => navigate(path)} sx={{ color: route.startsWith(path) ? "primary.main" : "text.secondary" }}>{labels[index]}</Button>)}
         </Stack>
@@ -2091,7 +2108,7 @@ function App() {
     </AppBar>}
     <Container maxWidth={false} sx={{ maxWidth: 1180, px: { xs: 2, lg: 4 }, pt: 4, pb: frontDoor ? 4 : { xs: 13, lg: 6 } }}>
       {offline && <Alert severity="warning" sx={{ mb: 2 }}>A family server is unreachable. Saved moments may be out of date.</Alert>}
-      {!offline && membershipEnded && <Alert severity="warning" sx={{ mb: 2 }} action={<Button color="inherit" size="small" onClick={() => navigate("/settings")}>Open Settings</Button>}>
+      {!offline && membershipEnded && <Alert severity="warning" sx={{ mb: 2 }} action={<Button color="inherit" size="small" onClick={() => navigate("/settings/me")}>Open Settings</Button>}>
         This device's connection ended. Saved moments remain on this device. Ask your family's owner for a device link — opening it here reconnects this device.
       </Alert>}
       {!frontDoor && networkLoaded && !network && identity && <Alert severity="info" sx={{ mb: 2 }} action={<Button color="inherit" size="small" onClick={() => navigate("/setup")}>Continue</Button>}>Porch setup is not finished on this hub yet.</Alert>}
@@ -2102,9 +2119,9 @@ function App() {
       {page}
     </Container>
     {!frontDoor && <Paper elevation={0} sx={{ display: { xs: "block", lg: "none" }, position: "fixed", left: 0, bottom: 0, right: 0, zIndex: 10, borderTop: "1px solid", borderColor: "divider", pb: "env(safe-area-inset-bottom)" }}>
-      <BottomNavigation showLabels value={primary.findIndex((path) => route.startsWith(path))} onChange={(_event, value) => value === 3 ? openCompose() : navigate(primary[value])} sx={{ minHeight: 68 }}>
+      <BottomNavigation showLabels value={primary.findIndex((path) => route.startsWith(path))} onChange={(_event, value) => value === COMPOSE_INDEX ? openCompose() : navigate(primary[value])} sx={{ minHeight: 68 }}>
         {primary.map((path, index) => <BottomNavigationAction key={path} label={labels[index]} icon={icons[index]}
-          sx={{ ...(index === 3
+          sx={{ ...(index === COMPOSE_INDEX
             ? { "& .MuiSvgIcon-root": { bgcolor: "secondary.main", color: "var(--porch-amber-ink)", width: 52, height: 52, p: 1.5, borderRadius: "50%", transform: "translateY(-8px)", boxShadow: "var(--porch-shadow-compose)" } }
             : { minWidth: 44 }), ...(route.startsWith(path) ? { "&::before": { content: '""', position: "absolute", top: 6, left: "50%", transform: "translateX(-50%)", width: 24, height: 2, borderRadius: 1, bgcolor: "secondary.main" } } : {}) }} />)}
       </BottomNavigation>
