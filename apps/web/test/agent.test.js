@@ -20,8 +20,8 @@ import React from "react";
 import { renderToString } from "react-dom/server";
 
 import {
-  PROVIDER_CLASSES, assignmentPayload, assignmentTargetLabel,
-  memberStateCopy, narrowingPayload, profileFormReady, providerClassLabel,
+  PROVIDER_CLASSES, advancedFormReady, agentTypeLabel, assignmentPayload, assignmentTargetLabel,
+  candidatePayload, discoveryShape, memberStateCopy, narrowingPayload, profileFormReady, providerClassLabel,
 } from "../src/agent-model.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -46,7 +46,7 @@ let FamilySurface = null;
 async function screenSurface() {
   if (Surface) return Surface;
   await build({
-    stdin: { contents: 'export { Agent, MyAgentCard, ProfilesAdmin, TypeAssignmentState, AssignForm, CreateProfileDialog, AssignmentRow } from "./src/agent.jsx";', resolveDir: webRoot, loader: "jsx", sourcefile: "entry.jsx" },
+    stdin: { contents: 'export { Agent, MyAgentCard, ProfilesAdmin, TypeAssignmentState, AssignForm, CreateProfileDialog, AssignmentRow, MemberAgentEntry, DiscoveryCandidateList } from "./src/agent.jsx";', resolveDir: webRoot, loader: "jsx", sourcefile: "entry.jsx" },
     bundle: true, format: "esm", jsx: "automatic", platform: "neutral",
     external: EXTERNALS,
     outfile: join(tmpRoot, "screen.built.mjs"), logLevel: "silent",
@@ -120,7 +120,10 @@ test("model ac: the assignment payload names exactly one target — an agent typ
   assert.deepEqual(assignmentPayload({ agentType: "household-member" }, "p1"), { target: { agentType: "household-member" }, profileId: "p1" });
   assert.deepEqual(assignmentPayload({ memberId: "did:porchlight:kid" }, "p1"), { target: { memberId: "did:porchlight:kid" }, profileId: "p1" });
   assert.deepEqual(assignmentPayload({}, "p1"), { target: {}, profileId: "p1" }, "the hub refuses anything else");
-  assert.equal(assignmentTargetLabel({ agentType: "household-member" }), "Agent type · household-member");
+  // PORCH-162 naming law: the internal schema key ('household-member') never
+  // renders user-facing — the row names personal agents the member-friendly way.
+  assert.equal(assignmentTargetLabel({ agentType: "household-member" }), "Personal agents (per member)");
+  assert.ok(!agentTypeLabel("household-member").includes("household-member"), "the schema string never surfaces");
   // PORCH-159 DID visibility law: an assignment row names its member. Without
   // a resolved name the row renders the family-language fallback; the DID
   // never renders — on any names table it resolves to the member's name.
@@ -132,6 +135,12 @@ test("model ac: the assignment payload names exactly one target — an agent typ
   assert.equal(
     assignmentTargetLabel({ memberId: "did:porchlight:kid" }, new Map([["did:porchlight:kid", "June"]])),
     "Member · June",
+  );
+  // PORCH-162: when the member has named their agent, the row names it too —
+  // the member-chosen name is the name of record; the DID never renders.
+  assert.equal(
+    assignmentTargetLabel({ memberId: "did:porchlight:kid" }, [{ did: "did:porchlight:kid", name: "June" }], undefined, "Rosie"),
+    "Member · June — “Rosie”",
   );
 });
 
@@ -434,13 +443,14 @@ test("wire ac: every contract route rides request() with the exact path, method,
 /* ---- the wiring of record -------------------------------------------------- */
 
 test("wiring ac: the agent surfaces register exactly where the ruled IA mounts them", () => {
-  // PORCH-159: the top-level agent item renders the explained member-agent
-  // state (the chat surface belongs to the member agent experience,
-  // PORCH-I-011) — never a dead link; the member card and the assignment
-  // surfaces ride Settings → AI → Agents, the model profiles ride Settings
-  // → AI → LLM Settings.
-  assert.match(mainSource, /else if \(route === "\/agent"\) page = <AgentExplained \{\.\.\.props\} \/>;/);
-  assert.match(mainSource, /import \{ AgentExplained \} from "\.\/agent\.jsx";/);
+  // PORCH-159: the top-level agent item names the member agent experience.
+  // PORCH-162: the surface is the member's OWN named agent (the member-
+  // chosen name at the top level; before one exists, the explained empty
+  // state with the real creation path) — never a dead link; the member card
+  // and the assignment surfaces ride Settings → AI → Agents, the model
+  // profiles ride Settings → AI → LLM Settings.
+  assert.match(mainSource, /else if \(route === "\/agent"\) page = <MemberAgentEntry actions=\{actions\} navigate=\{navigate\} \/>;/);
+  assert.match(mainSource, /import \{ MemberAgentEntry \} from "\.\/agent\.jsx";/);
   assert.match(mainSource, /import \{ createAgentActions \} from "\.\/agent-actions\.js";/);
   assert.match(mainSource, /\.\.\.createAgentActions\(\{ active, navigate \}\)/);
   const shellSource = shellAgentSource;
@@ -472,6 +482,10 @@ test("wiring ac: the wire file carries the full contract of routes", () => {
     ["loadMyModel", /"agent\/me\/model"/],
     ["chooseModel", /"agent\/me\/model"/],
     ["loadSelectableProfiles", /"agent\/me\/profiles"/],
+    ["loadMyAgent", /"agent\/me\/agent"/],
+    ["createMyAgent", /"agent\/me\/agent"/],
+    ["loadDiscovery", /"agent\/discovery\/inference"/],
+    ["confirmDiscoveryEndpoint", /"agent\/discovery\/endpoints"/],
     ["loadAdminProfiles", /"agent\/profiles"/],
     ["defineProfile", /"agent\/profiles"/],
     ["setProfileAvailability", /`agent\/profiles\/\$\{enc\(profileId\)\}\/availability`/],
@@ -492,4 +506,153 @@ test("wiring ac: the wire file carries the full contract of routes", () => {
   assert.match(actionsSource, /JSON\.stringify\(\{ profileId/);
   assert.match(actionsSource, /JSON\.stringify\(\{ profileIds/);
   assert.doesNotMatch(actionsSource, /payload.*signature|signDevicePayload/);
+});
+
+/* ---- PORCH-162: discovery-led profiles, agent naming, no-agent state ----- */
+
+test("model ac: the discovery scan shapes candidates apart from degraded rows; the advanced path stays honest", () => {
+  const result = {
+    candidates: [
+      { providerClass: "local-server", serviceAddress: "http://127.0.0.1:11434", serviceIdentity: "Ollama", models: ["glm-5.3"], status: "alive", endpointRef: null },
+      { providerClass: "openai-spec", serviceAddress: "http://127.0.0.1:1234", serviceIdentity: null, models: [], status: "alive", endpointRef: null },
+    ],
+    unreachable: [
+      { providerClass: "local-server", serviceAddress: "http://127.0.0.1:11434", serviceIdentity: "Ollama", models: ["glm-5.3"], status: "unreachable", reason: "did not answer", endpointRef: "endpoint_1" },
+    ],
+    at: "2026-11-28T00:00:00.000Z",
+  };
+  const shaped = discoveryShape(result);
+  assert.equal(shaped.candidates.length, 2, "alive candidates ride the pick list");
+  assert.equal(shaped.unreachable.length, 1, "degraded rows stay visible — never silent, never dropped");
+  assert.deepEqual(discoveryShape(null), { candidates: [], unreachable: [], at: null }, "malformed reads shape empty, never crash");
+  assert.deepEqual(discoveryShape({}), { candidates: [], unreachable: [], at: null });
+
+  // The pick → define payload: provider class and model from the discovered
+  // lists; the endpoint REFERENCE (never the address); availability default.
+  assert.deepEqual(
+    candidatePayload({ name: "Ollama GLM", candidate: shaped.candidates[0], modelId: "glm-5.3", endpointRef: "endpoint_9", memberSelectable: true }),
+    { name: "Ollama GLM", providerClass: "local-server", modelId: "glm-5.3", endpointRef: "endpoint_9", memberSelectable: true },
+  );
+  // The advanced hand-entry path gates on the same field presence as before —
+  // hub-side law stays hub-side; presence only here.
+  assert.equal(advancedFormReady({ name: "Native", providerClass: "native-mlx", modelId: "gemma4:e2b-mlx" }), true);
+  assert.equal(advancedFormReady({ name: "Native", providerClass: "native-mlx", modelId: "" }), false);
+  assert.equal(advancedFormReady({ name: "", providerClass: "local-server", modelId: "glm-5.3" }), false);
+});
+
+test("screen ac: the top-level surface renders the member's chosen agent and no-agent state (ac-3, ac-4)", async () => {
+  const { MemberAgentEntry } = await (await screenSurface());
+
+  // No agent yet: the explained empty state with the REAL creation path — and
+  // never a running-model row or provenance for an agent that does not exist.
+  // (`initial` seeds the first paint because SSR runs no effects.)
+  const empty = renderToString(React.createElement(MemberAgentEntry, {
+    initial: { agent: null, model: memberView },
+    actions: { loadMyAgent: async () => ({ agent: null }), loadMyModel: async () => memberView, createMyAgent: async () => ({ agent: { agentId: "a1", name: "Rosie" } }) },
+    navigate: () => {},
+  }));
+  assert.match(empty, /Create your agent/);
+  assert.match(empty, /Your agent&#x27;s name/, "the creation path's name field renders (the label is HTML-escaped)");
+  assert.match(empty, /Create agent/);
+  assert.ok(!empty.includes("Running glm-5.3"), "running-model copy never renders without an agent");
+  assert.ok(!empty.includes("No model assigned yet"), "model state copy never renders without an agent");
+  // Before the mount read lands, the surface says it is reading — never an
+  // assumed state.
+  const reading = renderToString(React.createElement(MemberAgentEntry, {
+    actions: { loadMyAgent: async () => ({ agent: null }), loadMyModel: async () => memberView, createMyAgent: async () => {} },
+    navigate: () => {},
+  }));
+  assert.match(reading, /Reading your agent/);
+
+  // An agent that exists: the member-chosen name IS the top-level heading and
+  // the running model reads underneath it.
+  const named = renderToString(React.createElement(MemberAgentEntry, {
+    initial: { agent: { agentId: "a1", name: "Rosie", createdAt: "now" }, model: memberView },
+    actions: { loadMyAgent: async () => ({ agent: { agentId: "a1", name: "Rosie", createdAt: "now" } }), loadMyModel: async () => memberView, createMyAgent: async () => {} },
+    navigate: () => {},
+  }));
+  assert.match(named, /<h5[^>]*>Rosie<\/h5>/, "the member-chosen name renders at the top level");
+  assert.match(named, /Your agent/);
+  assert.match(named, /Running glm-5\.3/);
+  assert.ok(!named.includes("household-member"), "the schema string never renders user-facing");
+});
+
+test("screen ac: the create-profile dialog is discovery-led — pick service, pick model, labeled advanced (ac-1, ac-2)", async () => {
+  // The dialog content rides a Portal (not SSR-renderable), so the scan's
+  // presentation is rendered through its extracted, dialog-shared list — the
+  // exact component the dialog renders — and the pick flow pins in dialog
+  // source (the next test).
+  const { DiscoveryCandidateList } = await (await screenSurface());
+  const discovered = {
+    candidates: [
+      { providerClass: "local-server", serviceAddress: "http://127.0.0.1:11434", serviceIdentity: "Ollama on the deployment host", models: ["glm-5.3", "gemma4:e2b"], status: "alive", endpointRef: null },
+      { providerClass: "native-mlx", serviceAddress: null, serviceIdentity: "This hub's own runtime", models: [], status: "alive", endpointRef: null },
+    ],
+    unreachable: [
+      { providerClass: "local-server", serviceAddress: "http://127.0.0.1:8080", serviceIdentity: null, models: [], status: "unreachable", reason: "http://127.0.0.1:8080 did not answer the local-server enumeration call.", endpointRef: "endpoint_dead" },
+    ],
+    at: "2026-11-28T00:00:00.000Z",
+  };
+  const html = renderToString(React.createElement(DiscoveryCandidateList, { discovery: discovered, pick: null, pickModel: "", onPick: () => {} }));
+  assert.match(html, /Ollama on the deployment host/, "the discovered service renders with its identity for picking");
+  assert.match(html, /Local server \(Ollama-class\)/);
+  assert.match(html, /glm-5\.3/, "the service's enumerated models render as buttons to pick, not fields to type");
+  assert.match(html, /gemma4:e2b/);
+  assert.match(html, /Native on-device \(MLX\)/, "the platform's own runtime rides the discovered list");
+  assert.match(html, /Degraded — a known inference service is not answering/, "a stopped-answering service renders its degraded state, never silent");
+  assert.match(html, /did not answer the local-server enumeration call/, "the hub's own never-silent reason renders verbatim");
+  assert.match(html, /Pick the service from what the hub found/, "the flow's front door is picking, not typing");
+  // Nothing discovered: the flow says so plainly and offers the advanced path.
+  const none = renderToString(React.createElement(DiscoveryCandidateList, {
+    discovery: { candidates: [], unreachable: [], at: "2026-11-28T00:00:00.000Z" }, pick: null, pickModel: "", onPick: () => {},
+  }));
+  assert.match(none, /Nothing was discovered on this deployment\./);
+  assert.match(none, /Use the advanced hand-entry path below\./);
+  assert.ok(!none.includes("glm-5.3"), "an empty scan never fabricates candidates");
+});
+
+test("screen ac: the create-dialog source pins the discovery-led contract (ac-1, ac-2)", () => {
+  // The scan runs on open and rides the hub's own discovery service.
+  assert.match(agentSource, /void scan\(\)/, "opening the dialog runs the discovery scan");
+  assert.match(agentSource, /confirmDiscoveryEndpoint\(\{ \.\.\.pick, source: "discovery" \}\)/, "the confirm write carries the picked candidate as the discovery-sourced endpoint of record");
+  assert.match(agentSource, /candidatePayload\(\{ name: pick\.name\.trim\(\), candidate: pick, endpointRef:/, "the define payload carries the endpoint REFERENCE, never the address");
+  // Secrets law: the profile carries endpointRef; the address never does.
+  assert.match(agentSource, /providerClassLabel\(candidate\.providerClass\)/);
+  // The degraded scan state renders, never silently drops.
+  assert.match(agentSource, /Degraded — a known inference service is not answering/);
+  // Advanced is labeled advanced and lives behind the discovery list.
+  assert.match(agentSource, /Advanced — hand-entry fallback/);
+});
+
+test("screen ac: the admin surfaces carry no schema jargon anywhere they render (ac-3 sweep)", async () => {
+  const { ProfilesAdmin, TypeAssignmentState, AssignmentRow } = await (await screenSurface());
+  // The profiles admin renders every profile — and never the schema string.
+  const adminHtml = renderToString(React.createElement(ProfilesAdmin, {
+    profiles: [...adminProfiles, { ...KIDS, _id: KIDS.profileId, memberSelectable: true }], error: "", busy: false, onAvailability: () => {}, onOpenCreate: () => {},
+  }));
+  assert.ok(!adminHtml.includes("household-member"), "the schema string never renders on the profiles admin");
+  assert.match(adminHtml, /Kids model/, "the profile rows render with data");
+  assert.match(adminHtml, /Ollama GLM/);
+  // The type state renders the member-friendly label for the internal key —
+  // including the assigned branch, where the raw key would otherwise print.
+  const assigned = renderToString(React.createElement(TypeAssignmentState, {
+    typeState: { state: "assigned", agentType: "household-member", profile: { name: "Kids model", modelId: "gemma4:e2b-mlx", providerClass: "native-mlx" } }, error: "",
+  }));
+  assert.ok(!assigned.includes("household-member"), "the schema string never renders on the type state");
+  assert.match(assigned, /Personal agents \(per member\)/);
+  const unassigned = renderToString(React.createElement(TypeAssignmentState, {
+    typeState: { state: "unassigned", agentType: "household-member", detail: "Nothing is assigned to this agent type yet." }, error: "",
+  }));
+  assert.ok(!unassigned.includes("household-member"));
+  // An assignment row names the member AND their agent (the member-chosen
+  // name of record); a DID never renders.
+  const row = renderToString(React.createElement(AssignmentRow, {
+    row: { _id: "as1", target: { memberId: "did:porch:kid" }, profile: { name: "Kids model", modelId: "gemma4:e2b-mlx", providerClass: "native-mlx" }, assignedAt: "2026-11-28T00:00:00.000Z", agentName: "Rosie" },
+    busy: false, onRevoke: () => {}, names: [{ did: "did:porch:kid", name: "June" }],
+  }));
+  assert.ok(!row.includes("did:"), "a DID never renders on an assignment row");
+  assert.match(row, /June/);
+  assert.match(row, /Rosie/, "the member-chosen agent name renders on the assignment row");
+  // Source-level: the old user-facing jargon strings are gone from the tab.
+  assert.doesNotMatch(agentSource, /The household-member agent type|Household-member agent type/);
 });

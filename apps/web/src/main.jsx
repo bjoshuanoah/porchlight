@@ -50,7 +50,7 @@ import { Join, Settings, Pair, DeviceLink, WhoIsHere, Setup, UserSwitcher, hasLo
 // the family organizer, and the home-management/security components.
 import { SettingsShell } from "./settings-shell.jsx";
 import { SecurityShell } from "./security-shell.jsx";
-import { AgentExplained } from "./agent.jsx";
+import { MemberAgentEntry } from "./agent.jsx";
 import { createHomeActions } from "./home-actions.js";
 // PORCH-159: the everyday Home surface keeps the route half in this ladder;
 // the settings/Security shells mount their own HomeDashboard instances.
@@ -2021,9 +2021,11 @@ function App() {
   else if (route === "/home" || route.startsWith("/home/")) page = <HomeDashboard {...props} section={(route.split("/")[2] || "rooms")} />;
   // PORCH-159: the Overwatch, People & Things, and Watchlists surfaces leave
   // the top level (Settings / Security host them); the top-level agent item
-  // names the member agent experience, which has not shipped — the explained
-  // state, never a dead link to a surface that does not exist.
-  else if (route === "/agent") page = <AgentExplained {...props} />;
+  // names the member agent experience.
+  // PORCH-162: that surface is the member's OWN named agent — the member-
+  // chosen name at the top level, and before any agent exists the explained
+  // empty state with the real creation path (naming persists hub-side).
+  else if (route === "/agent") page = <MemberAgentEntry actions={actions} navigate={navigate} />;
   else if (!connections.length) page = <Join {...props} />;
   else page = <Timeline {...props} />;
   // PORCH-051: which install surface this device earns — capability checks
