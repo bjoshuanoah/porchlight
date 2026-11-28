@@ -250,6 +250,24 @@ test("recognition parse plan: the hub's recognition prefix parses under the plan
 	const refusalBody = (await reach.json()) as Json;
 	assert.equal(refusalBody.code, "E_MUST_SIGN_IN");
 
+	// PORCH-142 requeue (Brian's work review, Nov 28, 2026: "I just get a
+	// 413 whenever I try to add a person or train an item"): TRAINING rides
+	// the same scoped prefix. A multi-hundred-KB train-class body parses and
+	// reaches the plane's watchlist route (identity refusal, JSON) — never
+	// the ~100 kb default's HTML 413.
+	const trainBig = JSON.stringify({
+		homeId: "home-1", label: "'63 Chevy Impala",
+		frames: [{ format: "jpeg", data: "x".repeat(300 * 1024) }],
+	});
+	const trainReach = await fetch(`${base}/api/recognition/watchlists?homeId=home-1`, {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: trainBig,
+	});
+	assert.equal(trainReach.status, 401);
+	assert.match(trainReach.headers.get("content-type") ?? "", /application\/json/);
+	assert.equal(((await trainReach.json()) as Json).code, "E_MUST_SIGN_IN");
+
 	// Over the cap of record the parse layer still refuses 413 — the plane's
 	// cap never changes, the number stays single (MAX_BODY_BYTES).
 	const over = JSON.stringify({ homeId: "home-1", kind: "face", name: "Mom", frames: [{ format: "jpeg", data: "x".repeat(10_000_001) }] });
