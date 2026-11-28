@@ -28,7 +28,8 @@ import {
   accuracyStatement, detectionCopy, detectionsForClass, examplesCopy,
   purgeReceipt, scopeHint, scopeLabel, thumbnailsOf, validateClassDraft,
 } from "./watchlists-model.js";
-import { confidencePercent, decisionLabelOf, frameFromDataUrl } from "./people-model.js";
+import { confidencePercent, decisionLabelOf } from "./people-model.js";
+import { framesFromFiles } from "./photo-frames.js";
 
 const messageOf = (error) => error?.message || "That did not work. Please try again.";
 
@@ -196,24 +197,10 @@ export function CreatePanel({ ownerHere, busy, error, draftCopy, onTrain }) {
   };
 
   const pickExamples = (files) => {
-    const list = Array.from(files ?? []).slice(0, 3);
-    const picked = [];
-    let pending = list.length;
-    let refused = false;
-    for (const file of list) {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const frame = frameFromDataUrl(String(reader.result ?? ""));
-        if (frame) picked.push(frame);
-        else refused = true;
-        pending -= 1;
-        if (pending === 0) {
-          setFrames(picked.slice(0, 3));
-          setFormError(refused && picked.length === 0 ? "Use a JPEG photo." : "");
-        }
-      };
-      reader.readAsDataURL(file);
-    }
+    void framesFromFiles(files).then(({ frames: picked, refused }) => {
+      setFrames(picked);
+      setFormError(refused && picked.length === 0 ? "Use a JPEG photo." : "");
+    });
   };
 
   const submit = () => {
@@ -262,24 +249,10 @@ function RetrainDialog({ cls, open, busy, error, onClose, onSubmit }) {
   const [formError, setFormError] = useState("");
 
   const pickExamples = (files) => {
-    const list = Array.from(files ?? []).slice(0, 3);
-    const picked = [];
-    let pending = list.length;
-    let refused = false;
-    for (const file of list) {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const frame = frameFromDataUrl(String(reader.result ?? ""));
-        if (frame) picked.push(frame);
-        else refused = true;
-        pending -= 1;
-        if (pending === 0) {
-          setFrames(picked.slice(0, 3));
-          setFormError(refused && picked.length === 0 ? "Use a JPEG photo." : "");
-        }
-      };
-      reader.readAsDataURL(file);
-    }
+    void framesFromFiles(files).then(({ frames: picked, refused }) => {
+      setFrames(picked);
+      setFormError(refused && picked.length === 0 ? "Use a JPEG photo." : "");
+    });
   };
 
   const submit = () => {

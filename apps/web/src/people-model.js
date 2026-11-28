@@ -268,15 +268,6 @@ export const ENROLL_FOR_OPTIONS = [
   { value: "visit", label: ENROLLED_VISIT_LABEL },
 ];
 
-/** A data URL's base64 payload as the contract's enrollment frame — only a
- * real JPEG data URL converts (the frames' format of record is "jpeg");
- * anything else contributes nothing, never a guessed frame. */
-export function frameFromDataUrl(dataUrl) {
-  if (typeof dataUrl !== "string") return null;
-  const match = dataUrl.match(/^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/);
-  return match ? { format: "jpeg", data: match[1] } : null;
-}
-
 /**
  * The client-side shape check for an enrollment draft — the same plain
  * language the plane refuses with, before the wire ever sees it:
