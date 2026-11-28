@@ -12,11 +12,12 @@ import { Router } from "express";
  *   automation: import("./controllers/automation.controller.js").AutomationController,
  *   camera: import("./controllers/camera.controller.js").CameraController,
  *   event: import("./controllers/event.controller.js").EventController,
+ *   discovery: import("./controllers/discovery.controller.js").DiscoveryController,
  * }} controllers
  */
 export function createHomeRouter(controllers) {
   const router = Router();
-  const { home, device, automation, camera, event } = controllers;
+  const { home, device, automation, camera, event, discovery } = controllers;
 
   // Homes: create, list, rename, and the in-view read the home switch rides.
   router.post("/homes", home.create);
@@ -33,7 +34,12 @@ export function createHomeRouter(controllers) {
   router.put("/areas/:areaId", home.updateArea);
 
   // Devices: register, rename/move, list, read-back refresh, and the
-  // confirmed-state command lifecycle.
+  // confirmed-state command lifecycle. Discovery-first onboarding
+  // (PORCH-161): the scan and the confirmation-gated onboarding live on
+  // their own routes BEFORE the :deviceId reads — the manual register
+  // route below stays as the explicit fallback, never the front door.
+  router.post("/homes/:homeId/devices/discovery", discovery.discover);
+  router.post("/homes/:homeId/devices/discovery/confirm", discovery.confirm);
   router.post("/homes/:homeId/devices", device.register);
   router.get("/homes/:homeId/devices", device.list);
   router.get("/homes/:homeId/devices/:deviceId", device.get);

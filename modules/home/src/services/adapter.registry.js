@@ -103,6 +103,76 @@ export class DeviceAdapterManager {
   onReport(handler) {
     this.reportHandlers.add(handler);
   }
+
+  /**
+   * The hub-protocol scan seam (PORCH-161): every connected adapter that
+   * implements discover() contributes candidates from the protocols IT is
+   * connected to ("hub-protocol scans where a connected hub exposes them").
+   * Each adapter degrades independently, like a discoverer: one dead source
+   * lands an error row, the others' candidates still return. Bounded like
+   * every send/read — an adapter scan can never stall the whole scan.
+   */
+  async discoverAll({ timeoutMs = this.commandTimeoutMs } = {}) {
+    const candidates = [];
+    const scans = [];
+    for (const adapter of this.adapters.values()) {
+      if (typeof adapter.discover !== "function") continue;
+      try {
+        const found = await bounded(
+          Promise.resolve().then(() => adapter.discover()),
+          timeoutMs,
+          `${adapter.name} didn't finish its discovery scan in time.`,
+        );
+        const rows = Array.isArray(found) ? found : [];
+        for (const row of rows) {
+          const candidate = normalizeScanCandidate(row, adapter.name);
+          if (candidate) candidates.push(candidate);
+        }
+        scans.push({ name: `${adapter.name} adapter`, protocol: adapter.name, count: rows.length });
+      } catch (cause) {
+        scans.push({
+          name: `${adapter.name} adapter`,
+          protocol: adapter.name,
+          count: 0,
+          error: String(cause?.message ?? cause ?? "The adapter's scan didn't answer."),
+        });
+      }
+    }
+    return { candidates, scans };
+  }
+}
+
+function normalizeScanCandidate(row, protocol) {
+  const address = typeof row?.address === "string" ? row.address.trim().slice(0, 160) : "";
+  if (!address) return null;
+  const candidate = {
+    address,
+    protocol,
+    adapterName: typeof row?.adapterName === "string" && row.adapterName.trim() ? row.adapterName.trim().slice(0, 160) : protocol,
+  };
+  for (const field of ["name", "vendor", "deviceClass", "binding"]) {
+    if (typeof row?.[field] === "string" && row[field].trim()) candidate[field] = row[field].trim().slice(0, 160);
+  }
+  if (Array.isArray(row?.capabilities)) {
+    candidate.capabilities = row.capabilities
+      .filter((capability) => typeof capability === "string" && capability.trim())
+      .map((capability) => capability.trim().slice(0, 64))
+      .slice(0, 8);
+  } else {
+    candidate.capabilities = [];
+  }
+  if (row?.requiresCredentials === true) {
+    candidate.requiresCredentials = true;
+    candidate.credentialFields = (Array.isArray(row?.credentialFields) ? row.credentialFields : [])
+      .filter((field) => typeof field?.name === "string" && field.name.trim())
+      .slice(0, 4)
+      .map((field) => ({
+        name: field.name.trim().slice(0, 64),
+        label: typeof field?.label === "string" && field.label.trim() ? field.label.trim().slice(0, 120) : field.name.trim(),
+      }));
+    candidate.credentialTransient = row?.credentialTransient === true;
+  }
+  return candidate;
 }
 
 function normalizeDeviceOutcome(outcome) {

@@ -10,10 +10,14 @@ import { signDevicePayload } from "./device.js";
 const enc = encodeURIComponent;
 
 function requireConnection(active) {
-  if (!active?.url || !active.token || !active.identity?.id || !active.deviceId) {
+  // The home plane verifies the device-bound IDENTITY session server-side
+  // (verifyAccessTokenWithDevice), so every home call presents the open
+  // identity's own token — the agent-actions pattern — never the membership
+  // session (membership tokens 401 here: E_MUST_SIGN_IN gate everywhere).
+  if (!active?.url || !active.identityToken || !active.identity?.id || !active.deviceId) {
     throw new Error("Connect this device to your family's hub to manage your home.");
   }
-  return active;
+  return { ...active, token: active.identityToken };
 }
 
 export function createHomeActions(active, { navigate: _navigate } = {}) {
@@ -69,6 +73,25 @@ export function createHomeActions(active, { navigate: _navigate } = {}) {
       `home/homes/${enc(homeId)}/devices`,
       { name, areaId, capabilities: Array.isArray(capabilities) ? capabilities : [], adapter },
     ),
+
+    // PORCH-161: discovery-first onboarding — the POST scan reads the hub's
+    // fresh scan (owner-only hub-side), and the signed confirm is the ONE
+    // write that joins a discovered device (nothing auto-joins). The scan
+    // rides the open identity session; the confirm rides the device-signed
+    // write envelope like every other home mutation.
+    discoverDevices: (homeId) => request(
+      requireConnection(active),
+      `home/homes/${enc(homeId)}/devices/discovery`,
+      { method: "POST" },
+    ),
+
+    confirmDiscoveredDevice: (homeId, draft = {}) => {
+      const payload = { ...draft };
+      for (const key of Object.keys(payload)) {
+        if (payload[key] === undefined) delete payload[key];
+      }
+      return signed(`home/homes/${enc(homeId)}/devices/discovery/confirm`, payload);
+    },
 
     updateDevice: (deviceId, patch = {}) => signed(`home/devices/${enc(deviceId)}`, patch, "PUT"),
 

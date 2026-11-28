@@ -62,6 +62,16 @@ const controllableOf = (devices) => devices.filter(hasControl);
 const COMMAND_LABELS = { turnOn: "Turn on", turnOff: "Turn off" };
 const commandLabel = (command) => COMMAND_LABELS[command] ?? command;
 
+// PORCH-161: discovery-first onboarding copy — the scan presents candidates
+// by name and vendor; the owner never types an address in this flow.
+const PROTOCOL_LABELS = { matter: "Matter", mdns: "mDNS", ssdp: "SSDP/UPnP" };
+const protocolLabel = (protocol) => PROTOCOL_LABELS[protocol] ?? String(protocol ?? "").replace(/^./, (c) => c.toUpperCase());
+const CAPABILITY_LABELS = {
+  switch: "Switch", light: "Light", thermostat: "Thermostat", lock: "Lock",
+};
+const capabilityLabel = (capability) => CAPABILITY_LABELS[capability] ?? capability;
+const DEVICE_CAPABILITIES = ["switch", "light", "thermostat", "lock"];
+
 const EVENT_CLASSES = ["vehicle", "person", "animal", "button", "door"];
 
 // Membership is the first access class of record (PORCH-138); the home row
@@ -86,6 +96,8 @@ const AUDIT_LABELS = {
   "grant": "Visit granted",
   "family-distribute": "Family share set",
   "revoke": "Visit ended",
+  // PORCH-161 discovery events
+  "discovery": "Device discovery",
 };
 const auditLabel = (type) => AUDIT_LABELS[type] ?? String(type || "Event").replace(/[._-]+/g, " ").replace(/^./, (c) => c.toUpperCase());
 
@@ -693,20 +705,299 @@ export function FamilyCard({ family, myDid, mutate, agent, names = null, loadCan
 
 // --- dialogs ----------------------------------------------------------------
 
+/**
+ * The discovery-first add-device dialog (PORCH-161, PRD 1: discovery first,
+ * never address entry). On open it scans; candidates present by name,
+ * vendor, and device class (capabilities chips where readable); confirming
+ * one collects ONLY what it needs — the area, and its credentials once when
+ * the device demands them — then the hub onboards with a live state
+ * read-back whose outcome renders (confirmed, or the stale reason). Manual
+ * entry is the named fallback reached from the bottom of this dialog, never
+ * the front door, and no flow screen takes an address as owner input.
+ */
+function AddDeviceDialog({
+  open, home, areas, discovery, onManual, onAdded, closeDialog,
+}) {
+  const [scan, setScan] = useState({ loading: false, error: "", candidates: [], scans: [] });
+  const [pickedId, setPickedId] = useState(null);
+  const [draft, setDraft] = useState({ name: "", areaId: "", capabilities: [], credentials: {} });
+  const [confirming, setConfirming] = useState(false);
+  const [outcome, setOutcome] = useState(null);
+  const [error, setError] = useState("");
+  const [manual, setManual] = useState(false);
+  const [manualDraft, setManualDraft] = useState({
+    name: "", areaId: "", capabilities: ["switch"], extraCapabilities: "", adapter: "", binding: "",
+  });
+
+  const candidate = (scan.candidates ?? []).find((row) => row._id === pickedId) ?? null;
+
+  const runScan = async () => {
+    setScan({ loading: true, error: "", candidates: [], scans: [] });
+    setPickedId(null);
+    setOutcome(null);
+    setError("");
+    try {
+      const result = await discovery.discover(home._id);
+      const rows = Array.isArray(result?.candidates) ? result.candidates : [];
+      setScan({ loading: false, error: "", candidates: rows, scans: result?.scans ?? [] });
+    } catch (cause) {
+      setScan({ loading: false, error: messageOf(cause), candidates: [], scans: [] });
+    }
+  };
+
+  useEffect(() => {
+    // Every open starts fresh: a new scan first — discovery is the front door.
+    setScan({ loading: false, error: "", candidates: [], scans: [] });
+    setPickedId(null);
+    setDraft({ name: "", areaId: "", capabilities: [], credentials: {} });
+    setOutcome(null);
+    setError("");
+    setManual(false);
+    setManualDraft({ name: "", areaId: "", capabilities: ["switch"], extraCapabilities: "", adapter: "", binding: "" });
+    if (open && home?._id && typeof discovery?.discover === "function") void runScan();
+    // eslint-disable-next-line react-hooks/exhaustive-deps — reset on open only
+  }, [open, home?._id]);
+
+  const pick = (row) => {
+    setPickedId((_current) => (_current === row._id ? null : row._id));
+    setOutcome(null);
+    setError("");
+    setDraft({
+      name: row.name ?? "",
+      areaId: "",
+      capabilities: Array.isArray(row.capabilities) ? [...row.capabilities] : [],
+      credentials: {},
+    });
+  };
+
+  const toggleCapability = (capability) => setDraft((current) => ({
+    ...current,
+    capabilities: current.capabilities.includes(capability)
+      ? current.capabilities.filter((item) => item !== capability)
+      : [...current.capabilities, capability],
+  }));
+
+  const submitConfirm = async () => {
+    if (!candidate || !draft.areaId) return;
+    setConfirming(true);
+    setError("");
+    try {
+      const result = await discovery.confirm(home._id, {
+        candidateId: candidate._id,
+        areaId: draft.areaId,
+        name: draft.name.trim() || undefined,
+        capabilities: draft.capabilities,
+        credentials: Object.keys(draft.credentials).length ? draft.credentials : undefined,
+      });
+      setOutcome(result?.read ?? { outcome: "failed", reason: "The device didn't report its state." });
+      await onAdded?.();
+    } catch (cause) {
+      setError(messageOf(cause));
+    } finally {
+      setConfirming(false);
+    }
+  };
+
+  const submitManual = async () => {
+    const capabilities = [
+      ...manualDraft.capabilities,
+      ...manualDraft.extraCapabilities.split(",").map((item) => item.trim()).filter(Boolean),
+    ];
+    await onManual({
+      name: manualDraft.name.trim(),
+      areaId: manualDraft.areaId,
+      capabilities,
+      adapter: { name: manualDraft.adapter.trim(), binding: manualDraft.binding.trim() || manualDraft.name.trim() },
+    });
+    closeDialog();
+  };
+
+  const busy = scan.loading || confirming;
+
+  return (
+    <Dialog open={open} onClose={closeDialog} fullWidth maxWidth="sm">
+      <DialogTitle>Add a device</DialogTitle>
+      <DialogContent>
+        {!manual && (
+          <>
+            <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
+              Porchlight scans the home network and proposes the devices it finds — you confirm what joins. Nothing joins without your confirmation.
+            </Typography>
+            {scan.loading && (
+              <Stack direction="row" spacing={1.5} alignItems="center" sx={{ mt: 2 }}>
+                <CircularProgress size={18} />
+                <Typography variant="body2" sx={{ color: "text.secondary" }}>Scanning the home network…</Typography>
+              </Stack>
+            )}
+            {scan.error && <Alert severity="warning" sx={{ mt: 2 }}>{scan.error}</Alert>}
+            {!scan.loading && !scan.error && (scan.candidates?.length ?? 0) === 0 && (
+              <Box sx={{ mt: 2 }}>
+                <ExplainedEmpty
+                  title="Discovery didn't see any devices yet"
+                  reason="Make sure the device is powered on and connected to this home's network, then scan again — or add it with manual entry below."
+                />
+                <Box sx={{ mt: 1.5 }}>
+                  <Button size="small" startIcon={<RefreshOutlined />} onClick={runScan}>Scan again</Button>
+                </Box>
+              </Box>
+            )}
+            {(scan.candidates ?? []).map((row) => (
+              <Paper
+                key={row._id}
+                elevation={0}
+                onClick={() => pick(row)}
+                sx={{
+                  p: 1.5, mb: 1, borderRadius: 3, cursor: "pointer",
+                  border: "1px solid",
+                  borderColor: row._id === pickedId ? "primary.main" : "var(--porch-border)",
+                  bgcolor: "var(--porch-surface)",
+                }}
+              >
+                <Stack direction="row" alignItems="center" justifyContent="space-between">
+                  <Box>
+                    <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
+                      {row.name || row.vendor || row.deviceClass || "Found device"}
+                    </Typography>
+                    <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                      {[row.vendor, row.deviceClass, protocolLabel(row.protocol)].filter(Boolean).join(" · ")}
+                    </Typography>
+                  </Box>
+                  <Stack direction="row" spacing={0.75}>
+                    {(row.capabilities ?? []).slice(0, 4).map((capability) => (
+                      <Chip key={capability} size="small" variant="outlined" label={capabilityLabel(capability)} />
+                    ))}
+                  </Stack>
+                </Stack>
+              </Paper>
+            ))}
+            {candidate && (
+              <Paper elevation={0} sx={{ p: 2, mt: 1.5, borderRadius: 3, border: "1px solid", borderColor: "var(--porch-border)", bgcolor: "var(--porch-surface)" }}>
+                <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>Confirm {candidate.name || candidate.vendor || "this device"}</Typography>
+                <TextField
+                  margin="dense" size="small" label="Device name" fullWidth
+                  value={draft.name} onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))}
+                  placeholder="Any household label works"
+                />
+                <FormControl fullWidth margin="dense" size="small">
+                  <InputLabel>Area</InputLabel>
+                  <Select value={draft.areaId} label="Area" onChange={(event) => setDraft((current) => ({ ...current, areaId: event.target.value }))}>
+                    {areas.map((area) => <MenuItem key={area._id} value={area._id}>{area.name}</MenuItem>)}
+                  </Select>
+                </FormControl>
+                <Stack direction="row" spacing={0.75} sx={{ mt: 1, flexWrap: "wrap", rowGap: 0.75 }}>
+                  {DEVICE_CAPABILITIES.map((capability) => (
+                    <Chip
+                      key={capability}
+                      size="small"
+                      variant="outlined"
+                      label={capabilityLabel(capability)}
+                      clickable
+                      color={draft.capabilities.includes(capability) ? "primary" : "default"}
+                      onClick={() => toggleCapability(capability)}
+                    />
+                  ))}
+                </Stack>
+                {(!candidate.capabilities?.length) && (
+                  <Typography variant="caption" sx={{ color: "text.secondary", display: "block", mt: 0.5 }}>
+                    The device didn't report what it can do — pick its abilities here.
+                  </Typography>
+                )}
+                {candidate.requiresCredentials && (
+                  (candidate.credentialFields ?? []).filter((field) => !candidate.credentialsKnown || candidate.credentialTransient).map((field) => (
+                    <TextField
+                      key={field.name}
+                      margin="dense" size="small" fullWidth
+                      label={field.label ?? field.name}
+                      value={draft.credentials[field.name] ?? ""}
+                      onChange={(event) => setDraft((current) => ({ ...current, credentials: { ...current.credentials, [field.name]: event.target.value } }))}
+                      helperText="Asked once — stored on this hub alone."
+                    />
+                  ))
+                )}
+                {candidate.requiresCredentials && candidate.credentialsKnown && !candidate.credentialTransient && (
+                  <Typography variant="caption" sx={{ color: "text.secondary", display: "block", mt: 0.5 }}>
+                    Using the credentials Porchlight already remembers for this device.
+                  </Typography>
+                )}
+                {error && <Alert severity="warning" sx={{ mt: 1.5 }}>{error}</Alert>}
+                {outcome && (
+                  <Alert severity={outcome.outcome === "confirmed" ? "success" : "info"} sx={{ mt: 1.5 }}>
+                    {outcome.outcome === "confirmed"
+                      ? "Added — the device reported its current state."
+                      : `Added — it hasn't reported its state yet (${outcome.reason ?? "unreachable"}), so it shows as stale until it answers.`}
+                  </Alert>
+                )}
+                <Button
+                  variant="contained" fullWidth sx={{ mt: 1.5 }}
+                  disabled={busy || !draft.areaId}
+                  onClick={submitConfirm}
+                >
+                  {busy ? <CircularProgress size={18} /> : outcome?.outcome === "confirmed" ? "Closed — Add another" : "Confirm device"}
+                </Button>
+              </Paper>
+            )}
+            <Divider sx={{ mt: 2.5 }} />
+            <Typography variant="caption" sx={{ color: "text.secondary", display: "block", mt: 1.5 }}>
+              Discovery can't see your device? Manual entry is the fallback — you name what it is and how it connects.
+            </Typography>
+            <Button size="small" onClick={() => setManual(true)}>Add manually instead</Button>
+          </>
+        )}
+        {manual && (
+          <>
+            <TextField autoFocus margin="dense" label="Device name" fullWidth value={manualDraft.name} onChange={(event) => setManualDraft((current) => ({ ...current, name: event.target.value }))} />
+            <FormControl fullWidth margin="dense">
+              <InputLabel>Area</InputLabel>
+              <Select value={manualDraft.areaId} label="Area" onChange={(event) => setManualDraft((current) => ({ ...current, areaId: event.target.value }))}>
+                {areas.map((area) => <MenuItem key={area._id} value={area._id}>{area.name}</MenuItem>)}
+              </Select>
+            </FormControl>
+            <FormControlLabel
+              control={<Checkbox checked={manualDraft.capabilities.includes("switch")} onChange={(event) => setManualDraft((current) => ({ ...current, capabilities: event.target.checked ? [...current.capabilities, "switch"] : current.capabilities.filter((item) => item !== "switch") }))} />}
+              label="Can switch on and off"
+            />
+            <FormControlLabel
+              control={<Checkbox checked={manualDraft.capabilities.includes("light")} onChange={(event) => setManualDraft((current) => ({ ...current, capabilities: event.target.checked ? [...current.capabilities, "light"] : current.capabilities.filter((item) => item !== "light") }))} />}
+              label="Is a light"
+            />
+            <TextField
+              margin="dense" label="Other capabilities (comma-separated)" fullWidth value={manualDraft.extraCapabilities}
+              onChange={(event) => setManualDraft((current) => ({ ...current, extraCapabilities: event.target.value }))} placeholder="motion, temperature"
+            />
+            <TextField margin="dense" label="Adapter" fullWidth value={manualDraft.adapter} onChange={(event) => setManualDraft((current) => ({ ...current, adapter: event.target.value }))} placeholder="matter" />
+            <TextField margin="dense" label="Adapter binding" fullWidth value={manualDraft.binding} onChange={(event) => setManualDraft((current) => ({ ...current, binding: event.target.value }))} placeholder="matter-node-1" />
+            {error && <Alert severity="warning" sx={{ mt: 1.5 }}>{error}</Alert>}
+            <Button size="small" sx={{ mt: 1 }} onClick={() => { setManual(false); setError(""); }}>Back to the scan</Button>
+          </>
+        )}
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={closeDialog}>{outcome?.outcome === "confirmed" ? "Done" : "Cancel"}</Button>
+        {manual && (
+          <Button
+            variant="contained"
+            disabled={busy || !manualDraft.name.trim() || !manualDraft.areaId || !manualDraft.adapter.trim()}
+            onClick={submitManual}
+          >
+            {busy ? <CircularProgress size={18} /> : "Register"}
+          </Button>
+        )}
+      </DialogActions>
+    </Dialog>
+  );
+}
+
 function HomeDialogs({
   dialog, busy, dialogError, closeDialog,
   home, areas, controllableDevices, devices, scenes, families,
   memberNames = null, loadCandidates = null,
+  deviceDiscovery = null, onDiscovered = null,
   onCreateHome, onRenameHome, onAddArea, onAddDevice, onAddScene, onAddAutomation,
   onCreateGrant,
 }) {
   const [name, setName] = useState("");
   const [kind, setKind] = useState("room");
   const [areaId, setAreaId] = useState("");
-  const [capabilities, setCapabilities] = useState([]);
-  const [extraCapabilities, setExtraCapabilities] = useState("");
-  const [adapterName, setAdapterName] = useState("");
-  const [adapterBinding, setAdapterBinding] = useState("");
   const [actionRows, setActionRows] = useState([{ deviceId: "", command: "" }]);
   const [eventClass, setEventClass] = useState("vehicle");
   const [afterDark, setAfterDark] = useState(false);
@@ -824,49 +1115,17 @@ function HomeDialogs({
         </DialogActions>
       </Dialog>
 
-      {/* Register device */}
-      <Dialog open={open("add-device")} onClose={closeDialog} fullWidth maxWidth="xs">
-        <DialogTitle>Register a device</DialogTitle>
-        <DialogContent>
-          <TextField autoFocus margin="dense" label="Device name" fullWidth value={name} onChange={(event) => setName(event.target.value)} />
-          <FormControl fullWidth margin="dense">
-            <InputLabel>Area</InputLabel>
-            <Select value={areaId} label="Area" onChange={(event) => setAreaId(event.target.value)}>
-              {areas.map((area) => <MenuItem key={area._id} value={area._id}>{area.name}</MenuItem>)}
-            </Select>
-          </FormControl>
-          <FormControlLabel
-            control={<Checkbox checked={capabilities.includes("switch")} onChange={(event) => setCapabilities((current) => (event.target.checked ? [...current, "switch"] : current.filter((item) => item !== "switch")))} />}
-            label="Can switch on and off"
-          />
-          <FormControlLabel
-            control={<Checkbox checked={capabilities.includes("light")} onChange={(event) => setCapabilities((current) => (event.target.checked ? [...current, "light"] : current.filter((item) => item !== "light")))} />}
-            label="Is a light"
-          />
-          <TextField
-            margin="dense" label="Other capabilities (comma-separated)" fullWidth value={extraCapabilities}
-            onChange={(event) => setExtraCapabilities(event.target.value)} placeholder="motion, temperature"
-          />
-          <TextField margin="dense" label="Adapter" fullWidth value={adapterName} onChange={(event) => setAdapterName(event.target.value)} placeholder="hue" />
-          <TextField margin="dense" label="Adapter binding" fullWidth value={adapterBinding} onChange={(event) => setAdapterBinding(event.target.value)} placeholder="living-lamp-1" />
-          {errorLine}
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={closeDialog}>Cancel</Button>
-          <Button
-            variant="contained"
-            disabled={busy || !name.trim() || !areaId || !adapterName.trim()}
-            onClick={() => onAddDevice({
-              name,
-              areaId,
-              capabilities: [...capabilities, ...extraCapabilities.split(",").map((item) => item.trim()).filter(Boolean)],
-              adapter: { name: adapterName.trim(), binding: adapterBinding.trim() },
-            })}
-          >
-            {busy ? <CircularProgress size={18} /> : "Register"}
-          </Button>
-        </DialogActions>
-      </Dialog>
+      {/* Add device — discovery first (PORCH-161): the scan proposes
+          candidates; manual entry lives inside it as the named fallback. */}
+      <AddDeviceDialog
+        open={open("add-device")}
+        home={home}
+        areas={areas}
+        discovery={deviceDiscovery}
+        onManual={onAddDevice}
+        onAdded={onDiscovered}
+        closeDialog={closeDialog}
+      />
 
       {/* New scene */}
       <Dialog open={open("add-scene")} onClose={closeDialog} fullWidth maxWidth="sm">
@@ -1890,6 +2149,13 @@ export function HomeDashboard({ data, actions, section = null, subNav = true, na
     await loadHome(home._id);
   });
 
+  // PORCH-161: a confirmed candidate reloads the device list (the hub read
+  // the candidate's live state at onboarding) — the dialog stays open so the
+  // read-back outcome and the next confirm render in place.
+  const onDiscovered = async () => {
+    await loadHome(home._id);
+  };
+
   const submitAddScene = submitWith(async ({ name: name_, rows }) => {
     await actions.createScene(home._id, { name: name_, actions: rows.filter((row) => row.deviceId && row.command) });
     await loadHome(home._id);
@@ -2053,18 +2319,30 @@ export function HomeDashboard({ data, actions, section = null, subNav = true, na
       )}
 
       {shows('devices') && (
-        <Box sx={{ mt: 2 }}>
-          {!visitorAccess && (
-            <Button
-              size="small"
-              startIcon={<AddOutlined />}
-              onClick={() => openDialog("add-device")}
-              disabled={!areas.length}
-            >
-              {anyDevices ? "Register another device" : "Register your first device"}
-            </Button>
+        <>
+          {/* PORCH-161: the home is unusable without devices — the
+              empty state renders the discovery surface as the explained
+              path forward, never a blank panel. */}
+          {!anyDevices && !visitorAccess && (
+            <ExplainedEmpty
+              title="Your home needs devices before it can act"
+              reason="Porchlight scans the home network and proposes the devices it finds — you confirm what joins, and nothing auto-joins. Manual entry stays as the fallback."
+              sx={{ mt: 1 }}
+            />
           )}
-        </Box>
+          <Box sx={{ mt: 2 }}>
+            {!visitorAccess && (
+              <Button
+                size="small"
+                startIcon={<AddOutlined />}
+                onClick={() => openDialog("add-device")}
+                disabled={!areas.length}
+              >
+                {anyDevices ? "Add another device" : "Find devices to add"}
+              </Button>
+            )}
+          </Box>
+        </>
       )}
       <Divider sx={{ mt: 4 }} />
 
@@ -2249,6 +2527,8 @@ export function HomeDashboard({ data, actions, section = null, subNav = true, na
         dialog={dialog} busy={busy} dialogError={dialogError} closeDialog={closeDialog}
         home={home} homes={homes} areas={areas} controllableDevices={controllableDevices}
         devices={devices} scenes={scenes} families={families}
+        deviceDiscovery={ownerHere && actions?.discoverDevices && actions?.confirmDiscoveredDevice ? { discover: actions.discoverDevices, confirm: actions.confirmDiscoveredDevice } : null}
+        onDiscovered={onDiscovered}
         onCreateHome={submitCreateHome}
         onRenameHome={submitRenameHome}
         onAddArea={submitAddArea}
