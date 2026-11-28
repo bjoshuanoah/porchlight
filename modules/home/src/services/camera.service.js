@@ -135,6 +135,20 @@ export class CameraService {
   }
 
   /**
+   * The owner check for an already-resolved identity (PORCH-160): camera
+   * discovery's confirm resolved the session and the device signature
+   * before reaching the onboarding path, so the domain check re-runs here
+   * on the did — the same owner-only verdicts, one path.
+   */
+  async authorizeOwnerForActor({ did, homeId } = {}) {
+    const authorized = await this.homes.authorizeMember({ did, homeId });
+    if (authorized.access?.accessClass !== "owner-membership" || authorized.role !== "owner") {
+      return fail("E_NOT_PERMITTED", "This camera surface belongs to the home's owner.");
+    }
+    return authorized;
+  }
+
+  /**
    * Require the engine connection of record. Camera surfaces are the
    * bridge's projection of an engine that is a separate service: with no
    * connection they fail closed and explain themselves — never a healthy
@@ -151,10 +165,23 @@ export class CameraService {
 
   /** POST /homes/:homeId/cameras — add + validate one camera (owner, signed). */
   async register({ accessToken, homeId, payload, signature } = {}) {
-    const { did } = await this.authorizeOwner(accessToken, homeId);
+    const authorized = await this.authorizeOwner(accessToken, homeId);
     await requireSignedSession({
       accessToken, payload, signature, verifySession: this.verifySession, registeredDeviceKey: this.registeredDeviceKey,
     });
+    return this.registerForActor({ did: authorized.did, homeId, payload, signature });
+  }
+
+  /**
+   * The ONE camera onboarding path of record (PORCH-160): the manual
+   * register route and camera discovery's signed confirm both land here, so
+   * a discovered camera rides normal onboarding exactly like a manual add —
+   * engine RTSP validation (nothing joins unvalidated), recording enable,
+   * and the home/area association. The caller owns authorization and the
+   * device-signed session envelope; onboard does the domain and the audit.
+   */
+  async registerForActor({ did, homeId, payload, signature = null } = {}) {
+    await this.authorizeOwnerForActor({ did, homeId });
     const name = cleanName(payload?.name);
     const rtsp = typeof payload?.rtsp === "string" ? payload.rtsp.trim() : "";
     if (!rtsp) return fail("E_VALIDATION", "Point the camera at the home's engine — a camera URL is required.");
@@ -197,6 +224,41 @@ export class CameraService {
       outcome: "confirmed",
     });
     return { camera: this.view(camera) };
+  }
+
+  /**
+   * The onboarding's live-video verify (PORCH-160): the standing feed
+   * descriptor answers and its media path opens without a named gap — the
+   * owner still sees the live video themselves when they open the feed.
+   * Anything else reports the reason; never a silent or optimistic
+   * "verified".
+   */
+  async verifyLive(cameraRef) {
+    if (!this.engine) {
+      return { outcome: "unavailable", reason: "the camera engine isn't connected" };
+    }
+    // The served view carries no engineCameraId — resolve the stored
+    // association doc whether the caller hands the view, the doc, or the id.
+    const camera = await this.findOne(
+      typeof cameraRef === "object" ? cameraRef?._id : cameraRef,
+    );
+    const feed = await this.#liveFeed(camera);
+    if (feed?.gap || !feed?.path) {
+      return { outcome: "unavailable", reason: "the engine didn't answer the camera's live feed yet" };
+    }
+    try {
+      const media = await this.engine.openMedia(feed.path);
+      if (media?.gap === "retention-expired") {
+        return { outcome: "unavailable", reason: "the feed path answered past-retention" };
+      }
+      if (media?.gap) {
+        return { outcome: "unavailable", reason: "the live feed path didn't open" };
+      }
+      media.body?.cancel?.();
+      return { outcome: "verified" };
+    } catch (cause) {
+      return { outcome: "unavailable", reason: cause?.message ?? "the live feed path didn't open" };
+    }
   }
 
   /** PUT /cameras/:cameraId — rename or move the covered area (owner, signed). */

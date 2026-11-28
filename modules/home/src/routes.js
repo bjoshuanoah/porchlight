@@ -11,13 +11,14 @@ import { Router } from "express";
  *   device: import("./controllers/device.controller.js").DeviceController,
  *   automation: import("./controllers/automation.controller.js").AutomationController,
  *   camera: import("./controllers/camera.controller.js").CameraController,
+ *   cameraDiscovery: import("./controllers/camera.discovery.controller.js").CameraDiscoveryController,
  *   event: import("./controllers/event.controller.js").EventController,
  *   discovery: import("./controllers/discovery.controller.js").DiscoveryController,
  * }} controllers
  */
 export function createHomeRouter(controllers) {
   const router = Router();
-  const { home, device, automation, camera, event, discovery } = controllers;
+  const { home, device, automation, camera, cameraDiscovery, event, discovery } = controllers;
 
   // Homes: create, list, rename, and the in-view read the home switch rides.
   router.post("/homes", home.create);
@@ -68,6 +69,11 @@ export function createHomeRouter(controllers) {
   // Cameras (PORCH-139): the association store, the owner's camera surfaces,
   // and the bridge's scoped view session. Camera authorization is its own
   // grant scope class — visit grants resolve no camera surface.
+  // PORCH-160: discovery-first onboarding — the camera scan and the
+  // confirmation-gated confirm live BEFORE the :cameraId reads; the manual
+  // register route below stays as the explicit fallback, never the front door.
+  router.post("/homes/:homeId/cameras/discovery", cameraDiscovery.discover);
+  router.post("/homes/:homeId/cameras/discovery/confirm", cameraDiscovery.confirm);
   router.post("/homes/:homeId/cameras", camera.register);
   router.get("/homes/:homeId/cameras", camera.list);
   router.post("/homes/:homeId/cameras/recording", camera.bulkRecording);

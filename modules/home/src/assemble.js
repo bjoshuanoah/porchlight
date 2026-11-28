@@ -9,11 +9,13 @@ import { AutomationService } from "./services/automation.service.js";
 import { GrantService } from "./services/grant.service.js";
 import { HomeAuditService } from "./services/audit.service.js";
 import { CameraService } from "./services/camera.service.js";
+import { CameraDiscoveryService } from "./services/camera.discovery.service.js";
 import { EventService } from "./services/event.service.js";
 import { HomeController } from "./controllers/home.controller.js";
 import { DeviceController } from "./controllers/device.controller.js";
 import { AutomationController } from "./controllers/automation.controller.js";
 import { CameraController } from "./controllers/camera.controller.js";
+import { CameraDiscoveryController } from "./controllers/camera.discovery.controller.js";
 import { EventController } from "./controllers/event.controller.js";
 import { DiscoveryController } from "./controllers/discovery.controller.js";
 import { createHomeRouter } from "./routes.js";
@@ -45,6 +47,13 @@ import { createHomeRouter } from "./routes.js";
  *     closed with plain language; the owner always has the manual fallback.
  *     Only-adapter fleets still discover through the adapters' own
  *     optional discover() scans.
+ *   cameraDiscoveries?: {
+ *     size: number, scan: () => Promise<{candidates: object[], scans: object[]}>,
+ *   } | null,
+ *     PORCH-160: the camera-class scan pipeline (ONVIF WS-Discovery, the
+ *     camera mDNS/SSDP browse, the RTSP probe of the discovered hosts).
+ *     Absent/empty → camera discovery fails closed with plain language;
+ *     the owner always has the manual stream-URL fallback.
  *   orgId?: (() => string | null) | null,
  *     The hub installation's org of record, stamped on homes.
  *   dark?: (() => boolean | null) | null,
@@ -105,6 +114,10 @@ export function assembleHomeModule(store, options = {}) {
   // no cloud-hub surface ever holds device credentials).
   const discoveryCandidates = collection("discovery_candidates");
   const discoveryCredentials = collection("discovery_credentials");
+  // PORCH-160: the camera discovery candidate store (camera-class
+  // candidates {address, vendor, protocol, candidate stream URLs}; camera
+  // credentials share the hub's OWN discovery credential store).
+  const cameraCandidates = collection("camera_candidates");
 
   const audit = new HomeAuditService(homeAudit, now);
   const verifySession = (token) => (options.verifySession ? options.verifySession(token) : Promise.resolve(null));
@@ -174,6 +187,16 @@ export function assembleHomeModule(store, options = {}) {
     audit, discoveries, { verifySession, registeredDeviceKey }, now,
   );
 
+  // PORCH-160: discovery-first camera onboarding. The camera scan pipeline
+  // is injected at the transport layer (the hub builds the network scans);
+  // absent → camera discovery fails closed with plain language, manual
+  // stream-URL entry stays the named fallback.
+  const cameraDiscoveries = options.cameraDiscoveries ?? null;
+  const cameraDiscoveryService = new CameraDiscoveryService(
+    cameraCandidates, discoveryCredentials, homeService, cameraService,
+    audit, cameraDiscoveries, { verifySession, registeredDeviceKey }, now,
+  );
+
   if (typeof options.onDeviceEvent === "function") {
     options.onDeviceEvent((event) => automationService.handleEvent(event));
   }
@@ -207,6 +230,7 @@ export function assembleHomeModule(store, options = {}) {
     device: new DeviceController(deviceService),
     automation: new AutomationController({ scenes: sceneService, automations: automationService }),
     camera: new CameraController(cameraService),
+    cameraDiscovery: new CameraDiscoveryController(cameraDiscoveryService),
     event: new EventController(eventService, verifySession),
     discovery: new DiscoveryController(discoveryService),
   };
@@ -254,6 +278,7 @@ export function assembleHomeModule(store, options = {}) {
     auditService: audit,
     adapters,
     cameraService,
+    cameraDiscoveryService,
     eventService,
     discoveryService,
     toolSurface,

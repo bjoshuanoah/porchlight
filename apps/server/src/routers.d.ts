@@ -375,6 +375,32 @@ declare module "@porchlight/home" {
     timeoutMs?: number;
     searchTarget?: string;
   }): { name: string; protocol: string; scan(): Promise<DiscoveryCandidate[]> };
+  /** PORCH-160: the camera discovery candidate of record (the TS 2 shape). */
+  export interface CameraDiscoveryCandidate {
+    address: string;
+    protocol: string;
+    name?: string | null;
+    vendor?: string | null;
+    deviceClass?: string | null;
+    binding?: string | null;
+    streamUrls?: string[];
+    requiresCredentials?: boolean;
+    credentialFields?: Array<{ name: string; label?: string }>;
+  }
+  /** PORCH-160: the camera-class scan pipeline (ONVIF WS-Discovery, camera
+   *  mDNS/SSDP, the RTSP probe of the discovered hosts). */
+  export function createCameraScanPipeline(options?: {
+    discoverers?: Array<{ name: string; protocol: string; scan(): Promise<unknown[]> }>;
+    connect?: unknown;
+    scanTimeoutMs?: number;
+    probeTimeoutMs?: number;
+  }): {
+    get size(): number;
+    scan(options?: { timeoutMs?: number }): Promise<{
+      candidates: CameraDiscoveryCandidate[];
+      scans: Array<{ name: string; protocol: string; count: number; error?: string }>;
+    }>;
+  };
   /** PORCH-141: the camera bridge subset the hub composes against. */
   export interface CameraServiceLike {
     homeForEngineCamera(engineCameraId: string): Promise<{ homeId: string; cameraId: string; cameraName?: string } | null>;
@@ -428,6 +454,14 @@ declare module "@porchlight/home" {
       onEngineEvent?: (handler: (detection: Record<string, unknown>) => Promise<unknown>) => void;
       /** PORCH-161: the device-discovery seam implementations; absent/empty fails closed. */
       discoveries?: DeviceDiscoveries;
+      /** PORCH-160: the camera-class scan pipeline; absent fails closed. */
+      cameraDiscoveries?: {
+        size: number;
+        scan(options?: { timeoutMs?: number }): Promise<{
+          candidates: CameraDiscoveryCandidate[];
+          scans: Array<{ name: string; protocol: string; count: number; error?: string }>;
+        }>;
+      } | null;
       /** PORCH-139: the dedup window seconds override (tests; default 300). */
       dedupWindowSec?: number;
       /** Auth-failure capture sink (PORCH-019 shape). */
