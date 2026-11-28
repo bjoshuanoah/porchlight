@@ -18,11 +18,12 @@ export class MemberController {
    *   verifySession: (token: string | null) => Promise<{ did: string, deviceId?: string } | null>,
    * }} deps
    */
-  constructor({ profiles, assignments, resolution, provenance, verifySession }) {
+  constructor({ profiles, assignments, resolution, provenance, agents, verifySession }) {
     this.profiles = profiles;
     this.assignments = assignments;
     this.resolution = resolution;
     this.provenance = provenance;
+    this.agents = agents;
     this.verifySession = verifySession;
   }
 
@@ -41,11 +42,34 @@ export class MemberController {
     return session.did;
   }
 
-  /** GET /me/model — the member reads their agent's running model + provider class (no endpoint/token strings anywhere). */
+  /** GET /me/model — the member reads their agent's running model + provider class (no endpoint/token strings anywhere), the read carrying the agent's member-chosen name when one exists. */
   myModel = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
-      return this.resolution.memberModelView({ memberId: did, agentType: req.query?.agentType ?? null, provenance: this.provenance });
+      const agent = await this.agents.forMember(did);
+      return {
+        ...(await this.resolution.memberModelView({ memberId: did, agentType: req.query?.agentType ?? null, provenance: this.provenance })),
+        agent: agent ? { agentId: agent._id, name: agent.name, createdAt: agent.createdAt } : null,
+      };
+    });
+  };
+
+  /** GET /me/agent — the member's agent entity (the member-chosen name top-level surfaces render), or null before it exists. */
+  myAgent = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#memberDid(req);
+      const agent = await this.agents.forMember(did);
+      return { agent: agent ? { agentId: agent._id, name: agent.name, createdAt: agent.createdAt } : null };
+    });
+  };
+
+  /** POST /me/agent {name} — the real creation flow: the member names their agent; one per member, the refusal plain. */
+  createMyAgent = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#memberDid(req);
+      const body = typeof req.body === "object" && req.body !== null ? req.body : {};
+      const created = await this.agents.create({ actorDid: did, name: body.name });
+      return { agent: { agentId: created._id, name: created.name, createdAt: created.createdAt } };
     });
   };
 

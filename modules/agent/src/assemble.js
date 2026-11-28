@@ -3,6 +3,8 @@ import { AssignmentService } from "./services/assignments.service.js";
 import { ResolutionService } from "./services/resolution.service.js";
 import { ProvenanceService } from "./services/provenance.service.js";
 import { MigrationService } from "./services/migration.service.js";
+import { InferenceDiscoveryService } from "./services/discovery.service.js";
+import { MemberAgentService } from "./services/agents.service.js";
 import { AgentAuditService } from "./services/audit.service.js";
 import { GovernanceController } from "./controllers/governance.controller.js";
 import { MemberController } from "./controllers/member.controller.js";
@@ -47,6 +49,14 @@ import { ToolDelegationService } from "./tools/delegation.service.js";
  *     writes through (createMemberStores member:<id>:<scope> keying over the
  *     hub's own KV store). Absent → the migration surface fails closed with
  *     an explicit not-configured state; nothing else in the module needs it.
+ *   discoverySeam?: {
+ *     discoverServices?: (timeoutMs: number) => Promise<Array<{providerClass, serviceAddress, serviceIdentity, models}>>,
+ *     probeService?: (endpoint: object, timeoutMs: number) => Promise<{status: "alive"|"unreachable", models: string[], reason: string|null}>,
+ *     timeoutMs?: number,
+ *   },
+ *     PORCH-162: the injectable scan seam behind inference-service discovery
+ *     (defaults probe the deployment host's well-known inference ports; the
+ *     native runtime rides this hub's own runtime).
  *   homeSurface?: import("./tools/home-tools.js").HomeToolSurface,
  *     PORCH-149: the home module's session-free actor seams (its
  *     `toolSurface`). Present → the module builds the MCP-for-the-home tool
@@ -66,6 +76,10 @@ export function assembleAgentModule(store, options = {}) {
   const memberProfilePermissive = collection("member_profile_permissive");
   const inferenceProvenance = collection("inference_provenance");
   const agentAudit = collection("agent_audit");
+  // PORCH-162: the disclosed inference endpoints (discovery/advanced) and the
+  // per-member agent entities (the member-chosen names).
+  const inferenceEndpoints = collection("inference_endpoints");
+  const memberAgents = collection("member_agents");
 
   const audit = new AgentAuditService(agentAudit, now);
   const publishChange = typeof options.onProfileChange === "function" ? options.onProfileChange : null;
@@ -86,6 +100,16 @@ export function assembleAgentModule(store, options = {}) {
   const resolution = new ResolutionService(profileAssignments, memberProfilePermissive, profiles, isAdmin, now);
   const provenance = new ProvenanceService(inferenceProvenance, now);
   const agentTypeFor = options.agentTypeFor ?? null;
+
+  // PORCH-162: inference service discovery — the scan the discovery-led
+  // create-profile flow rides; the scan seam (probes) is injectable and the
+  // defaults probe the deployment host's well-known inference ports. Every
+  // scan lands an audit row; a disclosed endpoint that stops answering scans
+  // out with the named unreachable state (never silent).
+  const discovery = new InferenceDiscoveryService(inferenceEndpoints, audit, options.discoverySeam ?? {}, now);
+
+  // PORCH-162: the per-member agent entity — the real naming/creation flow.
+  const agents = new MemberAgentService(memberAgents, audit, now);
 
   // PORCH-151: the per-member nanobot-class migration service. The export
   // artifact is the ONLY input surface (one-time artifact, never a bridge,
@@ -111,8 +135,8 @@ export function assembleAgentModule(store, options = {}) {
     : null;
 
   const controllers = {
-    governance: new GovernanceController({ profiles, assignments, provenance, migration, verifySession: options.verifySession }),
-    member: new MemberController({ profiles, assignments, resolution, provenance, verifySession: options.verifySession }),
+    governance: new GovernanceController({ profiles, assignments, provenance, migration, discovery, agents, verifySession: options.verifySession }),
+    member: new MemberController({ profiles, assignments, resolution, provenance, agents, verifySession: options.verifySession }),
   };
 
   return {
@@ -125,6 +149,10 @@ export function assembleAgentModule(store, options = {}) {
     auditService: audit,
     /** PORCH-151: the per-member nanobot-class migration service. */
     migrationService: migration,
+    /** PORCH-162: the inference-service discovery service (the scan + endpoint-of-record store). */
+    discoveryService: discovery,
+    /** PORCH-162: the per-member agent-entity service (the naming/creation flow). */
+    memberAgentService: agents,
     /** The profile-routed inference seam consumer (composition seam 1). */
     createProfileInference: ({ providers, log = null } = {}) =>
       createProfileInferenceProvider({

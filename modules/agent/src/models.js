@@ -10,6 +10,30 @@
  */
 export const agentModels = {
   /**
+   * MemberAgent — the persisted per-member agent entity (Brian's work review,
+   * Nov 28, 2026): creating a member's agent is a real flow with a
+   * member-chosen name. One entity per member per hub (a member creates at
+   * most one). The internal `agentType` keys stay stable
+   * ('household-member'); the schema carries no user-facing vocabulary —
+   * surfaces render the member-chosen name, and 'household-member' never
+   * renders as user-facing copy.
+   */
+  memberAgent: {
+    type: "object",
+    required: ["_id", "memberId", "name", "createdAt", "createdBy"],
+    properties: {
+      _id: { type: "string" },
+      /** The owning member — one agent entity per member. */
+      memberId: { type: "string" },
+      /** The member-chosen agent name — rendered at the top level. */
+      name: { type: "string" },
+      createdAt: { type: "string" },
+      /** Actor DID of the creator (the member or the admin). */
+      createdBy: { type: "string" },
+    },
+  },
+
+  /**
    * InferenceProfile — TS 2 Schema of record: {_id, name, providerClass:
    * native-mlx|openai-spec|local-server (one of the engine's compute classes
    * per PORCH-I-009 TS 1), endpointRef (optional; endpoint refs for

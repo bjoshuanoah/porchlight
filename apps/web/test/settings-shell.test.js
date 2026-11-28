@@ -113,7 +113,7 @@ test("the family organizer renders under Social Network → Families", () => {
 test("the AI items mount the ruled scopes", () => {
   const agents = render(surfaces.SettingsShell, { group: "ai", item: "agents", data, actions, navigate });
   assert.match(agents, /Assign a profile/);
-  assert.match(agents, /Household-member agent type/);
+  assert.match(agents, /Personal agents \(per member\)/);
   assert.doesNotMatch(agents, /Model profiles</, "the profiles admin belongs to LLM Settings only");
   const llm = render(surfaces.SettingsShell, { group: "ai", item: "llm-settings", data, actions, navigate });
   assert.match(llm, /Model profiles/);

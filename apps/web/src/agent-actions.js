@@ -25,11 +25,32 @@ export function createAgentActions({ active } = {}) {
   return {
     // The member-facing surface of record: which model is running (per the
     // never-silent law) and the profiles a member may select — withheld
-    // profiles render nowhere by the hub's own projection.
+    // profiles render nowhere by the hub's own projection. PORCH-162: the
+    // member's own agent entity (the member-chosen name) plus its creation.
     loadMyModel: () => request(connection(), "agent/me/model"),
     loadSelectableProfiles: () => request(connection(), "agent/me/profiles"),
     chooseModel: (profileId) => request(connection(), "agent/me/model", {
       method: "POST", body: JSON.stringify({ profileId }),
+    }),
+    loadMyAgent: () => request(connection(), "agent/me/agent"),
+    createMyAgent: (name) => request(connection(), "agent/me/agent", {
+      method: "POST", body: JSON.stringify({ name }),
+    }),
+
+    // PORCH-162: the discovery-led create-profile flow — every scan rides
+    // the hub's own discovery service; the confirm write turns the picked
+    // candidate (or the labeled advanced hand-entry) into the endpoint of
+    // record the profile references. No address is ever typed to create.
+    loadDiscovery: () => request(connection(), "agent/discovery/inference"),
+    confirmDiscoveryEndpoint: (candidate) => request(connection(), "agent/discovery/endpoints", {
+      method: "POST",
+      body: JSON.stringify({
+        providerClass: candidate?.providerClass ?? "",
+        serviceAddress: candidate?.serviceAddress ?? null,
+        serviceIdentity: candidate?.serviceIdentity ?? null,
+        models: Array.isArray(candidate?.models) ? candidate.models : [],
+        source: candidate?.source === "advanced" ? "advanced" : "discovery",
+      }),
     }),
 
     // The hub-admin surface: profile definitions with provider class and
