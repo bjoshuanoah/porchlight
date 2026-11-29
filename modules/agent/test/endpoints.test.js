@@ -1,0 +1,303 @@
+// PORCH-164: LLM Settings endpoint management over the REAL services and the
+// real express vertical (the api-contract pattern). The ONE endpoint store of
+// record: the endpoints section read re-probes and names live state; the add
+// flow rides the PORCH-162 confirm write path (source-labeled discovery and
+// first-class manual); the provider-class probe's verdict lands on the record
+// and renders; an unreachable save is a saved named state, never a refusal;
+// an optional credential lands as a secret REFERENCE, never record text; the
+// removal guardrail refuses while profiles reference the endpoint (naming
+// them, fail closed) and an unreferenced delete is succeeded clean, audited,
+// never a cascade.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+import express from "express";
+
+import { makeAgentHub, assertDenied } from "./helpers/fixture.js";
+
+const seam = {
+  discoverServices: async () => [
+    { providerClass: "local-server", serviceAddress: "http://127.0.0.1:11434", serviceIdentity: "Ollama on the deployment host", models: ["glm-5.3"] },
+  ],
+  probeService: async (endpoint) => {
+    if (endpoint.providerClass === "native-mlx") return { status: "alive", models: [], reason: null };
+    if (endpoint.serviceAddress === "http://127.0.0.1:9999") {
+      return { status: "unreachable", models: endpoint.models ?? [], reason: `${endpoint.serviceAddress} did not answer the ${endpoint.providerClass} enumeration call.` };
+    }
+    return { status: "alive", models: endpoint.models ?? [], reason: null };
+  },
+};
+
+async function startServer() {
+  const hub = makeAgentHub({ admins: ["did:porch:admin"], discoverySeam: seam });
+  const app = express();
+  app.use(express.json());
+  app.use("/agent", hub.mod.api);
+  const listener = app.listen(0);
+  await new Promise((resolve) => listener.once("listening", resolve));
+  const port = listener.address().port;
+  return { hub, port, close: () => listener.close() };
+}
+
+async function call(port, path, { method = "GET", token = null, body = null } = {}) {
+  const response = await fetch(`http://127.0.0.1:${port}/agent${path}`, {
+    method,
+    headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  return { status: response.status, body: await response.json() };
+}
+
+test("ac-1: the endpoints section read re-probes and carries name, class, live state, and the hub's verbatim reason (admin-only)", async () => {
+  const hub = makeAgentHub({ admins: ["did:porch:admin"], discoverySeam: seam });
+  const alive = await hub.mod.discoveryService.saveCandidate({
+    actorDid: "did:porch:admin", isAdmin: true,
+    providerClass: "local-server", serviceAddress: "http://127.0.0.1:11434", serviceIdentity: "Studio Ollama", models: ["glm-5.3"],
+    source: "manual",
+  });
+  const dead = await hub.mod.discoveryService.saveCandidate({
+    actorDid: "did:porch:admin", isAdmin: true,
+    providerClass: "openai-spec", serviceAddress: "http://127.0.0.1:9999", serviceIdentity: "Sleepy gateway", models: [],
+    source: "manual",
+  });
+  const listing = await hub.mod.discoveryService.listEndpointsLive({ actorDid: "did:porch:admin", isAdmin: true });
+  const rows = listing.endpoints;
+  assert.equal(rows.length, 2, "every endpoint of record renders — discovered and manually added alike");
+  const studio = rows.find((row) => row._id === alive._id);
+  assert.equal(studio.name, "Studio Ollama");
+  assert.equal(studio.providerClass, "local-server");
+  assert.equal(studio.state, "alive", "the live verdict rides the read, recomputed by the hub's own probe");
+  assert.equal(studio.reason, null);
+
+  const sleepy = rows.find((row) => row._id === dead._id);
+  assert.equal(sleepy.state, "unreachable");
+  assert.match(sleepy.reason, /http:\/\/127\.0\.0\.1:9999 did not answer the openai-spec enumeration call\./,
+    "the hub's verbatim reason rides the unreachable row — never silent, never a stand-in");
+
+  // The address is the admin's view: the read refuses non-admins, audited.
+  await assertDenied(
+    await hub.mod.discoveryService.listEndpointsLive({ actorDid: "did:porch:member", isAdmin: false }).catch((e) => e),
+    "E_NOT_PERMITTED",
+    /Only the hub admin/,
+  );
+  const trail = await hub.mod.auditService.list({ limit: 20 });
+  const denied = trail.rows.find((row) => row.type === "endpoint-list");
+  assert.equal(denied.outcome, "denied", "the refusal is an audit row too");
+});
+
+test("ac-1/ac-4: the REST vertical serves the endpoints section; addresses render to admins only and members refuse", async () => {
+  const srv = await startServer();
+  try {
+    const added = await call(srv.port, "/endpoints", {
+      method: "POST", token: srv.hub.sign("did:porch:admin"),
+      body: { providerClass: "local-server", serviceAddress: "http://127.0.0.1:11434", serviceIdentity: "Studio Ollama", models: ["glm-5.3"], source: "manual" },
+    });
+    assert.equal(added.status, 200);
+
+    const asAdmin = await call(srv.port, "/endpoints", { token: srv.hub.sign("did:porch:admin") });
+    assert.equal(asAdmin.status, 200);
+    const row = asAdmin.body.endpoints.find((candidate) => candidate._id === added.body._id);
+    assert.equal(row.serviceAddress, "http://127.0.0.1:11434", "the admin projection carries the address of record");
+
+    const asMember = await call(srv.port, "/endpoints", { token: srv.hub.sign("did:porch:member") });
+    assert.equal(asMember.status, 403, "addresses render admin-side only — member reads refuse");
+    const unsigned = await call(srv.port, "/endpoints");
+    assert.equal(unsigned.status, 401);
+  } finally {
+    srv.close();
+  }
+});
+
+test("ac-2: a manual save runs the provider-class probe; an unreachable save lands in the named unreachable state, never refused for being down", async () => {
+  const hub = makeAgentHub({ admins: ["did:porch:admin"], discoverySeam: seam });
+  const saved = await hub.mod.discoveryService.saveCandidate({
+    actorDid: "did:porch:admin", isAdmin: true,
+    providerClass: "openai-spec", serviceAddress: "http://127.0.0.1:9999", serviceIdentity: "Sleepy gateway", models: ["gpt-6-mini"],
+    source: "manual",
+  });
+  assert.match(saved._id, /^endpoint_/);
+  assert.equal(saved.source, "manual", "the first-class manual path labels its rows honestly");
+  assert.equal(saved.probe.status, "unreachable", "the save's probe verdict lands on the record");
+  assert.match(saved.probe.reason, /did not answer/);
+  assert.ok(saved.serviceAddress, "the record carries the admin-typed address");
+
+  const trail = await hub.mod.auditService.list({ limit: 10 });
+  const row = trail.rows.find((result) => result.type === "endpoint-disclosed");
+  assert.equal(row.detail.source, "manual");
+  assert.equal(row.detail.probeStatus, "unreachable", "the save verdict lands its audit row");
+  assert.equal(row.detail.credentialSet, false);
+});
+
+test("ac-2: native runtime adds carry no address and probe alive", async () => {
+  const hub = makeAgentHub({ admins: ["did:porch:admin"], discoverySeam: seam });
+  const saved = await hub.mod.discoveryService.saveCandidate({
+    actorDid: "did:porch:admin", isAdmin: true,
+    providerClass: "native-mlx", serviceIdentity: "This hub's own runtime", source: "manual",
+  });
+  assert.equal(saved.serviceAddress, null);
+  assert.equal(saved.probe.status, "alive");
+});
+
+test("ac-2: an optional credential lands as a secret reference — the record never carries the text", async () => {
+  const hub = makeAgentHub({ admins: ["did:porch:admin"], discoverySeam: seam });
+  const saved = await hub.mod.discoveryService.saveCandidate({
+    actorDid: "did:porch:admin", isAdmin: true,
+    providerClass: "openai-spec", serviceAddress: "http://127.0.0.1:1234", serviceIdentity: "Keyed gateway", models: ["gpt-6-mini"],
+    source: "manual", credential: "sk-never-keep-me-plaintext-12345",
+  });
+  assert.ok(saved.credentialRef, "the credential lands as a reference");
+  assert.match(saved.credentialRef, /^secref_/);
+  const store = await hub.mod.discoveryService.listEndpoints();
+  for (const row of store) {
+    assert.ok(!JSON.stringify(row).includes("sk-never-keep-me-plaintext-12345"),
+      "the endpoint record never carries the credential text");
+  }
+  const trail = await hub.mod.auditService.list({ limit: 10 });
+  for (const row of trail.rows) {
+    assert.ok(!JSON.stringify(row).includes("sk-never-keep-me-plaintext-12345"),
+      "the audit trail never carries the credential text either");
+  }
+});
+
+test("ac-2: edits re-probe, carry the verdict, and land their audit row", async () => {
+  const hub = makeAgentHub({ admins: ["did:porch:admin"], discoverySeam: seam });
+  const saved = await hub.mod.discoveryService.saveCandidate({
+    actorDid: "did:porch:admin", isAdmin: true,
+    providerClass: "local-server", serviceAddress: "http://127.0.0.1:11434", serviceIdentity: "Studio Ollama", models: ["glm-5.3"],
+    source: "manual",
+  });
+  const edited = await hub.mod.discoveryService.updateEndpoint({
+    actorDid: "did:porch:admin", isAdmin: true,
+    endpointId: saved._id, name: "Renamed Ollama", serviceAddress: "http://127.0.0.1:9999", models: ["glm-5.3", "gemma4:e2b"],
+  });
+  assert.equal(edited.name, "Renamed Ollama");
+  assert.equal(edited.serviceAddress, "http://127.0.0.1:9999");
+  assert.deepEqual(edited.models, ["glm-5.3", "gemma4:e2b"]);
+  assert.equal(edited.probe.status, "unreachable", "the edit re-probes and the verdict rides");
+  assert.match(edited.probe.reason, /did not answer/);
+  assert.ok(edited.serviceAddress, "the edited record still carries the address");
+  const trail = await hub.mod.auditService.list({ limit: 10 });
+  const row = trail.rows.find((result) => result.type === "endpoint-updated");
+  assert.equal(row.detail.endpointId, saved._id);
+  assert.equal(row.detail.probeStatus, "unreachable");
+
+  // A native endpoint refuses an attempt to bolt an address on.
+  const native = await hub.mod.discoveryService.saveCandidate({
+    actorDid: "did:porch:admin", isAdmin: true, providerClass: "native-mlx", serviceIdentity: "This hub's own runtime", source: "manual",
+  });
+  await assertDenied(
+    await hub.mod.discoveryService.updateEndpoint({
+      actorDid: "did:porch:admin", isAdmin: true, endpointId: native._id, serviceAddress: "http://127.0.0.1:11434",
+    }).catch((e) => e),
+    "E_VALIDATION",
+    /no endpoint address/,
+  );
+  await assertDenied(
+    await hub.mod.discoveryService.updateEndpoint({
+      actorDid: "did:porch:admin", isAdmin: true, endpointId: "endpoint_missing",
+    }).catch((e) => e),
+    "E_ENDPOINT_NOT_FOUND",
+    /does not exist/,
+  );
+});
+
+test("ac-3: a referenced delete refuses, names the referencing profiles, fails closed, never cascades", async () => {
+  const hub = makeAgentHub({ admins: ["did:porch:admin"], discoverySeam: seam });
+  const endpoint = await hub.mod.discoveryService.saveCandidate({
+    actorDid: "did:porch:admin", isAdmin: true,
+    providerClass: "local-server", serviceAddress: "http://127.0.0.1:11434", serviceIdentity: "Studio Ollama", models: ["glm-5.3"],
+    source: "manual",
+  });
+  await hub.mod.profileService.define({
+    actorDid: "did:porch:admin", isAdmin: true,
+    name: "Ollama GLM", providerClass: "local-server", modelId: "glm-5.3", endpointRef: endpoint._id,
+  });
+  await hub.mod.profileService.define({
+    actorDid: "did:porch:admin", isAdmin: true,
+    name: "Backup GLM", providerClass: "local-server", modelId: "glm-5.3", endpointRef: endpoint._id,
+  });
+  await assertDenied(
+    await hub.mod.discoveryService.removeEndpoint({ actorDid: "did:porch:admin", isAdmin: true, endpointId: endpoint._id }).catch((e) => e),
+    "E_ENDPOINT_DELETE_REFERENCED",
+    /Studio Ollama.*can't be removed.*Ollama GLM, Backup GLM/,
+  );
+  // Fail closed: the endpoint row survives the refused delete.
+  assert.ok((await hub.mod.discoveryService.listEndpoints()).some((row) => row._id === endpoint._id));
+  // Never a cascade: both referencing profiles survive intact.
+  const profiles = await hub.mod.profileService.adminList();
+  assert.equal(profiles.filter((profile) => profile.endpointRef === endpoint._id).length, 2);
+  // The refusal is an audit row naming the referencing profiles.
+  const trail = await hub.mod.auditService.list({ limit: 10 });
+  const denied = trail.rows.find((row) => row.type === "endpoint-deleted");
+  assert.equal(denied.outcome, "denied");
+  assert.deepEqual(denied.detail.profileNames, ["Ollama GLM", "Backup GLM"]);
+});
+
+test("ac-3: an unreferenced delete succeeds clean and is audited", async () => {
+  const hub = makeAgentHub({ admins: ["did:porch:admin"], discoverySeam: seam });
+  const endpoint = await hub.mod.discoveryService.saveCandidate({
+    actorDid: "did:porch:admin", isAdmin: true,
+    providerClass: "openai-spec", serviceAddress: "http://127.0.0.1:1234", serviceIdentity: "Lonely gateway", models: [],
+    source: "manual",
+  });
+  const removed = await hub.mod.discoveryService.removeEndpoint({ actorDid: "did:porch:admin", isAdmin: true, endpointId: endpoint._id });
+  assert.equal(removed.deleted, true);
+  assert.ok(!(await hub.mod.discoveryService.listEndpoints()).some((row) => row._id === endpoint._id));
+  const trail = await hub.mod.auditService.list({ limit: 10 });
+  const recorded = trail.rows.find((row) => row.type === "endpoint-deleted" && row.outcome === "recorded");
+  assert.equal(recorded.detail.endpointId, endpoint._id, "the clean delete lands its audit row");
+  assert.equal(recorded.detail.name, "Lonely gateway");
+});
+
+test("ac-4: stored endpoints render as first-class candidates beside live-scan results; the pick→confirm→profile chain rides one store", async () => {
+  const srv = await startServer();
+  try {
+    const token = srv.hub.sign("did:porch:admin");
+    // The manual endpoint of record exists before the scan.
+    const manually = await call(srv.port, "/endpoints", {
+      method: "POST", token,
+      body: { providerClass: "local-server", serviceAddress: "http://10.0.0.5:11434", serviceIdentity: "Basement Ollama", models: ["glm-5.3"], source: "manual" },
+    });
+    assert.equal(manually.status, 200);
+
+    const scan = await call(srv.port, "/discovery/inference", { token });
+    assert.equal(scan.status, 200);
+    const stored = scan.body.candidates.find((candidate) => candidate.endpointRef === manually.body._id);
+    assert.ok(stored, "the stored endpoint renders as a first-class candidate with its reference");
+    assert.equal(stored.serviceIdentity, "Basement Ollama");
+    assert.equal(stored.status, "alive");
+    const fresh = scan.body.candidates.find((candidate) => candidate.endpointRef === null && candidate.providerClass === "local-server");
+    assert.ok(fresh, "a live-scan result renders beside it — one candidates list, no parallel endpoint world");
+
+    // The pick→confirm→profile chain: the endpoint ref the profile carries IS
+    // the stored row — one store of record throughout.
+    const confirmed = await call(srv.port, "/discovery/endpoints", {
+      method: "POST", token,
+      body: { providerClass: fresh.providerClass, serviceAddress: fresh.serviceAddress, serviceIdentity: fresh.serviceIdentity, models: fresh.models, source: "discovery" },
+    });
+    assert.equal(confirmed.status, 200);
+    const profile = await call(srv.port, "/profiles", {
+      method: "POST", token,
+      body: { name: "GLM from discovery", providerClass: fresh.providerClass, modelId: "glm-5.3", endpointRef: confirmed.body._id },
+    });
+    assert.equal(profile.status, 200);
+    assert.equal(profile.body.endpointRef, confirmed.body._id);
+
+    // The referencing delete refuses exactly as the guardrail names it.
+    const guarded = await call(srv.port, `/endpoints/${enc(confirmed.body._id)}`, { method: "DELETE", token });
+    assert.equal(guarded.status, 409);
+    assert.match(guarded.body.error, /GLM from discovery/);
+    const clean = await call(srv.port, `/endpoints/${enc(manually.body._id)}`, { method: "DELETE", token });
+    assert.equal(clean.status, 200);
+    assert.equal(clean.body.deleted, true);
+    const after = await call(srv.port, "/endpoints", { token });
+    assert.ok(after.body.endpoints.some((row) => row._id === confirmed.body._id), "the referenced endpoint survives");
+  } finally {
+    srv.close();
+  }
+});
+
+function enc(value) {
+  return encodeURIComponent(value);
+}

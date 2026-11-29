@@ -50,6 +50,15 @@ export function createAgentRouter({ governance, member }) {
   router.get("/discovery/inference", governance.discoverInferenceServices);
   router.post("/discovery/endpoints", governance.saveDiscoveryEndpoint);
 
+  // PORCH-164: LLM Settings endpoint management — the SAME endpoint vertical
+  // and store the confirm write above lands (never two endpoint worlds). The
+  // admin section read re-probes and names live state; add rides the confirm
+  // write path of record; edits re-probe; deletes refuse while referenced.
+  router.get("/endpoints", governance.listEndpoints);
+  router.post("/endpoints", governance.addEndpoint);
+  router.put("/endpoints/:endpointId", governance.updateEndpoint);
+  router.delete("/endpoints/:endpointId", governance.removeEndpoint);
+
   // Migration (PORCH-151): the explicit per-member import of a nanobot-class
   // export artifact, and the per-member migration state the admin surface
   // renders. Admin-only in the service; the artifact is the only input.

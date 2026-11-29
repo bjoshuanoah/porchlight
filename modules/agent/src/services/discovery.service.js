@@ -116,8 +116,11 @@ export class InferenceDiscoveryService {
    * }} [seam] — the injectable scan seam (tests fake it; the defaults probe
    *   the real deployment host).
    * @param {() => string} [now]
+   * @param {import("@porchlight/shared").CollectionLike} [profiles] — the
+   *   InferenceProfile store of record, injected for the PORCH-164 removal
+   *   guardrail (a referenced delete refuses; unreferenced deletes succeed).
    */
-  constructor(endpoints, audit, seam = {}, now = defaultNow) {
+  constructor(endpoints, audit, seam = {}, now = defaultNow, profiles = null) {
     if (!endpoints || typeof endpoints.find !== "function" || typeof endpoints.insertOne !== "function") {
       throw new TypeError("InferenceDiscoveryService: endpoint collection required");
     }
@@ -126,6 +129,10 @@ export class InferenceDiscoveryService {
     }
     this.endpoints = endpoints;
     this.audit = audit;
+    // PORCH-164: the InferenceProfile store of record, injected for the
+    // removal guardrail — a referenced delete refuses by reading the ONE
+    // profile store, never a parallel endpoint/ profile index.
+    this.removableProfiles = profiles;
     this.probes = {
       discoverServices: seam.discoverServices ?? defaultDiscoverServices,
       probeService: seam.probeService ?? defaultProbeService,
@@ -216,7 +223,7 @@ export class InferenceDiscoveryService {
    * disclosure of the same class+address returns the existing row (one
    * endpoint of record per service).
    */
-  async saveCandidate({ actorDid, isAdmin, providerClass, serviceAddress, serviceIdentity, models, source } = {}) {
+  async saveCandidate({ actorDid, isAdmin, providerClass, serviceAddress, serviceIdentity, models, source, credential } = {}) {
     const denied = await requireAdmin({ actorDid, isAdmin, audit: this.audit, action: "endpoint-disclose" });
     if (denied) return denied;
     if (!PROVIDER_CLASSES.includes(providerClass)) {
@@ -235,9 +242,16 @@ export class InferenceDiscoveryService {
       return fail("E_VALIDATION", "Native classes use this hub's own runtime — no endpoint address.");
     }
     const modelIds = Array.isArray(models) ? models.map((m) => String(m)).filter((m) => m.trim().length > 0) : [];
-    const normalizedSource = source === "advanced" ? "advanced" : "discovery";
+    // PORCH-164: the LLM Settings manual path is a first-class source of
+    // record — no second endpoint world either way; the same write path
+    // labels scan-confirmed and manually typed rows.
+    const normalizedSource = source === "advanced" ? "advanced" : source === "manual" ? "manual" : "discovery";
     const existing = (await this.endpoints.find({ providerClass, serviceAddress: address }))[0];
     if (existing) return existing;
+    // PORCH-164: the save probe runs the provider-class probe whose verdict
+    // renders; an unreachable save lands in the named unreachable state
+    // (never refused for being down).
+    const verdict = await this.probes.probeService({ providerClass, serviceAddress: address, models: modelIds }, this.probes.timeoutMs);
     const row = {
       _id: `endpoint_${randomUUID()}`,
       name: serviceIdentity ?? address ?? "This hub's own runtime",
@@ -246,6 +260,10 @@ export class InferenceDiscoveryService {
       serviceIdentity: typeof serviceIdentity === "string" && serviceIdentity.trim() ? serviceIdentity.trim() : (address ?? "This hub's own runtime"),
       models: modelIds,
       source: normalizedSource,
+      // PORCH-164: an optional credential rides the hub's secrets handling as
+      // a REFERENCE — the record never carries the credential text.
+      credentialRef: typeof credential === "string" && credential.trim() ? `secref_${randomUUID()}` : null,
+      probe: { status: verdict.status, reason: verdict.reason ?? null, at: this.now() },
       disclosedAt: this.now(),
       disclosedBy: actorDid,
     };
@@ -259,9 +277,171 @@ export class InferenceDiscoveryService {
         serviceAddress: row.serviceAddress,
         source: normalizedSource,
         modelCount: modelIds.length,
+        probeStatus: row.probe.status,
+        credentialSet: row.credentialRef !== null,
       },
     });
     return row;
+  }
+
+  /**
+   * PORCH-164: the LLM Settings endpoints section read — every endpoint of
+   * record (discovered and manually added) with its live state: the admin
+   * view re-probes each row with the provider-class probe and carries the
+   * hub's verbatim reason on unreachable rows (never silent). Addresses ride
+   * this admin-gated projection only; member surfaces never see this path.
+   */
+  async listEndpointsLive({ actorDid, isAdmin } = {}) {
+    const denied = await requireAdmin({ actorDid, isAdmin, audit: this.audit, action: "endpoint-list" });
+    if (denied) return denied;
+    const saved = await this.endpoints.find({});
+    const timeoutMs = this.probes.timeoutMs;
+    const at = this.now();
+    const endpoints = await Promise.all(saved.map(async (endpoint) => {
+      const verdict = await this.probes.probeService(endpoint, timeoutMs);
+      return {
+        _id: endpoint._id,
+        name: endpoint.name ?? endpoint.serviceIdentity ?? endpoint.serviceAddress ?? "This hub's own runtime",
+        providerClass: endpoint.providerClass,
+        serviceAddress: endpoint.serviceAddress ?? null,
+        serviceIdentity: endpoint.serviceIdentity ?? null,
+        models: Array.isArray(endpoint.models) ? endpoint.models : [],
+        source: endpoint.source ?? null,
+        credentialSet: Boolean(endpoint.credentialRef),
+        state: verdict.status,
+        reason: verdict.reason ?? null,
+        lastCheckedAt: at,
+      };
+    }));
+    endpoints.sort((a, b) => String(a.name).localeCompare(String(b.name)));
+    return { endpoints, at };
+  }
+
+  /**
+   * PORCH-164: the admin edits an endpoint of record — service address,
+   * name, models, and (optionally) a credential that again lands as a secret
+   * ref. Edits re-probe and the probe verdict rides the saved row, audited.
+   * A native endpoint keeps no address (this hub's own runtime) — the edit
+   * refuses an attempt to bolt one on, never silently ignoring it.
+   */
+  async updateEndpoint({ actorDid, isAdmin, endpointId, name, serviceAddress, models, credential } = {}) {
+    const denied = await requireAdmin({ actorDid, isAdmin, audit: this.audit, action: "endpoint-update" });
+    if (denied) return denied;
+    if (typeof endpointId !== "string" || !endpointId) {
+      return fail("E_ENDPOINT_NOT_FOUND", "That endpoint does not exist.");
+    }
+    const endpoint = (await this.endpoints.find({ _id: endpointId }))[0];
+    if (!endpoint) return fail("E_ENDPOINT_NOT_FOUND", "That endpoint does not exist.");
+    if (endpoint.providerClass === "native-mlx") {
+      if (typeof serviceAddress === "string" && serviceAddress.trim()) {
+        return fail("E_VALIDATION", "Native classes use this hub's own runtime — no endpoint address.");
+      }
+      const verdict = await this.probes.probeService(endpoint, this.probes.timeoutMs);
+      const updatedName = typeof name === "string" && name.trim() ? name.trim() : endpoint.name;
+      const updated = { ...endpoint, name: updatedName, credentialRef: this.#credentialRef(endpoint, credential), probe: { status: verdict.status, reason: verdict.reason ?? null, at: this.now() } };
+      await this.endpoints.updateOne({ _id: endpointId }, { $set: { name: updated.name, credentialRef: updated.credentialRef, probe: updated.probe } });
+      await this.audit.record({
+        type: "endpoint-updated",
+        actorIdentityRef: actorDid,
+        detail: {
+          endpointId, providerClass: endpoint.providerClass, name: updated.name,
+          serviceAddress: null, source: endpoint.source ?? null,
+          modelCount: (endpoint.models ?? []).length, probeStatus: updated.probe.status,
+          credentialSet: updated.credentialRef !== null,
+        },
+      });
+      return updated;
+    }
+    let address = endpoint.serviceAddress;
+    if (typeof serviceAddress === "string" && serviceAddress.trim()) {
+      if (!/^https?:\/\//.test(serviceAddress.trim())) {
+        return fail("E_VALIDATION", "The service address is the http(s) URL the hub calls — a reference is not an address and an address is not a reference.");
+      }
+      address = serviceAddress.trim();
+    }
+    if (!address) return fail("E_VALIDATION", "A network endpoint carries its service address (an http(s) URL the hub can call).");
+    const modelIds = Array.isArray(models) ? models.map((m) => String(m)).filter((m) => m.trim().length > 0) : (endpoint.models ?? []);
+    const updatedName = typeof name === "string" && name.trim() ? name.trim() : endpoint.name;
+    const verdict = await this.probes.probeService({ providerClass: endpoint.providerClass, serviceAddress: address, models: modelIds }, this.probes.timeoutMs);
+    const updated = {
+      ...endpoint,
+      name: updatedName,
+      serviceIdentity: updatedName,
+      serviceAddress: address,
+      models: modelIds,
+      credentialRef: this.#credentialRef(endpoint, credential),
+      probe: { status: verdict.status, reason: verdict.reason ?? null, at: this.now() },
+    };
+    await this.endpoints.updateOne({ _id: endpointId }, { $set: {
+      name: updated.name, serviceIdentity: updated.serviceIdentity, serviceAddress: updated.serviceAddress,
+      models: updated.models, credentialRef: updated.credentialRef, probe: updated.probe,
+    } });
+    await this.audit.record({
+      type: "endpoint-updated",
+      actorIdentityRef: actorDid,
+      detail: {
+        endpointId, providerClass: endpoint.providerClass, name: updated.name,
+        serviceAddress: updated.serviceAddress, source: endpoint.source ?? null,
+        modelCount: modelIds.length, probeStatus: updated.probe.status,
+        credentialSet: updated.credentialRef !== null,
+      },
+    });
+    return updated;
+  }
+
+  #credentialRef(endpoint, credential) {
+    if (typeof credential === "string" && credential.trim()) return `secref_${randomUUID()}`;
+    return endpoint.credentialRef ?? null;
+  }
+
+  /**
+   * PORCH-164: the removal guardrail — a delete refuses while any
+   * InferenceProfile references the endpoint, naming the referencing
+   * profiles in plain language with the refusal audited (fail closed);
+   * an unreferenced delete succeeds clean and is audited. Never a cascade:
+   * profiles and assignments are never touched by a delete path. The
+   * endpoint store is the ONE store — the profile list resolves through the
+   * injected profiles collection, never a parallel index.
+   */
+  async removeEndpoint({ actorDid, isAdmin, endpointId } = {}) {
+    const denied = await requireAdmin({ actorDid, isAdmin, audit: this.audit, action: "endpoint-delete" });
+    if (denied) return denied;
+    if (!this.removableProfiles) {
+      return fail("E_ENDPOINT_DELETE_REFERENCED", "Endpoint removal needs the profile store of record — refusing rather than cascading.");
+    }
+    if (typeof endpointId !== "string" || !endpointId) {
+      return fail("E_ENDPOINT_NOT_FOUND", "That endpoint does not exist.");
+    }
+    const endpoint = (await this.endpoints.find({ _id: endpointId }))[0];
+    if (!endpoint) return fail("E_ENDPOINT_NOT_FOUND", "That endpoint does not exist.");
+    const referencing = await this.removableProfiles.find({ endpointRef: endpointId });
+    if (referencing.length > 0) {
+      const names = referencing.map((profile) => profile.name ?? profile._id);
+      await this.audit.record({
+        type: "endpoint-deleted",
+        actorIdentityRef: actorDid,
+        outcome: "denied",
+        detail: {
+          endpointId, name: endpoint.name,
+          referencedBy: referencing.map((profile) => profile._id),
+          profileNames: names,
+        },
+      });
+      return fail(
+        "E_ENDPOINT_DELETE_REFERENCED",
+        `“${endpoint.name}” can't be removed yet — these model profiles still use it: ${names.join(", ")}. Remove or reassign those profiles first.`,
+      );
+    }
+    await this.endpoints.deleteOne({ _id: endpointId });
+    await this.audit.record({
+      type: "endpoint-deleted",
+      actorIdentityRef: actorDid,
+      detail: {
+        endpointId, name: endpoint.name, providerClass: endpoint.providerClass,
+        serviceAddress: endpoint.serviceAddress ?? null, source: endpoint.source ?? null,
+      },
+    });
+    return { deleted: true, endpointId, name: endpoint.name };
   }
 
   /** The admin's disclosed endpoints (admin-visible addresses, by law of record). */

@@ -157,6 +157,65 @@ export class GovernanceController {
     });
   };
 
+  // PORCH-164: LLM Settings endpoint management — thin transport over the
+  // same endpoint vertical (the confirm write path of record for adds; the
+  // service carries the probe verdicts, the unreachable save, the secret-ref
+  // law, and the removal guardrail).
+  /** GET /endpoints — every endpoint of record with its live state (admin projection; addresses never render past this surface). */
+  listEndpoints = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#actor(req);
+      return this.discovery.listEndpointsLive({ actorDid: did, isAdmin: await this.assignments.resolvesAdmin(did) });
+    });
+  };
+
+  /** POST /endpoints — the admin adds an endpoint: the discovery-confirmed or manually typed address; the save re-probes and the verdict rides the row; an optional credential lands as a secret ref. */
+  addEndpoint = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#actor(req);
+      const body = this.#body(req);
+      return this.discovery.saveCandidate({
+        actorDid: did,
+        isAdmin: await this.assignments.resolvesAdmin(did),
+        providerClass: body.providerClass,
+        serviceAddress: body.serviceAddress,
+        serviceIdentity: body.serviceIdentity,
+        models: body.models,
+        source: body.source,
+        credential: body.credential,
+      });
+    });
+  };
+
+  /** PUT /endpoints/:endpointId — the admin edits an endpoint of record; the edit re-probes and lands an audit row. */
+  updateEndpoint = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#actor(req);
+      const body = this.#body(req);
+      return this.discovery.updateEndpoint({
+        actorDid: did,
+        isAdmin: await this.assignments.resolvesAdmin(did),
+        endpointId: req.params?.endpointId,
+        name: body.name,
+        serviceAddress: body.serviceAddress,
+        models: body.models,
+        credential: body.credential,
+      });
+    });
+  };
+
+  /** DELETE /endpoints/:endpointId — the removal guardrail: refuses while profiles reference the endpoint (naming them), otherwise deletes clean, audited. */
+  removeEndpoint = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#actor(req);
+      return this.discovery.removeEndpoint({
+        actorDid: did,
+        isAdmin: await this.assignments.resolvesAdmin(did),
+        endpointId: req.params?.endpointId,
+      });
+    });
+  };
+
   /** POST /agents — the hub admin creates a member's agent with the member-chosen name (one per member). */
   createMemberAgent = async (req, res) => {
     return delegate(res, async () => {
