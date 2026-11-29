@@ -279,6 +279,22 @@ function App() {
     query.addEventListener("change", sync);
     return () => query.removeEventListener("change", sync);
   }, []);
+  // PORCH-163: the settings breakpoint form — the drawer form below 900px
+  // (the app shell's mobile line, the same MOBILE_CLASS_MAX query the compose
+  // surface reads), the shipped persistent shell at 900px and above. The
+  // form re-resolves live (the drawer holds no draft, so the compose
+  // freeze rule has nothing here to protect) and rides down into the shell;
+  // the settings shell itself never reads a viewport.
+  const [settingsForm, setSettingsForm] = useState(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia(`(max-width: ${MOBILE_CLASS_MAX}px)`).matches ? "mobile" : "desktop" : "desktop");
+  useEffect(() => {
+    const query = window.matchMedia(`(max-width: ${MOBILE_CLASS_MAX}px)`);
+    const sync = () => setSettingsForm(query.matches ? "mobile" : "desktop");
+    sync();
+    query.addEventListener("change", sync);
+    return () => query.removeEventListener("change", sync);
+  }, []);
   // PORCH-096 (Brian, Oct 16 2026, compose pre-population ruling): the
   // compose card pre-populates its location control from context — the
   // surface the member composes from pre-sets the target. A group page's
@@ -2005,7 +2021,7 @@ function App() {
   else if (route === "/settings/me") page = <Settings {...props} />;
   else if (route === "/settings" || route.startsWith("/settings/")) {
     const parts = route.split("/").filter(Boolean); // ["settings", group?, item?]
-    page = <SettingsShell {...props} group={parts[1]} item={parts[2]} />;
+    page = <SettingsShell {...props} form={settingsForm} group={parts[1]} item={parts[2]} />;
   }
   // PORCH-159: the ruled Security surface — /security/<item>, Cameras first.
   else if (route === "/security" || route.startsWith("/security/")) {
