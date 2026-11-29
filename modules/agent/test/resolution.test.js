@@ -118,6 +118,6 @@ test("the ONE resolution function: every inference and the member surface read c
     provenance: mod.provenanceService,
   });
   assert.equal(view.state, "running");
-  assert.deepEqual(view.model, { modelId: "glm-5.3", providerClass: "local-server" });
+  assert.deepEqual(view.model, { name: "Kids model", modelId: "glm-5.3", providerClass: "local-server" });
   assert.ok(resolveCalls > afterInference, "the member surface read resolved through the same resolve() the inference rode");
 });

@@ -73,7 +73,7 @@ test("an admin defines, assigns, and flips availability over the REST vertical; 
     const view = await call(srv.port, "/me/model", { token: member });
     assert.equal(view.status, 200);
     assert.equal(view.body.state, "running");
-    assert.deepEqual(view.body.model, { modelId: "glm-5.3", providerClass: "local-server" });
+    assert.deepEqual(view.body.model, { name: "Ollama GLM", modelId: "glm-5.3", providerClass: "local-server" });
     const sweep = JSON.stringify(view.body);
     assert.ok(!sweep.includes("engine:ollama-endpoint") && !sweep.includes("://"), "the member read carries no endpoint/token strings");
 

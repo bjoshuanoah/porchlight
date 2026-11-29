@@ -15,15 +15,19 @@ export class MemberController {
    *   assignments: import("../services/assignments.service.js").AssignmentService,
    *   resolution: import("../services/resolution.service.js").ResolutionService,
    *   provenance: import("../services/provenance.service.js").ProvenanceService,
+   *   conversations?: import("../services/conversation.service.js").ConversationService,
+   *     PORCH-165: the member conversation service. Always wired by the
+   *     module's assembly.
    *   verifySession: (token: string | null) => Promise<{ did: string, deviceId?: string } | null>,
    * }} deps
    */
-  constructor({ profiles, assignments, resolution, provenance, agents, verifySession }) {
+  constructor({ profiles, assignments, resolution, provenance, agents, conversations, verifySession }) {
     this.profiles = profiles;
     this.assignments = assignments;
     this.resolution = resolution;
     this.provenance = provenance;
     this.agents = agents;
+    this.conversations = conversations ?? null;
     this.verifySession = verifySession;
   }
 
@@ -87,6 +91,23 @@ export class MemberController {
       const did = await this.#memberDid(req);
       const body = typeof req.body === "object" && req.body !== null ? req.body : {};
       return this.assignments.selfAssign({ actorDid: did, profileId: body.profileId });
+    });
+  };
+
+  /** GET /me/conversation (PORCH-165) — the member conversation surface: their agent, the running model read, and the history off the runtime memory stream. */
+  conversation = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#memberDid(req);
+      return this.conversations.surface(did);
+    });
+  };
+
+  /** POST /me/conversation/messages {text} (PORCH-165) — one member turn; returns after settle. The typed degradation (E_PROVIDER_DEGRADED et al.) rethrows to the transport map — never a silent fallback. */
+  sendMessage = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#memberDid(req);
+      const body = typeof req.body === "object" && req.body !== null ? req.body : {};
+      return this.conversations.send({ did, text: body.text });
     });
   };
 }

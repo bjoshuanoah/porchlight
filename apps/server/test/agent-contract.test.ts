@@ -144,12 +144,12 @@ test("the agent vertical rides the hub: profile definition, the availability gat
     assert.equal(attempt.body.code, "E_PROFILE_UNAVAILABLE");
     assert.match(attempt.body.error as string, /not made this profile available/);
 
-    // The member surface read: which model runs, and the provider CLASS —
-    // never the address (no endpoint/token strings anywhere).
+    // The member surface read: which model (its NAME), and the provider
+    // CLASS — never the address (no endpoint/token strings anywhere).
     const view = await api(hub, "/agent/me/model", { token: bearerAdmin });
     assert.equal(view.status, 200);
     assert.equal(view.body.state, "running");
-    assert.deepEqual(view.body.model, { modelId: "premium-model", providerClass: "local-server" });
+    assert.deepEqual(view.body.model, { name: "Premium", modelId: "premium-model", providerClass: "local-server" });
     const sweep = JSON.stringify(view.body);
     assert.ok(!sweep.includes("engine:premium-endpoint") && !sweep.includes("://"), "no endpoint ref or URL rides the member surface");
   } finally {

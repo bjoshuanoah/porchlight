@@ -10,6 +10,8 @@ import { GovernanceController } from "./controllers/governance.controller.js";
 import { MemberController } from "./controllers/member.controller.js";
 import { createAgentRouter } from "./routes.js";
 import { createProfileInferenceProvider, AGENT_TYPE_HOUSEHOLD_MEMBER } from "./inference/profile-provider.js";
+import { createHubInferenceProviders } from "./inference/providers.js";
+import { ConversationService } from "./services/conversation.service.js";
 import { ToolDelegationService } from "./tools/delegation.service.js";
 
 /**
@@ -65,6 +67,23 @@ import { ToolDelegationService } from "./tools/delegation.service.js";
  *     returns `toolRegistry`, `delegationService`, and `authorityResolver`
  *     for the runtime wiring. Absent → no registry is built (the profiles
  *     machinery stands alone).
+ *   memberBackend?: import("@porchlight/agent-runtime").KeyValueBackend,
+ *     PORCH-165: the per-member storage seam behind the conversation (the
+ *     SAME stream a migration import writes over). Absent → the conversation
+ *     fails closed with the named E_STORE_NOT_CONFIGURED state on every
+ *     surface/send — never a fake in-memory history.
+ *   conversationEmit?: (memberId: string, event: object) => void,
+ *     PORCH-165: the conversation fan-out seam (the hub's channel
+ *     registry); the module emits the closed conversation event vocabulary
+ *     to it and nothing else. Default no-op.
+ *   inferenceProviders?: { [providerClass: string]: import("@porchlight/agent-runtime").InferenceProvider },
+ *     PORCH-165: per-class provider implementations overriding the hub's
+ *     network providers (tests, or a hub that routes a class elsewhere).
+ *     Absent → the hub builds createHubInferenceProviders over the
+ *     inference_endpoints collection of record.
+ *   log?: (memberId: string, line: string) => void | null,
+ *     The member-tagged log sink the profile router rides. Zero telemetry
+ *     default (null).
  *   now?: () => string,
  * }} [options]
  */
@@ -135,10 +154,41 @@ export function assembleAgentModule(store, options = {}) {
   const delegation = options.homeSurface
     ? new ToolDelegationService({ surface: options.homeSurface, audit, now })
     : null;
+  const toolRegistry = delegation?.registry ?? null;
+  const authorityResolver = delegation ? ((memberId) => delegation.authorityFor(memberId)) : null;
+
+  /** The profile-routed inference seam consumer (composition seam 1). */
+  const createProfileInference = ({ providers, log = null } = {}) =>
+    createProfileInferenceProvider({
+      resolve: (input) => resolution.resolve({ ...input, agentType: input.agentType ?? (agentTypeFor ? agentTypeFor(input.memberId) : null) }),
+      providers,
+      provenance,
+      profiles,
+      agentTypeFor,
+      log,
+      now,
+    });
+
+  // PORCH-165: the member conversation — ONE runtime session whose
+  // inference seam is exactly the profile router over the per-class
+  // providers of record, whose memory stream is the member's runtime
+  // memory (the injected backend), and whose live fan-out rides the emit
+  // seam. No backend → fail closed, never a fake in-memory history.
+  const conversationProviders = options.inferenceProviders ?? createHubInferenceProviders({ endpoints: inferenceEndpoints, log: null });
+  const conversationService = new ConversationService({
+    inference: createProfileInference({ providers: conversationProviders, log: options.log ?? null }),
+    backend: options.memberBackend ?? null,
+    agents,
+    resolution,
+    provenance,
+    tools: toolRegistry,
+    authority: authorityResolver,
+    emit: options.conversationEmit ?? null,
+  });
 
   const controllers = {
     governance: new GovernanceController({ profiles, assignments, provenance, migration, discovery, agents, verifySession: options.verifySession }),
-    member: new MemberController({ profiles, assignments, resolution, provenance, agents, verifySession: options.verifySession }),
+    member: new MemberController({ profiles, assignments, resolution, provenance, agents, conversations: conversationService, verifySession: options.verifySession }),
   };
 
   return {
@@ -155,22 +205,15 @@ export function assembleAgentModule(store, options = {}) {
     discoveryService: discovery,
     /** PORCH-162: the per-member agent-entity service (the naming/creation flow). */
     memberAgentService: agents,
+    /** PORCH-165: the member conversation service (the surface read + the send path). */
+    conversationService,
     /** The profile-routed inference seam consumer (composition seam 1). */
-    createProfileInference: ({ providers, log = null } = {}) =>
-      createProfileInferenceProvider({
-        resolve: (input) => resolution.resolve({ ...input, agentType: input.agentType ?? (agentTypeFor ? agentTypeFor(input.memberId) : null) }),
-        providers,
-        provenance,
-        profiles,
-        agentTypeFor,
-        log,
-        now,
-      }),
+    createProfileInference,
     /** PORCH-149: the MCP-for-the-home registry (null without homeSurface). */
-    toolRegistry: delegation?.registry ?? null,
+    toolRegistry,
     delegationService: delegation,
     /** Composition seam 2: (memberId) => { memberId, scopes } — pass into AgentRuntime's authority opt. */
-    authorityResolver: delegation ? ((memberId) => delegation.authorityFor(memberId)) : null,
+    authorityResolver,
     agentType: AGENT_TYPE_HOUSEHOLD_MEMBER,
   };
 }

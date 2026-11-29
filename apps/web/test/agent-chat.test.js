@@ -1,0 +1,386 @@
+// PORCH-165: the member agent's conversation — the socket transport's
+// re-arm discipline (the realtime.js law verbatim), the pane's render
+// contract, and the privacy sweep. The pure surfaces bundle with esbuild
+// and render with react-dom/server (the agent.test.js share-flows render
+// pattern — no fetch, no MUI theme Provider); the transport rides a real
+// socket.io hub (the realtime.test.js harness pattern).
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import { readFile, rm, mkdir } from "node:fs/promises";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
+import React from "react";
+import { renderToString } from "react-dom/server";
+import { createServer } from "node:http";
+import { Server as SocketIOServer } from "socket.io";
+
+import { openConversationStream, closeConversationStreams } from "../src/agent-chat.js";
+import {
+  applyConversationEvent, conversationFromRead, emptyConversationState, settleTurn,
+} from "../src/agent-conversation.js";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const webRoot = fileURLToPath(new URL("../", import.meta.url));
+const src = async (file) => await readFile(join(webRoot, "src", file), "utf8");
+const chatSource = await src("agent-chat.js");
+const mainSource = await src("main.jsx");
+const agentSource = await src("agent.jsx");
+const actionsSource = await src("agent-actions.js");
+
+const EXTERNALS = ["react", "react-dom", "@mui/*", "@emotion/*", "@noble/*"];
+const tmpRoot = join(here, `.tmp165-${process.pid}`);
+await mkdir(tmpRoot, { recursive: true });
+after(async () => { await rm(tmpRoot, { recursive: true, force: true }); });
+
+let Surface = null;
+async function paneSurface() {
+  if (Surface) return Surface;
+  await build({
+    stdin: {
+      contents: 'export { MemberAgentEntry, ConversationPane } from "./src/agent.jsx";',
+      resolveDir: webRoot, loader: "jsx", sourcefile: "entry.jsx",
+    },
+    bundle: true, format: "esm", jsx: "automatic", platform: "neutral",
+    external: EXTERNALS,
+    outfile: join(tmpRoot, "pane.built.mjs"), logLevel: "silent",
+  });
+  Surface = await import(join(tmpRoot, "pane.built.mjs"));
+  return Surface;
+}
+
+/* ---- fixtures of record -------------------------------------------------- */
+
+const AGENT = { agentId: "member-agent_1", name: "Rosie", createdAt: "2026-11-28T10:00:00.000Z" };
+const MODEL_VIEW = { state: "running", model: { name: "Ollama GLM", modelId: "glm-5.3", providerClass: "local-server" }, reason: null, fallback: null, resolvedAt: "2026-11-28T10:00:00.000Z" };
+// The history read shape (GET /agent/me/conversation): chronological
+// runtime-memory rows; the tool row carries activity, not narration.
+const CONVERSATION_READ = {
+  agent: AGENT,
+  model: MODEL_VIEW,
+  entries: [
+    { id: "e1", role: "user", text: "What cameras light up tonight?", topic: "porch", at: "2026-11-28T18:00:00.000Z" },
+    { id: "e2", role: "tool", text: "overwatch.query http://private-endpoint:9000", topic: "porch", at: "2026-11-28T18:00:01.000Z", tool: "overwatch.query" },
+    { id: "e3", role: "agent", text: "Two: the front gate floodlight and the side door sensor.", topic: "porch", at: "2026-11-28T18:00:02.000Z" },
+  ],
+};
+
+const envelope = (overrides) => ({
+  type: "conversation.token", did: "did:porchlight:member", turnId: "turn_1", delta: "",
+  ...overrides,
+});
+const token = (delta, turnId = "turn_1") => envelope({ delta, turnId });
+const userEntryEvent = { type: "conversation.entry", did: "did:porchlight:member", entry: { id: "e1", role: "user", text: "What cameras light up tonight?", topic: "porch", at: "2026-11-28T18:00:00.000Z" } };
+const answerEntryEvent = { type: "conversation.entry", did: "did:porchlight:member", entry: { id: "e4", role: "agent", text: "Two: the front gate floodlight.", topic: "porch", at: "2026-11-28T18:00:03.000Z" } };
+const stateEvent = (turnId = "turn_1", provenance = { provider: "Ollama", providerClass: "local-server", modelId: "glm-5.3", at: "2026-11-28T18:00:03.000Z" }) => ({
+  type: "conversation.state", did: "did:porchlight:member", turnId, provenance,
+});
+const POST_SETTLE = {
+  turnId: "turn_1",
+  user: userEntryEvent.entry,
+  answer: answerEntryEvent.entry,
+  provenance: { provider: "Ollama", providerClass: "local-server", modelId: "glm-5.3", at: "2026-11-28T18:00:03.000Z" },
+  toolsUsed: ["overwatch.query"],
+};
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const waitUntil = async (probe, timeoutMs = 15000, label = "condition") => {
+  const start = Date.now();
+  while (!probe()) {
+    if (Date.now() - start > timeoutMs) throw new Error(`timed out waiting for ${label}`);
+    await sleep(25);
+  }
+};
+
+/* ---- the transport (realtime.js parity) ---------------------------------- */
+
+test("transport ac: the conversation stream rides the realtime law verbatim — websocket only, the shared reconnection config, count-based re-arm", async () => {
+  assert.match(chatSource, /import \{ RECONNECT_CONFIG \} from "\.\/realtime\.js";/,
+    "the reconnection config is realtime.js's OWN object, never a fork");
+  assert.match(chatSource, /transports:\s*\[\s*"websocket"\s*\]/, "websocket only — no polling form ever");
+  assert.match(chatSource, /auth: \(done\) => done\(readAuth\(\)\)/,
+    "the credential is read fresh at every handshake");
+  assert.match(chatSource, /conversation:subscribe/, "the hub's subscribe wire");
+  assert.match(chatSource, /reason === "io server disconnect"/,
+    "the ONE scheduled re-open rides the hub-restart parity");
+  assert.match(chatSource, /attempts \+= 1;/, "a failed attempt is one spent attempt of record");
+  assert.match(chatSource, /attempts = 0;/, "a completed subscription resets the spent attempts");
+  // The re-arm law's gates are the pane's (the pane source): no error copy
+  // while the attempts gate is unspent; the earn bound is the standing one.
+  assert.match(agentSource, /STALE_RECOVERY_MAX_ATTEMPTS/,
+    "the pane earns its outage render at the standing bound of record");
+});
+
+/** A tiny socket.io hub with the conversation:subscribe contract surface. */
+async function spawnConversationHub({ validTokens = ["t1"] } = {}) {
+  const http = createServer();
+  const io = new SocketIOServer(http, { serveClient: false });
+  const subscribes = [];
+  const socketsByToken = new Map();
+  io.use((socket, next) => {
+    if (!socket.handshake.auth?.token) return next(new Error("Sign in to your membership."));
+    return next();
+  });
+  io.on("connection", (socket) => {
+    socket.on("conversation:subscribe", (payload, ack) => {
+      subscribes.push(payload);
+      if (!payload?.token || !validTokens.includes(payload.token)) {
+        ack({ ok: false, code: "E_MUST_SIGN_IN", message: "Sign in to your membership." });
+        return;
+      }
+      socketsByToken.set(payload.token, socket);
+      ack({ ok: true, did: "did:porchlight:member" });
+    });
+  });
+  await new Promise((resolve) => http.listen(0, "127.0.0.1", resolve));
+  const port = http.address().port;
+  const emitTo = (tokenValue, em) => socketsByToken.get(tokenValue)?.emit("conversation", em);
+  return {
+    io, port, subscribes, emitTo,
+    close: () => new Promise((resolve) => { io.close(); http.closeAllConnections?.(); http.close(resolve); }),
+  };
+}
+
+test("transport ac: subscribe acks with the member's did, routes ONLY that member's envelopes, and reconnects re-presenting the CURRENT token", async (t) => {
+  t.after(() => closeConversationStreams());
+  const hub = await spawnConversationHub({ validTokens: ["t1", "t2"] });
+  closeConversationStreams();
+  const tokens = { value: "t1" };
+  const events = [];
+  const states = [];
+  const stream = openConversationStream({
+    url: `http://127.0.0.1:${hub.port}`,
+    getAuth: () => ({ token: tokens.value }),
+    onEvent: (envelope) => events.push(envelope),
+    onState: (state) => states.push(state),
+  });
+  await waitUntil(() => hub.subscribes.length === 1, 15000, "first subscribe");
+  assert.deepEqual(hub.subscribes[0], { token: "t1" }, "the subscribe carries the wire token of the handshake");
+  await waitUntil(() => states.some((state) => state.connected && state.established && state.attempts === 0), 15000, "established state");
+  // Multi-session fan-out routing: envelopes carry the member's OWN did —
+  // read for routing, never stored on any state the pane renders.
+  hub.emitTo("t1", token("Hel"));
+  hub.emitTo("t1", envelope({ did: "did:porchlight:other", delta: "nope", turnId: "turn_x" }));
+  await waitUntil(() => events.length === 1, 15000, "own-did envelope routed");
+  assert.deepEqual(events[0], { type: "conversation.token", did: "did:porchlight:member", turnId: "turn_1", delta: "Hel" });
+  await sleep(300);
+  assert.equal(events.length, 1, "another member's fan-out is dropped at routing, never rendered");
+  // A transport loss re-establishes with the transport's own backoff and the
+  // CURRENT credential — never a stale closure token.
+  tokens.value = "t2";
+  for (const socket of [...hub.io.of("/").sockets.values()]) socket.conn.close();
+  await waitUntil(() => hub.subscribes.length >= 2 && hub.subscribes[1]?.token === "t2", 15000, "re-subscribe with the renewed token");
+  // The re-established subscription's own earned state (the server's ack
+  // precedes the client's publish — wait for the second establishment).
+  await waitUntil(() => states.filter((state) => state.connected && state.established && state.attempts === 0).length >= 2, 15000, "re-established state");
+  const last = states.at(-1);
+  assert.equal(last.connected, true);
+  assert.equal(last.attempts, 0, "a completed subscribe resets the spent attempts");
+  stream.close();
+  await hub.close();
+});
+
+test("transport ac: a refused subscribe is server truth — nothing routes, nothing renders, no secret is guessed", async (t) => {
+  t.after(() => closeConversationStreams());
+  const hub = await spawnConversationHub({ validTokens: ["t_valid"] });
+  closeConversationStreams();
+  const events = [];
+  const stream = openConversationStream({
+    url: `http://127.0.0.1:${hub.port}`,
+    getAuth: () => ({ token: "t_stale" }),
+    onEvent: (envelope) => events.push(envelope),
+  });
+  await waitUntil(() => hub.subscribes.length === 1, 15000, "refused subscribe");
+  hub.emitTo("t_stale", token("should never arrive"));
+  await sleep(400);
+  assert.deepEqual(events, [], "a dead credential's refusal routes nothing — the stream never guesses");
+  assert.equal(stream.state(), true, "the transport itself stays honest about its own connection fact");
+  stream.close();
+  await hub.close();
+});
+
+/* ---- the state machine (event application, idempotent settle) ------------ */
+
+test("state ac: token deltas stream into one pending bubble keyed by turnId; entry + settle fold it idempotently at every wire order", () => {
+  let state = emptyConversationState();
+  state = applyConversationEvent(state, token("Hel"));
+  assert.deepEqual(applyConversationEvent(state, token("")), state, "an empty delta changes nothing");
+  state = applyConversationEvent(state, token("lo"));
+  assert.equal(state.pending.turn_1, "Hello", "deltas append into the pending bubble in arrival order");
+  assert.deepEqual(state.pendingOrder, ["turn_1"]);
+
+  // The provenance state wire rides its turn (any order: before or after settle).
+  const withState = applyConversationEvent(state, stateEvent());
+  assert.ok(withState !== state, "a provenance state event is a new state, not a mutation");
+  assert.deepEqual(withState.provenanceByTurn.turn_1, stateEvent().provenance);
+
+  // The exact sequence of record: tokens → state → entry (agent) → POST replay.
+  let s = emptyConversationState();
+  s = applyConversationEvent(s, token("Hel"));
+  s = applyConversationEvent(s, token("lo"));
+  s = applyConversationEvent(s, stateEvent());
+  const s1 = applyConversationEvent(s, {
+    type: "conversation.entry", did: "did:porchlight:member",
+    entry: { id: "e1", role: "user", text: "What cameras light up tonight?" },
+  });
+  assert.equal(s1.entries.length, 1, "the user entry renders first");
+  const s2 = applyConversationEvent(s1, answerEntryEvent);
+  assert.equal(s2.pending.turn_1, undefined, "the settled entry folds the streaming turn");
+  assert.deepEqual(s2.pendingOrder, []);
+  assert.deepEqual(s2.entries[1].provenance, stateEvent().provenance, "the turn's provenance rides the answer row");
+  const s3 = settleTurn(s2, POST_SETTLE);
+  assert.deepEqual(s3, s2, "a POST replay after the wire settle is a no-op — idempotent");
+
+  // The reverse order: the POST settles first (stream down mid-exchange).
+  let r = applyConversationEvent(emptyConversationState(), token("Hel"));
+  r = settleTurn(r, POST_SETTLE);
+  assert.equal(r.entries.map((row) => row.entry.id).join(","), "e1,e4", "the settle records user then answer");
+  assert.equal(r.pending.turn_1 ?? "", "", "a settled turn leaves no pending bubble");
+  const r2 = applyConversationEvent(r, answerEntryEvent);
+  assert.deepEqual(r2, r, "a late wire entry replay is a no-op after the settle");
+
+  // An unknown envelope type changes nothing — the vocabulary is closed.
+  assert.deepEqual(applyConversationEvent(s2, { type: "post.created" }), s2);
+});
+
+/* ---- the pane render contract -------------------------------------------- */
+
+test("pane ac: the history renders chronologically with the agent name as the surface; a tool row is one compact muted line with its text omitted", async () => {
+  const { ConversationPane } = await paneSurface();
+  const html = renderToString(React.createElement(ConversationPane, {
+    agent: AGENT,
+    model: MODEL_VIEW,
+    conversation: conversationFromRead(CONVERSATION_READ),
+    streamState: { connected: true, established: true, attempts: 0 },
+    degraded: null,
+    onSend: () => {},
+  }));
+  assert.ok(html.includes("Rosie"), "the agent name renders on the pane");
+  const userAt = html.indexOf("What cameras light up tonight?");
+  const answerAt = html.indexOf("Two: the front gate floodlight");
+  assert.ok(userAt >= 0 && answerAt > userAt, "user and agent rows render in the record's order");
+  assert.ok(html.includes("Tool used"), "tool activity is named");
+  assert.ok(!html.includes("overwatch.query") && !html.includes("private-endpoint"),
+    "a tool row's text is omitted — the row is one compact muted line, never narration");
+  assert.ok(html.includes("glm-5.3"), "the provenance line names the model");
+  assert.ok(!html.includes("did:porchlight"), "no DID renders anywhere in the pane");
+});
+
+test("pane ac: the entry surface mounts with the creation flow byte-intact and the pane once the agent exists", async () => {
+  const { MemberAgentEntry, ConversationPane } = await paneSurface();
+  // No agent yet: the naming flow renders exactly as PORCH-162 shipped it
+  // (PORCH-166 owns any landing change; none is made here). SSR runs no
+  // effects, so the seeded state decides the branch — null = none exists.
+  const before = renderToString(React.createElement(MemberAgentEntry, { initial: { agent: null, model: MODEL_VIEW }, actions: {
+    createMyAgent: async () => ({ agent: null }), loadMyModel: async () => MODEL_VIEW,
+  } }));
+  assert.ok(before.includes("Create your agent"), "the creation flow stays exactly as is");
+  assert.ok(!before.includes("Conversation"), "no conversation pane renders before the agent exists");
+  // With an agent: the pane mounts on the member's own named surface (the
+  // effect-driven subscription rides the app-scope stream; SSR proves the
+  // rendered contract, the wiring test proves the subscription seam).
+  const initial = renderToString(React.createElement(MemberAgentEntry, { initial: { agent: AGENT, model: MODEL_VIEW }, actions: {
+    loadConversation: async () => CONVERSATION_READ, loadMyModel: async () => MODEL_VIEW,
+  } }));
+  assert.ok(initial.includes("Rosie"), "the agent name is the header");
+  assert.ok(initial.includes("opens here"), "the conversation opens composable on mount (effects land the history client-side)");
+  assert.ok(initial.includes("Message Rosie"), "the composer is present on the mounted surface");
+  assert.ok(!agentSource.includes("socket.io-client") && !agentSource.includes("openConversationStream"),
+    "a view never opens a socket of its own");
+  assert.match(agentSource, /actions\.subscribeConversation/,
+    "the pane subscribes through the app's actions seam");
+  assert.ok(!ConversationPane.toString().includes("io("), "the pane renders state; transport is not its business");
+});
+
+test("pane ac: token deltas render live into the pending bubble; the settle replaces it — streamed content renders, envelope internals never do", async () => {
+  const { ConversationPane } = await paneSurface();
+  // A streamed payload carrying internal-looking fields: the renderer reads
+  // the content field-by-field, and the sweep proves no internals print.
+  const LEAKY_ENV = envelope({
+    delta: "Two, right now —",
+    endpoint: "http://192.168.1.24:11434",
+    token: "sk-live-a1b2c3",
+    credentialRef: "secret-ref:engine-cred",
+    authorization: "Bearer sk-anything",
+  });
+  let state = emptyConversationState();
+  state = applyConversationEvent(state, LEAKY_ENV);
+  state = applyConversationEvent(state, token(" the front gate and the side door."));
+  const streaming = renderToString(React.createElement(ConversationPane, {
+    agent: AGENT, model: MODEL_VIEW, conversation: state, degraded: null, onSend: () => {},
+  }));
+  assert.ok(streaming.includes("Two, right now —"), "the streamed content renders live");
+  for (const internal of ["192.168.1.24", "sk-live-a1b2c3", "secret-ref:engine-cred", "sk-anything", "did:porchlight:member"]) {
+    assert.ok(!streaming.includes(internal), `an envelope internal (${internal}) never renders`);
+  }
+  // Settle: the bubble folds into the answer, the provenance line lands.
+  const settled = settleTurn(state, POST_SETTLE);
+  const settledHtml = renderToString(React.createElement(ConversationPane, {
+    agent: AGENT, model: MODEL_VIEW, conversation: settled, degraded: null, onSend: () => {},
+  }));
+  assert.ok(!settledHtml.includes("Two, right now"), "settle replaces the pending bubble with the settled row");
+  assert.ok(settledHtml.includes("front gate floodlight"), "the full answer renders at settle");
+  // The provenance line of record: the turn's own provenance (the state
+  // wire / POST settle), not the model view's fallback — SSR interleaves
+  // adjacent text nodes with comments, so the single text child is asserted.
+  assert.ok(settledHtml.includes("glm-5.3 · Local server (Ollama-class)"), "the provenance line renders under the answer");
+  assert.ok(!settledHtml.includes("Ollama GLM glm-5.3"), "the turn's provenance wins over the model-view fallback");
+});
+
+test("pane ac: the typed degradation renders NAMED from the 503 E_PROVIDER_DEGRADED shape — never silent, never a transient error", async () => {
+  const { ConversationPane } = await paneSurface();
+  const html = renderToString(React.createElement(ConversationPane, {
+    agent: AGENT, model: MODEL_VIEW, conversation: conversationFromRead(CONVERSATION_READ),
+    degraded: { code: "E_PROVIDER_DEGRADED", message: "The assigned profile could not answer this time — the endpoint refused the ride." },
+    onSend: () => {},
+  }));
+  assert.ok(html.includes("MuiAlert-standardWarning"), "the named state rides the warning tone");
+  assert.ok(html.includes("Degraded —"), "the degradation is named in the pane's Alert");
+  assert.ok(html.includes("the endpoint refused the ride"), "the hub's verbatim reason rides the state");
+  // The user's text stays in the stream (honest record) beside the state.
+  assert.ok(html.includes("What cameras light up tonight?"));
+});
+
+test("pane ac: a transient loss re-arms silently — no error element at any frame until the standing attempts bound is spent (PORCH-102/117)", async () => {
+  const { ConversationPane } = await paneSurface();
+  const render = (streamState) => renderToString(React.createElement(ConversationPane, {
+    agent: AGENT, model: MODEL_VIEW, conversation: conversationFromRead(CONVERSATION_READ),
+    streamState, degraded: null, onSend: () => {},
+  }));
+  for (const attempts of [1, 2, 3 - 1]) {
+    const html = render({ connected: false, established: true, attempts });
+    assert.ok(!html.includes("MuiAlert-standardWarning") && !html.includes("unreachable"),
+      `no warning renders while the gate is unspent (attempt ${attempts})`);
+    assert.ok(html.includes("Reconnecting…"), "the loss fact renders as the muted loading status");
+  }
+  const earned = render({ connected: false, established: true, attempts: 3 });
+  assert.ok(earned.includes("MuiAlert-standardWarning") && earned.includes("unreachable right now"),
+    "only the established-then-lost outage past the bound earns the named render");
+  // An un-established stream (connect attempts still failing before the
+  // first handshake) renders loading, never the earned state.
+  const establishing = render({ connected: false, established: false, attempts: 4 });
+  assert.ok(!establishing.includes("MuiAlert-standardWarning"));
+});
+
+/* ---- the app wiring (nav label of record) -------------------------------- */
+
+test("wiring ac: the nav names the member's own agent once loaded, 'Agent' before — one app-scope socket, views subscribe", () => {
+  assert.match(mainSource, /const labels = \["Timeline", "Groups", "Compose", "Home", "Security", "Agent"\];/,
+    "the plain 'Agent' fallback remains the until-loaded label of record");
+  assert.match(mainSource, /const AGENT_NAV_ITEM = labels\.length - 1;/);
+  assert.match(mainSource, /agentNavName\s*\?\s*labels\.map\(\(label, index\) => \(index === AGENT_NAV_ITEM \? agentNavName : label\)\)\s*: labels/,
+    "the member-chosen name replaces the agent item's label once read");
+  assert.equal((mainSource.match(/\{navLabels\[index\]\}/g) ?? []).length, 2,
+    "both nav mounts (header + bottom) carry the name");
+  // One app-scope stream; views never open sockets.
+  assert.equal((mainSource.match(/openConversationStream\(/g) ?? []).length, 1,
+    "exactly one app-scope conversation stream exists");
+  assert.match(mainSource, /subscribeConversation: \(listener\)/,
+    "views subscribe through the actions seam");
+  assert.match(mainSource, /else if \(route === "\/agent"\) page = <MemberAgentEntry actions=\{actions\} navigate=\{navigate\} \/>;/,
+    "the pane rides the existing top-level agent surface — no new route family");
+  // The wire file carries the contract routes exactly.
+  assert.match(actionsSource, /"agent\/me\/conversation"/);
+  assert.match(actionsSource, /"agent\/me\/conversation\/messages"/);
+  assert.match(actionsSource, /JSON\.stringify\(\{ text: String\(text \?\? ""\) \}\)/);
+});

@@ -1,5 +1,6 @@
 import type { Db, Collection, Document, Filter } from "mongodb";
 import type { CollectionLike, StoreLike } from "@porchlight/shared";
+import type { KeyValueBackend } from "@porchlight/agent-runtime";
 import type { MigrationCollectionLike, MigrationStore, MigrationWrite } from "./services/migration.service.js";
 
 /**
@@ -73,6 +74,41 @@ export function mongoMigrationStore(db: Db): MigrationStore {
           return await raw.countDocuments(filter as Filter<Document>);
         },
       };
+    },
+  };
+}
+/**
+ * PORCH-165: the per-member KeyValueBackend over the hub's own Mongo store
+ * — the conversation history's storage seam of record. The runtime already
+ * namespaces every key `member:<did>:<scope>:...`, so the collection keys
+ * are the namespaced keys verbatim (`{ _id: key, value }`) and one query
+ * touches one member's records. `list(prefix)` rides an anchored, escaped
+ * regex — the runtime's cross-member key guards never rely on the backend
+ * for isolation, but a prefix find stays scoped.
+ */
+export function memberKvBackend(db: Db): KeyValueBackend {
+  const raw: Collection<Document> = db.collection("member_kv");
+  const escapeAnchored = (prefix: string) => `^${prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`;
+  return {
+    async get(key: string): Promise<unknown> {
+      const row = await raw.findOne({ _id: key } as unknown as Filter<Document>);
+      return row?.value;
+    },
+    async set(key: string, value: unknown): Promise<unknown> {
+      // Replace upsert: the writer owns the whole value (the runtime's
+      // stores read-modify-write upstream, never per-field here).
+      await raw.replaceOne({ _id: key } as unknown as Filter<Document>, { _id: key, value } as unknown as Document, { upsert: true });
+      return value;
+    },
+    async delete(key: string): Promise<unknown> {
+      await raw.deleteOne({ _id: key } as unknown as Filter<Document>);
+      return true;
+    },
+    async list(prefix: string): Promise<Array<{ key: string; value: unknown }>> {
+      const rows = await raw
+        .find({ _id: { $regex: escapeAnchored(prefix) } } as unknown as Filter<Document>)
+        .toArray();
+      return rows.map((row) => ({ key: String(row._id), value: row.value }));
     },
   };
 }

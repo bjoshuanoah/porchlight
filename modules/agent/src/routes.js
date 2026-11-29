@@ -71,6 +71,12 @@ export function createAgentRouter({ governance, member }) {
   router.get("/me/profiles", member.mySelectableProfiles);
   router.post("/me/model", member.myModelSet);
 
+  // PORCH-165: the member conversation — the surface read (agent entity +
+  // running model + the history off the runtime memory stream) and the one
+  // send-a-message path of record (returns after settle).
+  router.get("/me/conversation", member.conversation);
+  router.post("/me/conversation/messages", member.sendMessage);
+
   return router;
 }
 
