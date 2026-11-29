@@ -1,25 +1,60 @@
 // PORCH-034 (second round): devices bound before name resolution stored the
 // device label ("Browser") or a local fallback as the identity's name. The
 // hub resolves the member's family-facing name on every re-credential
-// (social/session/restore), so one quiet sweep at app open re-credentials
-// every device-connected identity — no rebind, no manual step — and the
-// person never presents as their hardware. Rows that fail (hub unreachable,
+// (social/session/restore), so one quiet sweep at app open heals every
+// device-connected identity — no rebind, no manual step — and the person
+// never presents as their hardware. Rows that fail (hub unreachable,
 // identity without a usable device key) stay untouched and heal on the next
-// open. Sweeps never write storage themselves: each successful
-// re-credential returns one update row and the caller merges it.
+// open. Sweeps never write storage themselves: each successful heal returns
+// one update row and the caller merges it.
 //
-// PORCH-061: every opened device session supersedes the stored identity
-// token by design (PORCH-028), so the sweep adopts what it mints — returning
-// only the healed name used to leave the stored connection presenting the
-// very token this sweep superseded, and the identity plane 401'd dead until
-// the custody gate allowed the next renewal. Each update carries the minted
-// identity session; when the restore answers, the membership tokens and the
-// hub-resolved name ride it too. A refused restore limits adoption to the
-// identity plane and leaves the stored membership tokens untouched.
-export async function resolveStoredNames(rows, { openDeviceSession, request }) {
+// The heal NEVER mints an identity session directly when the stored one
+// still verifies: `social/session/restore` answers the name (and fresh
+// membership tokens) with the stored token presented, and the identity
+// plane — the hub's ONE live session per (did, deviceId) law, PORCH-028 —
+// is left completely alone. Only a dead stored token escalates, and that
+// escalation rides the custody-serialized renewal (`renew`) with its mint
+// publish-guard, never a parallel direct mint: the sweep's unserialized
+// mint raced the custody renewal on every app open — two mints ~100 ms
+// apart, each superseding the other — which is the Nov 29 mint-pair 401
+// wave on every console surface.
+export async function resolveStoredNames(rows, { openDeviceSession, request, renew = null } = {}) {
 	const updates = [];
 	for (const row of rows || []) {
 		if (!row?.identity?.id || !row?.deviceId || !row?.url) continue;
+		// The no-mint heal: present the stored identity token to restore.
+		try {
+			const restored = await request({ url: row.url, token: row.identityToken }, "social/session/restore", {
+				method: "POST",
+				body: JSON.stringify({ identityAccessToken: row.identityToken, deviceId: row.deviceId }),
+			});
+			const first = restored?.sessions?.[0];
+			if (first && (first.name || first.accessToken)) {
+				const update = { id: row.identity.id };
+				if (first.name) update.name = first.name;
+				if (first.accessToken) {
+					update.token = first.accessToken;
+					update.refreshToken = first.refreshToken;
+					update.networkId = first.networkId;
+				}
+				updates.push(update);
+			}
+			continue;
+		} catch {
+			// The stored identity token is dead or missing: heal through ONE
+			// custody-serialized renewal below. (Restore never supersedes —
+			// the membership plane issues parallel sessions per device — so a
+			// failing restore means the identity token itself failed verify.)
+		}
+		if (renew) {
+			try {
+				await renew({ did: row.identity.id, force: true });
+			} catch { /* the surfaces name the refused heal */ }
+			continue;
+		}
+		// Legacy path (no custody available — test IO): direct mint, adopt
+		// what it mints; the stored row would otherwise present a superseded
+		// token while believing itself live.
 		try {
 			const session = await openDeviceSession(row, { did: row.identity.id, deviceId: row.deviceId }, request);
 			const update = {

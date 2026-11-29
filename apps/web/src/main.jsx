@@ -1978,7 +1978,7 @@ function App() {
     let stale = false;
     void (async () => {
       const live = readConnections(stored, origin);
-      const updates = await resolveStoredNames(live, { openDeviceSession, request });
+			const updates = await resolveStoredNames(live, { openDeviceSession, request, renew: renewRef.current });
       if (stale || !updates.length) return;
       // PORCH-061: the sweep adopts what it mints — the healed name AND the
       // freshly minted identity session (plus the restored membership tokens
