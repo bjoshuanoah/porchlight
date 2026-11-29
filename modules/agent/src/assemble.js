@@ -99,6 +99,12 @@ export function assembleAgentModule(store, options = {}) {
   // per-member agent entities (the member-chosen names).
   const inferenceEndpoints = collection("inference_endpoints");
   const memberAgents = collection("member_agents");
+  // PORCH-164 amendment (Nov 29 user report: a dead secref made credentialed
+  // endpoints lie — probe reachable, inference 401): the hub's credential
+  // store of record. Endpoint rows keep only the `secref_…` reference; the
+  // text lives HERE, rides the probe and the Authorization header, and
+  // renders nowhere (member surfaces never touch this collection).
+  const inferenceSecrets = collection("inference_secrets");
 
   const audit = new AgentAuditService(agentAudit, now);
   const publishChange = typeof options.onProfileChange === "function" ? options.onProfileChange : null;
@@ -127,7 +133,7 @@ export function assembleAgentModule(store, options = {}) {
   // out with the named unreachable state (never silent). PORCH-164: the
   // profile collection rides in for the removal guardrail — a referenced
   // endpoint delete refuses, never cascades.
-  const discovery = new InferenceDiscoveryService(inferenceEndpoints, audit, options.discoverySeam ?? {}, now, inferenceProfiles);
+  const discovery = new InferenceDiscoveryService(inferenceEndpoints, audit, options.discoverySeam ?? {}, now, inferenceProfiles, inferenceSecrets);
 
   // PORCH-162: the per-member agent entity — the real naming/creation flow.
   const agents = new MemberAgentService(memberAgents, audit, now);
@@ -174,7 +180,7 @@ export function assembleAgentModule(store, options = {}) {
   // providers of record, whose memory stream is the member's runtime
   // memory (the injected backend), and whose live fan-out rides the emit
   // seam. No backend → fail closed, never a fake in-memory history.
-  const conversationProviders = options.inferenceProviders ?? createHubInferenceProviders({ endpoints: inferenceEndpoints, log: null });
+  const conversationProviders = options.inferenceProviders ?? createHubInferenceProviders({ endpoints: inferenceEndpoints, secrets: inferenceSecrets, log: null });
   const conversationService = new ConversationService({
     inference: createProfileInference({ providers: conversationProviders, log: options.log ?? null }),
     backend: options.memberBackend ?? null,

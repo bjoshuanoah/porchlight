@@ -10,9 +10,11 @@
  *
  * Secrets law of record: addresses found by discovery are rendered to the
  * admin (the admin sees what the hub sees); they live ONLY in this module's
- * endpoint store as admin-visible rows (no credentials are ever captured —
- * keys ride the hub's existing secrets handling, nothing is invented). A
- * profile references a disclosed endpoint by REFERENCE (endpointRef), never
+ * endpoint store as admin-visible rows. Credentials ride the hub's credential
+ * store of record (`inference_secrets`) as ref targets — the endpoint row
+ * keeps a `credentialRef` and NEVER the text; the text rides the probe's
+ * enumeration and the inference calls, and renders nowhere. A profile
+ * references a disclosed endpoint by REFERENCE (endpointRef), never
  * by address. Every scan lands an audit row; a previously disclosed endpoint
  * that stops answering scans out with the named, rendered unreachable state —
  * never silent (the TS-2 degradation law composes with the profile surfaces).
@@ -30,13 +32,27 @@ export const WELL_KNOWN_PORTS = {
   "openai-spec": [1234, 8000, 8080],
 };
 
-async function fetchJson(url, timeoutMs = DEFAULT_SCAN_TIMEOUT_MS) {
+/** Auth header the probe rides when an endpoint of record carries a credential (the same Bearer shape inference sends). */
+function authHeaders(credentialText) {
+  return typeof credentialText === "string" && credentialText.length > 0
+    ? { authorization: `Bearer ${credentialText}` }
+    : {};
+}
+
+/**
+ * The probe's enumeration read of record. Returns the enumerated model list,
+ * or the status the endpoint refused with (a 401/403 must NAME the credential
+ * verdict — the "reachable" that rides an unauthenticated call while the
+ * model call itself 401s is exactly the lie the probe must never tell).
+ * Null: the endpoint did not answer at all (network/timeout).
+ */
+async function fetchJson(url, timeoutMs, credentialText, extraHeaders = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(url, { signal: controller.signal });
-    if (!response.ok) return null;
-    return await response.json();
+    const response = await fetch(url, { signal: controller.signal, headers: { ...authHeaders(credentialText), ...extraHeaders } });
+    if (!response.ok) return { refused: response.status };
+    return { models: null, json: await response.json() };
   } catch {
     return null;
   } finally {
@@ -45,17 +61,19 @@ async function fetchJson(url, timeoutMs = DEFAULT_SCAN_TIMEOUT_MS) {
 }
 
 /** Ollama-class model enumeration rides the provider-class protocol (GET /api/tags). */
-async function ollamaModels(serviceAddress, timeoutMs) {
-  const body = await fetchJson(new URL("/api/tags", serviceAddress), timeoutMs);
-  const models = Array.isArray(body?.models) ? body.models.map((row) => row?.name).filter((name) => typeof name === "string") : [];
-  return models.length > 0 ? { status: "alive", models } : null;
+async function ollamaModels(serviceAddress, timeoutMs, credentialText) {
+  const result = await fetchJson(new URL("/api/tags", serviceAddress), timeoutMs, credentialText);
+  if (!result || result.refused) return result;
+  const models = Array.isArray(result.json?.models) ? result.json.models.map((row) => row?.name).filter((name) => typeof name === "string") : [];
+  return models.length > 0 ? { models } : null;
 }
 
 /** OpenAI-spec model enumeration rides GET /v1/models. */
-async function openaiSpecModels(serviceAddress, timeoutMs) {
-  const body = await fetchJson(new URL("/v1/models", serviceAddress), timeoutMs);
-  const models = Array.isArray(body?.data) ? body.data.map((row) => row?.id).filter((id) => typeof id === "string") : [];
-  return models.length > 0 ? { status: "alive", models } : null;
+async function openaiSpecModels(serviceAddress, timeoutMs, credentialText) {
+  const result = await fetchJson(new URL("/v1/models", serviceAddress), timeoutMs, credentialText);
+  if (!result || result.refused) return result;
+  const models = Array.isArray(result.json?.data) ? result.json.data.map((row) => row?.id).filter((id) => typeof id === "string") : [];
+  return models.length > 0 ? { models } : null;
 }
 
 /**
@@ -70,10 +88,10 @@ function defaultDiscoverServices(_, timeoutMs) {
       const found = await Promise.all(
         ports.map(async (port) => {
           const serviceAddress = `http://127.0.0.1:${port}`;
-          const enumeration = providerClass === "local-server"
+          const enumeration = (providerClass === "local-server"
             ? await ollamaModels(serviceAddress, timeoutMs)
-            : await openaiSpecModels(serviceAddress, timeoutMs);
-          if (!enumeration) return null;
+            : await openaiSpecModels(serviceAddress, timeoutMs)) ?? null;
+          if (!enumeration || !Array.isArray(enumeration.models)) return null;
           return {
             providerClass,
             serviceAddress,
@@ -87,16 +105,27 @@ function defaultDiscoverServices(_, timeoutMs) {
   ).then((groups) => groups.flat());
 }
 
-function defaultProbeService(endpoint, timeoutMs) {
+function defaultProbeService(endpoint, timeoutMs, credentialText = null) {
   if (endpoint.providerClass === "native-mlx") {
     return Promise.resolve({ status: "alive", models: [], reason: null });
   }
   const enumeration = endpoint.providerClass === "local-server"
-    ? ollamaModels(endpoint.serviceAddress, timeoutMs)
-    : openaiSpecModels(endpoint.serviceAddress, timeoutMs);
-  return enumeration.then((found) => (found
-    ? { status: "alive", models: found.models, reason: null }
-    : { status: "unreachable", models: endpoint.models ?? [], reason: `${endpoint.serviceAddress} did not answer the ${endpoint.providerClass} enumeration call.` }));
+    ? ollamaModels(endpoint.serviceAddress, timeoutMs, credentialText)
+    : openaiSpecModels(endpoint.serviceAddress, timeoutMs, credentialText);
+  return enumeration.then((result) => {
+    if (result?.refused) {
+      const reason = (result.refused === 401 || result.refused === 403)
+        ? `${endpoint.serviceAddress} refused the ${endpoint.providerClass} enumeration call (HTTP ${result.refused}) — ${credentialText
+          ? "the stored credential was rejected; correct or replace it in this endpoint's Edit dialog."
+          : "the endpoint wants a credential; add one in this endpoint's Edit dialog."}`
+        : `${endpoint.serviceAddress} did not answer the ${endpoint.providerClass} enumeration call (HTTP ${result.refused}).`;
+      return { status: "unreachable", models: endpoint.models ?? [], reason };
+    }
+    if (!result) {
+      return { status: "unreachable", models: endpoint.models ?? [], reason: `${endpoint.serviceAddress} did not answer the ${endpoint.providerClass} enumeration call.` };
+    }
+    return { status: "alive", models: result.models, reason: null };
+  });
 }
 
 function defaultNow() {
@@ -111,7 +140,7 @@ export class InferenceDiscoveryService {
    * @param {import("./audit.service.js").AgentAuditService} audit
    * @param {{
    *   discoverServices?: (timeoutMs: number) => Promise<Array<{providerClass, serviceAddress, serviceIdentity, models}>>,
-   *   probeService?: (endpoint: object, timeoutMs: number) => Promise<{status: "alive"|"unreachable", models: string[], reason: string|null}>,
+   *   probeService?: (endpoint: object, timeoutMs: number, credentialText: string|null) => Promise<{status: "alive"|"unreachable", models: string[], reason: string|null}>,
    *   timeoutMs?: number,
    * }} [seam] — the injectable scan seam (tests fake it; the defaults probe
    *   the real deployment host).
@@ -119,8 +148,15 @@ export class InferenceDiscoveryService {
    * @param {import("@porchlight/shared").CollectionLike} [profiles] — the
    *   InferenceProfile store of record, injected for the PORCH-164 removal
    *   guardrail (a referenced delete refuses; unreferenced deletes succeed).
+   * @param {import("@porchlight/shared").CollectionLike} [secrets] — the
+   *   credential store of record (PORCH-164 amendment, Nov 29 user report: a
+   *   `secref_…` reference that resolves to nothing made every credentialed
+   *   endpoint lie — the probe called it unauthenticated and reachable while
+   *   the model call itself refused with 401). The endpoint row keeps ONLY the
+   *   ref; the text lives here and never renders anywhere. Refusals to use it
+   *   (a credential typed with no store mounted) fail closed in plain language.
    */
-  constructor(endpoints, audit, seam = {}, now = defaultNow, profiles = null) {
+  constructor(endpoints, audit, seam = {}, now = defaultNow, profiles = null, secrets = null) {
     if (!endpoints || typeof endpoints.find !== "function" || typeof endpoints.insertOne !== "function") {
       throw new TypeError("InferenceDiscoveryService: endpoint collection required");
     }
@@ -133,12 +169,33 @@ export class InferenceDiscoveryService {
     // removal guardrail — a referenced delete refuses by reading the ONE
     // profile store, never a parallel endpoint/ profile index.
     this.removableProfiles = profiles;
+    // PORCH-164 amendment: the credential store of record — ref-only law
+    // stays on the endpoint rows; the text lives here and rides the probe.
+    this.secrets = secrets;
     this.probes = {
       discoverServices: seam.discoverServices ?? defaultDiscoverServices,
       probeService: seam.probeService ?? defaultProbeService,
       timeoutMs: Number.isFinite(seam.timeoutMs) ? seam.timeoutMs : DEFAULT_SCAN_TIMEOUT_MS,
     };
     this.now = now;
+  }
+
+  /** The credential text an endpoint's secret ref names today (null: none, or unresolvable — the probe then calls unauthenticated and must NAME whatever the endpoint says). */
+  async #credentialTextFor(endpoint) {
+    if (!endpoint?.credentialRef || !this.secrets) return null;
+    const row = await this.secrets.findOne({ _id: endpoint.credentialRef });
+    return row && typeof row.credential === "string" && row.credential ? row.credential : null;
+  }
+
+  /** The probe with this row's credential of record riding the enumeration. An unsaved row's fresh credential text rides via the override — the save probe verifies the credential the admin just typed, before any ref exists. */
+  async #probe(endpoint, credentialTextOverride = null) {
+    return this.probes.probeService({ ...endpoint }, this.probes.timeoutMs, credentialTextOverride ?? (await this.#credentialTextFor(endpoint)));
+  }
+
+  /** A credential the admin typed this turn lands in the store of record; only its ref comes back. Fail closed when no store is mounted. */
+  #requireCredentialStore(hasCredential) {
+    if (!hasCredential || this.secrets) return null;
+    return fail("E_VALIDATION", "The hub has no credential store mounted — the credential cannot be kept as a secret reference. Save the endpoint without a credential, or mount the hub's credential store.");
   }
 
   /**
@@ -154,7 +211,7 @@ export class InferenceDiscoveryService {
     const timeoutMs = this.probes.timeoutMs;
     const [fresh, probes] = await Promise.all([
       this.probes.discoverServices(timeoutMs),
-      Promise.all(saved.map((endpoint) => this.probes.probeService(endpoint, timeoutMs).then((result) => ({ endpoint, result })))),
+      Promise.all(saved.map((endpoint) => this.#probe(endpoint).then((result) => ({ endpoint, result })))),
     ]);
     const savedByAddress = new Map();
     for (const endpoint of saved) {
@@ -242,6 +299,9 @@ export class InferenceDiscoveryService {
       return fail("E_VALIDATION", "Native classes use this hub's own runtime — no endpoint address.");
     }
     const modelIds = Array.isArray(models) ? models.map((m) => String(m)).filter((m) => m.trim().length > 0) : [];
+    const credentialText = typeof credential === "string" && credential.trim() ? credential.trim() : null;
+    const storeDenied = this.#requireCredentialStore(credentialText !== null);
+    if (storeDenied) return storeDenied;
     // PORCH-164: the LLM Settings manual path is a first-class source of
     // record — no second endpoint world either way; the same write path
     // labels scan-confirmed and manually typed rows.
@@ -250,23 +310,29 @@ export class InferenceDiscoveryService {
     if (existing) return existing;
     // PORCH-164: the save probe runs the provider-class probe whose verdict
     // renders; an unreachable save lands in the named unreachable state
-    // (never refused for being down).
-    const verdict = await this.probes.probeService({ providerClass, serviceAddress: address, models: modelIds }, this.probes.timeoutMs);
+    // (never refused for being down). The probe rides the endpoint's stored
+    // credential (amendment, Nov 29 report) and the enumeration result fills
+    // a typed-empty model list — the admin never re-types what the endpoint
+    // itself just named.
+    const verdict = await this.#probe({ providerClass, serviceAddress: address, models: modelIds }, credentialText);
     const row = {
       _id: `endpoint_${randomUUID()}`,
       name: serviceIdentity ?? address ?? "This hub's own runtime",
       providerClass,
       serviceAddress: address,
       serviceIdentity: typeof serviceIdentity === "string" && serviceIdentity.trim() ? serviceIdentity.trim() : (address ?? "This hub's own runtime"),
-      models: modelIds,
+      models: modelIds.length > 0 ? modelIds : (Array.isArray(verdict.models) ? verdict.models.filter((m) => typeof m === "string" && m) : []),
       source: normalizedSource,
       // PORCH-164: an optional credential rides the hub's secrets handling as
       // a REFERENCE — the record never carries the credential text.
-      credentialRef: typeof credential === "string" && credential.trim() ? `secref_${randomUUID()}` : null,
+      credentialRef: credentialText ? `secref_${randomUUID()}` : null,
       probe: { status: verdict.status, reason: verdict.reason ?? null, at: this.now() },
       disclosedAt: this.now(),
       disclosedBy: actorDid,
     };
+    if (row.credentialRef) {
+      await this.secrets.insertOne({ _id: row.credentialRef, credential: credentialText, endpointId: row._id, createdAt: this.now() });
+    }
     await this.endpoints.insertOne(row);
     await this.audit.record({
       type: "endpoint-disclosed",
@@ -276,7 +342,7 @@ export class InferenceDiscoveryService {
         providerClass,
         serviceAddress: row.serviceAddress,
         source: normalizedSource,
-        modelCount: modelIds.length,
+        modelCount: row.models.length,
         probeStatus: row.probe.status,
         credentialSet: row.credentialRef !== null,
       },
@@ -295,10 +361,9 @@ export class InferenceDiscoveryService {
     const denied = await requireAdmin({ actorDid, isAdmin, audit: this.audit, action: "endpoint-list" });
     if (denied) return denied;
     const saved = await this.endpoints.find({});
-    const timeoutMs = this.probes.timeoutMs;
     const at = this.now();
     const endpoints = await Promise.all(saved.map(async (endpoint) => {
-      const verdict = await this.probes.probeService(endpoint, timeoutMs);
+      const verdict = await this.#probe(endpoint);
       return {
         _id: endpoint._id,
         name: endpoint.name ?? endpoint.serviceIdentity ?? endpoint.serviceAddress ?? "This hub's own runtime",
@@ -336,9 +401,12 @@ export class InferenceDiscoveryService {
       if (typeof serviceAddress === "string" && serviceAddress.trim()) {
         return fail("E_VALIDATION", "Native classes use this hub's own runtime — no endpoint address.");
       }
-      const verdict = await this.probes.probeService(endpoint, this.probes.timeoutMs);
+      const credentialText = typeof credential === "string" && credential.trim() ? credential.trim() : null;
+      const storeDenied = this.#requireCredentialStore(credentialText !== null);
+      if (storeDenied) return storeDenied;
+      const verdict = await this.#probe(endpoint);
       const updatedName = typeof name === "string" && name.trim() ? name.trim() : endpoint.name;
-      const updated = { ...endpoint, name: updatedName, credentialRef: this.#credentialRef(endpoint, credential), probe: { status: verdict.status, reason: verdict.reason ?? null, at: this.now() } };
+      const updated = { ...endpoint, name: updatedName, credentialRef: await this.#rotateCredential(endpoint, credentialText), probe: { status: verdict.status, reason: verdict.reason ?? null, at: this.now() } };
       await this.endpoints.updateOne({ _id: endpointId }, { $set: { name: updated.name, credentialRef: updated.credentialRef, probe: updated.probe } });
       await this.audit.record({
         type: "endpoint-updated",
@@ -360,16 +428,25 @@ export class InferenceDiscoveryService {
       address = serviceAddress.trim();
     }
     if (!address) return fail("E_VALIDATION", "A network endpoint carries its service address (an http(s) URL the hub can call).");
+    const credentialText = typeof credential === "string" && credential.trim() ? credential.trim() : null;
+    const storeDenied = this.#requireCredentialStore(credentialText !== null);
+    if (storeDenied) return storeDenied;
     const modelIds = Array.isArray(models) ? models.map((m) => String(m)).filter((m) => m.trim().length > 0) : (endpoint.models ?? []);
     const updatedName = typeof name === "string" && name.trim() ? name.trim() : endpoint.name;
-    const verdict = await this.probes.probeService({ providerClass: endpoint.providerClass, serviceAddress: address, models: modelIds }, this.probes.timeoutMs);
+    const verdict = await this.#probe({ providerClass: endpoint.providerClass, serviceAddress: address, models: modelIds });
+    // Symmetric with the save: an edit that leaves the model list empty
+    // takes the enumeration the probe just earned (Brian's Nov 29 report:
+    // a manual row stuck at models: [] with a perfectly enumeratable
+    // endpoint behind it). A typed list always wins — never discarded.
+    const enumerated = Array.isArray(verdict.models) ? verdict.models.filter((m) => typeof m === "string" && m) : [];
+    const finalModels = modelIds.length > 0 ? modelIds : (enumerated.length > 0 ? enumerated : modelIds);
     const updated = {
       ...endpoint,
       name: updatedName,
       serviceIdentity: updatedName,
       serviceAddress: address,
-      models: modelIds,
-      credentialRef: this.#credentialRef(endpoint, credential),
+      models: finalModels,
+      credentialRef: await this.#rotateCredential(endpoint, credentialText),
       probe: { status: verdict.status, reason: verdict.reason ?? null, at: this.now() },
     };
     await this.endpoints.updateOne({ _id: endpointId }, { $set: {
@@ -382,16 +459,22 @@ export class InferenceDiscoveryService {
       detail: {
         endpointId, providerClass: endpoint.providerClass, name: updated.name,
         serviceAddress: updated.serviceAddress, source: endpoint.source ?? null,
-        modelCount: modelIds.length, probeStatus: updated.probe.status,
+        modelCount: updated.models.length, probeStatus: updated.probe.status,
         credentialSet: updated.credentialRef !== null,
       },
     });
     return updated;
   }
 
-  #credentialRef(endpoint, credential) {
-    if (typeof credential === "string" && credential.trim()) return `secref_${randomUUID()}`;
-    return endpoint.credentialRef ?? null;
+  /** A rotated credential: new text lands in the store of record under a fresh ref; the superseded ref's row is purged — the old text outlives nothing. */
+  async #rotateCredential(endpoint, credentialText) {
+    if (!credentialText) return endpoint.credentialRef ?? null;
+    const ref = `secref_${randomUUID()}`;
+    await this.secrets.insertOne({ _id: ref, credential: credentialText, endpointId: endpoint._id, createdAt: this.now() });
+    if (endpoint.credentialRef && endpoint.credentialRef !== ref) {
+      await this.secrets.deleteOne({ _id: endpoint.credentialRef });
+    }
+    return ref;
   }
 
   /**
@@ -433,6 +516,10 @@ export class InferenceDiscoveryService {
       );
     }
     await this.endpoints.deleteOne({ _id: endpointId });
+    // The endpoint's own credential rows are its artifacts — the removal is
+    // clean of record text too. This is never the profile cascade the
+    // guardrail refuses: profiles are untouched above.
+    await this.secrets?.deleteMany({ endpointId });
     await this.audit.record({
       type: "endpoint-deleted",
       actorIdentityRef: actorDid,

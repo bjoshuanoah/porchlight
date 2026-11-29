@@ -101,7 +101,7 @@ test("model ac: the three compute classes label honestly; the form gates on fiel
   assert.deepEqual(PROVIDER_CLASSES, ["native-mlx", "openai-spec", "local-server"]);
   assert.equal(providerClassLabel("native-mlx"), "Native on-device (MLX)");
   assert.equal(providerClassLabel("openai-spec"), "OpenAI-spec endpoint");
-  assert.equal(providerClassLabel("local-server"), "Local server (Ollama-class)");
+  assert.equal(providerClassLabel("local-server"), "Ollama-class server (local or Ollama Cloud)");
   assert.equal(providerClassLabel("bogus"), "bogus");
 
   const base = { name: "Kids", providerClass: "native-mlx", modelId: "gemma4:e2b-mlx", endpointRef: "" };
@@ -147,7 +147,7 @@ test("model ac: the assignment payload names exactly one target — an agent typ
 test("model ac: the member card copy names the hub's own state, verbatim where the hub spoke", () => {
   const running = memberStateCopy(memberView);
   assert.equal(running.tone, "success");
-  assert.match(running.line, /Running glm-5\.3 — Local server/);
+  assert.match(running.line, /Running glm-5\.3 — Ollama-class server/);
 
   const degraded = memberStateCopy({
     state: "degraded", model: { modelId: "glm-5.3", providerClass: "local-server" },
@@ -189,7 +189,7 @@ test("screen ac: the member card names the running model and its class; earned s
     onChoose: () => {}, onRefresh: () => {},
   }));
   assert.match(html, /Running glm-5\.3/);
-  assert.match(html, /Local server \(Ollama-class\)/);
+  assert.match(html, /Ollama-class server \(local or Ollama Cloud\)/);
   assert.match(html, /Kids model/);
   assert.match(html, /Use this model/);
   // The never-silent law in the earned states:
@@ -623,7 +623,7 @@ test("screen ac: the create-profile dialog is discovery-led — pick service, pi
   };
   const html = renderToString(React.createElement(DiscoveryCandidateList, { discovery: discovered, pick: null, pickModel: "", onPick: () => {} }));
   assert.match(html, /Ollama on the deployment host/, "the discovered service renders with its identity for picking");
-  assert.match(html, /Local server \(Ollama-class\)/);
+  assert.match(html, /Ollama-class server \(local or Ollama Cloud\)/);
   assert.match(html, /glm-5\.3/, "the service's enumerated models render as buttons to pick, not fields to type");
   assert.match(html, /gemma4:e2b/);
   assert.match(html, /Native on-device \(MLX\)/, "the platform's own runtime rides the discovered list");

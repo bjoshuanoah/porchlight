@@ -323,7 +323,7 @@ test("pane ac: token deltas render live into the pending bubble; the settle repl
   // The provenance line of record: the turn's own provenance (the state
   // wire / POST settle), not the model view's fallback — SSR interleaves
   // adjacent text nodes with comments, so the single text child is asserted.
-  assert.ok(settledHtml.includes("glm-5.3 · Local server (Ollama-class)"), "the provenance line renders under the answer");
+  assert.ok(settledHtml.includes("glm-5.3 · Ollama-class server (local or Ollama Cloud)"), "the provenance line renders under the answer");
   assert.ok(!settledHtml.includes("Ollama GLM glm-5.3"), "the turn's provenance wins over the model-view fallback");
 });
 

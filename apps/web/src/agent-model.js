@@ -14,7 +14,7 @@ export function providerClassLabel(providerClass) {
   const labels = {
     "native-mlx": "Native on-device (MLX)",
     "openai-spec": "OpenAI-spec endpoint",
-    "local-server": "Local server (Ollama-class)",
+    "local-server": "Ollama-class server (local or Ollama Cloud)",
   };
   return labels[providerClass] ?? String(providerClass ?? "Unknown class");
 }

@@ -415,7 +415,12 @@ export function EndpointsAdmin({ endpoints, error, busy, deleteError, onRefresh,
  * credential rides once in this form — the hub stores a secret reference,
  * never this text. */
 export function AddEndpointDialog({ open, busy, error, onClose, onSave, loadDiscovery }) {
-  const emptyManual = { name: "", providerClass: "local-server", serviceAddress: "", models: "", credential: "" };
+  // No preselected class — the class fixes the wire protocol (/api/chat vs
+  // /chat/completions), and a silent default picked Ollama-class for every
+  // manually typed address (Brian's Nov 29 report: a typed cloud URL landed
+  // as "Local server"). The admin names the class; the hub verifies the
+  // address shape; the probe verifies the verdict.
+  const emptyManual = { name: "", providerClass: "", serviceAddress: "", models: "", credential: "" };
   const [mode, setMode] = useState("scan");
   const [discovery, setDiscovery] = useState(null);
   const [pick, setPick] = useState(null);
@@ -538,7 +543,9 @@ export function AddEndpointDialog({ open, busy, error, onClose, onSave, loadDisc
                 <Stack spacing={2}>
                   <TextField size="small" label="Name (defaults to the address)" value={draft.name}
                     onChange={(event) => setDraft((value) => ({ ...value, name: event.target.value }))} />
-                  <FormControl size="small" fullWidth>
+                  <FormControl size="small" fullWidth disabled={mode !== "manual"} error={mode === "manual" && draft.providerClass === ""}
+                    helperText="Names the wire protocol the hub speaks to this endpoint. Ollama-class covers a local Ollama (e.g. http://192.168.1.18:11434) AND Ollama Cloud (https://ollama.com); OpenAI-spec covers any /v1/chat/completions service. The save probe then verifies the choice."
+                  >
                     <InputLabel id="agent-endpoint-class-label">Provider class</InputLabel>
                     <Select labelId="agent-endpoint-class-label" label="Provider class" value={draft.providerClass}
                       onChange={(event) => setDraft((value) => ({ ...value, providerClass: event.target.value }))}>
@@ -558,7 +565,7 @@ export function AddEndpointDialog({ open, busy, error, onClose, onSave, loadDisc
                   )}
                   {!native && (
                     <TextField size="small" label="Credential (optional)" value={draft.credential}
-                      helperText="Stored as a secrets reference — the credential text is never kept on the endpoint record."
+                      helperText="Stored as a secrets reference — the credential text is never kept on the endpoint record. Endpoints that gate their calls (Ollama Cloud's API key, an OpenAI-spec service's key) need it here; the probe verifies the credential itself."
                       onChange={(event) => setDraft((value) => ({ ...value, credential: event.target.value }))} />
                   )}
                   <Button type="submit" variant="contained" disabled={busy || !endpointFormReady(draft)}>

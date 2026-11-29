@@ -301,3 +301,174 @@ test("ac-4: stored endpoints render as first-class candidates beside live-scan r
 function enc(value) {
   return encodeURIComponent(value);
 }
+
+// ---- PORCH-164 amendment (Brian's Nov 29 report: "in one breath it's
+// reachable, in another it's getting a 401") — the dead secref. The probe
+// and the model call now ride the SAME stored credential, the probe NAMES
+// auth refusals, and a typed credential is kept in the hub's secret store
+// of record as a resolvable reference. The real default probe is exercised
+// against a live local credential-gated server — no probe seam here. ----
+
+import http from "node:http";
+import { InferenceDiscoveryService } from "../src/services/discovery.service.js";
+
+test("ac-2 amendment: the save probe rides the typed credential, names an auth verdict (never 'reachable' while the model call would 401), and the secret lands in the hub's credential store of record", async () => {
+  const hub = makeAgentHub({ admins: ["did:porch:admin"] });
+  const seen = [];
+  const gated = {
+    url: null,
+    server: http.createServer((req, res) => {
+      seen.push({ path: req.url, auth: req.headers.authorization ?? null });
+      if (req.headers.authorization !== "Bearer ollama-cloud-key-12345") {
+        res.writeHead(401, { "content-type": "application/json" });
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ models: [{ name: "qwen3.8" }, { name: "glm-5.3-flash" }] }));
+    }),
+  };
+  await new Promise((resolve) => gated.server.listen(0, "127.0.0.1", resolve));
+  gated.url = `http://127.0.0.1:${gated.server.address().port}`;
+  try {
+    // The unauthenticated save: the hub NAMES the 401 instead of lying "alive".
+    const refused = await hub.mod.discoveryService.saveCandidate({
+      actorDid: "did:porch:admin", isAdmin: true,
+      providerClass: "local-server", serviceAddress: gated.url, serviceIdentity: "Ollama Cloud", models: [],
+      source: "manual",
+    });
+    assert.equal(refused.probe.status, "unreachable");
+    assert.match(refused.probe.reason, /HTTP 401/, "the verdict names the auth refusal verbatim");
+    assert.match(refused.probe.reason, /wants a credential/, "an uncredentialed refusal says what to do, in plain language");
+
+    // One endpoint of record per class+address: the refused row moves out of
+    // the way before the credentialed save rides the same address again.
+    await hub.mod.discoveryService.removeEndpoint({ actorDid: "did:porch:admin", isAdmin: true, endpointId: refused._id });
+
+    // The credentialed save: the probe rides the typed key, the verdict is
+    // honest "alive", and the enumeration fills the typed-empty model list —
+    // the admin never re-types what the endpoint itself just named.
+    const saved = await hub.mod.discoveryService.saveCandidate({
+      actorDid: "did:porch:admin", isAdmin: true,
+      providerClass: "local-server", serviceAddress: gated.url, serviceIdentity: "Ollama Cloud", models: [],
+      source: "manual", credential: "ollama-cloud-key-12345",
+    });
+    assert.equal(saved.probe.status, "alive");
+    assert.equal(saved.probe.reason, null);
+    assert.deepEqual(saved.models, ["qwen3.8", "glm-5.3-flash"]);
+    assert.deepEqual(seen.at(-1), { path: "/api/tags", auth: "Bearer ollama-cloud-key-12345" }, "the probe sends the SAME credential inference will send");
+
+    // Secret-law sweep: the text lives ONLY in the credential store of
+    // record, keyed by the ref the endpoint row carries — the endpoint
+    // record, the admin projection, and the audit trail never carry it.
+    assert.match(saved.credentialRef, /^secref_/);
+    const secretRow = await hub.store.collection("inference_secrets").findOne({ _id: saved.credentialRef });
+    assert.equal(secretRow.credential, "ollama-cloud-key-12345", "the credential store of record holds the text");
+    const sweep = JSON.stringify(await hub.mod.discoveryService.listEndpoints())
+      + JSON.stringify(await hub.mod.discoveryService.listEndpointsLive({ actorDid: "did:porch:admin", isAdmin: true }))
+      + JSON.stringify(await hub.mod.auditService.list({ limit: 50 }));
+    assert.ok(!sweep.includes("ollama-cloud-key-12345"), "the credential text renders nowhere");
+
+    // The model call resolves the SAME ref through the SAME store: the
+    // authorization header rides the resolved text.
+    const { createHubInferenceProviders } = await import("../src/index.js");
+    const captured = [];
+    const providers = createHubInferenceProviders({
+      endpoints: hub.store.collection("inference_endpoints"),
+      secrets: hub.store.collection("inference_secrets"),
+      fetchImpl: async (url, init) => {
+        captured.push({ url: String(url), auth: init.headers.authorization ?? null });
+        return new Response(JSON.stringify({ message: { content: "hi" }, done: true }), { headers: { "content-type": "application/json" } });
+      },
+    });
+    await providers["local-server"].complete({ endpointRef: saved._id, modelId: "qwen3.8", messages: [{ role: "user", content: "hi" }] });
+    assert.equal(captured.at(-1).auth, "Bearer ollama-cloud-key-12345", "inference sends the stored credential");
+    assert.ok(captured.at(-1).url.startsWith(gated.url), "the model call goes to the address of record");
+
+    // A credential that resolves to nothing refuses BEFORE the call — never
+    // a guaranteed endpoint 401 dressed as "reachable" again.
+    await hub.store.collection("inference_secrets").deleteOne({ _id: saved.credentialRef });
+    const outcome = await providers["local-server"]
+      .complete({ endpointRef: saved._id, modelId: "qwen3.8", messages: [] })
+      .then(() => null, (error) => error);
+    assert.ok(outcome instanceof Error, "the unresolvable credential refuses the call");
+    assert.equal(
+      outcome.message,
+      "The endpoint behind this profile has a stored credential the hub cannot resolve — the hub admin needs to re-save the credential in LLM Settings.",
+    );
+  } finally {
+    gated.server.close();
+  }
+});
+
+test("ac-2 amendment: an endpoint whose stored credential is rejected probes unreachable NAMING the rejection; edits rotate the secret; deletes purge its credential rows; a hub with no credential store refuses credentialed saves fail-closed", async () => {
+  const hub = makeAgentHub({ admins: ["did:porch:admin"] });
+  const gated = {
+    server: http.createServer((req, res) => {
+      const auth = req.headers.authorization ?? "";
+      if (auth === "Bearer stale-key") {
+        res.writeHead(401, { "content-type": "application/json" });
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ models: [{ name: "qwen3.8" }] }));
+    }),
+  };
+  await new Promise((resolve) => gated.server.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${gated.server.address().port}`;
+  try {
+    const saved = await hub.mod.discoveryService.saveCandidate({
+      actorDid: "did:porch:admin", isAdmin: true,
+      providerClass: "local-server", serviceAddress: url, serviceIdentity: "Ollama Cloud", models: [],
+      source: "manual", credential: "stale-key",
+    });
+    assert.equal(saved.probe.status, "unreachable");
+    assert.match(saved.probe.reason, /HTTP 401/, "the stale-credential verdict names the rejection verbatim");
+    assert.match(saved.probe.reason, /stored credential was rejected/, "and directs the admin to the Edit dialog");
+    const listing = await hub.mod.discoveryService.listEndpointsLive({ actorDid: "did:porch:admin", isAdmin: true });
+    const row = listing.endpoints.find((endpoint) => endpoint._id === saved._id);
+    assert.equal(row.state, "unreachable", "the section renders the honest state, not the unauthenticated 'reachable' lie");
+    assert.match(row.reason, /stored credential was rejected/, "the section carries the verbatim auth reason");
+
+    // The edit rotates the secret: the fresh ref resolves to the new text,
+    // the superseded ref's row is purged, and the verdict is "alive".
+    const rotated = await hub.mod.discoveryService.updateEndpoint({
+      actorDid: "did:porch:admin", isAdmin: true, endpointId: saved._id, credential: "fresh-key",
+    });
+    assert.notEqual(rotated.credentialRef, saved.credentialRef);
+    assert.equal(rotated.probe.status, "alive");
+    assert.deepEqual(rotated.models, ["qwen3.8"], "an edit leaving the model list empty takes the enumeration the probe just earned");
+    const secretsStore = hub.store.collection("inference_secrets");
+    assert.equal(await secretsStore.findOne({ _id: saved.credentialRef }), null, "the superseded credential text outlives nothing");
+    assert.equal((await secretsStore.findOne({ _id: rotated.credentialRef })).credential, "fresh-key");
+
+    // An unreferenced delete stays clean AND purges the endpoint's own
+    // credential rows (never the profile cascade — that guardrail is above).
+    const removed = await hub.mod.discoveryService.removeEndpoint({ actorDid: "did:porch:admin", isAdmin: true, endpointId: saved._id });
+    assert.equal(removed.deleted, true);
+    assert.equal(await secretsStore.findOne({ _id: rotated.credentialRef }), null, "the removed endpoint's credential rows go with it");
+    assert.equal((await hub.mod.auditService.list({ limit: 50 })).rows.filter((entry) => entry.type === "endpoint-deleted").length, 1, "the delete is audited once");
+
+    // Fail closed: a hub with NO credential store mounted refuses a
+    // credentialed save in plain language rather than minting a dead ref —
+    // exactly the defect the amendment fixes (the text discarded at the
+    // door, the ref unresolvable forever).
+    const bare = new InferenceDiscoveryService(
+      hub.store.collection("inference_endpoints"),
+      hub.mod.auditService,
+      {},
+      () => new Date().toISOString(),
+      null,
+      null,
+    );
+    const refused = await bare.saveCandidate({
+      actorDid: "did:porch:admin", isAdmin: true,
+      providerClass: "local-server", serviceAddress: url, serviceIdentity: "Ollama Cloud", models: [],
+      source: "manual", credential: "some-key",
+    }).catch((error) => error);
+    await assertDenied(refused, "E_VALIDATION", /no credential store mounted/);
+  } finally {
+    gated.server.close();
+  }
+});
