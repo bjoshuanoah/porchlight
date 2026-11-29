@@ -38,9 +38,11 @@ import {
   applyConversationEvent, conversationFromRead, emptyConversationState, settleTurn,
 } from "./agent-conversation.js";
 import { STALE_RECOVERY_MAX_ATTEMPTS } from "./stale-recovery.js";
+import { viewerRole } from "./member-directory.js";
 import {
   MEMBER_AGENT_TYPE_LABEL, PROVIDER_CLASSES, advancedFormReady, agentTypeLabel,
-  assignmentPayload, assignmentTargetLabel, candidatePayload, discoveryShape,
+  assignmentNameRows, assignmentPayload, assignmentPickerCandidates,
+  assignmentTargetLabel, candidatePayload, discoveryShape,
   endpointFormReady, endpointSaveCopy, endpointStateCopy, memberStateCopy, modelsFromText,
   narrowingPayload, profileFormReady, providerClassLabel,
 } from "./agent-model.js";
@@ -1066,7 +1068,7 @@ export function MemberAgentEntry({ actions, navigate, initial = null }) {
   );
 }
 
-export function Agent({ actions, scope = "all" }) {
+export function Agent({ data = null, actions, scope = "all" }) {
   const [model, setModel] = useState(null);
   const [profiles, setProfiles] = useState(null);
   const [adminProfiles, setAdminProfiles] = useState(null);
@@ -1305,15 +1307,27 @@ export function Agent({ actions, scope = "all" }) {
     }
   };
 
+  // The assignment target picker's roster: the hub's member name-search
+  // (the ONE shared picker roster) plus the acting member's own row. The
+  // name-search of record excludes self by design (the mention-composer
+  // law, PORCH-014: you never mention yourself), but a profile assignment
+  // to the admin's own member is the admin's own assignment power — the
+  // availability ruling explicitly keeps it ungated — so the picker must
+  // offer it. The assignment payload resolves the did hub-side; nothing
+  // here renders the DID.
+  const myDid = data?.identity?.id ?? "";
+  const selfRow = myDid
+    ? { did: myDid, name: data?.identity?.name ?? null, role: viewerRole(data) }
+    : null;
   const loadCandidates = (q) => {
     if (typeof actions?.loadMemberNames !== "function") return Promise.resolve({ candidates: [] });
     return Promise.resolve().then(() => actions.loadMemberNames(typeof q === "string" ? q : ""))
-      .then((result) => ({ candidates: (Array.isArray(result?.members) ? result.members : []).map((row) => ({ did: row.did, name: row.name, role: row.role })) }));
+      .then((result) => ({ candidates: assignmentPickerCandidates(result?.members, selfRow) }));
   };
   const loadMemberNamesRows = async () => {
     try {
       const result = await actions?.loadMemberNames?.();
-      setMemberNames(Array.isArray(result?.members) ? result.members : []);
+      setMemberNames(assignmentNameRows(result?.members, selfRow));
     } catch { /* rows render the family-language fallback */ }
   };
   const agentsScope = scope === "all" || scope === "agents";

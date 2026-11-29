@@ -107,6 +107,34 @@ export function assignmentTargetLabel(target, names = null, fallback = "A family
   return "Unknown target";
 }
 
+/** PORCH-162 reopen ruling (Brian, Nov 29, 2026): the owner must be able to
+ * assign a withheld LLM profile to themselves. Composition law of record
+ * (PRD 2): the availability gate is on member self-selection and
+ * member-facing availability, never on the admin's own assignment power —
+ * and a self-assignment made through the admin surface IS that power, so
+ * the assignment target picker must offer the acting member's own row.
+ * The hub's member name-search excludes self by design (the
+ * mention-composer law: you never mention yourself), so the surface carries
+ * the self row itself. Pure: the write resolves the did hub-side; nothing
+ * here renders a DID.
+ * @param {Array<{did?: string|null, name?: string|null, role?: string|null}>|null} members
+ * @param {{did: string, name?: string|null, role?: string|null}|null} selfRow
+ */
+export function assignmentPickerCandidates(members, selfRow = null) {
+  const candidates = (Array.isArray(members) ? members : [])
+    .filter((row) => row?.did && row.did !== selfRow?.did)
+    .map((row) => ({ did: row.did, name: row?.name ?? null, role: row?.role ?? null }));
+  if (selfRow?.did) candidates.unshift({ did: selfRow.did, name: selfRow?.name ?? null, role: selfRow?.role ?? null });
+  return candidates;
+}
+
+/** The assignment rows' name-resolution table also carries self, so the
+ * admin's own assignment renders their name — never the family-language
+ * fallback, never a DID. Same shape contract as the picker roster above. */
+export function assignmentNameRows(members, selfRow = null) {
+  return assignmentPickerCandidates(members, selfRow);
+}
+
 /**
  * The member-facing card copy per the hub's own resolution state
  * (memberModelView): the running model and its class named, every earned
