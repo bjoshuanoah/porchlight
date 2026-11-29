@@ -310,6 +310,34 @@ test("screen ac: assignments render target, profile, who/when — and the revoke
   assert.match(form, /never gated on member availability/, "the admin's own assignment power is not the member gate");
 });
 
+/* ---- the assignment target picker carries the acting member (PORCH-162 reopen) */
+
+test("PORCH-162 reopen: the assign-to-member picker offers the acting member themself — the owner can assign a withheld profile to their own member (Brian's Nov 29 ruling)", async () => {
+  const { assignmentNameRows, assignmentPickerCandidates } = await import("../src/agent-model.js");
+  const roster = [{ did: "did:porch:kid", name: "June", role: "member" }];
+  const self = { did: "did:porch:owner", name: "Brian", role: "owner" };
+  // The picker roster carries self first, beside the hub's name-search rows.
+  const candidates = assignmentPickerCandidates(roster, self);
+  assert.deepEqual(candidates, [self, { did: "did:porch:kid", name: "June", role: "member" }]);
+  // A failed or unwired member search never strands the owner: self is still
+  // offered, so assigning a withheld profile to their own member stays open.
+  assert.deepEqual(assignmentPickerCandidates(null, self), [self]);
+  assert.deepEqual(assignmentPickerCandidates(undefined, self), [self]);
+  // The name-resolution table the assignment rows label from carries self
+  // too: the admin's own assignment row renders their name — never the
+  // family-language fallback, never a DID.
+  assert.deepEqual(assignmentNameRows(roster, self), [self, { did: "did:porch:kid", name: "June", role: "member" }]);
+  // No open self identity → the roster rides the hub rows exactly as before
+  // (the mention-composer exclusion stays untouched).
+  assert.deepEqual(assignmentPickerCandidates(roster, null), [{ did: "did:porch:kid", name: "June", role: "member" }]);
+  assert.deepEqual(assignmentPickerCandidates(roster, {}), [{ did: "did:porch:kid", name: "June", role: "member" }]);
+  // Source pins: the Agent tab carries the open identity and rides the two
+  // helpers for the picker roster and the assignment label table.
+  assert.match(agentSource, /assignmentPickerCandidates\(result\?\.members, selfRow\)/);
+  assert.match(agentSource, /assignmentNameRows\(result\?\.members, selfRow\)/);
+  assert.match(agentSource, /data\?\.identity\?\.id/);
+});
+
 /* ---- the family organizer's narrowing control (ac-2) ---------------------- */
 
 test("screen ac: the narrowing control renders exactly inside the family organizer's FamilyCard", async () => {

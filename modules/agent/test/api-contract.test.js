@@ -90,6 +90,20 @@ test("an admin defines, assigns, and flips availability over the REST vertical; 
     const provenance = await call(srv.port, "/provenance?memberId=did%3Aporch%3Aalice", { token: admin });
     assert.equal(provenance.body.total, 0, "no inference has ridden the router on this surface yet");
 
+    // PORCH-162 reopen (Brian's Nov 29 report): the owner assigns the
+    // withheld profile to THEIR OWN member — the admin's assignment power
+    // is never gated on member availability, and /me/model then reads the
+    // withheld profile as the owner's running model.
+    const selfAssigned = await call(srv.port, "/assignments", {
+      method: "POST", token: admin, body: { target: { memberId: "did:porch:admin" }, profileId: premium.body._id },
+    });
+    assert.equal(selfAssigned.status, 200);
+    assert.equal(selfAssigned.body.profileRef, premium.body._id);
+    const ownerView = await call(srv.port, "/me/model", { token: admin });
+    assert.equal(ownerView.status, 200);
+    assert.equal(ownerView.body.state, "running");
+    assert.deepEqual(ownerView.body.model, { name: "Premium", modelId: "premium-model", providerClass: "local-server" });
+
     // A queried type with no assignment renders the explicit unassigned state.
     const unassigned = await call(srv.port, "/assignments?agentType=household-member", { token: admin });
     assert.equal(unassigned.body.state, "unassigned");
