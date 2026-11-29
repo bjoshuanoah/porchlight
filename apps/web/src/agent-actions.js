@@ -53,6 +53,34 @@ export function createAgentActions({ active } = {}) {
       }),
     }),
 
+    // PORCH-164: LLM Settings endpoint management — the SAME endpoint
+    // vertical every write rides hub-side. The add carries the credential
+    // text exactly once; the hub lands a secret REFERENCE and never record
+    // text. The address is typed here only, by the hub admin.
+    loadEndpoints: () => request(connection(), "agent/endpoints"),
+    addEndpoint: (draft) => request(connection(), "agent/endpoints", {
+      method: "POST",
+      body: JSON.stringify({
+        providerClass: draft?.providerClass ?? "",
+        serviceAddress: (draft?.serviceAddress ?? "").trim() || null,
+        serviceIdentity: (draft?.name ?? "").trim() || null,
+        models: Array.isArray(draft?.models) ? draft.models.map(String) : [],
+        source: draft?.source === "discovery" ? "discovery" : "manual",
+        ...(String(draft?.credential ?? "").trim() ? { credential: String(draft.credential).trim() } : {}),
+      }),
+    }),
+    updateEndpoint: (endpointId, draft) => request(connection(), `agent/endpoints/${enc(endpointId)}`, {
+      method: "PUT",
+      body: JSON.stringify({
+        name: (draft?.name ?? "").trim() || null,
+        serviceAddress: (draft?.serviceAddress ?? "").trim() || null,
+        models: Array.isArray(draft?.models) ? draft.models.map(String) : [],
+        ...(String(draft?.credential ?? "").trim() ? { credential: String(draft.credential).trim() } : {}),
+      }),
+    }),
+    removeEndpoint: (endpointId) =>
+      request(connection(), `agent/endpoints/${enc(endpointId)}`, { method: "DELETE" }),
+
     // The hub-admin surface: profile definitions with provider class and
     // model named; the availability flip (memberSelectable); assignments to
     // an agent type or member with the explicit unassigned state; revocation.

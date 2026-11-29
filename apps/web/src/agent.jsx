@@ -33,8 +33,9 @@ import RefreshOutlined from "@mui/icons-material/RefreshOutlined";
 import { AddUserPicker } from "./picker.jsx";
 import {
   MEMBER_AGENT_TYPE_LABEL, PROVIDER_CLASSES, advancedFormReady, agentTypeLabel,
-  assignmentPayload, assignmentTargetLabel, candidatePayload, memberStateCopy,
-  profileFormReady, providerClassLabel,
+  assignmentPayload, assignmentTargetLabel, candidatePayload, discoveryShape,
+  endpointFormReady, endpointSaveCopy, endpointStateCopy, memberStateCopy, modelsFromText,
+  narrowingPayload, profileFormReady, providerClassLabel,
 } from "./agent-model.js";
 
 const messageOf = (error) => error?.message || "That did not work. Please try again.";
@@ -331,6 +332,315 @@ export function CreateProfileDialog({ open, busy, error, onClose, onSubmit, load
   );
 }
 
+/** PORCH-164: one endpoint row of record in the LLM Settings endpoints
+ * section — name, provider class, and live state (the hub's verbatim reason
+ * under unreachable rows). The address and its secrets-reference note render
+ * here only: this surface is admin-gated hub-side and member surfaces never
+ * receive it. */
+function EndpointRow({ endpoint, busy, onEdit, onDelete }) {
+  const copy = endpointStateCopy(endpoint);
+  const native = endpoint.providerClass === "native-mlx";
+  return (
+    <Stack spacing={0.5} sx={{ py: 0.75, borderBottom: "1px solid", borderColor: "var(--porch-border)" }}>
+      <Stack direction={{ xs: "column", sm: "row" }} spacing={{ xs: 0.5, sm: 1.5 }} alignItems={{ sm: "center" }}>
+        <Typography variant="body2" sx={{ fontWeight: 600, minWidth: { sm: 160 } }}>{endpoint.name}</Typography>
+        <Typography variant="body2" sx={{ color: "text.secondary", flex: 1 }}>
+          {providerClassLabel(endpoint.providerClass)}
+          {!native && endpoint.serviceAddress ? ` · ${endpoint.serviceAddress}` : ""}
+          {endpoint.credentialSet ? " · credential stored as a secrets ref" : ""}
+        </Typography>
+        <Stack direction="row" spacing={1} alignItems="center">
+          <Alert severity={copy.tone} icon={false} sx={{ py: 0, px: 1, minHeight: 28, "& .MuiAlert-message": { p: 0 } }}>
+            <Typography variant="body2" sx={{ fontWeight: 600 }}>{copy.line}</Typography>
+          </Alert>
+          {!native && (
+            <Button size="small" variant="outlined" disabled={busy} onClick={() => onEdit(endpoint)}>Edit</Button>
+          )}
+          <Button size="small" color="error" disabled={busy} onClick={() => onDelete(endpoint)}>Remove</Button>
+        </Stack>
+      </Stack>
+      {copy.reason && <Typography variant="body2" sx={{ color: "text.secondary" }}>{copy.reason}</Typography>}
+    </Stack>
+  );
+}
+
+/** PORCH-164: the LLM Settings endpoints section of record — every endpoint
+ * of record (discovered and manually added) with its live state. The reads
+ * refuse non-admins hub-side; the refusal renders verbatim inline. Adds ride
+ * the add dialog (discovery-first, manual first-class); removal rides the
+ * guarded delete whose refusal names the referencing profiles. */
+export function EndpointsAdmin({ endpoints, error, busy, deleteError, onRefresh, onOpenAdd, onEdit, onDelete }) {
+  return (
+    <Paper elevation={0} sx={surface}>
+      <SectionHeader title="LLM endpoints" action={(
+        <Stack direction="row" spacing={1}>
+          <Button size="small" startIcon={<RefreshOutlined />} disabled={busy} onClick={onRefresh}>Re-check</Button>
+          <Button size="small" variant="contained" startIcon={<AddOutlined />} onClick={onOpenAdd}>Add endpoint</Button>
+        </Stack>
+      )} />
+      <Typography variant="body2" sx={{ color: "text.secondary", mb: 1 }}>
+        Every LLM endpoint of record — discovered and manually added — with its live state as the hub found it. Addresses and credentials are the hub admin's view; member surfaces never render them.
+      </Typography>
+      {error && <Alert severity="warning" sx={{ mb: 1.5 }}>{error}</Alert>}
+      {deleteError && <Alert severity="warning" sx={{ mb: 1.5 }}>{deleteError}</Alert>}
+      {!error && Array.isArray(endpoints) && endpoints.length === 0 && (
+        <EmptyLine>No LLM endpoints of record yet — add one by scan or by hand below.</EmptyLine>
+      )}
+      {(endpoints ?? []).map((endpoint) => (
+        <EndpointRow key={endpoint._id} endpoint={endpoint} busy={busy} onEdit={onEdit} onDelete={onDelete} />
+      ))}
+    </Paper>
+  );
+}
+
+/** PORCH-164: the add-endpoint flow — discovery-first (it opens with the
+ * SAME scan the profile-creation flow uses) with manual entry as a
+ * first-class path: the address is typed here only, by the hub admin. On
+ * save the provider-class probe's verdict renders; an unreachable save lands
+ * in the named unreachable state (never refused for being down). An optional
+ * credential rides once in this form — the hub stores a secret reference,
+ * never this text. */
+export function AddEndpointDialog({ open, busy, error, onClose, onSave, loadDiscovery }) {
+  const emptyManual = { name: "", providerClass: "local-server", serviceAddress: "", models: "", credential: "" };
+  const [mode, setMode] = useState("scan");
+  const [discovery, setDiscovery] = useState(null);
+  const [pick, setPick] = useState(null);
+  const [draft, setDraft] = useState(emptyManual);
+  const [scanError, setScanError] = useState("");
+  const [saveError, setSaveError] = useState("");
+  const [verdict, setVerdict] = useState(null);
+
+  const scan = async () => {
+    setDiscovery(null);
+    setPick(null);
+    setScanError("");
+    try {
+      setDiscovery(discoveryShape(await loadDiscovery()));
+    } catch (failure) {
+      setScanError(messageOf(failure));
+      setDiscovery({ candidates: [], unreachable: [], at: null });
+    }
+  };
+
+  useEffect(() => {
+    if (open) {
+      setMode("scan"); // eslint-disable-line react-hooks/exhaustive-deps
+      setDraft(emptyManual); // eslint-disable-line react-hooks/exhaustive-deps
+      setVerdict(null); // eslint-disable-line react-hooks/exhaustive-deps
+      setSaveError(""); // eslint-disable-line react-hooks/exhaustive-deps
+      void scan();
+    } // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  const save = async (payload) => {
+    setSaveError("");
+    try {
+      setVerdict(endpointSaveCopy(await onSave(payload)));
+      return true;
+    } catch (failure) {
+      setSaveError(messageOf(failure));
+      return false;
+    }
+  };
+
+  const savePick = async (event) => {
+    event.preventDefault();
+    await save({ ...pick, name: pick.name ?? "", models: pick.models ?? [], source: "discovery", credential: "" });
+  };
+
+  const submitManual = async (event) => {
+    event.preventDefault();
+    await save({ ...draft, models: modelsFromText(draft.models), source: "manual" });
+  };
+
+  const native = draft.providerClass === "native-mlx";
+  return (
+    <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm">
+      <DialogTitle>Add an LLM endpoint</DialogTitle>
+      <DialogContent>
+        {verdict ? (
+          <Stack spacing={1.5} sx={{ mt: 0.5 }}>
+            <Alert severity={verdict.tone}>
+              <Typography variant="body2" sx={{ fontWeight: 600 }}>{verdict.line}</Typography>
+              {verdict.reason && <Typography variant="body2">{verdict.reason}</Typography>}
+            </Alert>
+            <Typography variant="body2" sx={{ color: "text.muted" }}>
+              The endpoint of record carries this state hub-side; the LLM Settings section renders it until the hub finds it answering again.
+            </Typography>
+            <Stack direction="row" spacing={1}>
+              <Button variant="outlined" onClick={() => { setVerdict(null); setPick(null); void scan(); }}>
+                Add another
+              </Button>
+              <Button variant="contained" onClick={onClose}>Done</Button>
+            </Stack>
+          </Stack>
+        ) : (
+          <Stack spacing={1.5} sx={{ mt: 0.5 }}>
+            <Stack direction="row" spacing={1}>
+              <Button size="small" variant={mode === "scan" ? "contained" : "outlined"}
+                onClick={() => { setMode("scan"); setDraft(emptyManual); }}>
+                Scan the deployment
+              </Button>
+              <Button size="small" variant={mode === "manual" ? "contained" : "outlined"}
+                onClick={() => { setMode("manual"); setPick(null); }}>
+                Add manually
+              </Button>
+            </Stack>
+            {mode === "scan" && (
+              <>
+                {discovery === null && (
+                  <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                    Scanning the deployment for inference services — local model servers, OpenAI-spec endpoints, and this hub's own runtime…
+                  </Typography>
+                )}
+                {discovery !== null && (
+                  <DiscoveryCandidateList
+                    discovery={discovery}
+                    pick={pick}
+                    pickModel={null}
+                    onPick={(candidate) => setPick(candidate)}
+                  />
+                )}
+                {scanError && <Alert severity="warning">{scanError}</Alert>}
+                {pick && (
+                  <Box component="form" onSubmit={savePick}>
+                    <Stack spacing={1.5}>
+                      <TextField size="small" label="Name (defaults to what the hub found)"
+                        value={pick.name ?? ""}
+                        onChange={(event) => setPick((value) => ({ ...value, name: event.target.value }))} />
+                      <Button type="submit" variant="contained" disabled={busy}>Save endpoint</Button>
+                    </Stack>
+                  </Box>
+                )}
+              </>
+            )}
+            {mode === "manual" && (
+              <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                A first-class path for services discovery cannot see — the service address is typed here, by the hub admin, and nowhere else.
+              </Typography>
+            )}
+            {mode === "manual" && (
+              <Box component="form" onSubmit={submitManual}>
+                <Stack spacing={2}>
+                  <TextField size="small" label="Name (defaults to the address)" value={draft.name}
+                    onChange={(event) => setDraft((value) => ({ ...value, name: event.target.value }))} />
+                  <FormControl size="small" fullWidth>
+                    <InputLabel id="agent-endpoint-class-label">Provider class</InputLabel>
+                    <Select labelId="agent-endpoint-class-label" label="Provider class" value={draft.providerClass}
+                      onChange={(event) => setDraft((value) => ({ ...value, providerClass: event.target.value }))}>
+                      {PROVIDER_CLASSES.map((cls) => (
+                        <MenuItem key={cls} value={cls}>{providerClassLabel(cls)}</MenuItem>
+                      ))}
+                    </Select>
+                  </FormControl>
+                  {!native && (
+                    <TextField size="small" label="Service address" placeholder="e.g. http://127.0.0.1:11434"
+                      value={draft.serviceAddress}
+                      onChange={(event) => setDraft((value) => ({ ...value, serviceAddress: event.target.value }))} />
+                  )}
+                  {!native && (
+                    <TextField size="small" label="Models (comma-separated)" value={draft.models}
+                      onChange={(event) => setDraft((value) => ({ ...value, models: event.target.value }))} />
+                  )}
+                  {!native && (
+                    <TextField size="small" label="Credential (optional)" value={draft.credential}
+                      helperText="Stored as a secrets reference — the credential text is never kept on the endpoint record."
+                      onChange={(event) => setDraft((value) => ({ ...value, credential: event.target.value }))} />
+                  )}
+                  <Button type="submit" variant="contained" disabled={busy || !endpointFormReady(draft)}>
+                    Save endpoint
+                  </Button>
+                </Stack>
+              </Box>
+            )}
+          </Stack>
+        )}
+      </DialogContent>
+      {!verdict && (
+        <DialogActions>
+          <Button onClick={onClose}>Cancel</Button>
+        </DialogActions>
+      )}
+      {error && <Alert severity="warning" sx={{ m: 2, mt: 0 }}>{error}</Alert>}
+    </Dialog>
+  );
+}
+
+/** PORCH-164: the edit surface of record for an endpoint — the same fields
+ * the manual path captures, prefilled; the save re-probes and the verdict
+ * renders. Native endpoints carry no address (this hub's own runtime). */
+export function EditEndpointDialog({ open, endpoint, busy, error, onClose, onSave }) {
+  const toText = (models) => (Array.isArray(models) ? models.join(", ") : "");
+  const [draft, setDraft] = useState({ name: "", serviceAddress: "", models: "", credential: "" });
+  const [saveError, setSaveError] = useState("");
+  const [verdict, setVerdict] = useState(null);
+
+  useEffect(() => {
+    if (open && endpoint) {
+      setDraft({ name: endpoint.name ?? "", serviceAddress: endpoint.serviceAddress ?? "", models: toText(endpoint.models), credential: "" }); // eslint-disable-line react-hooks/exhaustive-deps
+      setVerdict(null); // eslint-disable-line react-hooks/exhaustive-deps
+      setSaveError(""); // eslint-disable-line react-hooks/exhaustive-deps
+    } // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (!endpoint) return null;
+  const native = endpoint.providerClass === "native-mlx";
+  const submit = async (event) => {
+    event.preventDefault();
+    setSaveError("");
+    try {
+      setVerdict(endpointSaveCopy(await onSave(endpoint._id, { ...draft, models: modelsFromText(draft.models) })));
+    } catch (failure) {
+      setSaveError(messageOf(failure));
+    }
+  };
+  const ready = endpointFormReady({ ...draft, providerClass: endpoint.providerClass });
+  return (
+    <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm">
+      <DialogTitle>Edit “{endpoint.name}”</DialogTitle>
+      <DialogContent>
+        {verdict ? (
+          <Stack spacing={1.5} sx={{ mt: 0.5 }}>
+            <Alert severity={verdict.tone}>
+              <Typography variant="body2" sx={{ fontWeight: 600 }}>{verdict.line}</Typography>
+              {verdict.reason && <Typography variant="body2">{verdict.reason}</Typography>}
+            </Alert>
+            <Button variant="contained" onClick={onClose}>Done</Button>
+          </Stack>
+        ) : (
+          <Box component="form" onSubmit={submit}>
+            <Stack spacing={2} sx={{ mt: 0.5 }}>
+              <TextField size="small" label="Name" value={draft.name}
+                onChange={(event) => setDraft((value) => ({ ...value, name: event.target.value }))} />
+              {!native && (
+                <TextField size="small" label="Service address" value={draft.serviceAddress}
+                  onChange={(event) => setDraft((value) => ({ ...value, serviceAddress: event.target.value }))} />
+              )}
+              {!native && (
+                <TextField size="small" label="Models (comma-separated)" value={draft.models}
+                  onChange={(event) => setDraft((value) => ({ ...value, models: event.target.value }))} />
+              )}
+              {!native && (
+                <TextField size="small" label="Credential (optional)" value={draft.credential}
+                  helperText="Leave empty to keep the stored secrets reference. A new credential again lands as a reference — never record text."
+                  onChange={(event) => setDraft((value) => ({ ...value, credential: event.target.value }))} />
+              )}
+              <Button type="submit" variant="contained" disabled={busy || !ready}>Save changes</Button>
+              {saveError && <Alert severity="warning">{saveError}</Alert>}
+            </Stack>
+          </Box>
+        )}
+      </DialogContent>
+      {!verdict && (
+        <DialogActions>
+          <Button onClick={onClose}>Cancel</Button>
+        </DialogActions>
+      )}
+      {error && <Alert severity="warning" sx={{ m: 2, mt: 0 }}>{error}</Alert>}
+    </Dialog>
+  );
+}
+
 /** The hub-admin profiles card: every defined profile (including withheld
  * ones — availability is the admin's ruling to make, not hide) and the
  * define action. A non-admin's read refuses hub-side; the refusal renders. */
@@ -595,6 +905,14 @@ export function Agent({ actions, scope = "all" }) {
   const [adminBusy, setAdminBusy] = useState(false);
   const [assignError, setAssignError] = useState("");
   const [memberNames, setMemberNames] = useState(null);
+  // PORCH-164: LLM Settings endpoint management state — the endpoints of
+  // record with their live state, the add/edit/delete acts riding the SAME
+  // endpoint vertical hub-side.
+  const [adminEndpoints, setAdminEndpoints] = useState(null);
+  const [endpointsError, setEndpointsError] = useState("");
+  const [deleteEndpointError, setDeleteEndpointError] = useState("");
+  const [addEndpointOpen, setAddEndpointOpen] = useState(false);
+  const [editEndpointTarget, setEditEndpointTarget] = useState(null);
 
   const reloadMember = async () => {
     setMemberError("");
@@ -646,6 +964,19 @@ export function Agent({ actions, scope = "all" }) {
         }
       }
       if (!stale) void loadMemberNamesRows();
+      // PORCH-164: the endpoints of record ride their own admin read; the
+      // non-admin refusal lands in the section's inline error slot.
+      setEndpointsError("");
+      try {
+        const listed = await actions.loadEndpoints();
+        if (stale) return;
+        setAdminEndpoints(Array.isArray(listed?.endpoints) ? listed.endpoints : []);
+      } catch (failure) {
+        if (!stale) {
+          setAdminEndpoints(null);
+          setEndpointsError(messageOf(failure));
+        }
+      }
     })();
     return () => { stale = true; };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps — one mount pass
@@ -702,6 +1033,69 @@ export function Agent({ actions, scope = "all" }) {
       await reloadAdmin();
     } catch (failure) {
       setAdminError(messageOf(failure));
+    } finally {
+      setAdminBusy(false);
+    }
+  };
+
+  // PORCH-164: the endpoints acts — re-check, add (scan or manual), edit,
+  // guarded removal. Every refusal is the hub's own plain language, rendered
+  // verbatim in the section's error slot.
+  const reloadEndpoints = async () => {
+    setAdminBusy(true);
+    try {
+      const listed = await actions.loadEndpoints();
+      setAdminEndpoints(Array.isArray(listed?.endpoints) ? listed.endpoints : []);
+      setEndpointsError("");
+    } catch (failure) {
+      setAdminEndpoints(null);
+      setEndpointsError(messageOf(failure));
+    } finally {
+      setAdminBusy(false);
+    }
+  };
+
+  const saveEndpoint = async (draft) => {
+    setAdminBusy(true);
+    try {
+      const saved = await actions.addEndpoint(draft);
+      const listed = await actions.loadEndpoints();
+      setAdminEndpoints(Array.isArray(listed?.endpoints) ? listed.endpoints : []);
+      setEndpointsError("");
+      return saved;
+    } catch (failure) {
+      // The dialog renders the hub's refusal inline around its form.
+      throw failure;
+    } finally {
+      setAdminBusy(false);
+    }
+  };
+
+  const updateEndpointRow = async (endpointId, draft) => {
+    setAdminBusy(true);
+    try {
+      const saved = await actions.updateEndpoint(endpointId, draft);
+      await reloadEndpoints();
+      return saved;
+    } catch (failure) {
+      await reloadEndpoints();
+      throw failure;
+    } finally {
+      setAdminBusy(false);
+    }
+  };
+
+  const deleteEndpointRow = async (row) => {
+    setAdminBusy(true);
+    setDeleteEndpointError("");
+    try {
+      await actions.removeEndpoint(row._id);
+      await reloadEndpoints();
+      setDeleteEndpointError("");
+      return true;
+    } catch (failure) {
+      setDeleteEndpointError(messageOf(failure));
+      return false;
     } finally {
       setAdminBusy(false);
     }
@@ -778,13 +1172,25 @@ export function Agent({ actions, scope = "all" }) {
         </>
       )}
       {llmScope && (
-        <ProfilesAdmin
-          profiles={adminProfiles ?? []}
-          error={adminError}
-          busy={adminBusy}
-          onAvailability={flipAvailability}
-          onOpenCreate={() => { setCreateError(""); setCreateOpen(true); }}
-        />
+        <>
+          <EndpointsAdmin
+            endpoints={adminEndpoints ?? []}
+            error={endpointsError}
+            busy={adminBusy}
+            deleteError={deleteEndpointError}
+            onRefresh={reloadEndpoints}
+            onOpenAdd={() => { setDeleteEndpointError(""); setAddEndpointOpen(true); }}
+            onEdit={(endpoint) => setEditEndpointTarget(endpoint)}
+            onDelete={deleteEndpointRow}
+          />
+          <ProfilesAdmin
+            profiles={adminProfiles ?? []}
+            error={adminError}
+            busy={adminBusy}
+            onAvailability={flipAvailability}
+            onOpenCreate={() => { setCreateError(""); setCreateOpen(true); }}
+          />
+        </>
       )}
       <CreateProfileDialog
         open={createOpen}
@@ -794,6 +1200,22 @@ export function Agent({ actions, scope = "all" }) {
         onSubmit={define}
         loadDiscovery={actions?.loadDiscovery ?? (() => Promise.resolve({ candidates: [], unreachable: [], at: null }))}
         confirmDiscoveryEndpoint={actions?.confirmDiscoveryEndpoint ?? (async () => null)}
+      />
+      <AddEndpointDialog
+        open={addEndpointOpen}
+        busy={adminBusy}
+        error={null}
+        onClose={() => setAddEndpointOpen(false)}
+        onSave={saveEndpoint}
+        loadDiscovery={actions?.loadDiscovery ?? (() => Promise.resolve({ candidates: [], unreachable: [], at: null }))}
+      />
+      <EditEndpointDialog
+        open={editEndpointTarget !== null}
+        endpoint={editEndpointTarget}
+        busy={adminBusy}
+        error={null}
+        onClose={() => setEditEndpointTarget(null)}
+        onSave={updateEndpointRow}
       />
     </Box>
   );

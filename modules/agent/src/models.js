@@ -201,6 +201,48 @@ export const agentModels = {
   },
 
   /**
+   * InferenceEndpoint — PORCH-164's endpoint records of record (the LLM
+   * Settings surfaces and the profile-creation flow consume the SAME rows,
+   * never two endpoint worlds): {_id, name, providerClass, serviceAddress,
+   * serviceIdentity, models, source (discovery|advanced|manual),
+   * credentialRef (a REFERENCE into the hub's secrets handling — never the
+   * credential text), probe {status, reason, at} (the provider-class probe
+   * verdict of record: reachable/unreachable with the hub's verbatim
+   * reason), disclosedAt, disclosedBy}.
+   */
+  inferenceEndpoint: {
+    type: "object",
+    required: ["_id", "name", "providerClass", "serviceAddress", "source", "disclosedAt"],
+    properties: {
+      _id: { type: "string" },
+      /** The admin-facing name of record (the LLM Settings row label). */
+      name: { type: "string" },
+      providerClass: { type: "string", enum: ["native-mlx", "openai-spec", "local-server"] },
+      /** The hub's call address; native classes carry none. Admin-only rendering. */
+      serviceAddress: { type: ["string", "null"] },
+      /** The service's own identity where discovery supplied one. */
+      serviceIdentity: { type: ["string", "null"] },
+      /** The last-known model list the endpoint enumerated. */
+      models: { type: "array", items: { type: "string" } },
+      /** discovery | advanced | manual — how the row landed, explicitly labeled. */
+      source: { type: "string" },
+      /** Secrets handling reference — never record text. */
+      credentialRef: { type: ["string", "null"] },
+      /** The provider-class probe verdict of record; unreachable rows carry the hub's reason. */
+      probe: {
+        type: "object",
+        properties: {
+          status: { type: "string", enum: ["alive", "unreachable"] },
+          reason: { type: ["string", "null"] },
+          at: { type: "string" },
+        },
+      },
+      disclosedAt: { type: "string" },
+      disclosedBy: { type: ["string", "null"] },
+    },
+  },
+
+  /**
    * Agent audit — the module's audit family of record: profile definitions,
    * availability flips, assignments, self-assignment refusals, and parental
    * narrowing writes (including refused writes) land one append-only row:

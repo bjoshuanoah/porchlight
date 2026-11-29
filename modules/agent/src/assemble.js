@@ -105,8 +105,10 @@ export function assembleAgentModule(store, options = {}) {
   // create-profile flow rides; the scan seam (probes) is injectable and the
   // defaults probe the deployment host's well-known inference ports. Every
   // scan lands an audit row; a disclosed endpoint that stops answering scans
-  // out with the named unreachable state (never silent).
-  const discovery = new InferenceDiscoveryService(inferenceEndpoints, audit, options.discoverySeam ?? {}, now);
+  // out with the named unreachable state (never silent). PORCH-164: the
+  // profile collection rides in for the removal guardrail — a referenced
+  // endpoint delete refuses, never cascades.
+  const discovery = new InferenceDiscoveryService(inferenceEndpoints, audit, options.discoverySeam ?? {}, now, inferenceProfiles);
 
   // PORCH-162: the per-member agent entity — the real naming/creation flow.
   const agents = new MemberAgentService(memberAgents, audit, now);

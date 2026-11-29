@@ -165,3 +165,51 @@ export function narrowingPayload(profiles, picks) {
   const picked = new Set((Array.isArray(picks) ? picks : []).map(String));
   return (Array.isArray(profiles) ? profiles : []).map((p) => String(p?.profileId)).filter((id) => allowed.has(id) && picked.has(id));
 }
+
+/* ---- PORCH-164: LLM Settings endpoint management ------------------------- */
+
+/**
+ * Endpoint-draft gating: field presence only — the hub's laws (the address
+ * is an http(s) URL, native classes carry none, the credential is optional
+ * and lands as a secret ref) are enforced hub-side and never duplicated
+ * here. A native-class draft is ready without an address; any network class
+ * needs the address to submit.
+ */
+export function endpointFormReady(draft) {
+  const providerClass = String(draft?.providerClass ?? "");
+  if (!PROVIDER_CLASSES.includes(providerClass)) return false;
+  if (providerClass === "native-mlx") return true;
+  return String(draft?.serviceAddress ?? "").trim().length > 0;
+}
+
+/** The comma-separated model text shapes exactly as the wire carries it:
+ * trimmed, non-empty tokens only — wire shaping, never validation. An array
+ * rides through unchanged (the scan candidates carry enumerated lists). */
+export function modelsFromText(text) {
+  if (Array.isArray(text)) return text.map((model) => String(model).trim()).filter((model) => model.length > 0);
+  return String(text ?? "").split(",").map((model) => model.trim()).filter((model) => model.length > 0);
+}
+
+/** The live-state copy of an endpoint of record: the hub's own verdict named
+ * (reachable/unreachable), with the hub's verbatim reason riding unreachable
+ * rows — the never-silent law rendered, not restated. */
+export function endpointStateCopy(row) {
+  if (row?.state === "unreachable") {
+    return { tone: "warning", line: "Unreachable", reason: row?.reason ?? null };
+  }
+  return { tone: "success", line: "Reachable", reason: null };
+}
+
+/** The save verdict copy the add/edit flow renders: an unreachable save is a
+ * saved state, never a refusal — the row keeps its named state and the
+ * hub's verbatim reason. */
+export function endpointSaveCopy(saved) {
+  if (saved?.probe?.status === "unreachable") {
+    return {
+      tone: "warning",
+      line: "Saved as unreachable — the hub keeps this endpoint of record with this state.",
+      reason: saved?.probe?.reason ?? null,
+    };
+  }
+  return { tone: "success", line: "Saved — the hub reached the endpoint.", reason: null };
+}
