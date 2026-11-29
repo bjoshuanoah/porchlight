@@ -54,6 +54,9 @@ import { Join, Settings, Pair, DeviceLink, WhoIsHere, Setup, UserSwitcher, hasLo
 import { SettingsShell } from "./settings-shell.jsx";
 import { SecurityShell } from "./security-shell.jsx";
 import { MemberAgentEntry } from "./agent.jsx";
+// PORCH-159 fix-up: the ruled settings shell is owner-class — the route
+// branch reads the viewer's ladder role from the member directory.
+import { viewerRole } from "./member-directory.js";
 import { createHomeActions } from "./home-actions.js";
 // PORCH-159: the everyday Home surface keeps the route half in this ladder;
 // the settings/Security shells mount their own HomeDashboard instances.
@@ -2132,7 +2135,19 @@ function App() {
   else if (route === "/settings/me") page = <Settings {...props} />;
   else if (route === "/settings" || route.startsWith("/settings/")) {
     const parts = route.split("/").filter(Boolean); // ["settings", group?, item?]
-    page = <SettingsShell {...props} form={settingsForm} group={parts[1]} item={parts[2]} />;
+    // Brian's Nov 29, 2026 ruling: the ruled shell is owner-class — only the
+    // owner and delegate (the roles the hub's console capability admits)
+    // render it. A member deep-linking here lands on the explained empty in
+    // family language; the server-refused console reads behind the panels
+    // never render for them.
+    page = ['owner', 'delegate'].includes(viewerRole(data))
+      ? <SettingsShell {...props} form={settingsForm} group={parts[1]} item={parts[2]} />
+      : <Box sx={{ maxWidth: 720, mx: "auto", mt: 4, px: 2 }}>
+        <Paper elevation={0} sx={{ p: 3, borderRadius: 3, border: "1px solid", borderColor: "var(--porch-border)" }}>
+          <Typography variant="h6" gutterBottom>Settings</Typography>
+          <Typography color="text.secondary">The network's settings belong to your family's owner. Ask them if something needs changing.</Typography>
+        </Paper>
+      </Box>;
   }
   // PORCH-159: the ruled Security surface — /security/<item>, Cameras first.
   else if (route === "/security" || route.startsWith("/security/")) {

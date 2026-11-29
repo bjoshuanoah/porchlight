@@ -149,3 +149,23 @@ test("ac-4: chrome discipline and copy audit hold", () => {
   // The front-state pairing guidance now names Settings.
   assert.match(identitySource, /open Settings, tap “Make pairing code”/);
 });
+
+test("ac-1b: the ruled settings entries are owner-class — every member sees User settings and Sign out only", () => {
+  // Brian's Nov 29, 2026 test feedback: Settings and Owner settings rode
+  // the avatar menu for every member. The two owner-class entries now gate
+  // on the viewer's ladder role — owner and delegate, exactly the roles the
+  // hub's own console capability (members_read, PORCH-053) admits; a plain
+  // member reads no directory, so the gate resolves shut hub-faithfully.
+  assert.match(switcher, /const consoleReader = \['owner', 'delegate'\]\.includes\(viewerRole\(data\)\);/);
+  assert.match(switcher, /\{consoleReader && <MenuItem onClick=\{\(\) => \{ setMenuOpen\(false\); navigate\?\.\('\/settings'\); \}\}/);
+  assert.match(switcher, /\{consoleReader && <MenuItem onClick=\{\(\) => \{ setMenuOpen\(false\); navigate\?\.\('\/settings\/platform\/server'\); \}\}/);
+  // Exactly the two owner-class entries gate; nothing else in the menu does.
+  assert.equal((switcher.match(/\{consoleReader && </g) || []).length, 2);
+  // User settings and Sign out stay for every identity on the device.
+  assert.match(switcher, /^ {6}<MenuItem onClick=\{\(\) => \{ setMenuOpen\(false\); navigate\?\.\('\/settings\/me'\); \}\} aria-label="User settings">/m);
+  assert.match(switcher, /^ {6}<MenuItem onClick=\{signOut\} aria-label="Sign out">/m);
+  // The shell deep link is gated at the route too (settings-shell.test.js
+  // pins the main.jsx branch): the menu gate and the route gate read the
+  // same role fact, never two role sources.
+  assert.match(mainSource, /viewerRole\(data\)/);
+});
