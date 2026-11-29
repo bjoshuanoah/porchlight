@@ -27,6 +27,9 @@ const STATUS_BY_CODE = {
   E_MIGRATION_FAILED: 500,
   // PORCH-162: the member-agent entity vocabulary.
   E_AGENT_EXISTS: 409,
+  // PORCH-164: the LLM Settings endpoint-management vocabulary.
+  E_ENDPOINT_NOT_FOUND: 404,
+  E_ENDPOINT_DELETE_REFERENCED: 409,
 };
 
 export function memberError(res, error) {

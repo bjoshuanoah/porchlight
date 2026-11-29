@@ -51,9 +51,10 @@ export const settingsGroups = [
 		label: 'AI',
 		items: [
 			{ id: 'agents', label: 'Agents', sections: ['Agent assignments'] },
-			// LLM Settings: the model profiles the hub admin defines and keeps
-			// available or withheld.
-			{ id: 'llm-settings', label: 'LLM Settings', sections: ['Model profiles'] },
+			// LLM Settings: the hub admin's LLM endpoints (add/manage, PORCH-164)
+			// and the model profiles the admin defines and keeps available or
+			// withheld.
+			{ id: 'llm-settings', label: 'LLM Settings', sections: ['LLM endpoints', 'Model profiles'] },
 		],
 	},
 ];
@@ -99,6 +100,11 @@ export const consoleCapabilities = {
 	// User management's identity reveal (PORCH-159): the audited per-member
 	// ask-to-see action lives on the Members item.
  revealIdentity: 'social/members',
+	// ai/llm-settings (PORCH-164): the LLM endpoints management of record.
+	readLlmEndpoints: 'ai/llm-settings',
+	addLlmEndpoint: 'ai/llm-settings',
+	editLlmEndpoint: 'ai/llm-settings',
+	removeLlmEndpoint: 'ai/llm-settings',
 };
 
 /** Resolve the group/item pair for a deep-linkable settings route fragment
