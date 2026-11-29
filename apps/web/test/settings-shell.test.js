@@ -270,3 +270,28 @@ test("PORCH-163 ac-3: cold deep links on mobile resolve the item full-page with 
   assert.match(mainSource, /<SettingsShell \{\.\.\.props\} form=\{settingsForm\} group=\{parts\[1\]\} item=\{parts\[2\]\} \/>/);
   assert.match(mainSource, /window\.matchMedia\(`\(max-width: \$\{MOBILE_CLASS_MAX\}px\)`\)/, "the settings form rides the app's one mobile matchMedia line (899.95px)");
 });
+
+test("Brian's Nov 29 ruling: the ruled shell is owner-class — a member deep link renders the explained empty in family language", () => {
+  const mainSource = readFileSync(join(webRoot, "src", "main.jsx"), "utf8");
+  const branch = mainSource.slice(
+    mainSource.indexOf(`else if (route === "/settings" || route.startsWith("/settings/"))`),
+    mainSource.indexOf(`// PORCH-159: the ruled Security surface`),
+  );
+  assert.notEqual(branch.length, 0, "the settings route branch exists in main.jsx");
+  // The shell renders only for the ladder roles the hub's console capability
+  // itself admits (PORCH-053 members_read: owner + delegate) — the same role
+  // fact the avatar menu gate reads, never a second role source.
+  assert.match(branch, /['"]owner['"], ['"]delegate['"]\]\.includes\(viewerRole\(data\)\)/);
+  assert.match(branch, /<SettingsShell \{\.\.\.props\} form=\{settingsForm\}/);
+  // A member deep-linking /settings/<group>/<item> lands on the explained
+  // empty — plain family language naming the owner, never the identifier,
+  // never a refused console panel half-rendered under server 403s.
+  assert.match(branch, /The network's settings belong to your family's owner\. Ask them if something needs changing\./);
+  // The menu-side gate: the User-settings deep link (/settings/me) is NOT
+  // caught by this gate — the member's own surface stays reachable.
+  const userSettingsBranch = mainSource.slice(mainSource.indexOf(`route === "/settings/me"`), mainSource.indexOf(`route === "/settings"`));
+  assert.notEqual(userSettingsBranch.length, 0);
+  assert.doesNotMatch(userSettingsBranch, /viewerRole/);
+  // The role fact rides the member directory model of record.
+  assert.match(mainSource, /import \{ viewerRole \} from "\.\/member-directory\.js";/);
+});

@@ -1153,6 +1153,12 @@ export function UserSwitcher({ data, actions, navigate }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the menu reads its faces once per open and device registration set
   }, [menuOpen, faceSignature]);
   const chosen = faces.find(item => item.identity.id === pinFor);
+  // Owner-class visibility (Brian, Nov 29, 2026): the Settings shell and the
+  // Owner settings entry show only to the ladder roles the hub's console
+  // capability itself admits (viewerRole over the directory rows the open
+  // session reads — owner and delegate; a plain member reads no directory,
+  // so the gate resolves shut for them hub-faithfully).
+  const consoleReader = ['owner', 'delegate'].includes(viewerRole(data));
   async function openFace(face) {
     setPinFor(null);
     operation.setError('');
@@ -1217,17 +1223,20 @@ export function UserSwitcher({ data, actions, navigate }) {
           Owner settings, then Sign out. User settings is the member's own
           surface; Settings opens the side-navigated shell (Platform /
           Social Network / Home Management / AI); Owner settings deep-links
-          the owner's group-first item. */}
+          the owner's group-first item. Brian's Nov 29 ruling: the shell and
+          the owner entry are owner-class — only the owner and delegate (the
+          ladder roles the hub's own console capability admits, PORCH-053)
+          see them; every member sees User settings and Sign out only. */}
       <Divider />
       <MenuItem onClick={() => { setMenuOpen(false); navigate?.('/settings/me'); }} aria-label="User settings">
         <ListItemText primary="User settings" />
       </MenuItem>
-      <MenuItem onClick={() => { setMenuOpen(false); navigate?.('/settings'); }} aria-label="Settings">
+      {consoleReader && <MenuItem onClick={() => { setMenuOpen(false); navigate?.('/settings'); }} aria-label="Settings">
         <ListItemText primary="Settings" />
-      </MenuItem>
-      <MenuItem onClick={() => { setMenuOpen(false); navigate?.('/settings/platform/server'); }} aria-label="Owner settings">
+      </MenuItem>}
+      {consoleReader && <MenuItem onClick={() => { setMenuOpen(false); navigate?.('/settings/platform/server'); }} aria-label="Owner settings">
         <ListItemText primary="Owner settings" />
-      </MenuItem>
+      </MenuItem>}
       <Divider />
       <MenuItem onClick={signOut} aria-label="Sign out">
         <ListItemIcon><LogoutOutlined fontSize="small" /></ListItemIcon>
