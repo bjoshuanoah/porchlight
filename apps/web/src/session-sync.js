@@ -10,8 +10,12 @@
 import { readConnections, renewSlotKey, storagePrefix } from "./store.js";
 
 // A renewal holds the slot for at most its network round-trips; a crashed tab
-// cannot release it, so the timestamp bounds the hold.
-const SLOT_TTL_MS = 15_000;
+// cannot release it, so the timestamp bounds the hold. The bound must cover
+// the FULL re-credential (session challenge + device signing + open-session
+// + membership refresh/restore round-trips — seconds on a loaded tunnel), or
+// a sibling re-acquires mid-renewal and double-mints — the two mints
+// supersede each other and every presented token dies (Nov 2026 401 storm).
+const SLOT_TTL_MS = 60_000;
 // How long a tab hit by a 401 waits for an in-flight renewal elsewhere to
 // publish before giving the original error back to the caller.
 const PUBLISH_WAIT_MS = 10_000;

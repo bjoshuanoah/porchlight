@@ -179,6 +179,10 @@ test("screen ac: the add flow is discovery-first with manual entry first-class; 
   // The edit surface exists on the same vertical and re-probes via the hub.
   assert.match(agentSource, /function EditEndpointDialog/);
   assert.match(agentSource, /Leave empty to keep the stored secrets reference/);
+  // An endpoint of record that lists no models never dead-ends the pick
+  // flow silently — the pick form says so and names the edit dialog.
+  assert.match(agentSource, /This service lists no models/);
+  assert.match(agentSource, /modelId: pickModel, endpointRef: endpoint\._id/);
 });
 
 test("wire ac: the endpoint wire rides the same agent connection — every call is exactly one request()", () => {

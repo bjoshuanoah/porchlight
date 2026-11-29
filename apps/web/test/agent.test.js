@@ -615,7 +615,7 @@ test("screen ac: the create-dialog source pins the discovery-led contract (ac-1,
   // The scan runs on open and rides the hub's own discovery service.
   assert.match(agentSource, /void scan\(\)/, "opening the dialog runs the discovery scan");
   assert.match(agentSource, /confirmDiscoveryEndpoint\(\{ \.\.\.pick, source: "discovery" \}\)/, "the confirm write carries the picked candidate as the discovery-sourced endpoint of record");
-  assert.match(agentSource, /candidatePayload\(\{ name: pick\.name\.trim\(\), candidate: pick, endpointRef:/, "the define payload carries the endpoint REFERENCE, never the address");
+  assert.match(agentSource, /candidatePayload\(\{ name: pick\.name\.trim\(\), candidate: pick, modelId: pickModel, endpointRef:/, "the define payload carries the picked model and the endpoint REFERENCE, never the address");
   // Secrets law: the profile carries endpointRef; the address never does.
   assert.match(agentSource, /providerClassLabel\(candidate\.providerClass\)/);
   // The degraded scan state renders, never silently drops.
