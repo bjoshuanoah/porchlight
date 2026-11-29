@@ -94,7 +94,10 @@ test("ac-2: the confirmed candidate joins ONLY through the device-signed confirm
 /* ---- the screen half ------------------------------------------------------ */
 
 const homeSource = await readFile(join(webRoot, "src/home.jsx"), "utf8");
-const dialogSlice = homeSource.slice(homeSource.indexOf("function AddDeviceDialog("), homeSource.indexOf("function HomeDialogs("));
+const dialogSlice = homeSource.slice(
+  homeSource.indexOf("function AddDeviceDialog("),
+  homeSource.indexOf("function AddCameraDiscoveryDialog("),
+);
 // The compiled surface proves the source bundles and the component mounts.
 await build({
   stdin: { contents: 'export { HomeDashboard } from "./src/home.jsx";', resolveDir: webRoot, loader: "jsx", sourcefile: "entry.jsx" },

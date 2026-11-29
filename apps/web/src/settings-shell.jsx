@@ -4,9 +4,23 @@
 // every deep link is /settings/<group>/<item> and renders ONE concern's
 // re-hosted panels — the owner console tabs, the family organizer, and the
 // home-management/security components all render here without a rebuild.
-import React from "react";
-import { Box, List, ListItemButton, ListItemText, Paper, Stack, Typography } from "@mui/material";
+// PORCH-163: the mobile drawer form below the app's mobile breakpoint. The
+// form of record per breakpoint ("Settings shell on mobile", Brian's IA pair
+// amendment, Nov 28, 2026): below 900px the item view renders full-page and
+// the side nav of record rides a temporary MUI Drawer with a settings header
+// row; at 900px and above the persistent shell renders exactly as shipped.
+// The shell itself never reads a viewport — main.jsx resolves the form on
+// the same media-query line (the app's one mobile breakpoint) the compose
+// surface rides and passes it in, so the drawer component tests render
+// without a DOM.
+import React, { useState } from "react";
+import { Box, Drawer, IconButton, List, ListItemButton, ListItemText, Paper, Stack, Typography } from "@mui/material";
+import MenuOutlined from "@mui/icons-material/MenuOutlined";
+// The app shell's single mobile line (899.95px, the compose surface's
+// max-width media query) is read one story up: main.jsx resolves the form
+// on MOBILE_CLASS_MAX and passes it in; this file owns no viewport query.
 import { settingsGroups } from "./console-tabs.js";
+import { cssVars } from "./theme.js";
 import { OwnerConsole } from "./identity.jsx";
 import { HomeDashboard, FamiliesOrganizer } from "./home.jsx";
 import { Overwatch } from "./overwatch.jsx";
@@ -69,13 +83,95 @@ function SettingsItem({ group, item, data, actions, navigate }) {
   }
 }
 
+/** PORCH-163: the settings header row below 900px — the page title plus the
+ * drawer-open control (accessible name "Open settings navigation"). The one
+ * affordance that opens the ruled side nav on the mobile form. */
+export function SettingsHeaderRow({ onOpen }) {
+  return <Stack direction="row" alignItems="center" justifyContent="space-between" component="header" sx={{ mb: 1.5 }}>
+    <Typography variant="h6">Settings</Typography>
+    <IconButton aria-label="Open settings navigation" onClick={onOpen} sx={{ minWidth: 44, minHeight: 44 }}>
+      <MenuOutlined />
+    </IconButton>
+  </Stack>;
+}
+
+/** PORCH-163: the ruled side nav riding a temporary MUI Drawer under the
+ * Porchlight theme — the four ruled groups as section headers, their items
+ * as rows at the 44px touch floor with the active-item state visible. It
+ * carries the desktop nav's one data model (settingsGroups), re-presented
+ * for touch: selecting an item writes the deep link and closes the drawer
+ * in the same frame. Escape and the scrim tap land on the same one close
+ * routine below (MUI Modal defaults — no disable flags), and the focus
+ * trap while open is Modal's default behavior, released to the page on
+ * close. The scrim rides the compose modal's warm backdrop token, never a
+ * cold gray. */
+export function SettingsDrawer({ open, onClose, activeGroup, activeItem, navigate }) {
+  return <Drawer
+    open={open}
+    onClose={onClose}
+    ModalProps={{ keepMounted: false }}
+    slotProps={{
+      paper: {
+        component: "nav", "aria-label": "Settings navigation",
+        sx: { width: 300, pt: 2, px: 2, bgcolor: "var(--porch-surface)" },
+      },
+      backdrop: {
+        sx: { backgroundColor: cssVars.composeBackdrop, backdropFilter: "blur(4px)", WebkitBackdropFilter: "blur(4px)" },
+      },
+    }}
+  >
+    <SettingsDrawerNav activeGroup={activeGroup} activeItem={activeItem} navigate={navigate} onClose={onClose} />
+  </Drawer>;
+}
+
+/** The drawer's ruled nav body — the same settingsGroups model of record,
+ * re-presented for touch. Exported so the DOM contract (groups, order,
+ * rows, active state) renders for the node --test sweep without a portal
+ * (MUI Modal children are client-mounted, so the Drawer's own content
+ * never server-renders). Its row pick runs the one same-frame routine:
+ * write the deep link, close through the drawer's onClose. */
+export function SettingsDrawerNav({ activeGroup, activeItem, navigate, onClose }) {
+  return <>{settingsGroups.map((entry) => (
+    <Box key={entry.id} sx={{ mb: 2.5 }}>
+      <Typography variant="overline" color="text.secondary" sx={{ display: 'block' }}>{entry.label}</Typography>
+      <List dense disablePadding>
+        {entry.items.map((itemEntry) => (
+          <ListItemButton key={itemEntry.id} dense disableRipple
+            aria-current={entry.id === activeGroup && itemEntry.id === activeItem ? "true" : undefined}
+            selected={entry.id === activeGroup && itemEntry.id === activeItem}
+            onClick={() => { navigate(`/settings/${entry.id}/${itemEntry.id}`); onClose(); }}
+            sx={{ borderRadius: 1, minHeight: 44 }}>
+            <ListItemText primary={itemEntry.label} primaryTypographyProps={{ variant: 'body2', fontWeight: entry.id === activeGroup && itemEntry.id === activeItem ? 600 : 400 }} />
+          </ListItemButton>
+        ))}
+      </List>
+    </Box>
+  ))}</>;
+}
+
 /** The side-navigated settings shell: deep-linkable, active-item state,
- * full-page surface (never a modal). */
-export function SettingsShell({ group, item, data, actions, navigate }) {
+ * full-page surface (never a modal). PORCH-163: the breakpoint form splits
+ * here — below 900px the item view renders full-page under the settings
+ * header row and the side nav of record rides the overlay drawer (closed
+ * by default, so deep links resolve drawer-closed); at 900px and above the
+ * persistent side-nav shell renders exactly as shipped. The form arrives
+ * resolved from main.jsx on the app's one mobile media-query line. */
+export function SettingsShell({ group, item, data, actions, navigate, form = "desktop" }) {
   const activeGroup = settingsGroups.find((entry) => entry.id === group) ?? settingsGroups[0];
   const activeItem = activeGroup.items.find((entry) => entry.id === item) ?? activeGroup.items[0];
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const openDrawer = () => setDrawerOpen(true);
+  const closeDrawer = () => setDrawerOpen(false);
   return <Box sx={{ maxWidth: 1180, mx: 'auto' }}>
-    <Stack direction={{ xs: 'column', md: 'row' }} spacing={{ xs: 2, md: 4 }}>
+    {form === "mobile"
+      ? <>
+        <SettingsHeaderRow onOpen={openDrawer} />
+        <Box component="section" aria-label={`Settings — ${activeItem.label}`}>
+          <SettingsItem group={activeGroup.id} item={activeItem.id} data={data} actions={actions} navigate={navigate} />
+        </Box>
+        <SettingsDrawer open={drawerOpen} onClose={closeDrawer} activeGroup={activeGroup.id} activeItem={activeItem.id} navigate={navigate} />
+      </>
+      : <Stack direction={{ xs: 'column', md: 'row' }} spacing={{ xs: 2, md: 4 }}>
       <Box sx={{ minWidth: { md: 210 }, flex: { md: '0 0 210px' } }} component="nav" aria-label="Settings groups">
         {settingsGroups.map((entry) => (
           <Box key={entry.id} sx={{ mb: 2 }}>
@@ -97,7 +193,7 @@ export function SettingsShell({ group, item, data, actions, navigate }) {
       <Box sx={{ flex: 1, minWidth: 0 }} component="section" aria-label={`Settings — ${activeItem.label}`}>
         <SettingsItem group={activeGroup.id} item={activeItem.id} data={data} actions={actions} navigate={navigate} />
       </Box>
-    </Stack>
+    </Stack>}
   </Box>;
 }
 

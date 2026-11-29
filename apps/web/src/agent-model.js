@@ -35,6 +35,43 @@ export function profileFormReady(draft) {
 }
 
 /**
+ * PORCH-162 discovery-led gating: an advanced hand-entry draft is ready when
+ * the name and the hand-typed model carry text (and the class is one of the
+ * engine's compute classes) — presence only; hub-side law enforcement is
+ * never duplicated here.
+ */
+export function advancedFormReady(draft) {
+  return profileFormReady(draft);
+}
+
+/**
+ * The discovery scan payload the create flow renders: candidates (picked and
+ * model-chosen) and unreachable rows are separate — the never-silent law
+ * keeps a stopped-answering service visible with its reason rather than
+ * quietly dropped from the list.
+ */
+export function discoveryShape(result) {
+  return {
+    candidates: Array.isArray(result?.candidates) ? result.candidates : [],
+    unreachable: Array.isArray(result?.unreachable) ? result.unreachable : [],
+    at: result?.at ?? null,
+  };
+}
+
+/** A picked candidate yields the define payload: provider class and model
+ * from the discovered list, endpoint REFERENCE from the confirmed endpoint
+ * (never the address), and the availability default. */
+export function candidatePayload({ name, candidate, modelId, memberSelectable = true, endpointRef }) {
+  return {
+    name,
+    providerClass: candidate?.providerClass ?? "",
+    modelId,
+    endpointRef: endpointRef ?? null,
+    memberSelectable,
+  };
+}
+
+/**
  * The assignment payload exactly as POST /agent/assignments carries it:
  * exactly one target — an agent type or a member. The hub refuses anything
  * else (E_ASSIGNMENT_TARGET_INVALID); this only shapes the wire.
@@ -45,14 +82,27 @@ export function assignmentPayload(target, profileId) {
   return { target: {}, profileId };
 }
 
+/**
+ * PORCH-162 naming law: the internal schema key ('household-member') never
+ * renders as user-facing vocabulary — every surface names the member's agent
+ * the member-friendly way. Wire keys stay stable; labels are human.
+ */
+export const MEMBER_AGENT_TYPE_LABEL = "Personal agents (per member)";
+
+export function agentTypeLabel(agentType) {
+  return agentType === "household-member" ? MEMBER_AGENT_TYPE_LABEL : String(agentType ?? "Unknown agent type");
+}
+
 /** PORCH-159 DID visibility law: an assignment row names its member, never
  * the identity reference; names resolve against the directory rows the
- * surface holds (the assignments screen passes the did→name table). */
-export function assignmentTargetLabel(target, names = null, fallback = "A family member") {
-  if (target?.agentType) return `Agent type · ${target.agentType}`;
+ * surface holds (the assignments screen passes the did→name table). When the
+ * member has named their agent, the row names the agent too (the member's
+ * chosen name is the top-level name of record). */
+export function assignmentTargetLabel(target, names = null, fallback = "A family member", agentName = null) {
+  if (target?.agentType) return agentTypeLabel(target.agentType);
   if (target?.memberId) {
     const name = (Array.isArray(names) ? names.find((row) => row?.did === target.memberId)?.name : names?.get?.(target.memberId)) || fallback;
-    return `Member · ${name}`;
+    return agentName ? `Member · ${name} — “${agentName}”` : `Member · ${name}`;
   }
   return "Unknown target";
 }
@@ -114,4 +164,52 @@ export function narrowingPayload(profiles, picks) {
   const allowed = new Set((Array.isArray(profiles) ? profiles : []).map((p) => String(p?.profileId)));
   const picked = new Set((Array.isArray(picks) ? picks : []).map(String));
   return (Array.isArray(profiles) ? profiles : []).map((p) => String(p?.profileId)).filter((id) => allowed.has(id) && picked.has(id));
+}
+
+/* ---- PORCH-164: LLM Settings endpoint management ------------------------- */
+
+/**
+ * Endpoint-draft gating: field presence only — the hub's laws (the address
+ * is an http(s) URL, native classes carry none, the credential is optional
+ * and lands as a secret ref) are enforced hub-side and never duplicated
+ * here. A native-class draft is ready without an address; any network class
+ * needs the address to submit.
+ */
+export function endpointFormReady(draft) {
+  const providerClass = String(draft?.providerClass ?? "");
+  if (!PROVIDER_CLASSES.includes(providerClass)) return false;
+  if (providerClass === "native-mlx") return true;
+  return String(draft?.serviceAddress ?? "").trim().length > 0;
+}
+
+/** The comma-separated model text shapes exactly as the wire carries it:
+ * trimmed, non-empty tokens only — wire shaping, never validation. An array
+ * rides through unchanged (the scan candidates carry enumerated lists). */
+export function modelsFromText(text) {
+  if (Array.isArray(text)) return text.map((model) => String(model).trim()).filter((model) => model.length > 0);
+  return String(text ?? "").split(",").map((model) => model.trim()).filter((model) => model.length > 0);
+}
+
+/** The live-state copy of an endpoint of record: the hub's own verdict named
+ * (reachable/unreachable), with the hub's verbatim reason riding unreachable
+ * rows — the never-silent law rendered, not restated. */
+export function endpointStateCopy(row) {
+  if (row?.state === "unreachable") {
+    return { tone: "warning", line: "Unreachable", reason: row?.reason ?? null };
+  }
+  return { tone: "success", line: "Reachable", reason: null };
+}
+
+/** The save verdict copy the add/edit flow renders: an unreachable save is a
+ * saved state, never a refusal — the row keeps its named state and the
+ * hub's verbatim reason. */
+export function endpointSaveCopy(saved) {
+  if (saved?.probe?.status === "unreachable") {
+    return {
+      tone: "warning",
+      line: "Saved as unreachable — the hub keeps this endpoint of record with this state.",
+      reason: saved?.probe?.reason ?? null,
+    };
+  }
+  return { tone: "success", line: "Saved — the hub reached the endpoint.", reason: null };
 }

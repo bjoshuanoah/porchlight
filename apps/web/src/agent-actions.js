@@ -25,12 +25,61 @@ export function createAgentActions({ active } = {}) {
   return {
     // The member-facing surface of record: which model is running (per the
     // never-silent law) and the profiles a member may select — withheld
-    // profiles render nowhere by the hub's own projection.
+    // profiles render nowhere by the hub's own projection. PORCH-162: the
+    // member's own agent entity (the member-chosen name) plus its creation.
     loadMyModel: () => request(connection(), "agent/me/model"),
     loadSelectableProfiles: () => request(connection(), "agent/me/profiles"),
     chooseModel: (profileId) => request(connection(), "agent/me/model", {
       method: "POST", body: JSON.stringify({ profileId }),
     }),
+    loadMyAgent: () => request(connection(), "agent/me/agent"),
+    createMyAgent: (name) => request(connection(), "agent/me/agent", {
+      method: "POST", body: JSON.stringify({ name }),
+    }),
+
+    // PORCH-162: the discovery-led create-profile flow — every scan rides
+    // the hub's own discovery service; the confirm write turns the picked
+    // candidate (or the labeled advanced hand-entry) into the endpoint of
+    // record the profile references. No address is ever typed to create.
+    loadDiscovery: () => request(connection(), "agent/discovery/inference"),
+    confirmDiscoveryEndpoint: (candidate) => request(connection(), "agent/discovery/endpoints", {
+      method: "POST",
+      body: JSON.stringify({
+        providerClass: candidate?.providerClass ?? "",
+        serviceAddress: candidate?.serviceAddress ?? null,
+        serviceIdentity: candidate?.serviceIdentity ?? null,
+        models: Array.isArray(candidate?.models) ? candidate.models : [],
+        source: candidate?.source === "advanced" ? "advanced" : "discovery",
+      }),
+    }),
+
+    // PORCH-164: LLM Settings endpoint management — the SAME endpoint
+    // vertical every write rides hub-side. The add carries the credential
+    // text exactly once; the hub lands a secret REFERENCE and never record
+    // text. The address is typed here only, by the hub admin.
+    loadEndpoints: () => request(connection(), "agent/endpoints"),
+    addEndpoint: (draft) => request(connection(), "agent/endpoints", {
+      method: "POST",
+      body: JSON.stringify({
+        providerClass: draft?.providerClass ?? "",
+        serviceAddress: (draft?.serviceAddress ?? "").trim() || null,
+        serviceIdentity: (draft?.name ?? "").trim() || null,
+        models: Array.isArray(draft?.models) ? draft.models.map(String) : [],
+        source: draft?.source === "discovery" ? "discovery" : "manual",
+        ...(String(draft?.credential ?? "").trim() ? { credential: String(draft.credential).trim() } : {}),
+      }),
+    }),
+    updateEndpoint: (endpointId, draft) => request(connection(), `agent/endpoints/${enc(endpointId)}`, {
+      method: "PUT",
+      body: JSON.stringify({
+        name: (draft?.name ?? "").trim() || null,
+        serviceAddress: (draft?.serviceAddress ?? "").trim() || null,
+        models: Array.isArray(draft?.models) ? draft.models.map(String) : [],
+        ...(String(draft?.credential ?? "").trim() ? { credential: String(draft.credential).trim() } : {}),
+      }),
+    }),
+    removeEndpoint: (endpointId) =>
+      request(connection(), `agent/endpoints/${enc(endpointId)}`, { method: "DELETE" }),
 
     // The hub-admin surface: profile definitions with provider class and
     // model named; the availability flip (memberSelectable); assignments to

@@ -17,7 +17,11 @@ const webRoot = fileURLToPath(new URL("../", import.meta.url));
 const tmpRoot = join(here, ".tmp159-shells");
 mkdirSync(tmpRoot, { recursive: true });
 
-const EXTERNALS = ["react", "react-dom", "@mui/*", "@emotion/*", "@noble/*"];
+const EXTERNALS = ["react", "react-dom", "@mui/*", "@emotion/*", "@noble/*",
+  // PORCH-163: the temporary MUI Drawer's open/close machinery — kept
+  // external like the compose modal's harness so the bundle rides the real
+  // packages at import time.
+  "react-transition-group", "hoist-non-react-statics", "@babel/*"];
 
 process.on("exit", () => {
   try { rmSync(tmpRoot, { recursive: true, force: true }); } catch { /* bounded scratch */ }
@@ -30,7 +34,7 @@ surfaces = await import(`${toFileUrl(join(tmpRoot, "shells.built.mjs"))}`);
 function entry() {
   return {
     stdin: { contents: `
-export { SettingsShell } from "./src/settings-shell.jsx";
+export { SettingsShell, SettingsDrawer, SettingsDrawerNav } from "./src/settings-shell.jsx";
 export { SecurityShell } from "./src/security-shell.jsx";
 export { ExplainedEmpty } from "./src/empty-state.jsx";
 export { AddUserPicker } from "./src/picker.jsx";
@@ -113,7 +117,7 @@ test("the family organizer renders under Social Network → Families", () => {
 test("the AI items mount the ruled scopes", () => {
   const agents = render(surfaces.SettingsShell, { group: "ai", item: "agents", data, actions, navigate });
   assert.match(agents, /Assign a profile/);
-  assert.match(agents, /Household-member agent type/);
+  assert.match(agents, /Personal agents \(per member\)/);
   assert.doesNotMatch(agents, /Model profiles</, "the profiles admin belongs to LLM Settings only");
   const llm = render(surfaces.SettingsShell, { group: "ai", item: "llm-settings", data, actions, navigate });
   assert.match(llm, /Model profiles/);
@@ -171,4 +175,98 @@ test("the shared picker and the explained empty keep the DID out of the render",
 
   const closed = render(surfaces.AddUserPicker, { open: false, title: "Add members", loadCandidates: async () => ({ candidates: [] }), onConfirm: () => {}, onClose: () => {} });
   assert.doesNotMatch(closed, /Add members/, "a closed picker renders nothing");
+});
+
+/* ---- PORCH-163: the mobile drawer form (below 900px) --------------------- */
+// The app shell's one breakpoint resolves the form in main.jsx on the same
+// MOBILE_CLASS_MAX matchMedia line the compose surface rides; these pins
+// render the resolved forms directly (form: "mobile" / "desktop") and the
+// drawer component itself, so the contract is real, not a DOM guess.
+
+test("PORCH-163 ac-1: below 900px no persistent side nav renders — full-page item view under the settings header row", () => {
+  const mobile = render(surfaces.SettingsShell, { group: "platform", item: "server", data, actions, navigate, form: "mobile" });
+  // The header row carries the drawer-open control with its ruled name.
+  assert.match(mobile, /aria-label="Open settings navigation"/);
+  // No persistent side nav: the ruled groups render nowhere on the page.
+  assert.doesNotMatch(mobile, /aria-label="Settings groups"/);
+  assert.doesNotMatch(mobile, /Social Network/, "the ruled side nav renders nowhere on the mobile page (it rides the closed-by-default drawer)");
+  // The deep-linked item renders full-page, never a modal surface.
+  assert.match(mobile, /aria-label="Settings — Server"/);
+  assert.match(mobile, /hub\.family/);
+  assert.doesNotMatch(mobile, /aria-modal="true"/, "a cold deep link opens no overlay: the drawer is closed by default");
+});
+
+test("PORCH-163 ac-1: at 900px and above the persistent shell renders exactly as shipped, no drawer control", () => {
+  const desktop = render(surfaces.SettingsShell, { group: "platform", item: "server", data, actions, navigate, form: "desktop" });
+  assert.match(desktop, /aria-label="Settings groups"/);
+  assert.match(desktop, /aria-current="true"/);
+  assert.doesNotMatch(desktop, /Open settings navigation/, "the desktop shell carries no drawer-open control");
+  assert.doesNotMatch(desktop, /MuiDrawer|Backdropp?/i, "no drawer machinery mounts on the desktop form");
+  // A caller passing nothing (the pre-PORCH-163 render shape) still gets the shipped desktop shell.
+  const unchanged = render(surfaces.SettingsShell, { group: "platform", item: "server", data, actions, navigate });
+  assert.match(unchanged, /aria-label="Settings groups"/);
+});
+
+test("PORCH-163 ac-2: the open drawer carries the four ruled groups in order, rows at the 44px floor, active-item state", async () => {
+  const { settingsGroups } = await import("../src/console-tabs.js");
+  const drawer = render(surfaces.SettingsDrawerNav, { onClose: () => {}, activeGroup: "home", activeItem: "camera", navigate });
+  // The whole ruled body rides inside the drawer (source: the Drawer wraps
+  // exactly this nav body; the paper carries the settings-nav rail label).
+  const shellSource = readFileSync(join(webRoot, "src", "settings-shell.jsx"), "utf8");
+  assert.match(shellSource, /<SettingsDrawerNav activeGroup=\{activeGroup\} activeItem=\{activeItem\} navigate=\{navigate\} onClose=\{onClose\} \/>/);
+  assert.match(shellSource, /"aria-label": "Settings navigation"/);
+  // The four ruled groups as section headers, items in the ruled order.
+  // renderToString escapes entities ("People &amp; Things").
+  const fragmentOf = (label) => label.replace(/&/g, "&amp;");
+  const ruledOrder = settingsGroups.flatMap((entry) => [fragmentOf(entry.label), ...entry.items.map((item) => fragmentOf(item.label))]);
+  let cursor = 0;
+  for (const fragment of ruledOrder) {
+    const at = drawer.indexOf(fragment, cursor);
+    assert.ok(at >= 0, `'${fragment}' renders in the group's ruled position`);
+    cursor = at;
+  }
+  // Active-item state is visible for the open item.
+  assert.match(drawer, /aria-current="true"/);
+  assert.match(drawer, />Camera</);
+  // Every one of the ruled rows carries the 44px touch floor — the rows
+  // share one sx (one emotion rule), and the rule pins min-height: 44px.
+  const rowCount = settingsGroups.reduce((total, entry) => total + entry.items.length, 0);
+  const rows = drawer.match(/role="button"/g) ?? [];
+  assert.equal(rows.length, rowCount, `all ${rowCount} ruled items render as touch rows`);
+  assert.match(drawer, /MuiListItemButton-root\{[^}]*min-height:\s*44px/, "the shared row rule sits at the 44px floor");
+});
+
+test("PORCH-163 ac-2: one same-frame pick routine writes the deep link and closes; Escape and the scrim land on the one close, focus trapped", () => {
+  const shellSource = readFileSync(join(webRoot, "src", "settings-shell.jsx"), "utf8");
+  // Selecting an item: one handler writes the route and closes the drawer — never two.
+  assert.match(shellSource, /onClick=\{\(\) => \{ navigate\(`\/settings\/\$\{entry\.id\}\/\$\{itemEntry\.id\}`\); onClose\(\); \}\}/);
+  // The shell wires the drawer to the single close routine it owns; Escape
+  // and the scrim taps resolve through the same onClose (MUI Modal defaults).
+  assert.match(shellSource, /<SettingsDrawer open=\{drawerOpen\} onClose=\{closeDrawer\}/);
+  assert.match(shellSource, /onClose=\{closeDrawer\}/);
+  // No Modal default is disabled anywhere: Escape close, scrim close, and
+  // the focus trap while open ride the machinery of record.
+  assert.doesNotMatch(shellSource, /disableEscapeKeyDown|disableBackdropClick|disableEnforceFocus|disableAutoFocus|disableRestorerFocus/);
+  // A temporary MUI Drawer is the overlay nav of record, never a Dialog/modal route.
+  assert.match(shellSource, /from "@mui\/material"/);
+  assert.doesNotMatch(shellSource, /role="dialog"|aria-modal="true"/, "the settings shell itself never presents as a modal");
+  // The scrim rides the warm compose-backdrop token, never a cold gray.
+  assert.match(shellSource, /cssVars\.composeBackdrop/);
+});
+
+test("PORCH-163 ac-3: cold deep links on mobile resolve the item full-page with the drawer closed; the root keeps the drawer available", () => {
+  for (const [group, item, marker] of [["social", "families", "Family organizer"], ["home", "overwatch", "Overwatch"], ["ai", "llm-settings", "Model profiles"]]) {
+    const html = render(surfaces.SettingsShell, { group, item, data, actions, navigate, form: "mobile" });
+    assert.match(html, /aria-label="Open settings navigation"/, `the drawer-open control is available from every item view (${group}/${item})`);
+    assert.doesNotMatch(html, /aria-modal="true"/, `the drawer stays closed on the cold deep link (${group}/${item})`);
+    assert.match(html, new RegExp(marker), `the deep-linked item's own concern renders full-page (${group}/${item})`);
+  }
+  // Bare /settings — the back destination root: first ruled item full-page, drawer available again.
+  const root = render(surfaces.SettingsShell, { data, actions, navigate, form: "mobile" });
+  assert.match(root, /aria-label="Open settings navigation"/);
+  assert.match(root, /aria-label="Settings — Server"/);
+  // No route restructure: the deep-link route contract and its form source carry verbatim.
+  const mainSource = readFileSync(join(webRoot, "src", "main.jsx"), "utf8");
+  assert.match(mainSource, /<SettingsShell \{\.\.\.props\} form=\{settingsForm\} group=\{parts\[1\]\} item=\{parts\[2\]\} \/>/);
+  assert.match(mainSource, /window\.matchMedia\(`\(max-width: \$\{MOBILE_CLASS_MAX\}px\)`\)/, "the settings form rides the app's one mobile matchMedia line (899.95px)");
 });

@@ -16,11 +16,13 @@ export class GovernanceController {
    *   verifySession: (token: string | null) => Promise<{ did: string, deviceId?: string } | null>,
    * }} deps
    */
-  constructor({ profiles, assignments, provenance, migration, verifySession }) {
+  constructor({ profiles, assignments, provenance, migration, discovery, agents, verifySession }) {
     this.profiles = profiles;
     this.assignments = assignments;
     this.provenance = provenance;
     this.migration = migration;
+    this.discovery = discovery;
+    this.agents = agents;
     this.verifySession = verifySession;
   }
 
@@ -114,11 +116,117 @@ export class GovernanceController {
     });
   };
 
-  /** GET /assignments?agentType= — the list; for a queried type with none, the explicit unassigned state. */
+  /** GET /assignments?agentType= — the list; for a queried type with none, the explicit unassigned state. Members' rows carry the member's agent name (the member-chosen one), never a schema string. */
   listAssignments = async (req, res) => {
     return delegate(res, async () => {
       await this.#requireAdmin(req);
-      return this.assignments.list({ agentType: req.query?.agentType ?? null });
+      const result = await this.assignments.list({ agentType: req.query?.agentType ?? null });
+      const rows = Array.isArray(result?.rows) ? result.rows : [];
+      const memberIds = [...new Set(rows.filter((row) => row.target?.memberId).map((row) => row.target.memberId))];
+      const agentRows = await this.agents.forMembers(memberIds);
+      const nameByMember = new Map(agentRows.filter(Boolean).map((agent) => [agent.memberId, agent.name]));
+      return {
+        ...result,
+        rows: rows.map((row) => ({ ...row, agentName: nameByMember.get(row.target?.memberId) ?? null })),
+      };
+    });
+  };
+
+  /** GET /discovery/inference — one scan of the deployment's inference services (Ollama-class, OpenAI-spec, native runtime); every scan lands an audit row. */
+  discoverInferenceServices = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#actor(req);
+      return this.discovery.scan({ actorDid: did, isAdmin: await this.assignments.resolvesAdmin(did) });
+    });
+  };
+
+  /** POST /discovery/endpoints — the admin confirms a discovered candidate (or the labeled advanced hand-entry) into the endpoint fields of record; profiles reference it, never carry it. */
+  saveDiscoveryEndpoint = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#actor(req);
+      const body = this.#body(req);
+      return this.discovery.saveCandidate({
+        actorDid: did,
+        isAdmin: await this.assignments.resolvesAdmin(did),
+        providerClass: body.providerClass,
+        serviceAddress: body.serviceAddress,
+        serviceIdentity: body.serviceIdentity,
+        models: body.models,
+        source: body.source,
+      });
+    });
+  };
+
+  // PORCH-164: LLM Settings endpoint management — thin transport over the
+  // same endpoint vertical (the confirm write path of record for adds; the
+  // service carries the probe verdicts, the unreachable save, the secret-ref
+  // law, and the removal guardrail).
+  /** GET /endpoints — every endpoint of record with its live state (admin projection; addresses never render past this surface). */
+  listEndpoints = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#actor(req);
+      return this.discovery.listEndpointsLive({ actorDid: did, isAdmin: await this.assignments.resolvesAdmin(did) });
+    });
+  };
+
+  /** POST /endpoints — the admin adds an endpoint: the discovery-confirmed or manually typed address; the save re-probes and the verdict rides the row; an optional credential lands as a secret ref. */
+  addEndpoint = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#actor(req);
+      const body = this.#body(req);
+      return this.discovery.saveCandidate({
+        actorDid: did,
+        isAdmin: await this.assignments.resolvesAdmin(did),
+        providerClass: body.providerClass,
+        serviceAddress: body.serviceAddress,
+        serviceIdentity: body.serviceIdentity,
+        models: body.models,
+        source: body.source,
+        credential: body.credential,
+      });
+    });
+  };
+
+  /** PUT /endpoints/:endpointId — the admin edits an endpoint of record; the edit re-probes and lands an audit row. */
+  updateEndpoint = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#actor(req);
+      const body = this.#body(req);
+      return this.discovery.updateEndpoint({
+        actorDid: did,
+        isAdmin: await this.assignments.resolvesAdmin(did),
+        endpointId: req.params?.endpointId,
+        name: body.name,
+        serviceAddress: body.serviceAddress,
+        models: body.models,
+        credential: body.credential,
+      });
+    });
+  };
+
+  /** DELETE /endpoints/:endpointId — the removal guardrail: refuses while profiles reference the endpoint (naming them), otherwise deletes clean, audited. */
+  removeEndpoint = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#actor(req);
+      return this.discovery.removeEndpoint({
+        actorDid: did,
+        isAdmin: await this.assignments.resolvesAdmin(did),
+        endpointId: req.params?.endpointId,
+      });
+    });
+  };
+
+  /** POST /agents — the hub admin creates a member's agent with the member-chosen name (one per member). */
+  createMemberAgent = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#actor(req);
+      const body = this.#body(req);
+      return this.agents.create({
+        actorDid: did,
+        isAdmin: await this.assignments.resolvesAdmin(did),
+        name: body.name,
+        forMemberId: body.memberId ?? null,
+      });
     });
   };
 

@@ -32,8 +32,10 @@ import RefreshOutlined from "@mui/icons-material/RefreshOutlined";
 // rides; no agent surface collects a Porchlight DID.
 import { AddUserPicker } from "./picker.jsx";
 import {
-  PROVIDER_CLASSES, assignmentPayload, assignmentTargetLabel,
-  memberStateCopy, profileFormReady, providerClassLabel,
+  MEMBER_AGENT_TYPE_LABEL, PROVIDER_CLASSES, advancedFormReady, agentTypeLabel,
+  assignmentPayload, assignmentTargetLabel, candidatePayload, discoveryShape,
+  endpointFormReady, endpointSaveCopy, endpointStateCopy, memberStateCopy, modelsFromText,
+  narrowingPayload, profileFormReady, providerClassLabel,
 } from "./agent-model.js";
 
 const messageOf = (error) => error?.message || "That did not work. Please try again.";
@@ -69,15 +71,16 @@ function SelectableProfileRow({ profile, busy, onChoose }) {
   );
 }
 
-/** The member-facing card of record: the running model + provider class, the
- * earned state named (never silent), and the member-selectable list. */
-export function MyAgentCard({ model, profiles, busy, error, chooseError, onChoose, onRefresh }) {
+/** The member-facing card of record: the member's chosen agent name (the
+ * name of record renders at the top of the card), the running model + class,
+ * the earned state named (never silent), and the member-selectable list. */
+export function MyAgentCard({ agentName, model, profiles, busy, error, chooseError, onChoose, onRefresh }) {
   const copy = memberStateCopy(model);
   return (
     <Paper elevation={0} sx={surface}>
       <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1 }}>
         <Typography variant="subtitle1" sx={{ fontWeight: 600, flex: 1 }}>
-          {model?.model ? "Your agent's running model" : "Your agent"}
+          {agentName ? `${agentName} — your agent` : "Your agent"}
         </Typography>
         <IconButton size="small" onClick={onRefresh} aria-label="Refresh agent model"><RefreshOutlined /></IconButton>
       </Stack>
@@ -122,58 +125,518 @@ export function ProfileRow({ profile, busy, onAvailability }) {
   );
 }
 
-/** The admin create form's dialog: name, provider class, model, and where the
- * class uses one, the endpoint REFERENCE field with its not-an-address copy.
- * Validation beyond required-field presence is the hub's law; a refused
- * write renders the hub's own plain language. */
-export function CreateProfileDialog({ open, busy, error, onClose, onSubmit }) {
-  const empty = { name: "", providerClass: "local-server", modelId: "", endpointRef: "", memberSelectable: true };
-  const [draft, setDraft] = useState(empty);
-  useEffect(() => { if (open) setDraft(empty); }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+/** The discovery scan's candidate presentation (extracted so screens can
+ * render exactly what the dialog renders): unreachable rows speak their
+ * degraded state first (never silent), then the picked service list with the
+ * enumerated model buttons, then the plain nothing-found statement. */
+export function DiscoveryCandidateList({ discovery, pick, pickModel, onPick }) {
+  return (
+    <>
+      {discovery.unreachable.length > 0 && (
+        <Alert severity="warning">
+          <Typography variant="body2" sx={{ fontWeight: 600 }}>Degraded — a known inference service is not answering</Typography>
+          {discovery.unreachable.map((row) => (
+            <Typography key={`${row.providerClass}-${row.serviceAddress}`} variant="body2">{row.reason ?? row.serviceAddress}</Typography>
+          ))}
+        </Alert>
+      )}
+      <Typography variant="body2" sx={{ color: "text.secondary" }}>
+        Pick the service from what the hub found, then the model from its list — nothing to type unless you open Advanced.
+      </Typography>
+      {discovery.candidates.map((candidate) => (
+        <Paper key={`${candidate.providerClass}-${candidate.serviceAddress ?? "native"}`} elevation={0}
+          variant="outlined" sx={{ p: 1.5, borderRadius: 2, ...(pick?.serviceAddress === candidate.serviceAddress && pick?.providerClass === candidate.providerClass ? { borderColor: "primary.main" } : {}) }}>
+          <Stack direction="row" spacing={1.5} alignItems="center" sx={{ mb: 0.75 }}>
+            <Typography variant="body2" sx={{ fontWeight: 600, flex: 1 }}>
+              {providerClassLabel(candidate.providerClass)}
+              {candidate.serviceIdentity ? ` · ${candidate.serviceIdentity}` : ""}
+            </Typography>
+            <Button size="small" variant={pick?.serviceAddress === candidate.serviceAddress && pick?.providerClass === candidate.providerClass ? "contained" : "outlined"}
+              onClick={() => onPick(candidate)}>
+              {pick?.serviceAddress === candidate.serviceAddress && pick?.providerClass === candidate.providerClass ? "Picked" : "Pick"}
+            </Button>
+          </Stack>
+          <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+            {(candidate.models ?? []).map((modelId) => (
+              <Button key={modelId} size="small"
+                disabled={pick?.serviceAddress !== candidate.serviceAddress || pick?.providerClass !== candidate.providerClass}
+                variant={pickModel === modelId ? "contained" : "outlined"}
+                onClick={() => onPick(candidate, modelId)}>
+                {modelId}
+              </Button>
+            ))}
+          </Stack>
+        </Paper>
+      ))}
+      {discovery.candidates.length === 0 && (
+        <Alert severity="info">
+          <Typography variant="body2" sx={{ fontWeight: 600 }}>Nothing was discovered on this deployment.</Typography>
+          <Typography variant="body2">No reachable inference service answered the scan. Use the advanced hand-entry path below.</Typography>
+        </Alert>
+      )}
+    </>
+  );
+}
 
-  const native = draft.providerClass === "native-mlx";
-  const submit = (event) => {
+/** The discovery-led create flow (PORCH-162, the profile-creation UX law):
+ * opening it scans the deployment for inference services; the admin picks
+ * the provider from the discovered list, then the model from the service's
+ * enumerated list — a URL or a model id is never typed. Hand-entry remains
+ * the explicit, labeled "Advanced" fallback capturing the same fields, and
+ * with nothing discoverable the scan says so plainly before offering it.
+ * Discovery-degraded candidates render their unreachable state (never
+ * silent) but are not selectable. The confirm write turns the picked
+ * candidate into the endpoint of record; the profile carries its REFERENCE,
+ * never the address. */
+export function CreateProfileDialog({ open, busy, error, onClose, onSubmit, loadDiscovery, confirmDiscoveryEndpoint }) {
+  const emptyAdvanced = { name: "", providerClass: "local-server", modelId: "", endpointRef: "", memberSelectable: true };
+  const [draft, setDraft] = useState(emptyAdvanced);
+  const [pick, setPick] = useState(null);
+  const [pickModel, setPickModel] = useState("");
+  const [confirmError, setConfirmError] = useState("");
+  const [scanError, setScanError] = useState("");
+  const [discovery, setDiscovery] = useState(null);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+
+  const scan = async () => {
+    setDiscovery(null);
+    setPick(null);
+    setPickModel("");
+    setAdvancedOpen(false);
+    setScanError("");
+    try {
+      setDiscovery(discoveryShape(await loadDiscovery()));
+    } catch (failure) {
+      setScanError(messageOf(failure));
+      setDiscovery({ candidates: [], unreachable: [], at: null });
+    }
+  };
+
+  useEffect(() => {
+    if (open) {
+      setDraft(emptyAdvanced); // eslint-disable-line react-hooks/exhaustive-deps
+      void scan();
+    } // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  const native = pick?.providerClass === "native-mlx" || draft.providerClass === "native-mlx";
+  const submit = (event, payload) => {
     event.preventDefault();
-    onSubmit(draft).then((ok) => { if (ok) onClose(); });
+    onSubmit(payload ?? draft).then((ok) => { if (ok) onClose(); });
+  };
+
+  const defineFromPick = async (event) => {
+    event.preventDefault();
+    setConfirmError("");
+    try {
+      const endpoint = pick.endpointRef
+        ? { _id: pick.endpointRef }
+        : await confirmDiscoveryEndpoint({ ...pick, source: "discovery" });
+      if (!endpoint?._id) {
+        setConfirmError("The picked service could not be confirmed as the endpoint of record.");
+        return;
+      }
+      submit(event, candidatePayload({ name: pick.name.trim(), candidate: pick, endpointRef: endpoint._id, memberSelectable: pick.memberSelectable }));
+    } catch (failure) {
+      setConfirmError(messageOf(failure));
+    }
+  };
+
+  const pickCandidate = (candidate) => {
+    setPick({ ...candidate, name: "", memberSelectable: true });
+    setPickModel("");
+    setAdvancedOpen(false);
   };
 
   return (
     <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm">
       <DialogTitle>Define a model profile</DialogTitle>
-      <Box component="form" onSubmit={submit}>
-        <DialogContent>
-          <Stack spacing={2}>
-            <TextField size="small" label="Profile name" value={draft.name}
-              onChange={(event) => setDraft((value) => ({ ...value, name: event.target.value }))} />
-            <FormControl size="small" fullWidth>
-              <InputLabel id="agent-profile-class-label">Provider class</InputLabel>
-              <Select labelId="agent-profile-class-label" label="Provider class" value={draft.providerClass}
-                onChange={(event) => setDraft((value) => ({ ...value, providerClass: event.target.value }))}>
-                {PROVIDER_CLASSES.map((cls) => (
-                  <MenuItem key={cls} value={cls}>{providerClassLabel(cls)}</MenuItem>
-                ))}
-              </Select>
-            </FormControl>
-            <TextField size="small" label="Model" placeholder="e.g. glm-5.3 or gemma4:e2b-mlx" value={draft.modelId}
-              onChange={(event) => setDraft((value) => ({ ...value, modelId: event.target.value }))} />
-            {!native && (
-              <TextField size="small" label="Endpoint reference (secrets)" value={draft.endpointRef}
-                helperText="A reference into the hub's existing secrets handling — never an address. Native classes use this hub's own runtime and carry none."
-                onChange={(event) => setDraft((value) => ({ ...value, endpointRef: event.target.value }))} />
+      <DialogContent>
+        {discovery === null && (
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>
+            Scanning the deployment for inference services — local model servers, OpenAI-spec endpoints, and this hub's own runtime…
+          </Typography>
+        )}
+        {discovery !== null && !scanError && (
+          <Stack spacing={1.5} sx={{ mt: 0.5 }}>
+            <DiscoveryCandidateList discovery={discovery} pick={pick} pickModel={pickModel}
+              onPick={(candidate, modelId) => { pickCandidate(candidate); if (modelId) setPickModel(modelId); }} />
+            {!!pick && (
+              <Box component="form" onSubmit={defineFromPick}>
+                <Stack spacing={1.5}>
+                  <TextField size="small" label="Profile name" value={pick.name}
+                    onChange={(event) => setPick((value) => ({ ...value, name: event.target.value }))} />
+                  <FormControlLabel
+                    control={<Switch checked={Boolean(pick.memberSelectable)}
+                      onChange={(event) => setPick((value) => ({ ...value, memberSelectable: event.target.checked }))} />}
+                    label={<Typography variant="body2">Available to members — members can select this profile for their own agents (the flip is audited).</Typography>}
+                  />
+                  <Button type="submit" variant="contained" disabled={busy || !pick.name.trim() || !pickModel}>
+                    Define profile{pickModel ? ` · ${pickModel}` : ""}
+                  </Button>
+                  {confirmError && <Alert severity="warning">{confirmError}</Alert>}
+                </Stack>
+              </Box>
             )}
-            <FormControlLabel
-              control={<Switch checked={Boolean(draft.memberSelectable)}
-                onChange={(event) => setDraft((value) => ({ ...value, memberSelectable: event.target.checked }))} />}
-              label={<Typography variant="body2">Available to members — members can select this profile for their own agents (the flip is audited).</Typography>}
-            />
+            <Button size="small" variant={advancedOpen ? "text" : "outlined"} color="secondary"
+              onClick={() => { setAdvancedOpen((value) => !value); setPick(null); }}>
+              Advanced — hand-entry fallback
+            </Button>
+            <Typography variant="body2" sx={{ color: "text.muted" }}>
+              The advanced path is for services discovery cannot see — the service address is typed by hand as an endpoint reference, plainly labeled advanced.
+            </Typography>
+            {advancedOpen && (
+              <Box component="form" onSubmit={submit}>
+                <Stack spacing={2}>
+                  <TextField size="small" label="Profile name" value={draft.name}
+                    onChange={(event) => setDraft((value) => ({ ...value, name: event.target.value }))} />
+                  <FormControl size="small" fullWidth>
+                    <InputLabel id="agent-profile-class-label">Provider class</InputLabel>
+                    <Select labelId="agent-profile-class-label" label="Provider class" value={draft.providerClass}
+                      onChange={(event) => setDraft((value) => ({ ...value, providerClass: event.target.value }))}>
+                      {PROVIDER_CLASSES.map((cls) => (
+                        <MenuItem key={cls} value={cls}>{providerClassLabel(cls)}</MenuItem>
+                      ))}
+                    </Select>
+                  </FormControl>
+                  <TextField size="small" label="Model" placeholder="e.g. glm-5.3 or gemma4:e2b-mlx" value={draft.modelId}
+                    onChange={(event) => setDraft((value) => ({ ...value, modelId: event.target.value }))} />
+                  {!native && (
+                    <TextField size="small" label="Endpoint reference (secrets)" value={draft.endpointRef}
+                      helperText="A reference into the hub's existing secrets handling — never an address. Native classes use this hub's own runtime and carry none."
+                      onChange={(event) => setDraft((value) => ({ ...value, endpointRef: event.target.value }))} />
+                  )}
+                  <FormControlLabel
+                    control={<Switch checked={Boolean(draft.memberSelectable)}
+                      onChange={(event) => setDraft((value) => ({ ...value, memberSelectable: event.target.checked }))} />}
+                    label={<Typography variant="body2">Available to members — members can select this profile for their own agents (the flip is audited).</Typography>}
+                  />
+                </Stack>
+              </Box>
+            )}
           </Stack>
-        </DialogContent>
+        )}
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={onClose}>{advancedOpen ? "Cancel" : "Close"}</Button>
+        {advancedOpen && (
+          <Button variant="contained" disabled={busy || !advancedFormReady(draft)}
+            onClick={(event) => submit(event)}>
+            Define profile
+          </Button>
+        )}
+      </DialogActions>
+      {error && <Alert severity="warning" sx={{ m: 2, mt: 0 }}>{error}</Alert>}
+      {scanError && !error && <Alert severity="warning" sx={{ m: 2, mt: 0 }}>{scanError}</Alert>}
+    </Dialog>
+  );
+}
+
+/** PORCH-164: one endpoint row of record in the LLM Settings endpoints
+ * section — name, provider class, and live state (the hub's verbatim reason
+ * under unreachable rows). The address and its secrets-reference note render
+ * here only: this surface is admin-gated hub-side and member surfaces never
+ * receive it. */
+function EndpointRow({ endpoint, busy, onEdit, onDelete }) {
+  const copy = endpointStateCopy(endpoint);
+  const native = endpoint.providerClass === "native-mlx";
+  return (
+    <Stack spacing={0.5} sx={{ py: 0.75, borderBottom: "1px solid", borderColor: "var(--porch-border)" }}>
+      <Stack direction={{ xs: "column", sm: "row" }} spacing={{ xs: 0.5, sm: 1.5 }} alignItems={{ sm: "center" }}>
+        <Typography variant="body2" sx={{ fontWeight: 600, minWidth: { sm: 160 } }}>{endpoint.name}</Typography>
+        <Typography variant="body2" sx={{ color: "text.secondary", flex: 1 }}>
+          {providerClassLabel(endpoint.providerClass)}
+          {!native && endpoint.serviceAddress ? ` · ${endpoint.serviceAddress}` : ""}
+          {endpoint.credentialSet ? " · credential stored as a secrets ref" : ""}
+        </Typography>
+        <Stack direction="row" spacing={1} alignItems="center">
+          <Alert severity={copy.tone} icon={false} sx={{ py: 0, px: 1, minHeight: 28, "& .MuiAlert-message": { p: 0 } }}>
+            <Typography variant="body2" sx={{ fontWeight: 600 }}>{copy.line}</Typography>
+          </Alert>
+          {!native && (
+            <Button size="small" variant="outlined" disabled={busy} onClick={() => onEdit(endpoint)}>Edit</Button>
+          )}
+          <Button size="small" color="error" disabled={busy} onClick={() => onDelete(endpoint)}>Remove</Button>
+        </Stack>
+      </Stack>
+      {copy.reason && <Typography variant="body2" sx={{ color: "text.secondary" }}>{copy.reason}</Typography>}
+    </Stack>
+  );
+}
+
+/** PORCH-164: the LLM Settings endpoints section of record — every endpoint
+ * of record (discovered and manually added) with its live state. The reads
+ * refuse non-admins hub-side; the refusal renders verbatim inline. Adds ride
+ * the add dialog (discovery-first, manual first-class); removal rides the
+ * guarded delete whose refusal names the referencing profiles. */
+export function EndpointsAdmin({ endpoints, error, busy, deleteError, onRefresh, onOpenAdd, onEdit, onDelete }) {
+  return (
+    <Paper elevation={0} sx={surface}>
+      <SectionHeader title="LLM endpoints" action={(
+        <Stack direction="row" spacing={1}>
+          <Button size="small" startIcon={<RefreshOutlined />} disabled={busy} onClick={onRefresh}>Re-check</Button>
+          <Button size="small" variant="contained" startIcon={<AddOutlined />} onClick={onOpenAdd}>Add endpoint</Button>
+        </Stack>
+      )} />
+      <Typography variant="body2" sx={{ color: "text.secondary", mb: 1 }}>
+        Every LLM endpoint of record — discovered and manually added — with its live state as the hub found it. Addresses and credentials are the hub admin's view; member surfaces never render them.
+      </Typography>
+      {error && <Alert severity="warning" sx={{ mb: 1.5 }}>{error}</Alert>}
+      {deleteError && <Alert severity="warning" sx={{ mb: 1.5 }}>{deleteError}</Alert>}
+      {!error && Array.isArray(endpoints) && endpoints.length === 0 && (
+        <EmptyLine>No LLM endpoints of record yet — add one by scan or by hand below.</EmptyLine>
+      )}
+      {(endpoints ?? []).map((endpoint) => (
+        <EndpointRow key={endpoint._id} endpoint={endpoint} busy={busy} onEdit={onEdit} onDelete={onDelete} />
+      ))}
+    </Paper>
+  );
+}
+
+/** PORCH-164: the add-endpoint flow — discovery-first (it opens with the
+ * SAME scan the profile-creation flow uses) with manual entry as a
+ * first-class path: the address is typed here only, by the hub admin. On
+ * save the provider-class probe's verdict renders; an unreachable save lands
+ * in the named unreachable state (never refused for being down). An optional
+ * credential rides once in this form — the hub stores a secret reference,
+ * never this text. */
+export function AddEndpointDialog({ open, busy, error, onClose, onSave, loadDiscovery }) {
+  const emptyManual = { name: "", providerClass: "local-server", serviceAddress: "", models: "", credential: "" };
+  const [mode, setMode] = useState("scan");
+  const [discovery, setDiscovery] = useState(null);
+  const [pick, setPick] = useState(null);
+  const [draft, setDraft] = useState(emptyManual);
+  const [scanError, setScanError] = useState("");
+  const [saveError, setSaveError] = useState("");
+  const [verdict, setVerdict] = useState(null);
+
+  const scan = async () => {
+    setDiscovery(null);
+    setPick(null);
+    setScanError("");
+    try {
+      setDiscovery(discoveryShape(await loadDiscovery()));
+    } catch (failure) {
+      setScanError(messageOf(failure));
+      setDiscovery({ candidates: [], unreachable: [], at: null });
+    }
+  };
+
+  useEffect(() => {
+    if (open) {
+      setMode("scan"); // eslint-disable-line react-hooks/exhaustive-deps
+      setDraft(emptyManual); // eslint-disable-line react-hooks/exhaustive-deps
+      setVerdict(null); // eslint-disable-line react-hooks/exhaustive-deps
+      setSaveError(""); // eslint-disable-line react-hooks/exhaustive-deps
+      void scan();
+    } // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  const save = async (payload) => {
+    setSaveError("");
+    try {
+      setVerdict(endpointSaveCopy(await onSave(payload)));
+      return true;
+    } catch (failure) {
+      setSaveError(messageOf(failure));
+      return false;
+    }
+  };
+
+  const savePick = async (event) => {
+    event.preventDefault();
+    await save({ ...pick, name: pick.name ?? "", models: pick.models ?? [], source: "discovery", credential: "" });
+  };
+
+  const submitManual = async (event) => {
+    event.preventDefault();
+    await save({ ...draft, models: modelsFromText(draft.models), source: "manual" });
+  };
+
+  const native = draft.providerClass === "native-mlx";
+  return (
+    <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm">
+      <DialogTitle>Add an LLM endpoint</DialogTitle>
+      <DialogContent>
+        {verdict ? (
+          <Stack spacing={1.5} sx={{ mt: 0.5 }}>
+            <Alert severity={verdict.tone}>
+              <Typography variant="body2" sx={{ fontWeight: 600 }}>{verdict.line}</Typography>
+              {verdict.reason && <Typography variant="body2">{verdict.reason}</Typography>}
+            </Alert>
+            <Typography variant="body2" sx={{ color: "text.muted" }}>
+              The endpoint of record carries this state hub-side; the LLM Settings section renders it until the hub finds it answering again.
+            </Typography>
+            <Stack direction="row" spacing={1}>
+              <Button variant="outlined" onClick={() => { setVerdict(null); setPick(null); void scan(); }}>
+                Add another
+              </Button>
+              <Button variant="contained" onClick={onClose}>Done</Button>
+            </Stack>
+          </Stack>
+        ) : (
+          <Stack spacing={1.5} sx={{ mt: 0.5 }}>
+            <Stack direction="row" spacing={1}>
+              <Button size="small" variant={mode === "scan" ? "contained" : "outlined"}
+                onClick={() => { setMode("scan"); setDraft(emptyManual); }}>
+                Scan the deployment
+              </Button>
+              <Button size="small" variant={mode === "manual" ? "contained" : "outlined"}
+                onClick={() => { setMode("manual"); setPick(null); }}>
+                Add manually
+              </Button>
+            </Stack>
+            {mode === "scan" && (
+              <>
+                {discovery === null && (
+                  <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                    Scanning the deployment for inference services — local model servers, OpenAI-spec endpoints, and this hub's own runtime…
+                  </Typography>
+                )}
+                {discovery !== null && (
+                  <DiscoveryCandidateList
+                    discovery={discovery}
+                    pick={pick}
+                    pickModel={null}
+                    onPick={(candidate) => setPick(candidate)}
+                  />
+                )}
+                {scanError && <Alert severity="warning">{scanError}</Alert>}
+                {pick && (
+                  <Box component="form" onSubmit={savePick}>
+                    <Stack spacing={1.5}>
+                      <TextField size="small" label="Name (defaults to what the hub found)"
+                        value={pick.name ?? ""}
+                        onChange={(event) => setPick((value) => ({ ...value, name: event.target.value }))} />
+                      <Button type="submit" variant="contained" disabled={busy}>Save endpoint</Button>
+                    </Stack>
+                  </Box>
+                )}
+              </>
+            )}
+            {mode === "manual" && (
+              <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                A first-class path for services discovery cannot see — the service address is typed here, by the hub admin, and nowhere else.
+              </Typography>
+            )}
+            {mode === "manual" && (
+              <Box component="form" onSubmit={submitManual}>
+                <Stack spacing={2}>
+                  <TextField size="small" label="Name (defaults to the address)" value={draft.name}
+                    onChange={(event) => setDraft((value) => ({ ...value, name: event.target.value }))} />
+                  <FormControl size="small" fullWidth>
+                    <InputLabel id="agent-endpoint-class-label">Provider class</InputLabel>
+                    <Select labelId="agent-endpoint-class-label" label="Provider class" value={draft.providerClass}
+                      onChange={(event) => setDraft((value) => ({ ...value, providerClass: event.target.value }))}>
+                      {PROVIDER_CLASSES.map((cls) => (
+                        <MenuItem key={cls} value={cls}>{providerClassLabel(cls)}</MenuItem>
+                      ))}
+                    </Select>
+                  </FormControl>
+                  {!native && (
+                    <TextField size="small" label="Service address" placeholder="e.g. http://127.0.0.1:11434"
+                      value={draft.serviceAddress}
+                      onChange={(event) => setDraft((value) => ({ ...value, serviceAddress: event.target.value }))} />
+                  )}
+                  {!native && (
+                    <TextField size="small" label="Models (comma-separated)" value={draft.models}
+                      onChange={(event) => setDraft((value) => ({ ...value, models: event.target.value }))} />
+                  )}
+                  {!native && (
+                    <TextField size="small" label="Credential (optional)" value={draft.credential}
+                      helperText="Stored as a secrets reference — the credential text is never kept on the endpoint record."
+                      onChange={(event) => setDraft((value) => ({ ...value, credential: event.target.value }))} />
+                  )}
+                  <Button type="submit" variant="contained" disabled={busy || !endpointFormReady(draft)}>
+                    Save endpoint
+                  </Button>
+                </Stack>
+              </Box>
+            )}
+          </Stack>
+        )}
+      </DialogContent>
+      {!verdict && (
         <DialogActions>
           <Button onClick={onClose}>Cancel</Button>
-          <Button type="submit" variant="contained" disabled={busy || !profileFormReady(draft)}>Define profile</Button>
         </DialogActions>
-        {error && <Alert severity="warning" sx={{ m: 2, mt: 0 }}>{error}</Alert>}
-      </Box>
+      )}
+      {error && <Alert severity="warning" sx={{ m: 2, mt: 0 }}>{error}</Alert>}
+    </Dialog>
+  );
+}
+
+/** PORCH-164: the edit surface of record for an endpoint — the same fields
+ * the manual path captures, prefilled; the save re-probes and the verdict
+ * renders. Native endpoints carry no address (this hub's own runtime). */
+export function EditEndpointDialog({ open, endpoint, busy, error, onClose, onSave }) {
+  const toText = (models) => (Array.isArray(models) ? models.join(", ") : "");
+  const [draft, setDraft] = useState({ name: "", serviceAddress: "", models: "", credential: "" });
+  const [saveError, setSaveError] = useState("");
+  const [verdict, setVerdict] = useState(null);
+
+  useEffect(() => {
+    if (open && endpoint) {
+      setDraft({ name: endpoint.name ?? "", serviceAddress: endpoint.serviceAddress ?? "", models: toText(endpoint.models), credential: "" }); // eslint-disable-line react-hooks/exhaustive-deps
+      setVerdict(null); // eslint-disable-line react-hooks/exhaustive-deps
+      setSaveError(""); // eslint-disable-line react-hooks/exhaustive-deps
+    } // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (!endpoint) return null;
+  const native = endpoint.providerClass === "native-mlx";
+  const submit = async (event) => {
+    event.preventDefault();
+    setSaveError("");
+    try {
+      setVerdict(endpointSaveCopy(await onSave(endpoint._id, { ...draft, models: modelsFromText(draft.models) })));
+    } catch (failure) {
+      setSaveError(messageOf(failure));
+    }
+  };
+  const ready = endpointFormReady({ ...draft, providerClass: endpoint.providerClass });
+  return (
+    <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm">
+      <DialogTitle>Edit “{endpoint.name}”</DialogTitle>
+      <DialogContent>
+        {verdict ? (
+          <Stack spacing={1.5} sx={{ mt: 0.5 }}>
+            <Alert severity={verdict.tone}>
+              <Typography variant="body2" sx={{ fontWeight: 600 }}>{verdict.line}</Typography>
+              {verdict.reason && <Typography variant="body2">{verdict.reason}</Typography>}
+            </Alert>
+            <Button variant="contained" onClick={onClose}>Done</Button>
+          </Stack>
+        ) : (
+          <Box component="form" onSubmit={submit}>
+            <Stack spacing={2} sx={{ mt: 0.5 }}>
+              <TextField size="small" label="Name" value={draft.name}
+                onChange={(event) => setDraft((value) => ({ ...value, name: event.target.value }))} />
+              {!native && (
+                <TextField size="small" label="Service address" value={draft.serviceAddress}
+                  onChange={(event) => setDraft((value) => ({ ...value, serviceAddress: event.target.value }))} />
+              )}
+              {!native && (
+                <TextField size="small" label="Models (comma-separated)" value={draft.models}
+                  onChange={(event) => setDraft((value) => ({ ...value, models: event.target.value }))} />
+              )}
+              {!native && (
+                <TextField size="small" label="Credential (optional)" value={draft.credential}
+                  helperText="Leave empty to keep the stored secrets reference. A new credential again lands as a reference — never record text."
+                  onChange={(event) => setDraft((value) => ({ ...value, credential: event.target.value }))} />
+              )}
+              <Button type="submit" variant="contained" disabled={busy || !ready}>Save changes</Button>
+              {saveError && <Alert severity="warning">{saveError}</Alert>}
+            </Stack>
+          </Box>
+        )}
+      </DialogContent>
+      {!verdict && (
+        <DialogActions>
+          <Button onClick={onClose}>Cancel</Button>
+        </DialogActions>
+      )}
+      {error && <Alert severity="warning" sx={{ m: 2, mt: 0 }}>{error}</Alert>}
     </Dialog>
   );
 }
@@ -206,7 +669,7 @@ export function ProfilesAdmin({ profiles, error, busy, onAvailability, onOpenCre
 export function AssignmentRow({ row, busy, onRevoke, names = null }) {
   return (
     <Stack direction={{ xs: "column", sm: "row" }} spacing={{ xs: 0.5, sm: 1.5 }} sx={{ py: 0.75, borderBottom: "1px solid", borderColor: "var(--porch-border)" }} alignItems={{ sm: "center" }}>
-      <Typography variant="body2" sx={{ fontWeight: 600, minWidth: { sm: 200 } }}>{assignmentTargetLabel(row.target, names)}</Typography>
+      <Typography variant="body2" sx={{ fontWeight: 600, minWidth: { sm: 200 } }}>{assignmentTargetLabel(row.target, names, undefined, row.agentName ?? null)}</Typography>
       <Typography variant="body2" sx={{ color: "text.secondary", flex: 1 }}>
         {row.profile?.name ? `${row.profile.name} · ${row.profile.modelId} · ${providerClassLabel(row.profile.providerClass)}` : "The assigned profile no longer exists"}
         {` · assigned ${row.assignedAt}`}
@@ -222,9 +685,9 @@ export function TypeAssignmentState({ typeState, error }) {
   const unassigned = typeState?.state === "unassigned";
   return (
     <Paper elevation={0} sx={surface}>
-      <SectionHeader title="Household-member agent type" />
+      <SectionHeader title="Personal agents (per member)" />
       <Typography variant="body2" sx={{ color: "text.secondary", mb: 1 }}>
-        The type's default profile answers for members without their own assignment.
+        Each member's personal agent runs this assigned profile unless they have their own.
       </Typography>
       {error && <Alert severity="warning" sx={{ mb: 1.5 }}>{error}</Alert>}
       {!error && unassigned && (
@@ -235,7 +698,7 @@ export function TypeAssignmentState({ typeState, error }) {
       )}
       {!error && typeState?.state === "assigned" && (
         <Stack direction={{ xs: "column", sm: "row" }} spacing={{ xs: 0.5, sm: 1.5 }} sx={{ py: 0.75, borderBottom: "1px solid", borderColor: "var(--porch-border)" }} alignItems={{ sm: "center" }}>
-          <Typography variant="body2" sx={{ fontWeight: 600, minWidth: { sm: 200 } }}>Agent type · {typeState.agentType}</Typography>
+          <Typography variant="body2" sx={{ fontWeight: 600, minWidth: { sm: 200 } }}>{agentTypeLabel(typeState.agentType)}</Typography>
           <Typography variant="body2" sx={{ color: "text.secondary", flex: 1 }}>
             {typeState.profile ? `${typeState.profile.name} · ${typeState.profile.modelId}` : "The assigned profile no longer exists"}
           </Typography>
@@ -269,7 +732,7 @@ export function AssignForm({ profiles, busy, error, onAssign, loadCandidates = n
           <Select size="small" value={draft.kind} sx={{ minWidth: 170 }}
             onChange={(event) => setDraft((value) => ({ ...value, kind: event.target.value }))}
             aria-label="Assignment target class">
-            <MenuItem value="agentType">The household-member agent type</MenuItem>
+            <MenuItem value="agentType">{MEMBER_AGENT_TYPE_LABEL}</MenuItem>
             <MenuItem value="memberId">One member</MenuItem>
           </Select>
           {draft.kind === "memberId" && (typeof loadCandidates === "function" ? (
@@ -323,22 +786,107 @@ export function AssignForm({ profiles, busy, error, onAssign, loadCandidates = n
  * then the admin surfaces — whose reads refuse non-admins hub-side, with the
  * plain-language refusal rendered inline. PORCH-159: the settings shell
  * mounts `scope` parts — "agents" (member card + assignments) and "llm"
- * (the model profiles) — and the top-level nav item renders the explained
- * member-agent state (the chat surface belongs to the member agent
- * experience, PORCH-I-011), never a dead link to a surface that does not
- * exist yet. */
-export function AgentExplained({ }) {
-  return <Paper elevation={0} sx={surface}>
-    <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>Your member agent</Typography>
-    <Alert severity="info" sx={{ mt: 1 }}>
-      <Typography variant="body2" sx={{ fontWeight: 600 }}>
-        The member agent experience is not available yet.
-      </Typography>
-      <Typography variant="body2">
-        Naming your agent and chatting with it arrive with the member agent experience work. Until then, the model your agent runs lives in Settings → AI → Agents, and the profile definitions live in Settings → AI → LLM Settings.
-      </Typography>
-    </Alert>
-  </Paper>;
+ * (the model profiles). The top-level nav item does NOT render this tab — it
+ * renders MemberAgentEntry, the member's own named agent surface. */
+/** The top-level member-agent surface (PORCH-162, the IA pair + naming law):
+ * the member's OWN agent entity is the surface's subject. With an agent, the
+ * member-chosen name renders at the top level next to the agent's running
+ * model state (read-only chat shaping rides the member-agent experience
+ * work, on Brian's word). Without one, the surface explains the state and
+ * offers the REAL creation path — naming the agent here; it persists, is
+ * audited hub-side, and appears on every assignment and member surface.
+ * Running-model and provenance copy never render for an agent that does not
+ * exist. `initial` seeds the entity/model the surface renders at first paint
+ * (the mount read then refreshes both). */
+export function MemberAgentEntry({ actions, navigate, initial = null }) {
+  const [agent, setAgent] = useState(initial ? initial.agent : undefined); // undefined = still reading; null = none exists yet
+  const [model, setModel] = useState(initial ? initial.model : null);
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [readError, setReadError] = useState("");
+
+  const reload = async () => {
+    try {
+      const [agentRead, modelRead] = await Promise.all([actions.loadMyAgent(), actions.loadMyModel()]);
+      setAgent(agentRead?.agent ?? null);
+      setModel(modelRead);
+      setReadError("");
+    } catch (failure) {
+      setReadError(messageOf(failure));
+    }
+  };
+
+  useEffect(() => {
+    if (typeof actions?.loadMyAgent === "function") void reload();
+    else setAgent(null); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [actions?.loadMyAgent]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const create = async (event) => {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await actions.createMyAgent(name);
+      await reload();
+    } catch (failure) {
+      setError(messageOf(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (agent === undefined) {
+    return <Paper elevation={0} sx={surface}>
+      <Typography variant="body2" sx={{ color: "text.secondary" }}>Reading your agent…</Typography>
+    </Paper>;
+  }
+  if (readError) {
+    return <Paper elevation={0} sx={surface}>
+      <Alert severity="warning">{readError}</Alert>
+    </Paper>;
+  }
+  const copy = memberStateCopy(model);
+  return (
+    <Paper elevation={0} sx={surface}>
+      {agent ? (
+        <>
+          <Typography variant="h5" sx={{ fontWeight: 600 }}>{agent.name}</Typography>
+          <Typography variant="body2" sx={{ color: "text.secondary", mb: 1 }}>Your agent</Typography>
+          <Alert severity={copy.tone}>
+            <Typography variant="body2" sx={{ fontWeight: 600 }}>{copy.line}</Typography>
+            {copy.reason && <Typography variant="body2">{copy.reason}</Typography>}
+          </Alert>
+          <Stack direction="row" spacing={1} sx={{ mt: 1.5 }}>
+            {navigate && (
+              <Button size="small" variant="outlined" onClick={() => navigate("/settings/ai/agents")}>Model settings</Button>
+            )}
+            {navigate && (
+              <Button size="small" variant="outlined" onClick={() => navigate("/settings/ai/llm-settings")}>LLM Settings</Button>
+            )}
+          </Stack>
+        </>
+      ) : (
+        <>
+          <Typography variant="h5" sx={{ fontWeight: 600 }}>Create your agent</Typography>
+          <Typography variant="body2" sx={{ color: "text.secondary", mb: 1 }}>
+            The hub has no agent of yours yet — name it here and it becomes the agent everywhere the hub shows agents.
+          </Typography>
+          <Box component="form" onSubmit={create}>
+            <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} sx={{ alignItems: { sm: "center" } }}>
+              <TextField size="small" label="Your agent's name" value={name}
+                onChange={(event) => setName(event.target.value)} />
+              <Button type="submit" variant="contained" disabled={busy || !name.trim()}>Create agent</Button>
+            </Stack>
+            {error && <Alert severity="warning" sx={{ mt: 1.5 }}>{error}</Alert>}
+          </Box>
+          <Typography variant="body2" sx={{ color: "text.muted", mt: 1.5 }}>
+            The running model, profile assignments, and provenance appear once the agent exists — never before.
+          </Typography>
+        </>
+      )}
+    </Paper>
+  );
 }
 
 export function Agent({ actions, scope = "all" }) {
@@ -357,6 +905,14 @@ export function Agent({ actions, scope = "all" }) {
   const [adminBusy, setAdminBusy] = useState(false);
   const [assignError, setAssignError] = useState("");
   const [memberNames, setMemberNames] = useState(null);
+  // PORCH-164: LLM Settings endpoint management state — the endpoints of
+  // record with their live state, the add/edit/delete acts riding the SAME
+  // endpoint vertical hub-side.
+  const [adminEndpoints, setAdminEndpoints] = useState(null);
+  const [endpointsError, setEndpointsError] = useState("");
+  const [deleteEndpointError, setDeleteEndpointError] = useState("");
+  const [addEndpointOpen, setAddEndpointOpen] = useState(false);
+  const [editEndpointTarget, setEditEndpointTarget] = useState(null);
 
   const reloadMember = async () => {
     setMemberError("");
@@ -408,6 +964,19 @@ export function Agent({ actions, scope = "all" }) {
         }
       }
       if (!stale) void loadMemberNamesRows();
+      // PORCH-164: the endpoints of record ride their own admin read; the
+      // non-admin refusal lands in the section's inline error slot.
+      setEndpointsError("");
+      try {
+        const listed = await actions.loadEndpoints();
+        if (stale) return;
+        setAdminEndpoints(Array.isArray(listed?.endpoints) ? listed.endpoints : []);
+      } catch (failure) {
+        if (!stale) {
+          setAdminEndpoints(null);
+          setEndpointsError(messageOf(failure));
+        }
+      }
     })();
     return () => { stale = true; };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps — one mount pass
@@ -469,6 +1038,69 @@ export function Agent({ actions, scope = "all" }) {
     }
   };
 
+  // PORCH-164: the endpoints acts — re-check, add (scan or manual), edit,
+  // guarded removal. Every refusal is the hub's own plain language, rendered
+  // verbatim in the section's error slot.
+  const reloadEndpoints = async () => {
+    setAdminBusy(true);
+    try {
+      const listed = await actions.loadEndpoints();
+      setAdminEndpoints(Array.isArray(listed?.endpoints) ? listed.endpoints : []);
+      setEndpointsError("");
+    } catch (failure) {
+      setAdminEndpoints(null);
+      setEndpointsError(messageOf(failure));
+    } finally {
+      setAdminBusy(false);
+    }
+  };
+
+  const saveEndpoint = async (draft) => {
+    setAdminBusy(true);
+    try {
+      const saved = await actions.addEndpoint(draft);
+      const listed = await actions.loadEndpoints();
+      setAdminEndpoints(Array.isArray(listed?.endpoints) ? listed.endpoints : []);
+      setEndpointsError("");
+      return saved;
+    } catch (failure) {
+      // The dialog renders the hub's refusal inline around its form.
+      throw failure;
+    } finally {
+      setAdminBusy(false);
+    }
+  };
+
+  const updateEndpointRow = async (endpointId, draft) => {
+    setAdminBusy(true);
+    try {
+      const saved = await actions.updateEndpoint(endpointId, draft);
+      await reloadEndpoints();
+      return saved;
+    } catch (failure) {
+      await reloadEndpoints();
+      throw failure;
+    } finally {
+      setAdminBusy(false);
+    }
+  };
+
+  const deleteEndpointRow = async (row) => {
+    setAdminBusy(true);
+    setDeleteEndpointError("");
+    try {
+      await actions.removeEndpoint(row._id);
+      await reloadEndpoints();
+      setDeleteEndpointError("");
+      return true;
+    } catch (failure) {
+      setDeleteEndpointError(messageOf(failure));
+      return false;
+    } finally {
+      setAdminBusy(false);
+    }
+  };
+
   const assign = async (target, profileId) => {
     setAssignError("");
     setAdminBusy(true);
@@ -517,6 +1149,7 @@ export function Agent({ actions, scope = "all" }) {
             Model profiles decide where your household's agents think. The hub admin defines them and keeps them available or withheld; parents narrow what their members' agents may use, inside the family organizer.
           </Typography>
           <MyAgentCard
+            agentName={model?.agent?.name ?? null}
             model={model}
             profiles={profiles ?? []}
             busy={chooseBusy}
@@ -530,7 +1163,7 @@ export function Agent({ actions, scope = "all" }) {
           <Paper elevation={0} sx={surface}>
             <SectionHeader title="Current assignments" />
             {!assignmentsError && Array.isArray(assignments) && assignments.length === 0 && (
-              <EmptyLine>Nothing assigned yet — the household-member agent type above names the unassigned state.</EmptyLine>
+              <EmptyLine>Nothing assigned yet — personal agents (per member) above name the unassigned state.</EmptyLine>
             )}
             {(assignments ?? []).map((row) => (
               <AssignmentRow key={row._id} row={row} busy={adminBusy} onRevoke={revoke} names={memberNames} />
@@ -539,13 +1172,25 @@ export function Agent({ actions, scope = "all" }) {
         </>
       )}
       {llmScope && (
-        <ProfilesAdmin
-          profiles={adminProfiles ?? []}
-          error={adminError}
-          busy={adminBusy}
-          onAvailability={flipAvailability}
-          onOpenCreate={() => { setCreateError(""); setCreateOpen(true); }}
-        />
+        <>
+          <EndpointsAdmin
+            endpoints={adminEndpoints ?? []}
+            error={endpointsError}
+            busy={adminBusy}
+            deleteError={deleteEndpointError}
+            onRefresh={reloadEndpoints}
+            onOpenAdd={() => { setDeleteEndpointError(""); setAddEndpointOpen(true); }}
+            onEdit={(endpoint) => setEditEndpointTarget(endpoint)}
+            onDelete={deleteEndpointRow}
+          />
+          <ProfilesAdmin
+            profiles={adminProfiles ?? []}
+            error={adminError}
+            busy={adminBusy}
+            onAvailability={flipAvailability}
+            onOpenCreate={() => { setCreateError(""); setCreateOpen(true); }}
+          />
+        </>
       )}
       <CreateProfileDialog
         open={createOpen}
@@ -553,6 +1198,24 @@ export function Agent({ actions, scope = "all" }) {
         error={createError}
         onClose={() => setCreateOpen(false)}
         onSubmit={define}
+        loadDiscovery={actions?.loadDiscovery ?? (() => Promise.resolve({ candidates: [], unreachable: [], at: null }))}
+        confirmDiscoveryEndpoint={actions?.confirmDiscoveryEndpoint ?? (async () => null)}
+      />
+      <AddEndpointDialog
+        open={addEndpointOpen}
+        busy={adminBusy}
+        error={null}
+        onClose={() => setAddEndpointOpen(false)}
+        onSave={saveEndpoint}
+        loadDiscovery={actions?.loadDiscovery ?? (() => Promise.resolve({ candidates: [], unreachable: [], at: null }))}
+      />
+      <EditEndpointDialog
+        open={editEndpointTarget !== null}
+        endpoint={editEndpointTarget}
+        busy={adminBusy}
+        error={null}
+        onClose={() => setEditEndpointTarget(null)}
+        onSave={updateEndpointRow}
       />
     </Box>
   );

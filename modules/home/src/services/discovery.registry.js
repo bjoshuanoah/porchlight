@@ -16,12 +16,15 @@ import { fail } from "./errors.js";
  *     ("matter" | "mdns" | "ssdp" | …); candidates from one discoverer
  *     carry it verbatim.
  *   scan() → candidate[] — the found candidates, ideally each:
- *     address: string — the device's source address (host or ip[:port]).
+ *   address: string — the device's source address (host or ip[:port]).
  *     adapterName: string — the device adapter onboarding should bind.
  *     vendor?, name?, deviceClass?, capabilities?, binding?,
  *     requiresCredentials?, credentialFields?, credentialTransient? —
  *     capabilities only "where readable" (PRD 1): an empty array is a
  *     valid candidate, onboarding asks the owner at confirm.
+ *     streamUrls? (PORCH-160 camera candidates) — the candidate's probed
+ *     or advertised stream URLs of record; camera onboarding validates ONE
+ *     of them against the engine at confirm.
  *
  * A stalled discoverer must fail FAST: every scan is race-bounded, so one
  * dead scan source degrades to an error row instead of a spinner to
@@ -123,6 +126,15 @@ function normalizeCandidate(row, protocol) {
       .slice(0, 8);
   } else {
     candidate.capabilities = [];
+  }
+  // PORCH-160: the camera candidates' probed/advertised stream URLs of
+  // record — bounded text, at most four; onboarding validates exactly one
+  // of them against the engine at confirm.
+  if (Array.isArray(row?.streamUrls)) {
+    candidate.streamUrls = row.streamUrls
+      .filter((url) => typeof url === "string" && url.trim())
+      .map((url) => url.trim().slice(0, MAX_CANDIDATE_TEXT))
+      .slice(0, 4);
   }
   if (row?.requiresCredentials === true) {
     candidate.requiresCredentials = true;

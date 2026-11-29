@@ -37,6 +37,28 @@ export function createAgentRouter({ governance, member }) {
   router.post("/families/:familyId/members/:memberId/permitted-profiles", governance.parentalSet);
   router.get("/families/:familyId/members/:memberId/permitted-profiles", governance.parentalGet);
 
+  // The member agent entity (PORCH-162): the real creation flow with the
+  // member-chosen name, plus the entity read the top-level surfaces resolve.
+  router.get("/me/agent", member.myAgent);
+  router.post("/me/agent", member.createMyAgent);
+  router.post("/agents", governance.createMemberAgent);
+
+  // Inference service discovery (PORCH-162): the scan that powers the
+  // discovery-led create-profile flow, and the confirm write that turns a
+  // picked candidate (or the labeled advanced hand-entry) into the endpoint
+  // of record. The admin-gated scan always lands its audit row.
+  router.get("/discovery/inference", governance.discoverInferenceServices);
+  router.post("/discovery/endpoints", governance.saveDiscoveryEndpoint);
+
+  // PORCH-164: LLM Settings endpoint management — the SAME endpoint vertical
+  // and store the confirm write above lands (never two endpoint worlds). The
+  // admin section read re-probes and names live state; add rides the confirm
+  // write path of record; edits re-probe; deletes refuse while referenced.
+  router.get("/endpoints", governance.listEndpoints);
+  router.post("/endpoints", governance.addEndpoint);
+  router.put("/endpoints/:endpointId", governance.updateEndpoint);
+  router.delete("/endpoints/:endpointId", governance.removeEndpoint);
+
   // Migration (PORCH-151): the explicit per-member import of a nanobot-class
   // export artifact, and the per-member migration state the admin surface
   // renders. Admin-only in the service; the artifact is the only input.

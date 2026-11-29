@@ -64,7 +64,7 @@ const commandLabel = (command) => COMMAND_LABELS[command] ?? command;
 
 // PORCH-161: discovery-first onboarding copy — the scan presents candidates
 // by name and vendor; the owner never types an address in this flow.
-const PROTOCOL_LABELS = { matter: "Matter", mdns: "mDNS", ssdp: "SSDP/UPnP" };
+const PROTOCOL_LABELS = { matter: "Matter", mdns: "mDNS", ssdp: "SSDP/UPnP", onvif: "ONVIF", rtsp: "RTSP" };
 const protocolLabel = (protocol) => PROTOCOL_LABELS[protocol] ?? String(protocol ?? "").replace(/^./, (c) => c.toUpperCase());
 const CAPABILITY_LABELS = {
   switch: "Switch", light: "Light", thermostat: "Thermostat", lock: "Lock",
@@ -987,6 +987,265 @@ function AddDeviceDialog({
   );
 }
 
+/**
+ * The discovery-first add-camera dialog (PORCH-160, PRD 2: discovery first,
+ * never URL entry). On open it scans the home network for camera-class
+ * services (ONVIF first-class, camera-class mDNS/SSDP, RTSP probing of the
+ * discovered hosts) and proposes candidates by name, vendor, and the stream
+ * paths the scan actually observed; confirming one collects ONLY what it
+ * needs — the covering area, and the camera's credentials once when it
+ * demands them — then the hub onboards through engine RTSP validation, a
+ * live-video verify, recording enable, and the area association, exactly
+ * like a manual add. Manual stream-URL entry is the named fallback reached
+ * from the bottom of this dialog, never the front door, and no flow screen
+ * takes a stream URL as owner input until the fallback is chosen.
+ */
+function AddCameraDiscoveryDialog({
+  open, home, areas, cameraDiscovery, onManual, onAdded, closeDialog,
+}) {
+  const [scan, setScan] = useState({ loading: false, error: "", candidates: [], scans: [] });
+  const [pickedId, setPickedId] = useState(null);
+  const [draft, setDraft] = useState({ name: "", areaId: "", streamUrl: "", credentials: {} });
+  const [confirming, setConfirming] = useState(false);
+  const [outcome, setOutcome] = useState(null);
+  const [error, setError] = useState("");
+  const [manual, setManual] = useState(false);
+  const [manualDraft, setManualDraft] = useState({ name: "", areaId: "", rtsp: "" });
+
+  const candidate = (scan.candidates ?? []).find((row) => row._id === pickedId) ?? null;
+
+  const runScan = async () => {
+    setScan({ loading: true, error: "", candidates: [], scans: [] });
+    setPickedId(null);
+    setOutcome(null);
+    setError("");
+    try {
+      const result = await cameraDiscovery.discover(home._id);
+      const rows = Array.isArray(result?.candidates) ? result.candidates : [];
+      setScan({ loading: false, error: "", candidates: rows, scans: result?.scans ?? [] });
+    } catch (cause) {
+      setScan({ loading: false, error: messageOf(cause), candidates: [], scans: [] });
+    }
+  };
+
+  useEffect(() => {
+    // Every open starts fresh: a new scan first — discovery is the front door.
+    setScan({ loading: false, error: "", candidates: [], scans: [] });
+    setPickedId(null);
+    setDraft({ name: "", areaId: "", streamUrl: "", credentials: {} });
+    setOutcome(null);
+    setError("");
+    setManual(false);
+    setManualDraft({ name: "", areaId: "", rtsp: "" });
+    if (open && home?._id && typeof cameraDiscovery?.discover === "function") void runScan();
+    // eslint-disable-next-line react-hooks/exhaustive-deps — reset on open only
+  }, [open, home?._id]);
+
+  const pick = (row) => {
+    setPickedId((_current) => (_current === row._id ? null : row._id));
+    setOutcome(null);
+    setError("");
+    setDraft({ name: row.name ?? "", areaId: "", streamUrl: "", credentials: {} });
+  };
+
+  const submitConfirm = async () => {
+    if (!candidate) return;
+    setConfirming(true);
+    setError("");
+    try {
+      const result = await cameraDiscovery.confirm(home._id, {
+        candidateId: candidate._id,
+        areaId: draft.areaId || null,
+        name: draft.name.trim() || undefined,
+        streamUrl: draft.streamUrl || undefined,
+        credentials: Object.keys(draft.credentials).length ? draft.credentials : undefined,
+      });
+      setOutcome(result?.video ?? { outcome: "unavailable", reason: "the live feed didn't answer yet" });
+      await onAdded?.();
+    } catch (cause) {
+      setError(messageOf(cause));
+    } finally {
+      setConfirming(false);
+    }
+  };
+
+  const submitManual = async () => {
+    setError("");
+    try {
+      await onManual({ name: manualDraft.name.trim(), areaId: manualDraft.areaId || null, rtsp: manualDraft.rtsp.trim() });
+      await onAdded?.();
+      closeDialog();
+    } catch (cause) {
+      setError(messageOf(cause));
+    }
+  };
+
+  const busy = scan.loading || confirming;
+
+  return (
+    <Dialog open={open} onClose={closeDialog} fullWidth maxWidth="sm">
+      <DialogTitle>Add a camera</DialogTitle>
+      <DialogContent>
+        {!manual && (
+          <>
+            <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
+              Porchlight scans the home network for cameras and proposes what it finds — you confirm what joins. Nothing joins without your confirmation.
+            </Typography>
+            {scan.loading && (
+              <Stack direction="row" spacing={1.5} alignItems="center" sx={{ mt: 2 }}>
+                <CircularProgress size={18} />
+                <Typography variant="body2" sx={{ color: "text.secondary" }}>Scanning the home network for cameras…</Typography>
+              </Stack>
+            )}
+            {scan.error && <Alert severity="warning" sx={{ mt: 2 }}>{scan.error}</Alert>}
+            {!scan.loading && !scan.error && (scan.candidates?.length ?? 0) === 0 && (
+              <Box sx={{ mt: 2 }}>
+                <ExplainedEmpty
+                  title="Discovery didn't see any cameras yet"
+                  reason="Make sure the camera is powered on and connected to this home's network, then scan again — or add it with manual entry below."
+                />
+                <Box sx={{ mt: 1.5 }}>
+                  <Button size="small" startIcon={<RefreshOutlined />} onClick={runScan}>Scan again</Button>
+                </Box>
+              </Box>
+            )}
+            {(scan.candidates ?? []).map((row) => (
+              <Paper
+                key={row._id}
+                elevation={0}
+                onClick={() => pick(row)}
+                sx={{
+                  p: 1.5, mb: 1, borderRadius: 3, cursor: "pointer",
+                  border: "1px solid",
+                  borderColor: row._id === pickedId ? "primary.main" : "var(--porch-border)",
+                  bgcolor: "var(--porch-surface)",
+                }}
+              >
+                <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
+                  {row.name || row.vendor || row.address || "Found camera"}
+                </Typography>
+                <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                  {[row.vendor, row.deviceClass, protocolLabel(row.protocol)].filter(Boolean).join(" · ")}
+                </Typography>
+                {(row.streamUrls ?? []).slice(0, 2).map((url) => (
+                  <Typography key={url} variant="caption" sx={{ display: "block", color: "text.secondary" }}>
+                    Stream path found: {url}
+                  </Typography>
+                ))}
+              </Paper>
+            ))}
+            {candidate && (
+              <Paper elevation={0} sx={{ p: 2, mt: 1.5, borderRadius: 3, border: "1px solid", borderColor: "var(--porch-border)", bgcolor: "var(--porch-surface)" }}>
+                <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>Confirm {candidate.name || candidate.vendor || "this camera"}</Typography>
+                <TextField
+                  margin="dense" size="small" label="Camera name" fullWidth
+                  value={draft.name} onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))}
+                  placeholder="Any household label works"
+                />
+                <FormControl fullWidth margin="dense" size="small">
+                  <InputLabel>Covering area</InputLabel>
+                  <Select
+                    value={draft.areaId} label="Covering area"
+                    onChange={(event) => setDraft((current) => ({ ...current, areaId: event.target.value }))}
+                  >
+                    <MenuItem value=""><em>None</em></MenuItem>
+                    {areas.map((area) => <MenuItem key={area._id} value={area._id}>{area.name}</MenuItem>)}
+                  </Select>
+                </FormControl>
+                {(candidate.streamUrls ?? []).length > 1 && (
+                  <FormControl fullWidth margin="dense" size="small">
+                    <InputLabel>Stream path</InputLabel>
+                    <Select
+                      value={draft.streamUrl || candidate.streamUrls[0]} label="Stream path"
+                      onChange={(event) => setDraft((current) => ({ ...current, streamUrl: event.target.value }))}
+                    >
+                      {candidate.streamUrls.map((url) => <MenuItem key={url} value={url}>{url}</MenuItem>)}
+                    </Select>
+                  </FormControl>
+                )}
+                {candidate.requiresCredentials && (
+                  (candidate.credentialFields ?? []).filter((field) => !candidate.credentialsKnown).map((field) => (
+                    <TextField
+                      key={field.name}
+                      margin="dense" size="small" fullWidth
+                      label={field.label ?? field.name}
+                      value={draft.credentials[field.name] ?? ""}
+                      onChange={(event) => setDraft((current) => ({ ...current, credentials: { ...current.credentials, [field.name]: event.target.value } }))}
+                      helperText="Asked once — stored on this hub alone."
+                    />
+                  ))
+                )}
+                {candidate.requiresCredentials && candidate.credentialsKnown && (
+                  <Typography variant="caption" sx={{ color: "text.secondary", display: "block", mt: 0.5 }}>
+                    Using the credentials Porchlight already remembers for this camera.
+                  </Typography>
+                )}
+                {error && <Alert severity="warning" sx={{ mt: 1.5 }}>{error}</Alert>}
+                {outcome && (
+                  <Alert severity={outcome.outcome === "verified" ? "success" : "info"} sx={{ mt: 1.5 }}>
+                    {outcome.outcome === "verified"
+                      ? "Added — the camera validated and its live feed answered."
+                      : `Added — the live feed hasn't been verified yet (${outcome.reason ?? "unreachable"}). The feed will explain its state on the cameras surface.`}
+                  </Alert>
+                )}
+                <Button
+                  variant="contained" fullWidth sx={{ mt: 1.5 }}
+                  disabled={busy || Boolean(outcome)}
+                  onClick={submitConfirm}
+                >
+                  {busy ? <CircularProgress size={18} /> : "Confirm camera"}
+                </Button>
+              </Paper>
+            )}
+            <Divider sx={{ mt: 2.5 }} />
+            <Typography variant="caption" sx={{ color: "text.secondary", display: "block", mt: 1.5 }}>
+              Discovery can't see your camera? Manual stream-URL entry is the fallback — for cameras the scan cannot find.
+            </Typography>
+            <Button size="small" onClick={() => setManual(true)}>Add manually instead</Button>
+          </>
+        )}
+        {manual && (
+          <>
+            <Typography variant="caption" sx={{ color: "text.secondary", display: "block", mb: 1 }}>
+              Manual entry — the fallback for cameras discovery cannot see.
+            </Typography>
+            <TextField autoFocus margin="dense" size="small" label="Camera name" fullWidth value={manualDraft.name} onChange={(event) => setManualDraft((current) => ({ ...current, name: event.target.value }))} />
+            <FormControl fullWidth margin="dense" size="small">
+              <InputLabel>Covering area</InputLabel>
+              <Select
+                value={manualDraft.areaId} label="Covering area"
+                onChange={(event) => setManualDraft((current) => ({ ...current, areaId: event.target.value }))}
+              >
+                <MenuItem value=""><em>None</em></MenuItem>
+                {areas.map((area) => <MenuItem key={area._id} value={area._id}>{area.name}</MenuItem>)}
+              </Select>
+            </FormControl>
+            <TextField
+              margin="dense" size="small" label="Stream URL (RTSP)" fullWidth value={manualDraft.rtsp}
+              onChange={(event) => setManualDraft((current) => ({ ...current, rtsp: event.target.value }))}
+              helperText="The camera engine validates this before the camera joins the home."
+            />
+            {error && <Alert severity="warning" sx={{ mt: 1.5 }}>{error}</Alert>}
+            <Button size="small" sx={{ mt: 1 }} onClick={() => { setManual(false); setError(""); }}>Back to the scan</Button>
+          </>
+        )}
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={closeDialog}>{outcome ? "Done" : "Cancel"}</Button>
+        {manual && (
+          <Button
+            variant="contained"
+            disabled={busy || !manualDraft.name.trim() || !manualDraft.rtsp.trim()}
+            onClick={submitManual}
+          >
+            {busy ? <CircularProgress size={18} /> : "Add camera"}
+          </Button>
+        )}
+      </DialogActions>
+    </Dialog>
+  );
+}
+
 function HomeDialogs({
   dialog, busy, dialogError, closeDialog,
   home, areas, controllableDevices, devices, scenes, families,
@@ -1466,7 +1725,6 @@ function CamerasSurface({ home, areas, actions, ownerHere, origin, navigate = nu
   const [viewer, setViewer] = useState(null);
   const [audio, setAudio] = useState({});
   const [addOpen, setAddOpen] = useState(false);
-  const [draft, setDraft] = useState({ name: "", areaId: "", rtsp: "" });
   const [addError, setAddError] = useState("");
   const [seekCameraId, setSeekCameraId] = useState("");
   const [seekAt, setSeekAt] = useState("");
@@ -1519,17 +1777,19 @@ function CamerasSurface({ home, areas, actions, ownerHere, origin, navigate = nu
 
   const toggleAudio = (cameraId) => setAudio((current) => ({ ...current, [cameraId]: !current[cameraId] }));
 
-  const addCamera = async () => {
+  // PORCH-160: manual entry is the add-camera dialog's named fallback —
+  // the owner's stream-URL input reaches the hub only after the fallback
+  // was chosen; the engine validates it before the camera joins the home.
+  const addManualCamera = ({ name, areaId, rtsp } = {}) => {
     setAddError("");
-    try {
-      await actions.addCamera({ homeId, ...draft, areaId: draft.areaId || null });
-      setAddOpen(false);
-      setDraft({ name: "", areaId: "", rtsp: "" });
-      await reload();
-    } catch (failure) {
+    return actions.addCamera({ homeId, name, areaId: areaId || null, rtsp }).catch((failure) => {
       setAddError(messageOf(failure));
-    }
+      throw failure;
+    });
   };
+  const cameraDiscovery = ownerHere && actions?.discoverCameras && actions?.confirmDiscoveredCamera
+    ? { discover: actions.discoverCameras, confirm: actions.confirmDiscoveredCamera }
+    : null;
 
   const setRecording = async (feed, enabled) => {
     try {
@@ -1628,7 +1888,7 @@ function CamerasSurface({ home, areas, actions, ownerHere, origin, navigate = nu
         <ExplainedEmpty
           title="Connect cameras to use this"
           reason={ownerHere
-            ? "No cameras are connected to this home yet — the live grid, playback, and camera activity all ride connected cameras. Add your first camera above."
+            ? "No cameras are connected to this home yet — the live grid, playback, and camera activity all ride connected cameras. Add camera starts from the network scan; you confirm what joins, and nothing joins without you."
             : "No cameras are connected to this home yet. The family's owner connects them in Settings → Home Management → Camera."}
           to={ownerHere ? null : '/settings/home/camera'}
           navigate={navigate}
@@ -1738,46 +1998,23 @@ function CamerasSurface({ home, areas, actions, ownerHere, origin, navigate = nu
         </Box>
       )}
 
-      {/* Add-camera dialog: the engine validates the RTSP (onboarding). */}
-      <Dialog open={addOpen} onClose={() => setAddOpen(false)} maxWidth="sm" fullWidth>
-        <DialogTitle>Add a camera</DialogTitle>
-        <DialogContent>
-          <Stack spacing={1.5} sx={{ mt: 1 }}>
-            {addError && <Alert severity="warning">{addError}</Alert>}
-            <TextField size="small" label="Name" value={draft.name} onChange={(e) => setDraft((c) => ({ ...c, name: e.target.value }))} />
-            <FormControl size="small" fullWidth>
-              <InputLabel>Covering area</InputLabel>
-              <Select
-                value={draft.areaId}
-                label="Covering area"
-                onChange={(e) => setDraft((c) => ({ ...c, areaId: e.target.value }))}
-              >
-                <MenuItem value=""><em>None</em></MenuItem>
-                {areas.map((area) => <MenuItem key={area._id} value={area._id}>{area.name}</MenuItem>)}
-              </Select>
-            </FormControl>
-            <TextField
-              size="small" label="Camera URL (RTSP)" value={draft.rtsp}
-              onChange={(e) => setDraft((c) => ({ ...c, rtsp: e.target.value }))}
-              helperText="The camera engine validates this before the camera joins the home."
-            />
-          </Stack>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setAddOpen(false)}>Cancel</Button>
-          <Button variant="contained" onClick={addCamera} disabled={busyCameras(draft)}>Add camera</Button>
-        </DialogActions>
-      </Dialog>
+      {/* Add-camera dialog: discovery first (PORCH-160) — the scan proposes,
+          the owner confirms; manual stream-URL entry is the fallback. */}
+      {addOpen && (
+        <AddCameraDiscoveryDialog
+          open={addOpen} home={home} areas={areas}
+          cameraDiscovery={cameraDiscovery}
+          onManual={addManualCamera}
+          onAdded={reload}
+          closeDialog={() => setAddOpen(false)}
+        />
+      )}
 
       {viewer && (
         <CameraViewer feed={viewer} origin={origin} token={token} homeId={homeId} onClose={() => setViewer(null)} />
       )}
     </>
   );
-}
-
-function busyCameras(draft) {
-  return !String(draft?.name ?? "").trim() || !String(draft?.rtsp ?? "").trim();
 }
 
 // `section` scopes the everyday surface to one ruled sub-nav concern

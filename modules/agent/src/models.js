@@ -10,6 +10,30 @@
  */
 export const agentModels = {
   /**
+   * MemberAgent — the persisted per-member agent entity (Brian's work review,
+   * Nov 28, 2026): creating a member's agent is a real flow with a
+   * member-chosen name. One entity per member per hub (a member creates at
+   * most one). The internal `agentType` keys stay stable
+   * ('household-member'); the schema carries no user-facing vocabulary —
+   * surfaces render the member-chosen name, and 'household-member' never
+   * renders as user-facing copy.
+   */
+  memberAgent: {
+    type: "object",
+    required: ["_id", "memberId", "name", "createdAt", "createdBy"],
+    properties: {
+      _id: { type: "string" },
+      /** The owning member — one agent entity per member. */
+      memberId: { type: "string" },
+      /** The member-chosen agent name — rendered at the top level. */
+      name: { type: "string" },
+      createdAt: { type: "string" },
+      /** Actor DID of the creator (the member or the admin). */
+      createdBy: { type: "string" },
+    },
+  },
+
+  /**
    * InferenceProfile — TS 2 Schema of record: {_id, name, providerClass:
    * native-mlx|openai-spec|local-server (one of the engine's compute classes
    * per PORCH-I-009 TS 1), endpointRef (optional; endpoint refs for
@@ -173,6 +197,48 @@ export const agentModels = {
       rollback: { type: "object" },
       at: { type: "string" },
       actorIdentityRef: { type: ["string", "null"] },
+    },
+  },
+
+  /**
+   * InferenceEndpoint — PORCH-164's endpoint records of record (the LLM
+   * Settings surfaces and the profile-creation flow consume the SAME rows,
+   * never two endpoint worlds): {_id, name, providerClass, serviceAddress,
+   * serviceIdentity, models, source (discovery|advanced|manual),
+   * credentialRef (a REFERENCE into the hub's secrets handling — never the
+   * credential text), probe {status, reason, at} (the provider-class probe
+   * verdict of record: reachable/unreachable with the hub's verbatim
+   * reason), disclosedAt, disclosedBy}.
+   */
+  inferenceEndpoint: {
+    type: "object",
+    required: ["_id", "name", "providerClass", "serviceAddress", "source", "disclosedAt"],
+    properties: {
+      _id: { type: "string" },
+      /** The admin-facing name of record (the LLM Settings row label). */
+      name: { type: "string" },
+      providerClass: { type: "string", enum: ["native-mlx", "openai-spec", "local-server"] },
+      /** The hub's call address; native classes carry none. Admin-only rendering. */
+      serviceAddress: { type: ["string", "null"] },
+      /** The service's own identity where discovery supplied one. */
+      serviceIdentity: { type: ["string", "null"] },
+      /** The last-known model list the endpoint enumerated. */
+      models: { type: "array", items: { type: "string" } },
+      /** discovery | advanced | manual — how the row landed, explicitly labeled. */
+      source: { type: "string" },
+      /** Secrets handling reference — never record text. */
+      credentialRef: { type: ["string", "null"] },
+      /** The provider-class probe verdict of record; unreachable rows carry the hub's reason. */
+      probe: {
+        type: "object",
+        properties: {
+          status: { type: "string", enum: ["alive", "unreachable"] },
+          reason: { type: ["string", "null"] },
+          at: { type: "string" },
+        },
+      },
+      disclosedAt: { type: "string" },
+      disclosedBy: { type: ["string", "null"] },
     },
   },
 
