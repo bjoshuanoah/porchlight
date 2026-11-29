@@ -1,20 +1,68 @@
 // `porchlight status` — local-only diagnostics: supervisor and child
 // processes, tunnel reachability note, runtime config summary, and the
 // resumable-bootstrap ledger state (fetched over HTTP from the hub).
-import { join } from "node:path";
+import { join, dirname } from "node:path";
 import { createRequire } from "node:module";
-import { supervisorRunningState, readChildStateByPaths, hubFallbackState } from "./supervisor.mjs";
+import { execFileSync } from "node:child_process";
+import { supervisorRunningState, readChildStateByPaths, hubFallbackState, serverEntryPath } from "./supervisor.mjs";
 import { home, readJson } from "./state.mjs";
 import { loadHomeConfig, hubJson } from "./httpx.mjs";
 
 const require = createRequire(import.meta.url);
 const { version: installedVersion } = require("../package.json");
 
+/**
+ * Dev-checkout awareness (Nov 2026): a dev-mode hub serves WHATEVER branch
+ * the checkout carries, and several sessions share one checkout — the
+ * stale-pages confusion class (PORCH-164, Brian, Nov 2026: main-merged work
+ * invisible because the tree sat on a branch). When the serving server entry
+ * resolves inside a git worktree, status names the checkout: branch, commit,
+ * and dirty-file count, so any operator sees which tree the hub is building.
+ */
+function devCheckoutState(serverEntry) {
+  try {
+    let dir = dirname(join(serverEntry, ".."));
+    if (!dir) return null;
+    dir = require("node:fs").realpathSync(dir);
+    let current = dir;
+    for (;;) {
+      if (require("node:fs").existsSync(join(current, ".git"))) {
+        const head = require("node:fs").readFileSync(join(current, ".git", "HEAD"), "utf8").trim();
+        const ref = head.startsWith("ref: refs/heads/") ? head.slice("ref: refs/heads/".length) : head.slice(0, 12);
+        let short = "";
+        let dirty = null;
+        try {
+          short = execFileSync("git", ["rev-parse", "--short", "HEAD"], { cwd: current }).toString().trim();
+        } catch { /* no git binary: the branch name still says which tree */ }
+        try {
+          dirty = execFileSync("git", ["status", "--porcelain"], { cwd: current }).toString().split("\n").filter((line) => line.trim() && !line.includes(".tmp")).length;
+        } catch { /* no git binary or unreadable tree */ }
+        return { repo: current, ref, short, dirty };
+      }
+      const parent = dirname(current);
+      if (parent === current) return null;
+      current = parent;
+    }
+  } catch {
+    return null;
+  }
+}
+
 export async function run(args = {}) {
   const paths = home({ PORCHLIGHT_HOME: args.home ?? process.env.PORCHLIGHT_HOME });
   const supervisor = supervisorRunningState(paths);
   process.stdout.write(`home:        ${paths.root}\n`);
   process.stdout.write(`supervisor:  ${supervisor ? `running (pid ${supervisor.pid})` : "not running"}\n`);
+  const checkout = devCheckoutState(serverEntryPath());
+  if (checkout) {
+    const dirtyNote = checkout.dirty == null ? "" : checkout.dirty === 0
+      ? " (clean)"
+      : ` (${checkout.dirty} uncommitted change${checkout.dirty === 1 ? "" : "s"})`;
+    process.stdout.write(
+      `checkout:    branch ${checkout.ref}${checkout.short ? ` @ ${checkout.short}` : ""}${dirtyNote}\n` +
+        `             the hub serves THIS working tree — changes on other branches (e.g. main) do not appear until checked out\n`,
+    );
+  }
   if (supervisor?.version && supervisor.version !== installedVersion) {
     // Release mixing diagnostic (PORCH-016 ac-5): the running release and
     // the installed release differ — the npm update is on disk but the
