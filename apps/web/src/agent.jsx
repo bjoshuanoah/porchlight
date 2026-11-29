@@ -236,7 +236,7 @@ export function CreateProfileDialog({ open, busy, error, onClose, onSubmit, load
         setConfirmError("The picked service could not be confirmed as the endpoint of record.");
         return;
       }
-      submit(event, candidatePayload({ name: pick.name.trim(), candidate: pick, endpointRef: endpoint._id, memberSelectable: pick.memberSelectable }));
+      submit(event, candidatePayload({ name: pick.name.trim(), candidate: pick, modelId: pickModel, endpointRef: endpoint._id, memberSelectable: pick.memberSelectable }));
     } catch (failure) {
       setConfirmError(messageOf(failure));
     }
@@ -271,6 +271,11 @@ export function CreateProfileDialog({ open, busy, error, onClose, onSubmit, load
                       onChange={(event) => setPick((value) => ({ ...value, memberSelectable: event.target.checked }))} />}
                     label={<Typography variant="body2">Available to members — members can select this profile for their own agents (the flip is audited).</Typography>}
                   />
+                  {(pick.models ?? []).length === 0 && (
+                    <Alert severity="info">
+                      <Typography variant="body2">This service lists no models. Open its Edit dialog in the LLM endpoints section and add the model ids it serves — or use the advanced path below.</Typography>
+                    </Alert>
+                  )}
                   <Button type="submit" variant="contained" disabled={busy || !pick.name.trim() || !pickModel}>
                     Define profile{pickModel ? ` · ${pickModel}` : ""}
                   </Button>
