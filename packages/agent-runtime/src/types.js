@@ -38,7 +38,13 @@
  *   sessionId: string,
  *   messages: { role: string, content: string }[],
  *   tools: { name: string, description?: string }[],
+ *   onToken?: (delta: string) => void,
  * }) => Promise<InferenceResponse>} complete
+ *   When `onToken` is present the provider MAY stream: call it with each
+ *   partial text delta as it arrives, and still settle the full response
+ *   here — the settled response is the record of record, the stream only
+ *   renders live. Absent (or when the provider does not stream), the
+ *   settled response is the whole answer with no streaming.
  */
 
 /**

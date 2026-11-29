@@ -33,6 +33,9 @@ import { mediaFileName } from "./media-rung.js";
 import { waitUntilHubHealthy } from "./update.js";
 import { applyEvent, readEventCursor, saveEventCursor, catchUpSince } from "./live.js";
 import { openEventStream } from "./realtime.js";
+// PORCH-165: the member agent's conversation transport — one app-scope
+// socket; views subscribe through the actions seam, never open sockets.
+import { openConversationStream } from "./agent-chat.js";
 // PORCH-102: the bounded freshness-note auto-recovery driver — the
 // beyond-window catch-up re-serves fresh over REST by itself, event-driven
 // on reconnect, bounded retries with exponential backoff, never a cadence.
@@ -118,6 +121,10 @@ const localIdentities = [...new Set(initialConnections.map((item) => item.identi
 // entry is "Agent" and renders the explained not-yet-available state.
 const primary = ["/timeline", "/groups", "/compose", "/home", "/security", "/agent"];
 const labels = ["Timeline", "Groups", "Compose", "Home", "Security", "Agent"];
+// PORCH-165: the last item IS the member agent — its label is the member's
+// own agent name once loaded (the member-chosen name of record), falling
+// back to the plain "Agent" entry until the entity exists.
+const AGENT_NAV_ITEM = labels.length - 1;
 const icons = [<PhotoLibraryOutlined />, <GroupsOutlined />, <AddOutlined />, <HomeOutlined />, <LockOutlined />, <SmartToyOutlined />];
 // The one day-use compose action rides index 2 (Compose) on both navs.
 const COMPOSE_INDEX = 2;
@@ -253,6 +260,13 @@ function App() {
   // The live transport's per-origin connected fact (PORCH-116): media
   // recovery fires only on an outage-to-connected transition.
   const liveConnectedRef = useRef(new Map());
+  // PORCH-165: the conversation stream's reader registry — the ONE
+  // app-scope socket's events fan to subscribed surfaces; no view opens
+  // sockets. `state` holds the last stream fact for late subscribers.
+  const conversationRegistryRef = useRef({ listeners: new Set(), state: null });
+  // The nav label's name of record: the member agent's own name once read
+  // (the pane reports creations live), the plain "Agent" fallback before.
+  const [agentNavName, setAgentNavName] = useState(null);
   const identityEndedRef = useRef(false);
   const [notice, setNotice] = useState("");
   const [composeOpen, setComposeOpen] = useState(false);
@@ -874,6 +888,40 @@ function App() {
     return () => handles.forEach((handle) => handle.close());
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the subscriptions ride the identity's live connections, not the snapshot objects
   }, [identity?.id, liveSig, membershipEnded, mergeArrival, catchUpOrigin]);
+  // PORCH-165: the member agent's conversation stream — ONE socket at app
+  // scope, riding the SAME open identity's hub and the SAME re-arm law as
+  // the event plane above (websocket-only, RECONNECT_CONFIG, the current
+  // credential at every (re)handshake; transients re-arm silently and no
+  // error copy renders while the attempts gate is unspent).
+  const conversationOrigin = active?.url ? new URL(active.url).origin : origin;
+  useEffect(() => {
+    const registry = conversationRegistryRef.current;
+    if (!identity?.id || membershipEnded || signedOut.current) {
+      registry.state = null;
+      return undefined;
+    }
+    return openConversationStream({
+      url: conversationOrigin,
+      identityToken: active?.identityToken ?? null,
+      // The credential is read at every (re)handshake and (re)subscription,
+      // never a closure — a renewed token presents itself, a dead one is
+      // refused server-side with its own code.
+      getAuth: () => {
+        const live = readConnections(stored, origin);
+        const match = live.find((item) => item.identity?.id === identity.id
+          && new URL(item.url).origin === conversationOrigin && item.identityToken);
+        return match ? { token: match.identityToken } : null;
+      },
+      onEvent: (envelope) => {
+        for (const listener of registry.listeners) listener.onEvent?.(envelope);
+      },
+      onState: (state) => {
+        registry.state = state;
+        for (const listener of registry.listeners) listener.onState?.(state);
+      },
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the stream rides the open identity's hub, not the snapshot objects
+  }, [identity?.id, membershipEnded, conversationOrigin]);
   // Media transport (PORCH-044): the rendition worker registers once at
   // boot; member surfaces render rendition URLs directly (srcset/sizes,
   // video poster/src) once it is live, and fall back to the authorized-
@@ -1915,10 +1963,49 @@ function App() {
     // family organizer's narrowing control — the identity session token, no
     // signing envelope; every enforceable rule stays hub-side.
     ...createAgentActions({ active, navigate }),
+    // PORCH-165: the conversation seam — the app-scope stream registry (the
+    // ONE socket) hands events and the stream fact to subscribing surfaces;
+    // no view ever opens a socket. Late subscribers get the last fact.
+    subscribeConversation: (listener) => {
+      const registry = conversationRegistryRef.current;
+      registry.listeners.add(listener);
+      if (registry.state) listener.onState?.(registry.state);
+      return () => registry.listeners.delete(listener);
+    },
+    // The member-chosen name is the nav label of record (the pane's write
+    // path reports it; the standing read below covers the app boot).
+    onAgentNamed: (agentName) => setAgentNavName(String(agentName ?? "").trim() || null),
     // PORCH-081 ac-4: the catch-up note's resolve — one member-initiated
     // refresh when the replay window was exceeded, never a poll cycle.
     refreshFeeds: () => reload(),
   }), [hidden, connections, active, identity, navigate, reload, posts, network, mediaTransport]);
+
+  // PORCH-165: the member agent's name of record for the nav — one
+  // identity-scoped read at boot; creations and updates are reported live
+  // through onAgentNamed (no second read, no new socket).
+  useEffect(() => {
+    if (!identity?.id || membershipEnded || signedOut.current) {
+      setAgentNavName(null);
+      return undefined;
+    }
+    let stale = false;
+    void (async () => {
+      try {
+        const read = await actions.loadMyAgent();
+        if (!stale) setAgentNavName(read?.agent?.name ?? null);
+      } catch {
+        if (!stale) setAgentNavName(null);
+      }
+    })();
+    return () => { stale = true; };
+  }, [identity?.id, membershipEnded]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The nav ladder labels itself: the member agent's item carries the
+  // member-chosen name once loaded, "Agent" before that — never a generic
+  // label once the fact exists.
+  const navLabels = agentNavName
+    ? labels.map((label, index) => (index === AGENT_NAV_ITEM ? agentNavName : label))
+    : labels;
 
   const data = {
     posts, groups, albums: [], connections, network: { name: active?.name || network?.name || null, id: active?.networkId || network?._id },
@@ -2139,7 +2226,7 @@ function App() {
         <Stack direction="row" spacing={3} alignItems="center" sx={{ display: { xs: "none", lg: "flex" }, flex: 1, justifyContent: "center" }}>
           {primary.map((path, index) => index === COMPOSE_INDEX
             ? <IconButton key={path} aria-label="Compose" onClick={openCompose} sx={{ bgcolor: "secondary.main", color: "var(--porch-amber-ink)", boxShadow: "var(--porch-shadow-compose)", "&:hover": { bgcolor: "secondary.dark" } }}><AddOutlined /></IconButton>
-            : <Button key={path} onClick={() => navigate(path)} sx={{ color: route.startsWith(path) ? "primary.main" : "text.secondary" }}>{labels[index]}</Button>)}
+            : <Button key={path} onClick={() => navigate(path)} sx={{ color: route.startsWith(path) ? "primary.main" : "text.secondary" }}>{navLabels[index]}</Button>)}
         </Stack>
         {/* PORCH-076: the header user switcher rides the shell header's top
             right on every breakpoint — the one page control added to the
@@ -2162,7 +2249,7 @@ function App() {
     </Container>
     {!frontDoor && <Paper elevation={0} sx={{ display: { xs: "block", lg: "none" }, position: "fixed", left: 0, bottom: 0, right: 0, zIndex: 10, borderTop: "1px solid", borderColor: "divider", pb: "env(safe-area-inset-bottom)" }}>
       <BottomNavigation showLabels value={primary.findIndex((path) => route.startsWith(path))} onChange={(_event, value) => value === COMPOSE_INDEX ? openCompose() : navigate(primary[value])} sx={{ minHeight: 68 }}>
-        {primary.map((path, index) => <BottomNavigationAction key={path} label={labels[index]} icon={icons[index]}
+        {primary.map((path, index) => <BottomNavigationAction key={path} label={navLabels[index]} icon={icons[index]}
           sx={{ ...(index === COMPOSE_INDEX
             ? { "& .MuiSvgIcon-root": { bgcolor: "secondary.main", color: "var(--porch-amber-ink)", width: 52, height: 52, p: 1.5, borderRadius: "50%", transform: "translateY(-8px)", boxShadow: "var(--porch-shadow-compose)" } }
             : { minWidth: 44 }), ...(route.startsWith(path) ? { "&::before": { content: '""', position: "absolute", top: 6, left: "50%", transform: "translateX(-50%)", width: 24, height: 2, borderRadius: 1, bgcolor: "secondary.main" } } : {}) }} />)}

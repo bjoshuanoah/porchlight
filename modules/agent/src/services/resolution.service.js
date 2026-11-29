@@ -148,10 +148,12 @@ export class ResolutionService {
         ? { reason: `Running the explicitly configured fallback (${latest.fallback.profileName}) — the assigned profile's provider could not answer.`, fallback: latest.fallback }
         : null;
     // The read names what actually runs: a fallback ride renders the
-    // fallback's model and class, never a silent switch.
+    // fallback's model and class, never a silent switch. PORCH-165: the
+    // read carries the profile NAME too — the member-facing conversation
+    // pane renders the model's name + class, never an address or token.
     const model = degraded?.fallback
-      ? { modelId: latest.modelId, providerClass: latest.providerClass }
-      : { modelId: p.modelId, providerClass: p.providerClass };
+      ? { name: latest.fallback.profileName, modelId: latest.modelId, providerClass: latest.providerClass }
+      : { name: p.name, modelId: p.modelId, providerClass: p.providerClass };
     return {
       state: degraded ? "degraded" : "running",
       model,

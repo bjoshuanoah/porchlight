@@ -76,7 +76,7 @@ test("the privacy sweep: no member-visible surface carries the endpoint ref, a t
   assert.ok(!sweepView.includes("engine:ollama-endpoint"), "the endpoint ref of the running profile never appears");
   assert.ok(!sweepView.includes("premium-endpoint"), "the withheld profile's endpoint never appears");
   assert.ok(!sweepView.includes("://"), "no URL rides a member surface");
-  assert.deepEqual(view.model, { modelId: "glm-5.3", providerClass: "local-server" }, "member-visible: which model, and the provider CLASS");
+  assert.deepEqual(view.model, { name: "Ollama GLM", modelId: "glm-5.3", providerClass: "local-server" }, "member-visible: which model (its NAME), and the provider CLASS");
 
   // 2. The member-side records: the profile-routed provenance trail is
   //    admin-visible (the member read above is the member surface); its rows

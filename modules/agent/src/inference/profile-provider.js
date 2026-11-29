@@ -97,6 +97,10 @@ export function createProfileInferenceProvider({ resolve, providers, provenance,
           modelId: profile.modelId,
           endpointRef: profile.endpointRef ?? null,
           profileId: profile._id,
+          // Streaming pass-through (the seam's optional onToken): the per-class
+          // provider MAY stream deltas; provenance still records once per ride
+          // on the settled response.
+          ...(typeof request.onToken === "function" ? { onToken: request.onToken } : {}),
         };
         const response = await provider.complete(call);
         const modelId = response?.modelId ?? profile.modelId ?? null;

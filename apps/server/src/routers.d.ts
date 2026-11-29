@@ -671,6 +671,13 @@ declare module "@porchlight/recognition/server" {
 }
 
 declare module "@porchlight/agent-runtime" {
+	/** PORCH-147: the runtime's namespaced per-member key/value storage seam. */
+	export interface KeyValueBackend {
+		get(key: string): Promise<unknown>;
+		set(key: string, value: unknown): Promise<unknown>;
+		delete(key: string): Promise<unknown>;
+		list(prefix: string): Promise<Array<{ key: string; value: unknown }>>;
+	}
 	/** PORCH-147: the MIT-licensed runtime library the agent registry consumes. */
 	export class ToolRegistry {
 		register(tool: object): ToolRegistry;
@@ -719,6 +726,16 @@ declare module "@porchlight/agent" {
       agentTypeFor?: (memberId: string) => string | Promise<string>;
       /** PORCH-149: the home module's toolSurface — the MCP-for-the-home seams. */
       homeSurface?: Record<string, unknown>;
+      /** PORCH-151: the per-member storage seam behind migration imports. */
+      migrationBackend?: KeyValueBackend;
+      /** PORCH-165: the per-member storage seam behind the conversation history; absent → fail closed (E_STORE_NOT_CONFIGURED). */
+      memberBackend?: KeyValueBackend;
+      /** PORCH-165: the conversation live fan-out seam (the hub's member channel registry). */
+      conversationEmit?: (memberId: string, event: object) => void;
+      /** PORCH-165: per-class providers overriding the hub's network providers (test seam through the same public options). */
+      inferenceProviders?: Record<string, { name: string; providerClass: string; complete(request: object): Promise<{ text?: string; modelId?: string; [key: string]: unknown }> }>;
+      /** The member-tagged log sink the profile router rides. */
+      log?: ((memberId: string, line: string) => void) | null;
       now?: () => string;
     },
   ): {
@@ -732,6 +749,11 @@ declare module "@porchlight/agent" {
     resolutionService: unknown;
     provenanceService: unknown;
     auditService: unknown;
+    /** PORCH-165: the member conversation service (surface read + send path). */
+    conversationService: {
+      surface(did: string): Promise<{ agent: { agentId: string; name: string; createdAt: string } | null; model: object; entries: Array<object> }>;
+      send(input: { did: string; text: string; onEvent?: (event: object) => void }): Promise<{ turnId: string; user: object; answer: object; provenance: { provider: string; providerClass: string; modelId: string | null; at: string }; toolsUsed: string[] }>;
+    };
     /** The profile-routed inference seam consumer (composition seam 1). */
     createProfileInference(input: { providers?: Record<string, { name: string; providerClass: string; complete(r: object): Promise<object> }>; log?: (memberId: string, line: string) => void }): unknown;
     /** PORCH-149: the MCP-for-the-home registry (null without homeSurface). */

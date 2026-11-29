@@ -1,0 +1,382 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import * as http from "node:http";
+import { sign, generateKeyPairSync } from "node:crypto";
+import type { KeyObject } from "node:crypto";
+import { DEFAULT_CONFIG, createMemoryStore, normalizeConfig } from "@porchlight/shared";
+import type { PorchlightConfig, StoreLike } from "@porchlight/shared";
+import { io as ioClient, type Socket } from "socket.io-client";
+import { BootstrapService } from "../src/services/bootstrap.service.js";
+import { createServer, type ExpressWithRealtime } from "../src/router.js";
+import { attachRealtimeGateway } from "../src/realtime-gateway.js";
+import type { Probe } from "../src/dependencies.js";
+import type { KeyValueBackend } from "@porchlight/agent-runtime";
+
+/**
+ * PORCH-165 transport contract: the member conversation rides the running
+ * hub — GET/POST under /api/agent on the SAME device-bound identity
+ * perimeter, the settled turn over the injected providers (through the
+ * SAME public assemble options the hub owns), and the live fan-out over
+ * the SAME socket endpoint as the social events: a second subscribed
+ * session of the SAME member receives the turn's envelopes; another
+ * member's channel receives nothing. Member-visible payloads never carry
+ * an endpoint reference, a token, or credential text.
+ */
+
+interface Json { [key: string]: unknown }
+
+const OK_PROBES: { mongo: Probe; redis: Probe } = { mongo: async () => "ok", redis: async () => "ok" };
+
+/** The sentinel strings that must never appear in any member-visible payload. */
+const SECRET_REF = "engine:secret-ollama-endpoint";
+const CREDENTIAL_TEXT = "sk-super-secret-token-value";
+
+function mutableConfig(): PorchlightConfig {
+  return normalizeConfig(JSON.parse(JSON.stringify(DEFAULT_CONFIG)) as PorchlightConfig);
+}
+
+/** An in-memory KeyValueBackend injected through the SAME public option the boot wires over Mongo (memberKvBackend(deps.db)). */
+function memoryKvBackend(): KeyValueBackend {
+  const map = new Map<string, unknown>();
+  return {
+    async get(key: string) {
+      return map.get(key);
+    },
+    async set(key: string, value: unknown) {
+      map.set(key, value);
+      return value;
+    },
+    async delete(key: string) {
+      map.delete(key);
+      return true;
+    },
+    async list(prefix: string) {
+      return [...map].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value }));
+    },
+  };
+}
+
+/** The stub streaming provider, injected through the SAME public assemble options the hub owns. */
+function stubProvider() {
+  return {
+    name: "stub-local",
+    providerClass: "local-server",
+    complete: async (request: { onToken?: (delta: string) => void; modelId?: string }) => {
+      for (const delta of ["Hello", " from ", "your agent"]) request.onToken?.(delta);
+      return { text: "Hello from your agent", modelId: request.modelId };
+    },
+  };
+}
+
+interface ConversationHub {
+  db: StoreLike;
+  app: ExpressWithRealtime;
+  close: () => void;
+  port: Promise<number>;
+}
+
+/** A single-hub instance: in-memory store + the REAL socket gateway over the hub's own HTTP server. */
+function conversationHub(hubOptions: { memberKvBackend?: KeyValueBackend | null } = {}): ConversationHub {
+  const db = createMemoryStore() as StoreLike;
+  const config = mutableConfig();
+  const bootstrap = new BootstrapService(db, config, "/tmp/porchlight-agent-conversation-test");
+  const app = createServer({
+    store: db,
+    readiness: OK_PROBES,
+    config,
+    bootstrap,
+    // PORCH-165: the conversation's storage seam rides the SAME public
+    // ServerOptions the boot wires over Mongo. Omitted in the fail-closed test.
+    ...(hubOptions.memberKvBackend === undefined ? {} : { memberKvBackend: hubOptions.memberKvBackend }),
+    // PORCH-165: the stub provider rides the SAME public assemble options
+    // (the hub's inferenceProviders override), never a parallel path.
+    agentInferenceProviders: { "local-server": stubProvider() },
+  }) as ExpressWithRealtime;
+  const httpServer = http.createServer(app);
+  const gateway =
+    app.realtime || app.agentChat
+      ? attachRealtimeGateway(httpServer, { realtime: app.realtime, agentChat: app.agentChat })
+      : null;
+  const port = Promise.withResolvers<number>();
+  httpServer.listen(0, () => {
+    port.resolve((httpServer.address() as { port: number }).port);
+  });
+  return {
+    db,
+    app,
+    close: () => {
+      gateway?.disconnectSockets(true);
+      httpServer.closeAllConnections?.();
+      httpServer.close();
+    },
+    port: port.promise,
+  };
+}
+
+type DevicePair = { deviceId: string; privateKey: KeyObject; publicKeyJwk: Json };
+
+function homePair(deviceId: string): DevicePair {
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  return { deviceId, privateKey, publicKeyJwk: publicKey.export({ format: "jwk" }) as Json };
+}
+
+/** The real identity flow: account birth → challenge proof → session token (the device-bound plane). */
+async function identitySession(hub: { port: Promise<number> }, device: DevicePair): Promise<{ token: string; did: string }> {
+  const port = await hub.port;
+  const created = await fetch(`http://127.0.0.1:${port}/api/identity/bootstrap/account`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ firstName: "Porch", lastName: "Admin", device: { deviceId: device.deviceId, publicKeyJwk: device.publicKeyJwk } }),
+  });
+  assert.equal(created.status, 201);
+  const body = (await created.json()) as Json;
+  const did = ((body.account as Json) ?? body).did as string;
+  const challenge = await fetch(`http://127.0.0.1:${port}/api/identity/session/challenge`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ did }),
+  });
+  assert.equal(challenge.status, 200);
+  const nonce = ((await challenge.json()) as Json).nonce as string;
+  const session = await fetch(`http://127.0.0.1:${port}/api/identity/session`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ did, deviceId: device.deviceId, nonce, signature: sign(null, Buffer.from(nonce, "utf8"), device.privateKey).toString("base64url") }),
+  });
+  assert.equal(session.status, 201);
+  return { token: ((await session.json()) as Json).accessToken as string, did };
+}
+
+type ApiInit = { method?: string; token?: string | null; body?: object };
+
+async function api(hub: { port: Promise<number> }, path: string, init: ApiInit = {}): Promise<{ status: number; body: Json }> {
+  const port = await hub.port;
+  const response = await fetch(`http://127.0.0.1:${port}/api${path}`, {
+    method: init.method ?? "GET",
+    headers: {
+      "content-type": "application/json",
+      ...(init.token ? { authorization: `Bearer ${init.token}` } : {}),
+    },
+    body: init.body ? JSON.stringify(init.body) : undefined,
+  });
+  return { status: response.status, body: (await response.json()) as Json };
+}
+
+/** One subscribed conversation channel: a socket.io client recording the `conversation` envelopes. */
+interface ConversationChannel {
+  socket: Socket;
+  envelopes: Json[];
+  /** Resolves once `count` envelopes have arrived. */
+  received(count: number): Promise<Json[]>;
+}
+
+function openConversationChannel(hub: { port: Promise<number> }, token: string, t: import("node:test").TestContext): Promise<ConversationChannel> {
+  return (async () => {
+    const port = await hub.port;
+    const envelopes: Json[] = [];
+    const waiting: Array<{ count: number; resolve: (rows: Json[]) => void }> = [];
+    const socket = ioClient(`http://127.0.0.1:${port}`, { transports: ["websocket"] });
+    t.after(() => socket.disconnect());
+    const opened = Promise.withResolvers<void>();
+    socket.on("connect", () => opened.resolve());
+    await opened.promise;
+    const ack = await new Promise<Json>((resolve) => {
+      socket.emit("conversation:subscribe", { token }, (result: Json) => resolve(result));
+    });
+    assert.equal(ack.ok, true, `the identity token opens the conversation channel: ${JSON.stringify(ack)}`);
+    socket.on("conversation", (envelope: Json) => {
+      envelopes.push(envelope);
+      for (const waiter of [...waiting]) {
+        if (envelopes.length >= waiter.count) {
+          waiting.splice(waiting.indexOf(waiter), 1);
+          waiter.resolve(envelopes.slice(0, waiter.count).map((row) => row));
+        }
+      }
+    });
+    return {
+      socket,
+      envelopes,
+      received: (count: number) =>
+        envelopes.length >= count
+          ? Promise.resolve(envelopes.slice(0, count))
+          : new Promise<Json[]>((resolve) => waiting.push({ count, resolve })),
+    };
+  })();
+}
+
+test("the conversation rides the identity perimeter: 401 without a session", async (t) => {
+  const hub = conversationHub({ memberKvBackend: memoryKvBackend() });
+  t.after(hub.close);
+  const anonymous = await api(hub, "/agent/me/conversation");
+  assert.equal(anonymous.status, 401);
+  const anonymousSend = await api(hub, "/agent/me/conversation/messages", { method: "POST", body: { text: "hi" } });
+  assert.equal(anonymousSend.status, 401);
+});
+
+test("the settled POST round-trip: agent gating, the turn, and the history read — with no endpoint/token strings anywhere member-visible", async (t) => {
+  const hub = conversationHub({ memberKvBackend: memoryKvBackend() });
+  t.after(hub.close);
+  const device = homePair("home-dev-1");
+  const owner = await identitySession(hub, device);
+
+  // The conversation refuses until the member names their agent (409).
+  const preAgent = await api(hub, "/agent/me/conversation/messages", { method: "POST", token: owner.token, body: { text: "hi" } });
+  assert.equal(preAgent.status, 409);
+  assert.equal(preAgent.body.code, "E_AGENT_REQUIRED");
+
+  // The gate: an unwired storage seam is a named 503 (the hub did not hand
+  // over its member store) — never a fake in-memory history.
+  const closed = conversationHub({});
+  t.after(closed.close);
+  const closedOwner = await identitySession(closed, homePair("closed-dev-1"));
+  await api(closed, "/agent/me/agent", { method: "POST", token: closedOwner.token, body: { name: "Jarvis" } });
+  const closedSend = await api(closed, "/agent/me/conversation/messages", { method: "POST", token: closedOwner.token, body: { text: "hi" } });
+  assert.equal(closedSend.status, 503);
+  assert.equal(closedSend.body.code, "E_STORE_NOT_CONFIGURED");
+
+  // The hub admin is the first account: the profile (a REFERENCE, never an
+  // address) and the type assignment ride the admin gate.
+  const created = await api(hub, "/agent/me/agent", { method: "POST", token: owner.token, body: { name: "Jarvis" } });
+  assert.equal(created.status, 200);
+  const profile = await api(hub, "/agent/profiles", {
+    method: "POST",
+    token: owner.token,
+    body: { name: "Family GLM", providerClass: "local-server", modelId: "glm-5.3", endpointRef: SECRET_REF },
+  });
+  assert.equal(profile.status, 200);
+  const profileId = ((profile.body.profile ?? profile.body) as Json)._id as string;
+  const assignment = await api(hub, "/agent/assignments", {
+    method: "POST",
+    token: owner.token,
+    body: { target: { agentType: "household-member" }, profileId },
+  });
+  assert.equal(assignment.status, 200);
+
+  // Validation: an empty text refuses plainly (400) before any gating.
+  const empty = await api(hub, "/agent/me/conversation/messages", { method: "POST", token: owner.token, body: { text: "   " } });
+  assert.equal(empty.status, 400);
+
+  // The settled round trip.
+  const sent = await api(hub, "/agent/me/conversation/messages", { method: "POST", token: owner.token, body: { text: "hi there" } });
+  assert.equal(sent.status, 200);
+  assert.equal(typeof sent.body.turnId, "string");
+  assert.deepEqual(sent.body.toolsUsed, []);
+  const user = sent.body.user as Json;
+  const answer = sent.body.answer as Json;
+  assert.equal(user.role, "user");
+  assert.equal(user.text, "hi there");
+  assert.equal(answer.role, "agent");
+  assert.equal(answer.text, "Hello from your agent");
+  const provenance = sent.body.provenance as Json;
+  assert.equal(provenance.providerClass, "local-server");
+  assert.equal(provenance.modelId, "glm-5.3");
+
+  // The history read carries the agent, the model NAME + class, and the
+  // stream entries — user and agent, in order.
+  const conversation = await api(hub, "/agent/me/conversation", { token: owner.token });
+  assert.equal(conversation.status, 200);
+  const agent = conversation.body.agent as Json | null;
+  assert.equal((agent ?? {}).name, "Jarvis");
+  const model = conversation.body.model as Json;
+  assert.equal(model.state, "running");
+  assert.deepEqual(model.model, { name: "Family GLM", modelId: "glm-5.3", providerClass: "local-server" });
+  const entries = conversation.body.entries as Json[];
+  assert.deepEqual(
+    entries.map((entry) => [entry.role, entry.text]),
+    [["user", "hi there"], ["agent", "Hello from your agent"]],
+  );
+
+  // The privacy sweep over every member-visible surface of this test.
+  const sweep = JSON.stringify([sent.body, conversation.body]);
+  assert.ok(!sweep.includes(SECRET_REF), `member-visible data carried the endpoint reference: ${sweep}`);
+  assert.ok(!sweep.includes(CREDENTIAL_TEXT), "member-visible data carried credential text");
+  assert.ok(!sweep.includes("credentialRef") && !sweep.includes("endpointRef") && !sweep.includes("serviceAddress"), "member-visible data carried a secret-ref field name");
+});
+
+test("socket conversation:subscribe rides the device-bound identity plane: envelopes fan out to every session of the SAME member, and another member's channel receives nothing", async (t) => {
+  const hub = conversationHub({ memberKvBackend: memoryKvBackend() });
+  t.after(hub.close);
+  const device = homePair("home-dev-1");
+  const owner = await identitySession(hub, device);
+
+  await api(hub, "/agent/me/agent", { method: "POST", token: owner.token, body: { name: "Jarvis" } });
+  const profile = await api(hub, "/agent/profiles", {
+    method: "POST",
+    token: owner.token,
+    body: { name: "Family GLM", providerClass: "local-server", modelId: "glm-5.3", endpointRef: SECRET_REF },
+  });
+  await api(hub, "/agent/assignments", {
+    method: "POST",
+    token: owner.token,
+    body: { target: { agentType: "household-member" }, profileId: ((profile.body.profile ?? profile.body) as Json)._id },
+  });
+
+  // A second session of the SAME member subscribes over the wire with the
+  // device-bound identity token.
+  const secondSession = await openConversationChannel(hub, owner.token, t);
+  assert.equal(typeof secondSession.socket.id, "string");
+
+  // The refusal shape: a bad token acks plain language — no internals.
+  const third = ioClient(`http://127.0.0.1:${await hub.port}`, { transports: ["websocket"] });
+  t.after(() => third.disconnect());
+  const opened = Promise.withResolvers<void>();
+  third.on("connect", () => opened.resolve());
+  await opened.promise;
+  const refusal = await new Promise<Json>((resolve) => {
+    third.emit("conversation:subscribe", { token: `${owner.token.slice(0, -4)}bad!!` }, (result: Json) => resolve(result));
+  });
+  assert.equal(refusal.ok, false);
+  assert.equal(typeof refusal.message, "string");
+  assert.equal(String(refusal.message).length > 0, true);
+
+  // Another member's channel: registered in the SAME registry (pure
+  // transport), receives NOTHING of this member's turn.
+  const otherMemberEnvelopes: Json[] = [];
+  hub.app.agentChat!.registry.subscribe({ did: "did:porch:other-member", id: "other-channel-1", emit: (envelope) => otherMemberEnvelopes.push(envelope as Json) });
+  assert.equal(hub.app.agentChat!.registry.count("did:porch:other-member"), 1);
+
+  // The turn goes out over REST.
+  const sent = await api(hub, "/agent/me/conversation/messages", { method: "POST", token: owner.token, body: { text: "hi again" } });
+  assert.equal(sent.status, 200);
+
+  // The second session receives the exact fan-out: user entry → token
+  // deltas → agent entry → provenance state.
+  const rows = await secondSession.received(6);
+  const types = rows.map((row) => row.type);
+  assert.deepEqual(types.slice(0, 6), [
+    "conversation.entry",
+    "conversation.token",
+    "conversation.token",
+    "conversation.token",
+    "conversation.entry",
+    "conversation.state",
+  ]);
+  const userEvent = rows[0] as Json;
+  assert.equal(userEvent.did, owner.did, "the did key is the member's own (client routing only)");
+  assert.equal((userEvent.entry as Json).role, "user");
+  const tokenRows = rows.slice(1, 4) as Json[];
+  assert.deepEqual(tokenRows.map((row) => row.delta), ["Hello", " from ", "your agent"]);
+  const stateEvent = rows[5] as Json;
+  assert.deepEqual(stateEvent.provenance, sent.body.provenance);
+
+  // The fan-out carried nothing member-visible beyond the member's own did key.
+  const sweep = JSON.stringify(rows.map((row) => ({ ...row, did: "<own-key>" })));
+  assert.ok(!sweep.includes(SECRET_REF) && !sweep.includes(CREDENTIAL_TEXT), "an envelope carried an endpoint/token string");
+
+  // The other member's channel: silence, exactly.
+  assert.deepEqual(otherMemberEnvelopes, []);
+
+  // Unsubscribe drops the channel; the member's other session stays.
+  const resubscribed = await new Promise<Json>((resolve) => {
+    third.emit("conversation:subscribe", { token: owner.token }, (result: Json) => resolve(result));
+  });
+  assert.equal(resubscribed.ok, true, "the same member re-subscribes the third socket");
+  assert.equal(hub.app.agentChat!.registry.count(owner.did), 2, "two live channels of the same member (second session + the re-subscribed third socket)");
+  third.emit("conversation:unsubscribe");
+  // The settle below is the documented socket-arrival exception (no
+  // deterministic handle over socket.io message order on the wire): it
+  // only proves the unsubscribe processed ahead of the final assertions.
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(hub.app.agentChat!.registry.count(owner.did), 1, "unsubscribe dropped exactly that channel");
+  assert.deepEqual(otherMemberEnvelopes, [], "another member's channel received nothing through any of it");
+});

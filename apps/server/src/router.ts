@@ -27,15 +27,20 @@ import { loadVapidKeys } from "./services/push-keys.js";
 import type { PorchlightConfig, StoreLike } from "@porchlight/shared";
 import type { BootstrapService, BootstrapStep } from "./services/bootstrap.service.js";
 import type { Probe } from "./dependencies.js";
-import type { RealtimeEndpointLike } from "./realtime-gateway.js";
+import { createMemberChannelRegistry } from "./agent-channel.js";
+import type { RealtimeEndpointLike, AgentChatGatewayOptions } from "./realtime-gateway.js";
+import type { KeyValueBackend } from "@porchlight/agent-runtime";
 
 /**
  * The running hub's Express app carries its assembled real-time surface so
  * the boot attaches the socket gateway exactly once, to the hub's own
  * HTTP server (PORCH-047). Undefined when social serving is disabled.
+ * PORCH-165: the same boot carries the member conversation's socket seam
+ * (agentChat) when the hub serves the agent conversation.
  */
 export interface ExpressWithRealtime extends Express {
   realtime?: RealtimeEndpointLike;
+  agentChat?: AgentChatGatewayOptions;
 }
 
 export interface ServerOptions {
@@ -99,6 +104,26 @@ export interface ServerOptions {
    * REST hub: the degrade path IS the REST reads).
    */
   eventPlane?: unknown;
+  /**
+   * PORCH-165: the member conversation's per-member storage seam — the
+   * KeyValueBackend the conversation history rides (the runtime's
+   * member:<did>:... keyed stream over the hub's own store). The boot
+   * builds it over Mongo (memberKvBackend(deps.db)); tests inject an
+   * in-memory backend through the SAME public option. Absent → the agent
+   * module's conversation fails closed with the named E_STORE_NOT_CONFIGURED
+   * state — never a fake in-memory history.
+   */
+  memberKvBackend?: KeyValueBackend | null;
+  /**
+   * PORCH-165: per-class inference providers overriding the hub's network
+   * providers of record (createHubInferenceProviders over the
+   * inference_endpoints collection). Contract-test seam through the SAME
+   * assemble options — never a parallel injection path.
+   */
+  agentInferenceProviders?: Record<
+    string,
+    { name: string; providerClass: string; complete(request: object): Promise<{ text?: string; modelId?: string; [key: string]: unknown }> }
+  > | null;
 }
 
 /**
@@ -147,7 +172,7 @@ export interface OgTagSet {
  * module routers so bootstrap progress is recorded without any module
  * depending on the system layer.
  */
-export function createServerRouter(options: ServerOptions): { api: Router; wellKnown: Router | null; realtime: unknown; ogTags: ((path: string) => Promise<OgTagSet | null>) | null } {
+export function createServerRouter(options: ServerOptions): { api: Router; wellKnown: Router | null; realtime: unknown; ogTags: ((path: string) => Promise<OgTagSet | null>) | null; agentChat: AgentChatGatewayOptions | null } {
   const router: Router = Router();
   // Auth-scoped JSON is never cacheable: a browser-conditional revalidation
   // (304) carries no body, and a member's cached read would otherwise
@@ -238,6 +263,10 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
     activeDeviceRegistration: (did: string, deviceId: string) => Promise<{ publicKeyJwk: Record<string, unknown>; [key: string]: unknown } | null>;
   } | null = null;
   let socialModule: ReturnType<typeof assembleSocialModule> | null = null;
+  // PORCH-165: the member agent conversation's socket seam — built when the
+  // agent module assembles, carried out by createServerRouter for the boot
+  // to hand to the gateway.
+  let agentChat: AgentChatGatewayOptions | null = null;
   // PORCH-070: the member avatar plane — identity stores its rendition bytes
   // through the media pipeline's content-addressed blob store (same root,
   // same re-point) and SERVES to a member token of this hub; social
@@ -520,6 +549,20 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
     // record), and the family facts the parental narrowing composes against
     // ride the identity family organizer through injected callbacks (the
     // agent module never imports identity — CI-enforced boundary).
+    // PORCH-165: the conversation's channel registry of record is created
+    // right here, by the gateway wiring: the agent module fans out live
+    // turns through it (conversationEmit), the gateway options register/
+    // clean up channels in it, and the verify rides the SAME device-bound
+    // identity verifier the REST agent surface uses.
+    const agentChannels = createMemberChannelRegistry();
+    agentChat = {
+      subscribe: async (token: string | null) => {
+        const session = await identityAuth!.verifyAccessTokenWithDevice(token ?? "");
+        return session?.did ? { did: session.did } : null;
+      },
+      unsubscribe: (channelId: string) => agentChannels.unsubscribe(channelId),
+      registry: agentChannels,
+    };
     const agentModule = assembleAgentModule(options.store, {
       verifySession: (token: string | null) => identityAuth!.verifyAccessTokenWithDevice(token ?? ""),
       adminFacts: {
@@ -538,6 +581,14 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       // re-enforces the member's authorizeMember verdicts live. The
       // delegation law is enforced hub-side by the agent module's registry.
       homeSurface: homeModule.toolSurface,
+      // PORCH-165: the conversation wiring — the per-member storage seam (the
+      // boot hands over `memberKvBackend(deps.db)`; absent → fail closed) and
+      // the live fan-out through the SAME registry the gateway registers
+      // channels into. `agentInferenceProviders` rides the SAME public
+      // assemble options (test seam, never a parallel injection path).
+      memberBackend: options.memberKvBackend ?? null,
+      conversationEmit: (did: string, envelope: unknown) => agentChannels.fanout(did, envelope),
+      ...(options.agentInferenceProviders ? { inferenceProviders: options.agentInferenceProviders } : {}),
     });
     router.use("/agent", agentModule.api);
     // PORCH-140: the overwatch REST plane mounts under the hub's JSON /api
@@ -663,7 +714,7 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
     });
     router.use("/", frontDoor);
   }
-  return { api: router, wellKnown, realtime: socialModule?.realtimeService ?? null, ogTags };
+  return { api: router, wellKnown, realtime: socialModule?.realtimeService ?? null, ogTags, agentChat };
 }
 
 function readTunnelUrl(options: ServerOptions): () => string | null {
@@ -706,6 +757,9 @@ export function createServer(options: ServerOptions) {
   // PORCH-047: the assembled real-time surface rides the app so the boot
   // (index.ts) attaches the socket gateway to the hub's own HTTP server.
   app.realtime = (routers.realtime as RealtimeEndpointLike | null) ?? undefined;
+  // PORCH-165: the member conversation's socket seam rides the app the same
+  // way — the boot passes it to the gateway with the realtime surface.
+  app.agentChat = routers.agentChat ?? undefined;
   if (routers.wellKnown) {
     // RFC-style discovery paths live at the host root, not under /api.
     app.use("/", routers.wellKnown);

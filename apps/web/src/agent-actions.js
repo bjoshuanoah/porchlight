@@ -37,6 +37,15 @@ export function createAgentActions({ active } = {}) {
       method: "POST", body: JSON.stringify({ name }),
     }),
 
+    // PORCH-165: the member agent's conversation — the history read (the
+    // runtime memory stream's own rows) and one send per turn. The typed
+    // degradation (E_PROVIDER_DEGRADED, 503) rides the thrown error's code
+    // and renders NAMED in the pane — never a silent fallback.
+    loadConversation: () => request(connection(), "agent/me/conversation"),
+    sendMessage: (text) => request(connection(), "agent/me/conversation/messages", {
+      method: "POST", body: JSON.stringify({ text: String(text ?? "") }),
+    }),
+
     // PORCH-162: the discovery-led create-profile flow — every scan rides
     // the hub's own discovery service; the confirm write turns the picked
     // candidate (or the labeled advanced hand-entry) into the endpoint of

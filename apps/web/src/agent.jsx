@@ -31,6 +31,13 @@ import RefreshOutlined from "@mui/icons-material/RefreshOutlined";
 // PORCH-159: the standard add-user picker and the assignment target it
 // rides; no agent surface collects a Porchlight DID.
 import { AddUserPicker } from "./picker.jsx";
+// PORCH-165: the conversation state machine (event application, idempotent
+// settle) and the standing outage bound of record. The state machine is the
+// pure module (live.js twin); the transport rides agent-chat.js at app scope.
+import {
+  applyConversationEvent, conversationFromRead, emptyConversationState, settleTurn,
+} from "./agent-conversation.js";
+import { STALE_RECOVERY_MAX_ATTEMPTS } from "./stale-recovery.js";
 import {
   MEMBER_AGENT_TYPE_LABEL, PROVIDER_CLASSES, advancedFormReady, agentTypeLabel,
   assignmentPayload, assignmentTargetLabel, candidatePayload, discoveryShape,
@@ -793,11 +800,107 @@ export function AssignForm({ profiles, busy, error, onAssign, loadCandidates = n
  * mounts `scope` parts — "agents" (member card + assignments) and "llm"
  * (the model profiles). The top-level nav item does NOT render this tab — it
  * renders MemberAgentEntry, the member's own named agent surface. */
+/** PORCH-165: the member agent's conversation pane — the member's runtime
+ * memory stream rendered. History rows render chronologically (user +
+ * agent); a tool row is one compact muted line with its text omitted (tool
+ * activity is named, never narrated). The live turn streams into a pending
+ * bubble keyed by its turnId and folds into the settled answer at settle —
+ * idempotent (agent-chat.js owns the state machine). The typed degradation
+ * (E_PROVIDER_DEGRADED) renders NAMED via the memberStateCopy law; the
+ * socket's re-arm (realtime.js discipline) re-renders no error while the
+ * attempts gate is unspent — only an established-then-lost outage past the
+ * bound earns the warning, and a mid-flap renders the muted reconnecting
+ * status. Nothing renders a DID, endpoint address, token, key, or
+ * secret-ref — the state machine reads the envelope field-by-field, so the
+ * renderer has no internals to print. Pure surface: state in props, actions
+ * via callbacks; the app-scope stream (main.jsx) feeds the events. */
+export function ConversationPane({ agent, model, conversation, streamState, degraded, sendBusy = false, onSend }) {
+  const [draft, setDraft] = useState("");
+  const rows = conversation?.entries ?? [];
+  const pendings = (conversation?.pendingOrder ?? [])
+    .filter((turnId) => typeof conversation?.pending?.[turnId] === "string" && conversation.pending[turnId] !== "")
+    .map((turnId) => ({ turnId, text: conversation.pending[turnId] }));
+  // The earn bound is the standing bounded backoff of record (PORCH-102/117):
+  // attempts spent ⇒ the named outage render; before that, loading copy.
+  const outaged = Boolean(streamState?.established === true && streamState?.connected === false
+    && Number(streamState?.attempts ?? 0) >= STALE_RECOVERY_MAX_ATTEMPTS);
+  const rearming = Boolean(streamState?.connected === false && !outaged);
+  const degradedCopy = degraded
+    ? memberStateCopy({ state: "degraded", reason: degraded.message || "Your agent's provider could not answer this time." })
+    : null;
+  // The provenance line of record: per-row when settled with provenance
+  // (chat.state / the POST settle), else the running model's view.
+  const provenanceOf = (row) => {
+    if (row?.provenance?.modelId) return `${row.provenance.modelId} · ${providerClassLabel(row.provenance.providerClass)}`;
+    const modelView = model?.model;
+    if (!modelView) return null;
+    return `${[modelView.name, modelView.modelId].filter(Boolean).join(" ")} · ${providerClassLabel(modelView.providerClass)}`;
+  };
+  const submit = (event) => {
+    event.preventDefault();
+    const text = draft.trim();
+    if (!text) return;
+    onSend?.(text);
+    setDraft("");
+  };
+  return (
+    <Box sx={{ mt: 2 }}>
+      <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>Conversation</Typography>
+      {rearming && (
+        <Typography variant="body2" sx={{ color: "text.muted", mt: 0.5 }}>Reconnecting…</Typography>
+      )}
+      {outaged && (
+        <Alert severity="warning" sx={{ mt: 0.5 }}>
+          <Typography variant="body2" sx={{ fontWeight: 600 }}>The conversation stream is unreachable right now</Typography>
+          <Typography variant="body2">The hub cannot be re-reached from this device yet — the stream re-arms on its own; sending still works and lands in the record.</Typography>
+        </Alert>
+      )}
+      {degradedCopy && (
+        <Alert severity={degradedCopy.tone} sx={{ mt: 0.5 }}>
+          <Typography variant="body2" sx={{ fontWeight: 600 }}>{degradedCopy.line}</Typography>
+          {degradedCopy.reason && <Typography variant="body2">{degradedCopy.reason}</Typography>}
+        </Alert>
+      )}
+      <Stack spacing={1} sx={{ mt: 1 }}>
+        {rows.map((row) => (row.entry.role === "tool" ? (
+          <Typography key={row.entry.id} variant="caption" sx={{ color: "text.muted" }}>Tool used</Typography>
+        ) : (
+          <Box key={row.entry.id} sx={{ maxWidth: "85%", alignSelf: row.entry.role === "user" ? "flex-end" : "flex-start" }}>
+            <Typography variant="caption" sx={{ color: "text.muted" }}>{row.entry.role === "user" ? "You" : (agent?.name ?? "Your agent")}</Typography>
+            <Typography variant="body2" sx={{ whiteSpace: "pre-wrap" }}>{row.entry.text}</Typography>
+            {row.entry.role === "agent" && provenanceOf(row) && (
+              <Typography variant="caption" sx={{ color: "text.muted" }}>via {provenanceOf(row)}</Typography>
+            )}
+          </Box>
+        )))}
+        {pendings.map((turn) => (
+          <Box key={turn.turnId} role="status" sx={{ maxWidth: "85%", alignSelf: "flex-start" }}>
+            <Typography variant="caption" sx={{ color: "text.muted" }}>{agent?.name ?? "Your agent"}</Typography>
+            <Typography variant="body2" sx={{ whiteSpace: "pre-wrap" }}>{turn.text}</Typography>
+          </Box>
+        ))}
+        {!rows.length && !pendings.length && (
+          <Typography variant="body2" sx={{ color: "text.muted" }}>
+            Your conversation with {agent?.name ?? "your agent"} opens here — the history is your agent's own memory of record.
+          </Typography>
+        )}
+      </Stack>
+      <Box component="form" onSubmit={submit} sx={{ mt: 1.5 }}>
+        <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+          <TextField size="small" fullWidth label={`Message ${agent?.name ?? "your agent"}`} value={draft}
+            onChange={(event) => setDraft(event.target.value)} />
+          <Button type="submit" variant="contained" disabled={sendBusy || !draft.trim()}>Send</Button>
+        </Stack>
+      </Box>
+    </Box>
+  );
+}
+
 /** The top-level member-agent surface (PORCH-162, the IA pair + naming law):
  * the member's OWN agent entity is the surface's subject. With an agent, the
  * member-chosen name renders at the top level next to the agent's running
- * model state (read-only chat shaping rides the member-agent experience
- * work, on Brian's word). Without one, the surface explains the state and
+ * model state; the conversation pane (PORCH-165) renders once the agent
+ * exists — the member's runtime memory stream, streamed live. Without one, the surface explains the state and
  * offers the REAL creation path — naming the agent here; it persists, is
  * audited hub-side, and appears on every assignment and member surface.
  * Running-model and provenance copy never render for an agent that does not
@@ -810,6 +913,14 @@ export function MemberAgentEntry({ actions, navigate, initial = null }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [readError, setReadError] = useState("");
+  // PORCH-165: the conversation pane's state — the runtime memory stream's
+  // rows, the app-scope socket's stream fact, the typed degradation, and the
+  // pane's own read refusal (named inline, never silent).
+  const [conversation, setConversation] = useState(() => emptyConversationState());
+  const [streamState, setStreamState] = useState(null);
+  const [degraded, setDegraded] = useState(null);
+  const [sendBusy, setSendBusy] = useState(false);
+  const [paneError, setPaneError] = useState("");
 
   const reload = async () => {
     try {
@@ -817,6 +928,9 @@ export function MemberAgentEntry({ actions, navigate, initial = null }) {
       setAgent(agentRead?.agent ?? null);
       setModel(modelRead);
       setReadError("");
+      // The member-chosen name is the nav label of record (the app's state
+      // pattern; no new socket, no parallel read).
+      actions.onAgentNamed?.(agentRead?.agent?.name ?? null);
     } catch (failure) {
       setReadError(messageOf(failure));
     }
@@ -826,6 +940,35 @@ export function MemberAgentEntry({ actions, navigate, initial = null }) {
     if (typeof actions?.loadMyAgent === "function") void reload();
     else setAgent(null); // eslint-disable-line react-hooks/exhaustive-deps
   }, [actions?.loadMyAgent]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The history read rides the conversation surface of record
+  // (GET /agent/me/conversation — the runtime memory stream itself).
+  const reloadConversation = async () => {
+    try {
+      const read = await actions.loadConversation();
+      setConversation(conversationFromRead(read));
+      setPaneError("");
+    } catch (failure) {
+      setPaneError(messageOf(failure));
+    }
+  };
+
+  useEffect(() => {
+    if (!agent || typeof actions?.loadConversation !== "function") return undefined;
+    void reloadConversation();
+    return undefined;
+  }, [agent?.agentId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The app-scope conversation stream (main.jsx opens it once): the pane
+  // subscribes here, it never opens a socket. Transient losses re-arm via
+  // the stream's own discipline; events ride the agent-chat state machine.
+  useEffect(() => {
+    if (!agent || typeof actions?.subscribeConversation !== "function") return undefined;
+    return actions.subscribeConversation({
+      onEvent: (envelope) => setConversation((state) => applyConversationEvent(state, envelope)),
+      onState: (state) => setStreamState(state),
+    });
+  }, [agent?.agentId, typeof actions?.subscribeConversation]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const create = async (event) => {
     event.preventDefault();
@@ -838,6 +981,25 @@ export function MemberAgentEntry({ actions, navigate, initial = null }) {
       setError(messageOf(failure));
     } finally {
       setBusy(false);
+    }
+  };
+
+  // One send per turn: the settled POST response folds the streamed bubble
+  // and the honest record; a typed degradation renders NAMED (never silent,
+  // never a transient transport error) and the stream's user-entry event —
+  // the user text stays in the memory stream — is re-read into the history.
+  const sendConversation = async (text) => {
+    setSendBusy(true);
+    try {
+      const result = await actions.sendMessage(text);
+      setConversation((state) => settleTurn(state, result));
+      setDegraded(null);
+      setPaneError("");
+    } catch (failure) {
+      setDegraded(failure);
+      void reloadConversation();
+    } finally {
+      setSendBusy(false);
     }
   };
 
@@ -870,6 +1032,16 @@ export function MemberAgentEntry({ actions, navigate, initial = null }) {
               <Button size="small" variant="outlined" onClick={() => navigate("/settings/ai/llm-settings")}>LLM Settings</Button>
             )}
           </Stack>
+          <ConversationPane
+            agent={agent}
+            model={model}
+            conversation={conversation}
+            streamState={streamState}
+            degraded={degraded}
+            sendBusy={sendBusy}
+            onSend={sendConversation}
+          />
+          {paneError && <Alert severity="warning" sx={{ mt: 1 }}>{paneError}</Alert>}
         </>
       ) : (
         <>

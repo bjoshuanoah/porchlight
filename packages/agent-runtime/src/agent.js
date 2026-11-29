@@ -91,10 +91,15 @@ export class AgentEntity {
 	 * calls under member-derived authority, and settle the final answer —
 	 * with the provenance line of record on every inference.
 	 *
-	 * @param {{ text: string, topic?: string, maxToolTurns?: number }} input
+	 * Streaming: an optional `onToken(delta: string)` callback forwards the
+	 * inference seam's partial deltas to the caller as they arrive. A
+	 * provider MAY stream; the settled response stays the only thing the
+	 * loop appends to memory — the stream never forks the record.
+	 *
+	 * @param {{ text: string, topic?: string, maxToolTurns?: number, onToken?: (delta: string) => void }} input
 	 * @returns {Promise<{ text: string, provenance: object, toolsUsed: string[] }>}
 	 */
-	async runTurn({ text, topic = "general", maxToolTurns = 6 }) {
+	async runTurn({ text, topic = "general", maxToolTurns = 6, onToken }) {
 		if (typeof text !== "string" || text.length === 0) {
 			throw new TypeError("AgentEntity.runTurn: text required");
 		}
@@ -116,6 +121,7 @@ export class AgentEntity {
 				sessionId: this.#runtime.sessionId,
 				messages,
 				tools: this.#toolDescriptors(),
+				...(typeof onToken === "function" ? { onToken } : {}),
 			});
 			const routed = Array.isArray(this.#runtime.inference.providerClasses);
 			this.lastProvenance = {

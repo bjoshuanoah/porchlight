@@ -3,7 +3,7 @@ import * as http from "node:http";
 import type { Server as SocketIOServer } from "socket.io";
 import type { ExpressWithRealtime } from "./router.js";
 import { connectDependencies, type Dependencies } from "./dependencies.js";
-import { mongoStore, mongoMigrationStore } from "./store-adapter.js";
+import { mongoStore, mongoMigrationStore, memberKvBackend } from "./store-adapter.js";
 import { parseMigrationCliArgs, runHubMigrations, runtimeReleaseVersion } from "./services/migration.service.js";
 import { createServer } from "./router.js";
 import { attachRealtimeGateway } from "./realtime-gateway.js";
@@ -53,9 +53,8 @@ export async function bootServer(): Promise<BootResult> {
   // hub's own Redis (pub/sub class) and the replay window rides a Redis
   // stream (stream class), one per origin network.
   const eventPlane = await createRedisEventPlane(deps.redis, { maxLength: 5000 });
-  // The update surface's restart hook is late-bound in start(): the hub owns
-  // the graceful shutdown the supervisor respawns after an owner-applied
-  // update (PORCH-040).
+  // Porchlight Agent (PORCH-165): the conversation history rides the
+  // runtime's per-member storage seam over the hub's OWN Mongo store.
   const app = createServer({
     store,
     readiness: deps.readiness,
@@ -63,6 +62,7 @@ export async function bootServer(): Promise<BootResult> {
     bootstrap,
     homeRoot: home.root,
     eventPlane,
+    memberKvBackend: memberKvBackend(deps.db),
   });
   const httpPort = config.hub.httpPort;
   // Operator bind address (hub.host; PORCH-025). "0.0.0.0" adds LAN
@@ -74,7 +74,11 @@ export async function bootServer(): Promise<BootResult> {
   // so the SPA fallback and every REST surface are untouched. The gateway
   // closes exactly like the HTTP server at the same graceful shutdown.
   const httpServer = http.createServer(app);
-  const io = app.realtime ? attachRealtimeGateway(httpServer, { realtime: app.realtime }) : null;
+  // PORCH-047/PORCH-165: the gateway attaches once, to the hub's own HTTP
+  // server — the social event surface AND (when the hub serves the agent
+  // conversation) the member conversation channels share the SAME socket
+  // endpoint. Attaches when either surface exists.
+  const io = app.realtime || app.agentChat ? attachRealtimeGateway(httpServer, { realtime: app.realtime, agentChat: app.agentChat }) : null;
   return {
     app,
     deps,
