@@ -18,11 +18,14 @@
  * the router's own fallback ride takes it. No retry, no swallow.
  *
  * Privacy law of record (TS 2): the endpoint store carries a REFERENCE
- * (credentialRef), never credential text — with no hub machinery to
- * resolve that reference yet, these providers send NO auth header; if the
- * target answers 401/403 the refusal names the degraded state without ever
- * saying what was withheld. (Secret resolution is future work and is not
- * invented here.)
+ * (credentialRef), never credential text. The hub's credential store of
+ * record (assembled as `inference_secrets`) resolves that ref to the text,
+ * which rides these calls as `Authorization: Bearer …` and nothing else —
+ * never a log line, never a refusal, never a provenance row. Nov 29 user
+ * report: with a dead `secref_…` (a ref nothing resolved), the Ollama Cloud
+ * endpoint probed "reachable" unauthenticated while every model call itself
+ * refused with 401 — the probe and the call now both ride the SAME stored
+ * credential. (Secret resolution is no longer future work — see assemble.js.)
  */
 
 const JSON_HEADERS = { "content-type": "application/json" };
@@ -33,6 +36,11 @@ const JSON_HEADERS = { "content-type": "application/json" };
  *     The inference_endpoints collection of record — the SAME store the
  *     discovery/LLM-settings flows write; rows carry `serviceAddress` and
  *     a `credentialRef` reference only (never credential text).
+ *   secrets?: import("@porchlight/shared").CollectionLike | null,
+ *     The credential store of record — resolves `credentialRef` to the text
+ *     that rides the authorization header. Absent → a credentialRef that
+ *     cannot be resolved refuses in plain language BEFORE the call (a stored
+ *     credential that resolves to nothing must not degrade silently).
  *   fetchImpl?: typeof fetch,
  *   log?: null,
  *     Accepted for signature parity with the profile router's sinks — the
@@ -42,7 +50,7 @@ const JSON_HEADERS = { "content-type": "application/json" };
  * @returns {{ "openai-spec": object, "local-server": object }}
  *   The per-class providers the profile router routes across.
  */
-export function createHubInferenceProviders({ endpoints, fetchImpl = fetch, log: _log = null } = {}) {
+export function createHubInferenceProviders({ endpoints, secrets = null, fetchImpl = fetch, log: _log = null } = {}) {
   if (!endpoints || typeof endpoints.findOne !== "function") {
     throw new TypeError("createHubInferenceProviders: the inference_endpoints collection of record is required");
   }
@@ -53,6 +61,7 @@ export function createHubInferenceProviders({ endpoints, fetchImpl = fetch, log:
   // or unresolvable ref refuses in plain language (the router wraps the
   // refusal into the named degradation — the member sees why, never an
   // internal id, address, or reference).
+  const REFUSAL_SUFFIX = " — the hub admin needs to re-save the credential in LLM Settings.";
   const resolveServiceAddress = async (endpointRef) => {
     if (typeof endpointRef !== "string" || endpointRef.length === 0) {
       throw new Error("This profile's model has no endpoint behind it yet — the hub admin needs to finish setting it up in LLM Settings.");
@@ -61,7 +70,22 @@ export function createHubInferenceProviders({ endpoints, fetchImpl = fetch, log:
     if (!row || typeof row.serviceAddress !== "string" || row.serviceAddress.length === 0) {
       throw new Error("The endpoint behind this profile's model is no longer configured — the hub admin needs to re-point it in LLM Settings.");
     }
-    return row.serviceAddress;
+    return row;
+  };
+  // The credential REFERENCE resolves against the credential store of record;
+  // the returned text rides the authorization header and nothing else. A
+  // stored credential that resolves to nothing refuses BEFORE the call rather
+  // than degrading into a guaranteed 401 at the endpoint.
+  const resolveAuthHeaders = async (row) => {
+    if (!row.credentialRef) return {};
+    if (!secrets || typeof secrets.findOne !== "function") {
+      throw new Error(`The endpoint behind this profile has a stored credential the hub cannot resolve${REFUSAL_SUFFIX}`);
+    }
+    const secretRow = await secrets.findOne({ _id: row.credentialRef });
+    if (!secretRow || typeof secretRow.credential !== "string" || secretRow.credential.length === 0) {
+      throw new Error(`The endpoint behind this profile has a stored credential the hub cannot resolve${REFUSAL_SUFFIX}`);
+    }
+    return { authorization: `Bearer ${secretRow.credential}` };
   };
   // Status-only refusals: an endpoint's error body could quote endpoint-
   // side internals — the refusal never says what was withheld.
@@ -72,7 +96,8 @@ export function createHubInferenceProviders({ endpoints, fetchImpl = fetch, log:
 
   /** OpenAI-spec class: POST {serviceAddress}/chat/completions. */
   const completeOpenAISpec = async (call) => {
-    const serviceAddress = await resolveServiceAddress(call?.endpointRef);
+    const row = await resolveServiceAddress(call?.endpointRef);
+    const auth = await resolveAuthHeaders(row);
     const streaming = typeof call?.onToken === "function";
     const body = {
       model: call?.modelId,
@@ -82,9 +107,9 @@ export function createHubInferenceProviders({ endpoints, fetchImpl = fetch, log:
     if (Array.isArray(call?.tools) && call.tools.length > 0) body.tools = call.tools;
     let response;
     try {
-      response = await fetchImpl(new URL("/chat/completions", serviceAddress), {
+      response = await fetchImpl(new URL("/chat/completions", row.serviceAddress), {
         method: "POST",
-        headers: JSON_HEADERS,
+        headers: { ...JSON_HEADERS, ...auth },
         body: JSON.stringify(body),
       });
     } catch (error) {
@@ -100,7 +125,8 @@ export function createHubInferenceProviders({ endpoints, fetchImpl = fetch, log:
 
   /** Ollama-class: POST {serviceAddress}/api/chat. */
   const completeLocalServer = async (call) => {
-    const serviceAddress = await resolveServiceAddress(call?.endpointRef);
+    const row = await resolveServiceAddress(call?.endpointRef);
+    const auth = await resolveAuthHeaders(row);
     const streaming = typeof call?.onToken === "function";
     const body = {
       model: call?.modelId,
@@ -110,9 +136,9 @@ export function createHubInferenceProviders({ endpoints, fetchImpl = fetch, log:
     if (Array.isArray(call?.tools) && call.tools.length > 0) body.tools = call.tools;
     let response;
     try {
-      response = await fetchImpl(new URL("/api/chat", serviceAddress), {
+      response = await fetchImpl(new URL("/api/chat", row.serviceAddress), {
         method: "POST",
-        headers: JSON_HEADERS,
+        headers: { ...JSON_HEADERS, ...auth },
         body: JSON.stringify(body),
       });
     } catch (error) {

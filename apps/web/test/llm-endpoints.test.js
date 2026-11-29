@@ -116,7 +116,7 @@ test("model ac: live-state and save-verdict copy name the hub's own verdict with
 });
 
 test("model ac: provider-class labels stay the honest three", () => {
-  assert.equal(providerClassLabel("local-server"), "Local server (Ollama-class)");
+  assert.equal(providerClassLabel("local-server"), "Ollama-class server (local or Ollama Cloud)");
   assert.equal(providerClassLabel("openai-spec"), "OpenAI-spec endpoint");
   assert.equal(providerClassLabel("native-mlx"), "Native on-device (MLX)");
 });
@@ -131,7 +131,7 @@ test("screen ac: the endpoints section renders every endpoint of record with nam
   }));
   assert.match(html, /Studio Ollama/);
   assert.match(html, /Sleepy gateway/);
-  assert.match(html, /Local server \(Ollama-class\)/);
+  assert.match(html, /Ollama-class server \(local or Ollama Cloud\)/);
   assert.match(html, /http:\/\/127\.0\.0\.1:11434/, "the admin view carries the address of record");
   assert.match(html, /Reachable/);
   assert.match(html, /Unreachable/);
@@ -174,6 +174,13 @@ test("screen ac: the add flow is discovery-first with manual entry first-class; 
   assert.match(agentSource, /label="Service address"/);
   assert.match(agentSource, /label="Credential \(optional\)"/);
   assert.match(agentSource, /the credential text is never kept on the endpoint record/);
+  // Brian's Nov 29 report: the manual form silently preselected Ollama-class
+  // for every typed address. The class is now the admin's explicit choice —
+  // no default, an error state until chosen, and the protocol each class
+  // speaks named where the choice happens.
+  assert.match(agentSource, /providerClass: "", serviceAddress: "", models: "", credential: ""/);
+  assert.match(agentSource, /Ollama-class covers a local Ollama .* AND Ollama Cloud/);
+  assert.match(agentSource, /OpenAI-spec covers any \/v1\/chat\/completions service/);
   // The save verdict renders; unreachable stays a saved state.
   assert.match(modelSource, /Saved as unreachable/);
   // The edit surface exists on the same vertical and re-probes via the hub.
