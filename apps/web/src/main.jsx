@@ -465,6 +465,30 @@ function App() {
       const { connection: reCredentialed, membershipFailed: failed } = await reCredentialPlanes(next, request, { openDeviceSession });
       Object.assign(next, reCredentialed);
       membershipFailed = failed;
+      // Mid-renewal supersession guard (the custody slot is a lease, not a
+      // lock): a sibling renewal overlapping ours supersedes this mint before
+      // its first presentation. Present the mint once BEFORE committing it —
+      // a dead token must never reach storage, because a dead stored token is
+      // the at-rest 401 evidence every recover() trusts, and trusting it is
+      // what re-arms the mint → supersede → 401 → force-renew oscillator.
+      try {
+        await request({ url: origin, token: next.identityToken }, "identity/accounts/me");
+      } catch (mintFailure) {
+        if (mintFailure?.status !== 401) throw mintFailure;
+        const sibling = readConnections(stored, origin).find((item) =>
+          item.identity?.id === target.identity.id && item.identityToken && item.identityToken !== next.identityToken);
+        if (sibling?.identityToken) {
+          // The sibling's publication is the newest custody state: adopt it.
+          Object.assign(next, sibling);
+        } else {
+          // Nobody newer published — re-mint once through the same flow; a
+          // second dead mint returns false and the surfaces name the state.
+          const retry = await reCredentialPlanes(next, request, { openDeviceSession });
+          await request({ url: origin, token: retry.connection.identityToken }, "identity/accounts/me");
+          Object.assign(next, retry.connection);
+          membershipFailed = retry.membershipFailed;
+        }
+      }
     } catch {
       // PORCH-117: while the boot hold is up, connection trouble renders
       // the loading surface only — the first-fetch chain owns the earned

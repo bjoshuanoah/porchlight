@@ -1,7 +1,7 @@
 // PORCH-140: the Overwatch tab's wire half — one `request(connection, "overwatch/…")`
-// per action, riding the open connection's membership session token exactly
-// the way the family's other hub writes do (the established request shape;
-// every Overwatch route is owner-only hub-side, so a non-owner's 403 is the
+// per action, riding the open identity's device-bound session token — the
+// plane the hub verifies Overwatch with (agent-actions pattern; every
+// Overwatch route is owner-only hub-side, so a non-owner's 403 is the
 // error the screen renders). Body shapes are the route contract verbatim:
 // plain JSON — { polygon: [[x, y]…] }, { pairs }, { updates }, { frameRate },
 // { fromEntityId, toEntityId } — no signing envelope. All screen-testable
@@ -12,10 +12,13 @@ import { request } from "./api.js";
 const enc = encodeURIComponent;
 
 function requireConnection(active) {
-  if (!active?.url || !active.token || !active.identity?.id) {
+  // The overwatch plane verifies the device-bound IDENTITY session
+  // server-side, so every overwatch call presents the identity's own token
+  // (the agent-actions pattern), not the membership session.
+  if (!active?.url || !active.identityToken || !active.identity?.id) {
     throw new Error("Connect this device to your family's hub to manage Overwatch.");
   }
-  return active;
+  return { ...active, token: active.identityToken };
 }
 
 const queryString = (params) => {
@@ -47,45 +50,55 @@ function travelUpdatesWire(updates) {
  *  window reads the last 24 hours of the hub's clock. */
 const VISIT_WINDOW_SEC = 24 * 60 * 60;
 
-export function createOverwatchActions({ active } = {}) {
+export function createOverwatchActions({ active, homeId: initialHomeId = null } = {}) {
   const connection = () => requireConnection(active);
+  // The overwatch plane authorizes EVERY route against the ?homeId= query
+  // param and fails closed on its absence (bare 403 E_NOT_PERMITTED), so the
+  // screen's resolved home rides every call: the screen calls setHomeId once
+  // its homes read lands, and every route below carries the homeId.
+  let activeHomeId = initialHomeId;
+  const route = (path, params = {}) =>
+    `${path}${queryString(activeHomeId == null ? params : { ...params, homeId: activeHomeId })}`;
 
   return {
+    /** The resolved home of record for scoping — set before the first loads. */
+    setHomeId: (homeId) => { activeHomeId = homeId ?? null; },
+
     // (a) The property map's state of record: zones, cameras, adjacency,
     // travel times, and the dial's current fact.
-    loadState: () => request(connection(), "overwatch/state"),
+    loadState: () => request(connection(), route("overwatch/state")),
 
-    saveZone: (cameraId, polygon) => request(connection(), `overwatch/zones/${enc(cameraId)}`, {
+    saveZone: (cameraId, polygon) => request(connection(), route(`overwatch/zones/${enc(cameraId)}`), {
       method: "PUT", body: JSON.stringify({ polygon: Array.isArray(polygon) ? polygon : [] }),
     }),
 
-    deleteZone: (cameraId) => request(connection(), `overwatch/zones/${enc(cameraId)}`, { method: "DELETE" }),
+    deleteZone: (cameraId) => request(connection(), route(`overwatch/zones/${enc(cameraId)}`), { method: "DELETE" }),
 
-    saveAdjacency: (pairs) => request(connection(), "overwatch/adjacency", {
+    saveAdjacency: (pairs) => request(connection(), route("overwatch/adjacency"), {
       method: "PUT", body: JSON.stringify({ pairs: Array.isArray(pairs) ? pairs : [] }),
     }),
 
-    saveTravelTime: (updates) => request(connection(), "overwatch/travel-time", {
+    saveTravelTime: (updates) => request(connection(), route("overwatch/travel-time"), {
       method: "PUT", body: JSON.stringify({ updates: travelUpdatesWire(updates) }),
     }),
 
     // (d) The overview dial. The server clamps to capFps and answers
     // { frameRate, clamped } — the screen renders that answer.
-    loadDial: () => request(connection(), "overwatch/dial"),
+    loadDial: () => request(connection(), route("overwatch/dial")),
 
-    saveDial: (frameRate) => request(connection(), "overwatch/dial", {
+    saveDial: (frameRate) => request(connection(), route("overwatch/dial"), {
       method: "PUT", body: JSON.stringify({ frameRate: Number(frameRate) }),
     }),
 
     // (b) Tracked objects, the per-entity follow flag, and the followed
     // entity's stream (current state + ordered clips).
-    loadTracked: () => request(connection(), "overwatch/tracked"),
+    loadTracked: () => request(connection(), route("overwatch/tracked")),
 
-    followEntity: (entityId) => request(connection(), `overwatch/tracked/${enc(entityId)}/follow`, { method: "POST" }),
+    followEntity: (entityId) => request(connection(), route(`overwatch/tracked/${enc(entityId)}/follow`), { method: "POST" }),
 
-    unfollowEntity: (entityId) => request(connection(), `overwatch/tracked/${enc(entityId)}/follow`, { method: "DELETE" }),
+    unfollowEntity: (entityId) => request(connection(), route(`overwatch/tracked/${enc(entityId)}/follow`), { method: "DELETE" }),
 
-    loadEntityStream: (entityId) => request(connection(), `overwatch/tracked/${enc(entityId)}/stream`),
+    loadEntityStream: (entityId) => request(connection(), route(`overwatch/tracked/${enc(entityId)}/stream`)),
 
     // (c) Visits and their ordered timelines. The plane requires the window
     // (epoch seconds); no explicit window reads the last 24 hours.
@@ -101,17 +114,17 @@ export function createOverwatchActions({ active } = {}) {
       const fromNum = coerce(from);
       const windowTo = Number.isFinite(toNum) ? Math.floor(toNum) : Math.floor(Date.now() / 1000);
       const windowFrom = Number.isFinite(fromNum) ? Math.floor(fromNum) : windowTo - VISIT_WINDOW_SEC;
-      return request(connection(), `overwatch/visits${queryString({ from: windowFrom, to: windowTo })}`);
+      return request(connection(), route("overwatch/visits", { from: windowFrom, to: windowTo }));
     },
 
-    loadVisitTimeline: (visitId) => request(connection(), `overwatch/visits/${enc(visitId)}/timeline`),
+    loadVisitTimeline: (visitId) => request(connection(), route(`overwatch/visits/${enc(visitId)}/timeline`)),
 
     // (e) The two-entity association flag ("keep separate").
-    flagAssociation: ({ fromEntityId, toEntityId } = {}) => request(connection(), "overwatch/association/flag", {
+    flagAssociation: ({ fromEntityId, toEntityId } = {}) => request(connection(), route("overwatch/association/flag"), {
       method: "POST", body: JSON.stringify({ fromEntityId: String(fromEntityId ?? ""), toEntityId: String(toEntityId ?? "") }),
     }),
 
     // The Overwatch audit trail, newest first, windowed like the home audit.
-    loadAudit: ({ type, limit } = {}) => request(connection(), `overwatch/audit${queryString({ type, limit })}`),
+    loadAudit: ({ type, limit } = {}) => request(connection(), route("overwatch/audit", { type, limit })),
   };
 }

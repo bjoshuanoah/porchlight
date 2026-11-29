@@ -473,45 +473,48 @@ async function bundledActions() {
 
 test("wire ac: every contract route rides request() with the exact path, method, body", async () => {
   const { createOverwatchActions, record } = await bundledActions();
-  const active = { url: "https://hub.family", token: "member-token", identity: { id: "did_owner" }, deviceId: "dev" };
+  const active = { url: "https://hub.family", token: "member-token", identityToken: "identity-token", identity: { id: "did_owner" }, deviceId: "dev" };
 
   const actions = createOverwatchActions({ active });
+  // The plane scopes EVERY route by ?homeId= (fail closed); the screen binds
+  // the resolved home before its first loads.
+  actions.setHomeId("home1");
   record.length = 0;
   const run = async (label, promise, expected) => {
     await promise;
     const call = record.pop();
     assert.ok(call, label);
-    assert.equal(call.connection, active, label);
+    assert.equal(call.connection.token, "identity-token", `${label} rides the identity session token (the plane the hub verifies Overwatch with)`);
     assert.equal(call.url, expected.url, label);
     assert.equal(call.method, expected.method ?? "GET", label);
     if (expected.body) assert.deepEqual(call.body, expected.body, label);
   };
   const base = "https://hub.family/api/overwatch";
   const NOW_SEC = Math.floor(Date.now() / 1000);
-  await run("state", actions.loadState(), { url: `${base}/state` });
-  await run("dial-read", actions.loadDial(), { url: `${base}/dial` });
-  await run("dial-write", actions.saveDial(4), { method: "PUT", url: `${base}/dial`, body: { frameRate: 4 } });
-  await run("tracked", actions.loadTracked(), { url: `${base}/tracked` });
-  await run("follow", actions.followEntity("e_person"), { method: "POST", url: `${base}/tracked/e_person/follow` });
-  await run("unfollow", actions.unfollowEntity("e_person"), { method: "DELETE", url: `${base}/tracked/e_person/follow` });
-  await run("stream", actions.loadEntityStream("e_person"), { url: `${base}/tracked/e_person/stream` });
+  await run("state", actions.loadState(), { url: `${base}/state?homeId=home1` });
+  await run("dial-read", actions.loadDial(), { url: `${base}/dial?homeId=home1` });
+  await run("dial-write", actions.saveDial(4), { method: "PUT", url: `${base}/dial?homeId=home1`, body: { frameRate: 4 } });
+  await run("tracked", actions.loadTracked(), { url: `${base}/tracked?homeId=home1` });
+  await run("follow", actions.followEntity("e_person"), { method: "POST", url: `${base}/tracked/e_person/follow?homeId=home1` });
+  await run("unfollow", actions.unfollowEntity("e_person"), { method: "DELETE", url: `${base}/tracked/e_person/follow?homeId=home1` });
+  await run("stream", actions.loadEntityStream("e_person"), { url: `${base}/tracked/e_person/stream?homeId=home1` });
   await run("zone-put", actions.saveZone("cam_driveway", [[0, 0], [1, 1]]), {
-    method: "PUT", url: `${base}/zones/cam_driveway`, body: { polygon: [[0, 0], [1, 1]] },
+    method: "PUT", url: `${base}/zones/cam_driveway?homeId=home1`, body: { polygon: [[0, 0], [1, 1]] },
   });
-  await run("zone-delete", actions.deleteZone("cam_driveway"), { method: "DELETE", url: `${base}/zones/cam_driveway` });
-  await run("adjacency", actions.saveAdjacency([["a", "b"]]), { method: "PUT", url: `${base}/adjacency`, body: { pairs: [["a", "b"]] } });
+  await run("zone-delete", actions.deleteZone("cam_driveway"), { method: "DELETE", url: `${base}/zones/cam_driveway?homeId=home1` });
+  await run("adjacency", actions.saveAdjacency([["a", "b"]]), { method: "PUT", url: `${base}/adjacency?homeId=home1`, body: { pairs: [["a", "b"]] } });
   await run("travel-time", actions.saveTravelTime([{ key: "a|b", min: 10, max: 10 }]), {
-    method: "PUT", url: `${base}/travel-time`, body: { updates: { "a|b": { min: 10, max: 10 } } },
+    method: "PUT", url: `${base}/travel-time?homeId=home1`, body: { updates: { "a|b": { min: 10, max: 10 } } },
   });
   await run("flag", actions.flagAssociation({ fromEntityId: "e1", toEntityId: "e2" }), {
-    method: "POST", url: `${base}/association/flag`, body: { fromEntityId: "e1", toEntityId: "e2" },
+    method: "POST", url: `${base}/association/flag?homeId=home1`, body: { fromEntityId: "e1", toEntityId: "e2" },
   });
   await run("visits-window", actions.loadVisits({ from: "2026-11-25T00:00:00Z", to: "2026-11-26T00:00:00Z" }), {
-    url: `${base}/visits?from=${Date.parse("2026-11-25T00:00:00Z") / 1000}&to=${Date.parse("2026-11-26T00:00:00Z") / 1000}`,
+    url: `${base}/visits?from=${Date.parse("2026-11-25T00:00:00Z") / 1000}&to=${Date.parse("2026-11-26T00:00:00Z") / 1000}&homeId=home1`,
   });
-  await run("visits-default", actions.loadVisits({}), { url: `${base}/visits?from=${NOW_SEC - 86400}&to=${NOW_SEC}` });
-  await run("visit-timeline", actions.loadVisitTimeline("v1"), { url: `${base}/visits/v1/timeline` });
-  await run("audit", actions.loadAudit({ type: "dial", limit: 10 }), { url: `${base}/audit?type=dial&limit=10` });
+  await run("visits-default", actions.loadVisits({}), { url: `${base}/visits?from=${NOW_SEC - 86400}&to=${NOW_SEC}&homeId=home1` });
+  await run("visit-timeline", actions.loadVisitTimeline("v1"), { url: `${base}/visits/v1/timeline?homeId=home1` });
+  await run("audit", actions.loadAudit({ type: "dial", limit: 10 }), { url: `${base}/audit?type=dial&limit=10&homeId=home1` });
   assert.equal(record.length, 0, "each action rode exactly one request");
 
   // No open connection: the honest guard, never a silent no-op.
@@ -550,10 +553,10 @@ test("wiring ac: the wire file carries the full contract of routes", () => {
     ["followEntity", /`overwatch\/tracked\/\$\{enc\(entityId\)\}\/follow`/],
     ["unfollowEntity", /`overwatch\/tracked\/\$\{enc\(entityId\)\}\/follow`/],
     ["loadEntityStream", /`overwatch\/tracked\/\$\{enc\(entityId\)\}\/stream`/],
-    ["loadVisits", /`overwatch\/visits\$\{queryString\(\{ from: windowFrom, to: windowTo \}\)\}`/],
+    ["loadVisits", /route\("overwatch\/visits", \{ from: windowFrom, to: windowTo \}\)/],
     ["loadVisitTimeline", /`overwatch\/visits\/\$\{enc\(visitId\)\}\/timeline`/],
     ["flagAssociation", /"overwatch\/association\/flag"/],
-    ["loadAudit", /`overwatch\/audit/],
+    ["loadAudit", /route\("overwatch\/audit", \{ type, limit \}\)/],
   ];
   for (const [action, needle] of routes) {
     const start = actionsSource.indexOf(`${action}`);

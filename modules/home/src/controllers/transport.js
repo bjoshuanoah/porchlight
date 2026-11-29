@@ -59,9 +59,13 @@ export function memberError(res, error) {
   return res.status(500).json({ error: "The home surface hit an unexpected error." });
 }
 
-/** Controller delegation: run the service, answer JSON or the error map. */
+/** Controller delegation: run the service, answer JSON or the error map.
+ *  A synchronous throw inside `run` (constructor/wiring defects like `this`
+ *  resolving to undefined) must land on the SAME error map as rejections —
+ *  an escaping sync throw crashes the hub (express 4 never catches async
+ *  handler rejections), so the call is forced through the promise chain. */
 export function delegate(res, run) {
-  return run()
+  return (async () => run())()
     .then((result) => res.json(result))
     .catch((error) => memberError(res, error));
 }

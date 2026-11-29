@@ -1457,7 +1457,7 @@ function CameraAccessPanel({ home, actions, origin, ownerHere, navigate = null }
   );
 }
 
-function CamerasSurface({ home, areas, actions, ownerHere, origin }) {
+function CamerasSurface({ home, areas, actions, ownerHere, origin, navigate = null }) {
   const [cameras, setCameras] = useState([]);
   const [token, setToken] = useState(null);
   const [error, setError] = useState("");
@@ -2315,7 +2315,7 @@ export function HomeDashboard({ data, actions, section = null, subNav = true, na
           live grid with per-feed audio, playback with explained gaps, and
           the event/alert surface. Owner controls are in the owner's panel. */}
       {home && !visitorAccess && shows('cameras') && (
-        <CamerasSurface home={home} areas={areas} actions={actions} ownerHere={ownerHere} origin={origin} />
+        <CamerasSurface home={home} areas={areas} actions={actions} ownerHere={ownerHere} origin={origin} navigate={navigate} />
       )}
 
       {shows('devices') && (

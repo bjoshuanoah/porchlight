@@ -589,10 +589,19 @@ export function Overwatch({ actions, navigate }) {
     if (typeof actions.loadAnnotations !== "function" || typeof actions.loadHomes !== "function") return undefined;
     let stale = false;
     void (async () => {
+      let homeId = null;
       try {
         const homes = await actions.loadHomes();
-        const homeId = (Array.isArray(homes?.homes) ? homes.homes : [])[0]?._id;
-        if (!homeId || stale) return;
+        homeId = (Array.isArray(homes?.homes) ? homes.homes : [])[0]?._id ?? null;
+      } catch { /* the surfaces name the refused homes read */ }
+      if (stale) return;
+      // The overwatch plane scopes EVERY route by ?homeId= and fails closed
+      // on its absence, so the resolved home must ride the actions before
+      // the first reload — the mount reload hangs off this resolution.
+      if (typeof actions.setHomeId === "function") actions.setHomeId(homeId);
+      void reload();
+      if (!homeId) return;
+      try {
         const [notes, registry] = await Promise.all([actions.loadAnnotations(homeId), actions.loadEntries(homeId)]);
         if (!stale) setRecognitions({ names: namesByEntryId(registry?.entries), annotations: notes?.annotations ?? [] });
       } catch {
@@ -600,7 +609,7 @@ export function Overwatch({ actions, navigate }) {
       }
     })();
     return () => { stale = true; };
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps — one mount read, quietly degraded
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps — one mount pass feeding the first reload
 
   const reload = async () => {
     setError("");
@@ -627,10 +636,6 @@ export function Overwatch({ actions, navigate }) {
       setAudit([]);
     }
   };
-
-  useEffect(() => {
-    void reload();
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps — one mount pass, like the Home tab
 
   // The followed entity's stream loads behind the follow flag of record —
   // one read per followed entity, never a poll.
