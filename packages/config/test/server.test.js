@@ -26,7 +26,14 @@ describe("config server API contract", () => {
 
 	before(async () => {
 		const root = fsDefault.mkdtempSync(pathDefault.join(osDefault.tmpdir(), "porch-server-"));
-		const service = createConfigService({ root, consoleDist: null });
+		// PORCH-170 (CI finding): the scheduler's edge baseline is the
+		// construction clock — with the real clock, a runner booting INSIDE
+		// the tick test's 22:00–06:00 window inherited a synthetic exit edge
+		// (the UTC runners boot at night) and the first off-tick cleared the
+		// knob-inspector test's manual activation. The ctx clock is pinned
+		// deterministically outside the window; the tick test's injected
+		// `now` values carry the schedule story from there.
+		const service = createConfigService({ root, consoleDist: null, now: () => new Date("2026-06-15T13:00:00") });
 		const handle = await service.start(0);
 		ctx.root = root;
 		ctx.port = handle.port;
