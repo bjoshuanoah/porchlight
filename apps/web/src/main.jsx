@@ -2171,7 +2171,7 @@ function App() {
   // PORCH-166: creation lands in conversation — after naming (either path)
   // the conversation with the named agent is the next surface, and the
   // interstitial of record retires with it (source pins hold in CI).
-  else if (route === "/agent") page = <MemberAgentEntry actions={actions} navigate={navigate} />;
+  else if (route === "/agent") page = <MemberAgentEntry actions={actions} navigate={navigate} memberLabel={identity?.name ?? null} />;
   else if (!connections.length) page = <Join {...props} />;
   else page = <Timeline {...props} />;
   // PORCH-051: which install surface this device earns — capability checks

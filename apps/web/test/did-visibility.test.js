@@ -80,6 +80,18 @@ test("the home domain's DID-bearing surfaces render resolved names", () => {
   assert.doesNotMatch(home, /row\.did\.slice\(0, 20\)/);
 });
 
+test("the conversation surface rides the same law — names and family labels, never a DID (PORCH-167)", () => {
+  // The pane's rows resolve to "You" or the agent's chosen name; the member
+  // label beside the name rides the open identity session, never a DID.
+  assert.match(agent, /row\.entry\.role === "user" \? "You" : \(agent\?\.name \?\? "Your agent"\)/);
+  assert.match(agent, /memberLabel \|\| "You"/);
+  // No agent surface collects or renders a member DID — the reveal in user
+  // management remains the one DID surface on the hub (tested above).
+  const pane = agent.slice(agent.indexOf("function ConversationPane"));
+  assert.doesNotMatch(pane, /\.did\b|did\.slice|memberId/);
+  assert.doesNotMatch(agent, /label="Member identity"/);
+});
+
 test("the camera-dependent surfaces render their explained empties", async () => {
   // The ruled first uses: Overwatch's property map and the camera surfaces
   // name the prerequisite and its deep link, never a blank panel.

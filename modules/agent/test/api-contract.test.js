@@ -10,6 +10,8 @@ import express from "express";
 
 import { makeAgentHub } from "./helpers/fixture.js";
 
+import { MapBackend } from "@porchlight/agent-runtime";
+
 const FAMILIES = [{ _id: "fam_1", name: "Noah", parentIdentityRefs: ["did:porch:parent"], memberIdentityRefs: ["did:porch:kid"] }];
 
 async function startServer() {
@@ -146,5 +148,39 @@ test("the parental narrowing rides the real vertical — parent check enforced h
     assert.equal(kidView.body.state, "unassigned", "no assignment yet — the explicit state, never a silent default");
   } finally {
     srv.close();
+  }
+});
+
+test("the member identity read is names, never DIDs (PORCH-167): /me/agent and /me/conversation carry the {agentId, name} projection only", async () => {
+  const hub = makeAgentHub({ admins: ["did:porch:admin"], families: FAMILIES, memberBackend: new MapBackend() });
+  const app = express();
+  app.use(express.json());
+  app.use("/agent", hub.mod.api);
+  const listener = app.listen(0);
+  await new Promise((resolve) => listener.once("listening", resolve));
+  const port = listener.address().port;
+  try {
+    const member = hub.sign("did:porch:member");
+    // The hub member DID never rides the reads it must stay off.
+    const created = await call(port, "/me/agent", { method: "POST", token: member, body: { name: "Jarvis" } });
+    assert.equal(created.status, 200);
+    const agentRead = await call(port, "/me/agent", { token: member });
+    assert.equal(agentRead.status, 200);
+    assert.deepEqual(Object.keys(agentRead.body.agent ?? {}).sort(), ["agentId", "createdAt", "name"],
+      "the identity projection of record is the {agentId, createdAt, name} projection — no member id, no DID");
+
+    const view = await call(port, "/me/model", { token: member });
+    const conversation = await call(port, "/me/conversation", { token: member });
+    for (const [label, read] of [["/me/model", view], ["/me/conversation", conversation]]) {
+      assert.equal(read.status, 200, `${label} answers`);
+      const text = JSON.stringify(read.body);
+      assert.ok(!text.includes("did:porch:member"), `${label} carries no member DID`);
+      assert.ok(!text.includes("endpointRef") && !text.includes("://"), `${label} carries no endpoint/token strings`);
+    }
+    assert.deepEqual(conversation.body.agent,
+      { agentId: agentRead.body.agent.agentId, name: "Jarvis", createdAt: agentRead.body.agent.createdAt },
+      "the conversation surface resolves identity from the same projection");
+  } finally {
+    listener.close();
   }
 });

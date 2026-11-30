@@ -81,9 +81,12 @@ function SelectableProfileRow({ profile, busy, onChoose }) {
 }
 
 /** The member-facing card of record: the member's chosen agent name (the
- * name of record renders at the top of the card), the running model + class,
- * the earned state named (never silent), and the member-selectable list. */
-export function MyAgentCard({ agentName, model, profiles, busy, error, chooseError, onChoose, onRefresh }) {
+ * name of record renders at the top of the card) with the member's own
+ * label beside it (PORCH-167 identity: names, never DIDs — the label rides
+ * the open identity session, never a parallel read), the running model +
+ * class, the earned state named (never silent), and the member-selectable
+ * list. */
+export function MyAgentCard({ agentName, memberLabel = null, model, profiles, busy, error, chooseError, onChoose, onRefresh }) {
   const copy = memberStateCopy(model);
   return (
     <Paper elevation={0} sx={surface}>
@@ -91,6 +94,7 @@ export function MyAgentCard({ agentName, model, profiles, busy, error, chooseErr
         <Typography variant="subtitle1" sx={{ fontWeight: 600, flex: 1 }}>
           {agentName ? `${agentName} — your agent` : "Your agent"}
         </Typography>
+        <Typography variant="caption" sx={{ color: "text.secondary" }}>{memberLabel || "You"}</Typography>
         <IconButton size="small" onClick={onRefresh} aria-label="Refresh agent model"><RefreshOutlined /></IconButton>
       </Stack>
       {error && <Alert severity="warning" sx={{ mb: 1.5 }}>{error}</Alert>}
@@ -810,7 +814,9 @@ export function AssignForm({ profiles, busy, error, onAssign, loadCandidates = n
  * (the model profiles). The top-level nav item does NOT render this tab — it
  * renders MemberAgentEntry, the member's own named agent surface. */
 /** PORCH-165: the member agent's conversation pane — the member's runtime
- * memory stream rendered. History rows render chronologically (user +
+ * memory stream rendered. PORCH-167 (identity + privacy posture): the pane
+ * renders the agent's name and member labels — names, never DIDs. History
+ * rows render chronologically (user +
  * agent); a tool row is one compact muted line with its text omitted (tool
  * activity is named, never narrated). The live turn streams into a pending
  * bubble keyed by its turnId and folds into the settled answer at settle —
@@ -907,7 +913,10 @@ export function ConversationPane({ agent, model, conversation, streamState, degr
 
 /** The top-level member-agent surface (PORCH-162, the IA pair + naming law):
  * the member's OWN agent entity is the surface's subject. With an agent, the
- * member-chosen name renders at the top level next to the agent's running
+ * member-chosen name renders at the top level with the member's own label
+ * beside it (PORCH-167 identity: names never DIDs — the label rides the open
+ * identity session, never a parallel member read) next to the agent's
+ * running
  * model state; the conversation pane (PORCH-165) renders once the agent
  * exists — the member's runtime memory stream, streamed live. Without one, the surface explains the state and
  * offers the REAL creation path — naming the agent here; it persists, is
@@ -915,7 +924,7 @@ export function ConversationPane({ agent, model, conversation, streamState, degr
  * Running-model and provenance copy never render for an agent that does not
  * exist. `initial` seeds the entity/model the surface renders at first paint
  * (the mount read then refreshes both). */
-export function MemberAgentEntry({ actions, navigate, initial = null }) {
+export function MemberAgentEntry({ actions, navigate, memberLabel = null, initial = null }) {
   const [agent, setAgent] = useState(initial ? initial.agent : undefined); // undefined = still reading; null = none exists yet
   const [model, setModel] = useState(initial ? initial.model : null);
   const [name, setName] = useState("");
@@ -1034,7 +1043,12 @@ export function MemberAgentEntry({ actions, navigate, initial = null }) {
     <Paper elevation={0} sx={surface}>
       {agent ? (
         <>
-          <Typography variant="h5" sx={{ fontWeight: 600 }}>{agent.name}</Typography>
+          {/* PORCH-167 identity of record: the agent's name with the
+              member's own label beside it — names, never DIDs. */}
+          <Stack direction="row" spacing={1} sx={{ alignItems: "baseline" }}>
+            <Typography variant="h5" sx={{ fontWeight: 600 }}>{agent.name}</Typography>
+            <Typography variant="body2" sx={{ color: "text.secondary" }}>· {memberLabel || "You"}</Typography>
+          </Stack>
           <Typography variant="body2" sx={{ color: "text.secondary", mb: 1 }}>Your agent</Typography>
           <Alert severity={copy.tone}>
             <Typography variant="body2" sx={{ fontWeight: 600 }}>{copy.line}</Typography>
@@ -1355,6 +1369,7 @@ export function Agent({ data = null, actions, scope = "all" }) {
           </Typography>
           <MyAgentCard
             agentName={model?.agent?.name ?? null}
+            memberLabel={data?.identity?.name ?? null}
             model={model}
             profiles={profiles ?? []}
             busy={chooseBusy}
