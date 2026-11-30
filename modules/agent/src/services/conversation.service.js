@@ -14,21 +14,27 @@
  * surrogate.
  *
  * Live fan-out rides the injected emit seam (closed vocabulary):
- *   - `conversation.entry` {did, entry} — the member's OWN did key only
+ *   - `conversation.entry` {did, session, entry} — the member's OWN did key only
  *     (client routing for multi-session fan-out; never another member's
- *     data), with the settled memory entry of record;
- *   - `conversation.token` {did, turnId, delta} — one per streamed delta;
- *   - `conversation.tool` {did, turnId, entry} (PORCH-168) — one per tool
+ *     data), with the settled memory entry of record; `session` names the
+ *     conversation (a runtime session on the member's memory stream,
+ *     PORCH-172) the entry belongs to;
+ *   - `conversation.token` {did, session, turnId, delta} — one per streamed delta;
+ *   - `conversation.tool` {did, session, turnId, entry} (PORCH-168) — one per tool
  *     entry the runtime loop appends as it executes: successes AND hub-side
  *     refusals, so the pane renders the turn's real tool activity live
  *     (refusals render their plain language inline);
- *   - `conversation.state` {did, turnId, provenance} — the settle state of
- *     record (provider/class/model of what actually answered).
+ *   - `conversation.state` {did, session, turnId, provenance} — the settle state of
+ *     record (provider/class/model of what actually answered);
+ *   - `conversation.label` {did, session, label, namedBy} (PORCH-172) — the
+ *     conversation's label of record when the agent names it from its first
+ *     exchange or the member renames it; every subscribed session of the
+ *     member learns the name live.
  * Envelopes carry content only: no endpoint addresses, tokens, refs, other
  * members' keys.
  */
 import { randomUUID } from "node:crypto";
-import { AgentRuntime } from "@porchlight/agent-runtime";
+import { AgentRuntime, SESSION_DEFAULT } from "@porchlight/agent-runtime";
 import { fail } from "./errors.js";
 import { agentProjection } from "./agents.service.js";
 
@@ -48,6 +54,36 @@ export const CAPABILITY_LAW = [
 
 const STORE_NOT_WIRED =
   "Agent conversation storage is not wired on this hub yet — the hub did not connect its member store. Nothing was stored or sent.";
+
+/**
+ * PORCH-172 pagination of record: history serving is page-bounded (the
+ * full-fidelity stream is never compacted, so a long conversation reads one
+ * bounded window — the oldest-first pages ride the client's `before`
+ * cursor). The fetch-robustness family owns the transient posture
+ * client-side; the server refuses only real limits, plainly.
+ */
+export const CONVERSATION_PAGE_DEFAULT = 100;
+export const CONVERSATION_PAGE_MAX = 200;
+
+/**
+ * PORCH-172: the naming law the agent's first-exchange naming call rides —
+ * a plain-language conversation name, family facing, nothing clever.
+ */
+export const NAMING_LAW =
+  "When asked to name a conversation, reply with a short plain-language name (two to six everyday words) that captures its opening exchange. Reply with the name only — no quotes, no punctuation around it, no explanation.";
+
+/** The session projection of record: family-facing fields, nothing internal. */
+export function sessionProjection(row) {
+  return row
+    ? {
+        id: row.id,
+        label: row.label ?? null,
+        createdAt: row.createdAt ?? null,
+        updatedAt: row.updatedAt ?? null,
+        ...(row.origin ? { origin: { session: row.origin.session, entry: row.origin.entry } } : {}),
+      }
+    : null;
+}
 
 export class ConversationService {
   /**
@@ -137,18 +173,22 @@ export class ConversationService {
     if (!agent) {
       return { agent: null, model, entries: [] };
     }
-    const entries = await this.#runtime.agentFor(did).memory.all();
+    // The single pane of record (PORCH-165) is the member's standing
+    // conversation: the default session on their memory stream (pre-session
+    // history coalesces there — the same one store, PORCH-172).
+    const entries = await this.#runtime.agentFor(did).memory.bySession(SESSION_DEFAULT);
     return { agent: agentProjection(agent), model, entries };
   }
 
   /**
    * One member conversation turn. Emits to the injected fan-out seam as
    * the turn lives: the user entry, every streamed token delta, every tool
-   * entry (success or refusal), the agent entry, the settle state. Returns
-   * AFTER settle.
-   * @returns {Promise<{turnId: string, user: object, answer: object, provenance: object, toolsUsed: string[], toolEntries: object[]}>}
+   * entry (success or refusal), the agent entry, the settle state — each
+   * naming the conversation (`session`) it belongs to. Returns AFTER
+   * settle.
+   * @returns {Promise<{turnId: string, user: object, answer: object, provenance: object, toolsUsed: string[], toolEntries: object[], session: string}>}
    */
-  async send({ did, text, onEvent = null } = {}) {
+  async send({ did, text, session, onEvent = null } = {}) {
     if (typeof did !== "string" || did.length === 0) {
       return fail("E_VALIDATION", "Every conversation turn names its member.");
     }
@@ -160,49 +200,263 @@ export class ConversationService {
       return fail("E_AGENT_REQUIRED", "Name your agent first — the conversation opens once it exists.");
     }
     this.#requireStore();
+    const sid = await this.#resolveSession(did, session);
     // One turn at a time per member: the turn's emissions stay in order,
     // and the memory stream never races itself.
     const pending = (this.#pending.get(did) ?? Promise.resolve()).catch(() => {});
-    const result = pending.then(() => this.#runTurn({ did, text, onEvent }));
+    const result = pending.then(() => this.#runTurn({ did, text, session: sid, onEvent }));
     this.#pending.set(did, result.catch(() => {}));
     return result;
   }
 
-  async #runTurn({ did, text, onEvent }) {
+  /**
+   * The member's conversations of record (PORCH-172): the session index —
+   * a projection over the member's own runtime stream, recent-first. The
+   * default (standing) conversation is minted on first read; nothing else
+   * is invented.
+   * @returns {Promise<{agent: object, conversations: object[]}>}
+   */
+  async conversations(did) {
+    this.#requireStore();
+    const agent = await this.agents.forMember(did);
+    if (!agent) {
+      return fail("E_AGENT_REQUIRED", "Name your agent first — the conversations open once it exists.");
+    }
+    await this.#ensureDefault(did);
+    const rows = await this.#runtime.agentFor(did).sessions.list();
+    return { agent: agentProjection(agent), conversations: rows.map(sessionProjection) };
+  }
+
+  /**
+   * One conversation's history (PORCH-172), page-bounded. `before` (a
+   * memory entry id) pages back through the stream; the served window is
+   * the newest `limit` entries not newer than it. `hasMore` names whether
+   * an older page exists.
+   * @returns {Promise<{session: object, entries: object[], hasMore: boolean}>}
+   */
+  async conversationEntries(did, sessionId, { before = null, limit } = {}) {
+    this.#requireStore();
+    const agent = await this.agents.forMember(did);
+    if (!agent) {
+      return fail("E_AGENT_REQUIRED", "Name your agent first — the conversations open once it exists.");
+    }
+    if (typeof sessionId !== "string" || sessionId.trim().length === 0) {
+      return fail("E_CONVERSATION_NOT_FOUND", "That conversation is not on your agent's stream.");
+    }
+    await this.#resolveSession(did, sessionId);
+    const record = await this.#runtime.agentFor(did).sessions.get(sessionId);
+    const entity = this.#runtime.agentFor(did);
+    const entries = await entity.memory.bySession(sessionId);
+    const cap = pageLimit(limit);
+    const cursor = typeof before === "string" && before ? before : null;
+    const eligible = cursor ? entries.filter((e) => String(e.id).localeCompare(cursor) < 0) : entries;
+    const windowStart = Math.max(0, eligible.length - cap);
+    const window = eligible.slice(windowStart);
+    return {
+      session: sessionProjection(record),
+      entries: window,
+      hasMore: windowStart > 0,
+    };
+  }
+
+  /**
+   * Start a fresh conversation (PORCH-172): a new runtime session on the
+   * member's memory stream — no history, no parallel store, named at its
+   * first exchange.
+   * @returns {Promise<{agent: object, conversation: object}>}
+   */
+  async createConversation(did, { label = null } = {}) {
+    this.#requireStore();
+    const agent = await this.agents.forMember(did);
+    if (!agent) {
+      return fail("E_AGENT_REQUIRED", "Name your agent first — the conversations open once it exists.");
+    }
+    if (label !== null && (typeof label !== "string" || label.trim().length === 0)) {
+      return fail("E_VALIDATION", "A conversation label is plain words — an empty one never stores.");
+    }
+    const row = await this.#runtime.agentFor(did).sessions.create({ label: normalizeLabelOrNothing(label) });
+    return { agent: agentProjection(agent), conversation: sessionProjection(row) };
+  }
+
+  /**
+   * The member renames a conversation (PORCH-172): the label of record is
+   * the member's choice from then on — the agent's first-exchange naming
+   * never touches a member-set label (the same protection law pair 7
+   * carries for memory, applied to the name).
+   * @returns {Promise<{agent: object, conversation: object}>}
+   */
+  async renameConversation(did, sessionId, label) {
+    this.#requireStore();
+    const agent = await this.agents.forMember(did);
+    if (!agent) {
+      return fail("E_AGENT_REQUIRED", "Name your agent first — the conversations open once it exists.");
+    }
+    if (typeof label !== "string" || label.trim().length === 0) {
+      return fail("E_VALIDATION", "Type a name before saving — an empty label is not a rename.");
+    }
+    await this.#resolveSession(did, sessionId);
+    const renamed = await this.#runtime.agentFor(did).sessions.rename(sessionId, label);
+    this.#emit(did, sessionId, { type: "conversation.label", did, session: sessionId, label: renamed.label, namedBy: "member" });
+    return { agent: agentProjection(agent), conversation: sessionProjection(renamed) };
+  }
+
+  /**
+   * Branch a conversation from any point (PORCH-172): the fork reads the
+   * parent session through `throughEntryId` and seeds a NEW runtime session
+   * with that context — the copies are appended entries carrying parent
+   * provenance, and the parent is never mutated (append-only; no rewrite,
+   * no deletion). The fork lands on the same per-member stream: persistent,
+   * cross-device, live.
+   * @returns {Promise<{agent: object, conversation: object}>}
+   */
+  async forkConversation(did, sessionId, throughEntryId) {
+    this.#requireStore();
+    const agent = await this.agents.forMember(did);
+    if (!agent) {
+      return fail("E_AGENT_REQUIRED", "Name your agent first — the conversations open once it exists.");
+    }
+    if (typeof throughEntryId !== "string" || throughEntryId.trim().length === 0) {
+      return fail("E_VALIDATION", "Pick the message to branch from — a fork carries the conversation through that point.");
+    }
+    await this.#resolveSession(did, sessionId);
+    const entity = this.#runtime.agentFor(did);
+    const entries = await entity.memory.bySession(sessionId);
+    const through = entries.findIndex((e) => e.id === throughEntryId);
+    if (through === -1) {
+      return fail("E_CONVERSATION_ENTRY_NOT_FOUND", "That message is not in this conversation — the branch carries it through a point the conversation actually has.");
+    }
+    // The fork rides the member's own turn serialization: the copied set is
+    // the settled stream at branch time, never mid-turn.
+    const pending = (this.#pending.get(did) ?? Promise.resolve()).catch(() => {});
+    const result = pending.then(() => this.#copyFork(entity, sessionId, entries.slice(0, through + 1)));
+    this.#pending.set(did, result.catch(() => {}));
+    return result;
+  }
+
+  async #copyFork(entity, parentId, context) {
+    const row = await entity.sessions.create({ origin: { session: parentId, entry: context.at(-1).id } });
+    for (const entry of context) {
+      await entity.memory.append({
+        role: entry.role,
+        text: entry.text,
+        topic: entry.topic,
+        at: entry.at,
+        ...(entry.tool ? { tool: entry.tool } : {}),
+        session: row.id,
+        origin: { session: parentId, entry: entry.id },
+        count: false,
+      });
+    }
+    return { agent: agentProjection(await this.agents.forMember(entity.memberId)), conversation: sessionProjection(row) };
+  }
+
+  async #runTurn({ did, text, session, onEvent }) {
     const turnId = randomUUID();
     const entity = this.#runtime.agentFor(did);
     // The settled entries of THIS turn — sliced against the pre-turn tail
     // so the response records the honest appended rows (ids and times are
     // the stream's, not ours).
-    const before = (await entity.memory.all()).length;
-    const sink = (event) => {
-      if (this.emit) this.emit(did, event);
-      if (typeof onEvent === "function") onEvent(event);
-    };
-    const turn = { turnId, sink, userEntryEmitted: false };
+    const before = (await entity.memory.bySession(session)).length;
+    const sink = (event) => this.#emit(did, session, event, onEvent);
+    const turn = { turnId, sink, userEntryEmitted: false, session };
     this.#active.set(did, turn);
+    let result;
     try {
-      const result = await entity.runTurn({
+      result = await entity.runTurn({
         text,
-        onToken: (delta) => sink({ type: "conversation.token", did, turnId, delta }),
+        session,
+        onToken: (delta) => sink({ type: "conversation.token", did, session, turnId, delta }),
         // PORCH-168: every tool entry reports AS the loop appends it —
         // successes and hub-side refusals alike — so the pane renders the
         // turn's real tool activity live and a refusal never sits silent.
-        onTool: ({ entry }) => sink({ type: "conversation.tool", did, turnId, entry }),
+        onTool: ({ entry }) => sink({ type: "conversation.tool", did, session, turnId, entry }),
         // PORCH-168: the honest-capability law rides every turn's context —
         // capability questions answer from live registry verdicts.
         notes: [CAPABILITY_LAW],
       });
-      const fresh = (await entity.memory.all()).slice(before);
-      const answer = [...fresh].reverse().find((entry) => entry.role === "agent") ?? null;
-      const user = fresh.find((entry) => entry.role === "user") ?? null;
-      const settled = { turnId, user, answer, provenance: { provider: result.provenance.provider, providerClass: result.provenance.providerClass, modelId: result.provenance.modelId, at: result.provenance.at }, toolsUsed: Array.isArray(result.toolsUsed) ? result.toolsUsed : [], toolEntries: fresh.filter((entry) => entry.role === "tool") };
-      if (answer) sink({ type: "conversation.entry", did, entry: answer });
-      sink({ type: "conversation.state", did, turnId, provenance: settled.provenance });
-      return settled;
     } finally {
       this.#active.delete(did);
     }
+    const fresh = (await entity.memory.bySession(session)).slice(before);
+    const answer = [...fresh].reverse().find((entry) => entry.role === "agent") ?? null;
+    const user = fresh.find((entry) => entry.role === "user") ?? null;
+    const settled = { turnId, session, user, answer, provenance: { provider: result.provenance.provider, providerClass: result.provenance.providerClass, modelId: result.provenance.modelId, at: result.provenance.at }, toolsUsed: Array.isArray(result.toolsUsed) ? result.toolsUsed : [], toolEntries: fresh.filter((entry) => entry.role === "tool") };
+    if (answer) sink({ type: "conversation.entry", did, session, entry: answer });
+    sink({ type: "conversation.state", did, session, turnId, provenance: settled.provenance });
+    // The conversation's own activity stamps the list position (the
+    // recent-first list is a projection over the session index).
+    const record = await entity.sessions.touch(session);
+    // PORCH-172: the agent names the conversation from its first exchange —
+    // only while no label of record exists; a member-set label is never
+    // overridden (the pair-7 protection law applied to the name).
+    if (before === 0 && record && record.label === null) {
+      const label = await this.#nameFromFirstExchange(entity, record.id, user, answer);
+      if (label) {
+        const named = await entity.sessions.rename(record.id, label);
+        this.#emit(did, session, { type: "conversation.label", did, session: record.id, label: named.label, namedBy: "agent" });
+      }
+    }
+    return settled;
+  }
+
+  /**
+   * The agent's first-exchange naming call (PORCH-172): the profile-routed
+   * seam composes a plain-language name for the conversation. A naming
+   * failure never errors the settled turn — the honest fallback names the
+   * conversation from the exchange's own words.
+   */
+  async #nameFromFirstExchange(entity, sessionId, user, answer) {
+    const fallback = excerptLabel(user?.text);
+    try {
+      const response = await this.#inference.complete({
+        memberId: entity.memberId,
+        sessionId,
+        messages: [
+          ...[NAMING_LAW].map((content) => ({ role: "system", content })),
+          { role: "user", content: `Name this conversation. Its opening exchange:\n\nMember: ${excerptLabel(user?.text) ?? "(nothing)"}\nAgent: ${excerptLabel(answer?.text) ?? "(nothing yet)"}` },
+        ],
+      });
+      return nameOfRecord(response?.text) ?? fallback;
+    } catch (failure) {
+      if (failure?.code === "E_PROFILE_UNASSIGNED" || failure?.code === "E_STORE_NOT_CONFIGURED") throw failure;
+      return fallback;
+    }
+  }
+
+  /** The default (standing) conversation record of record — minted on demand. */
+  async #ensureDefault(did) {
+    const entity = this.#runtime.agentFor(did);
+    const existing = await entity.sessions.get(SESSION_DEFAULT);
+    return existing ?? entity.sessions.create({ id: SESSION_DEFAULT });
+  }
+
+  /**
+   * Resolve (and register, for the standing conversation) the session a
+   * call rides. Anything else must be a real session on the member's own
+   * stream — a foreign id is simply not there.
+   * @returns {Promise<string>}
+   */
+  async #resolveSession(did, session) {
+    if (session === undefined || session === null) return SESSION_DEFAULT;
+    if (typeof session !== "string" || session.trim().length === 0) {
+      return fail("E_VALIDATION", "A conversation ride-along must name a real conversation of yours.");
+    }
+    if (session === SESSION_DEFAULT) {
+      await this.#ensureDefault(did);
+      return session;
+    }
+    const record = await this.#runtime.agentFor(did).sessions.get(session);
+    if (!record) {
+      return fail("E_CONVERSATION_NOT_FOUND", "That conversation is not on your agent's stream.");
+    }
+    return session;
+  }
+
+  /** The single fan-out point: the member's did is the routing key of record. */
+  #emit(did, session, event, onEvent = null) {
+    const envelope = { ...event, did, session };
+    if (this.emit) this.emit(did, envelope);
+    if (typeof onEvent === "function") onEvent(envelope);
   }
 
   /** Fail closed when the hub never wired its storage seam — never a fake in-memory history. */
@@ -211,4 +465,39 @@ export class ConversationService {
       return fail("E_STORE_NOT_CONFIGURED", STORE_NOT_WIRED);
     }
   }
+}
+
+/** @returns {number} a page bound: the caller's limit clamped to the record */
+function pageLimit(limit) {
+  const n = Number(limit ?? CONVERSATION_PAGE_DEFAULT);
+  if (!Number.isInteger(n) || n < 1) {
+    return fail("E_VALIDATION", "History serving takes a whole-number page size.");
+  }
+  return Math.min(n, CONVERSATION_PAGE_MAX);
+}
+
+/** @returns {string | null} the label a creation may carry (null when absent) */
+function normalizeLabelOrNothing(label) {
+  if (label === null || label === undefined) return null;
+  if (typeof label !== "string") {
+    return fail("E_VALIDATION", "A conversation label is plain words.");
+  }
+  const trimmed = label.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+/** @returns {string | null} one bounded, single-line excerpt of an exchange */
+function excerptLabel(text) {
+  if (typeof text !== "string") return null;
+  const line = text.replace(/\s+/g, " ").trim();
+  if (!line) return null;
+  return line.length > 60 ? `${line.slice(0, 57)}…` : line;
+}
+
+/** @returns {string | null} the model's naming reply as the label of record */
+function nameOfRecord(text) {
+  if (typeof text !== "string") return null;
+  const cleaned = text.replace(/^["'\u201c\u201d\s]+|["'\u201c\u201d\s]+$/g, "").replace(/\s+/g, " ").trim();
+  if (!cleaned || cleaned.length > 80) return null;
+  return cleaned.length > 60 ? excerptLabel(cleaned) : cleaned;
 }

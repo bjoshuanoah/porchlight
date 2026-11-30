@@ -1,0 +1,134 @@
+// sessions.js — the per-member conversation session registry (PORCH-172).
+//
+// A conversation IS a runtime session on the member's memory stream: this
+// store is the session index of record, its records and the memory entries
+// alike living inside the member's own namespace (scope "sessions"). The
+// list is a projection over this index — no conversation-list collection is
+// invented anywhere, and a fork is stream structure (append-only copies
+// carrying parent provenance), never a rewrite of history.
+//
+// The default conversation of record (`SESSION_DEFAULT`, exported from
+// memory.js) is the member's standing conversation: the pre-existing
+// single-pane stream. Entries appended without an explicit session tag
+// belong to it (memory.js coalesces on read), so a member's existing
+// history renders under the same one store — nothing is migrated, nothing
+// is rewritten.
+
+import { randomUUID } from "node:crypto";
+
+/**
+ * @typedef {object} Session
+ * @property {string} id
+ * @property {string | null} label   the conversation name of record — the
+ *   agent names it from its first exchange; the member may rename (the
+ *   member's choice is the label's law after that).
+ * @property {string} createdAt
+ * @property {string} updatedAt      bumped by activity (the recent-first
+ *   list sort of record).
+ * @property {{ session: string, entry: string } | null} [origin]
+ *   fork provenance: the parent session and the entry the branch runs
+ *   through. Absent on a started conversation.
+ */
+
+export class SessionsStore {
+	/** @param {{ store: import("./store.js").MemberStore }} opts */
+	constructor({ store }) {
+		this.#store = store;
+	}
+
+	#store;
+
+	/** @returns {Promise<string>} next sequence number (a key-safe counter) */
+	async #nextId() {
+		const current = await this.#store.get("seq");
+		const seq = (typeof current === "number" ? current : 0) + 1;
+		await this.#store.set("seq", seq);
+		return `s${String(seq).padStart(6, "0")}-${randomUUID().slice(0, 8)}`;
+	}
+
+	/**
+	 * Create a session. `id` is reserved for the member's default
+	 * conversation the compose layer mints on demand; every other session
+	 * carries a minted id. Fork provenance rides `origin` verbatim.
+	 * @returns {Promise<Session>}
+	 */
+	async create({ id = null, label = null, origin = null, at } = {}) {
+		if (id !== null && (typeof id !== "string" || id.trim().length === 0 || id.includes("/"))) {
+			throw new TypeError("SessionsStore.create: the explicit id must be a non-empty, key-safe string");
+		}
+		const record = {
+			id: id ?? (await this.#nextId()),
+			label: normalizeLabel(label),
+			createdAt: (at ? new Date(at) : new Date()).toISOString(),
+			updatedAt: (at ? new Date(at) : new Date()).toISOString(),
+			...(isOrigin(origin) ? { origin } : {}),
+		};
+		await this.#store.set(`session:${record.id}`, record);
+		return record;
+	}
+
+	/** @returns {Promise<Session | null>} */
+	async get(id) {
+		if (typeof id !== "string" || !id) {
+			throw new TypeError("SessionsStore.get: session id required");
+		}
+		return (await this.#store.get(`session:${id}`)) ?? null;
+	}
+
+	/** @returns {Promise<Session[]>} every session, recent-first (updatedAt desc) */
+	async list() {
+		const rows = await this.#store.list("session:");
+		return rows
+			.map((r) => r.value)
+			.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)) || String(b.id).localeCompare(String(a.id)));
+	}
+
+	/**
+	 * Set the conversation's label (the member rename or the agent's
+	 * first-exchange name) and bump its list position.
+	 * @returns {Promise<Session | null>}
+	 */
+	async rename(id, label) {
+		const record = await this.get(id);
+		if (!record) return null;
+		const next = normalizeLabel(label);
+		if (next === null) {
+			throw new TypeError("SessionsStore.rename: a label must be a non-empty string");
+		}
+		record.label = next;
+		record.updatedAt = new Date().toISOString();
+		await this.#store.set(`session:${id}`, record);
+		return record;
+	}
+
+	/**
+	 * Count activity on a session (bumps the recent-first list position;
+	 * never rewrites any other field).
+	 * @returns {Promise<Session | null>}
+	 */
+	async touch(id) {
+		const record = await this.get(id);
+		if (!record) return null;
+		record.updatedAt = new Date().toISOString();
+		await this.#store.set(`session:${id}`, record);
+		return record;
+	}
+}
+
+/** @returns {string | null} a trimmed label, or null when empty/absent */
+function normalizeLabel(label) {
+	if (label === null || label === undefined) return null;
+	if (typeof label !== "string") {
+		throw new TypeError("SessionsStore: label must be a string or null");
+	}
+	const trimmed = label.trim();
+	return trimmed.length > 0 ? trimmed : null;
+}
+
+/** @returns {boolean} the fork provenance shape of record */
+function isOrigin(origin) {
+	return Boolean(origin
+		&& typeof origin === "object"
+		&& typeof origin.session === "string" && origin.session
+		&& typeof origin.entry === "string" && origin.entry);
+}

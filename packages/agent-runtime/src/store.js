@@ -10,7 +10,7 @@
 
 import { AgentIsolationError } from "./errors.js";
 
-export const STORE_SCOPES = ["memory", "topics", "keyset", "soul"];
+export const STORE_SCOPES = ["memory", "topics", "keyset", "soul", "sessions"];
 
 /**
  * Reject a key that attempts to escape (or forge) a member namespace.

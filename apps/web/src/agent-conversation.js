@@ -15,7 +15,75 @@ export const CONVERSATION_EVENT_TYPES = [
   "conversation.entry",
   "conversation.tool",
   "conversation.state",
+  "conversation.label",
 ];
+
+/** The member's standing conversation of record (the pre-172 single pane):
+ * the hub's session coalescing id — untagged pre-session history reads here. */
+export const CONVERSATION_DEFAULT_ID = "default";
+
+/**
+ * The conversation list of record (GET /agent/me/conversations) as
+ * application rows: recent-first, family-facing fields only (the fork
+ * provenance reads as "branched from", never as internals).
+ */
+export function conversationsFromList(read) {
+  return sortConversations((Array.isArray(read?.conversations) ? read.conversations : [])
+    .filter((row) => typeof row?.id === "string" && row.id)
+    .map((row) => ({
+      id: row.id,
+      label: typeof row.label === "string" ? row.label : null,
+      createdAt: row.createdAt ?? null,
+      updatedAt: row.updatedAt ?? null,
+      origin: row.origin && typeof row.origin.session === "string" ? { session: row.origin.session, entry: row.origin.entry ?? null } : null,
+    })));
+}
+
+function sortConversations(rows) {
+  return [...rows].sort((a, b) => String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? ""))
+    || String(b.id).localeCompare(String(a.id)));
+}
+
+/** One create/fork result joins the list (replace-or-prepend), recent-first. */
+export function upsertConversationRow(conversations, conversation) {
+  if (!conversation?.id) return conversations;
+  const row = {
+    id: conversation.id,
+    label: typeof conversation.label === "string" ? conversation.label : null,
+    createdAt: conversation.createdAt ?? null,
+    updatedAt: conversation.updatedAt ?? null,
+    origin: conversation.origin && typeof conversation.origin.session === "string" ? { session: conversation.origin.session, entry: conversation.origin.entry ?? null } : null,
+  };
+  return sortConversations([...conversations.filter((c) => c.id !== row.id), row]);
+}
+
+/** A label of record (agent naming or member rename) updates the list live. */
+export function conversationRowsAfterLabel(conversations, sessionId, label) {
+  if (typeof sessionId !== "string" || typeof label !== "string") return conversations;
+  let touched = false;
+  const next = conversations.map((row) => {
+    if (row.id !== sessionId) return row;
+    if (row.label === label && String(row.updatedAt ?? "") !== "") return row;
+    touched = true;
+    return { ...row, label };
+  });
+  return touched ? sortConversations(next) : conversations;
+}
+
+/** Activity in ANY of the member's conversations stamps the list position
+ * (the recent-first list is a projection over the session index). */
+export function conversationRowsAfterActivity(conversations, sessionId, at) {
+  if (typeof sessionId !== "string" || !at) return conversations;
+  let touched = false;
+  const next = conversations.map((row) => {
+    if (row.id !== sessionId) return row;
+    if (String(row.updatedAt ?? "").localeCompare(at) >= 0) return row;
+    touched = true;
+    return { ...row, updatedAt: at };
+  });
+  return touched ? sortConversations(next) : conversations;
+}
+
 
 /**
  * The conversation state machine (ac: event application, idempotent settle
@@ -25,7 +93,7 @@ export const CONVERSATION_EVENT_TYPES = [
  * token, or other envelope fields, so its renderer has nothing to leak.
  */
 export function emptyConversationState() {
-  return { entries: [], pending: {}, pendingOrder: [], provenanceByTurn: {} };
+  return { sessionId: null, label: null, hasMore: false, entries: [], pending: {}, pendingOrder: [], provenanceByTurn: {} };
 }
 
 /** The history read (GET /agent/me/conversation) as application state:
@@ -33,15 +101,60 @@ export function emptyConversationState() {
 export function conversationFromRead(read) {
   const rows = (Array.isArray(read?.entries) ? read.entries : [])
     .filter((entry) => entry?.id)
-    .map((entry) => ({ entry, provenance: null }));
-  return { ...emptyConversationState(), entries: rows };
+    .map((entry) => ({ entry: rowEntry(entry), provenance: null }));
+  return { ...emptyConversationState(), sessionId: read?.session?.id ?? null, label: read?.session?.label ?? null, entries: rows };
 }
 
-function rowOf(entry, provenance) {
-  return { entry: {
+/**
+ * One page of one conversation's history (GET /agent/me/conversations/:id/entries,
+ * PORCH-172) as application state: the newest window first, `hasMore` from
+ * the read, the conversation's own id so the live envelope routing holds.
+ */
+export function conversationFromEntriesPage(page, sessionId) {
+  const rows = (Array.isArray(page?.entries) ? page.entries : [])
+    .filter((entry) => entry?.id)
+    .map((entry) => ({ entry: rowEntry(entry), provenance: null, streamId: entry.session ?? sessionId ?? null }));
+  return {
+    ...emptyConversationState(),
+    sessionId: sessionId ?? null,
+    label: page?.session?.label ?? null,
+    hasMore: Boolean(page?.hasMore),
+    entries: rows,
+  };
+}
+
+/**
+ * An older page folds in front (the "load earlier" boundary): deduped by
+ * id, ordering kept chronological, `hasMore` rides the page of record —
+ * copy-on-write, nothing guessed.
+ */
+export function prependConversationPage(state, page, sessionId) {
+  if (state.sessionId !== (sessionId ?? null)) return state;
+  const older = (Array.isArray(page?.entries) ? page.entries : [])
+    .filter((entry) => entry?.id && !state.entries.some((row) => row.entry.id === entry.id))
+    .map((entry) => ({ entry: rowEntry(entry), provenance: null, streamId: entry.session ?? sessionId ?? null }));
+  if (!older.length && Boolean(page?.hasMore) === state.hasMore) return state;
+  return {
+    ...state,
+    entries: [...older.slice().reverse().concat(state.entries).sort((a, b) => String(a.entry.id).localeCompare(String(b.entry.id)))],
+    hasMore: Boolean(page?.hasMore),
+  };
+}
+
+function rowEntry(entry) {
+  return {
     id: entry.id, role: entry.role, text: typeof entry.text === "string" ? entry.text : "",
     topic: entry.topic ?? null, at: entry.at ?? null,
-  }, provenance: provenance ?? null };
+  };
+}
+
+function rowOf(entry, provenance, streamId = null) {
+  return { entry: rowEntry(entry), provenance: provenance ?? null, ...(streamId ? { streamId } : {}) };
+}
+
+/** The conversation this envelope belongs to (routing only; never state). */
+function envelopeSession(envelope, entry = null) {
+  return envelope?.session ?? entry?.session ?? null;
 }
 
 /** The one pending turn still streaming (FIFO of stream-opened turns). */
@@ -51,12 +164,27 @@ function lastPendingTurn(state) {
 }
 
 /** Apply one socket arrival. Unknown types are ignored — the vocabulary is
- * closed, never guessed at. PORCH-168: tool rows ride this wire as
- * conversation.tool (each entry the runtime loop appends — successes AND
- * refused tool calls), so the pane renders the turn's real tool activity
- * live and a refusal renders its plain language inline. */
+ * closed, never guessed at. PORCH-172: every envelope names its conversation
+ * (`session`); an envelope for ANOTHER conversation of the member's changes
+ * nothing here — the pane renders its own conversation, the member's list
+ * rides its own activity seam (the fan-out is member-scoped: the member
+ * receives everything, each conversation renders its own). PORCH-168: tool
+ * rows ride this wire as conversation.tool (each entry the runtime loop
+ * appends — successes AND refused tool calls), so the pane renders the
+ * turn's real tool activity live and a refusal renders its plain language
+ * inline. */
 export function applyConversationEvent(state, envelope) {
   if (!CONVERSATION_EVENT_TYPES.includes(envelope?.type)) return state;
+  const sid = state.sessionId;
+  const target = envelope.type === "conversation.label"
+    ? envelope.session
+    : envelopeSession(envelope, envelope.entry);
+  if (sid !== null && target !== null && target !== sid) return state;
+  if (envelope.type === "conversation.label") {
+    if (typeof envelope.label !== "string" || !envelope.label) return state;
+    if (state.label === envelope.label) return state;
+    return { ...state, label: envelope.label };
+  }
   if (envelope.type === "conversation.token") {
     const { turnId, delta } = envelope;
     if (typeof turnId !== "string" || typeof delta !== "string" || !delta) return state;
@@ -73,7 +201,7 @@ export function applyConversationEvent(state, envelope) {
     const entry = envelope.entry;
     if (!entry?.id) return state;
     if (state.entries.some((row) => row.entry.id === entry.id)) return state; // replay: idempotent
-    return { ...state, entries: [...state.entries, rowOf(entry, null)] };
+    return { ...state, entries: [...state.entries, rowOf(entry, null, target)] };
   }
   if (envelope.type === "conversation.entry") {
     const entry = envelope.entry;
@@ -82,7 +210,7 @@ export function applyConversationEvent(state, envelope) {
     // A settled agent entry folds the turn it resolves — its provenance
     // (already arrived on the state wire) rides the row under the answer.
     const turnId = entry.role === "agent" ? lastPendingTurn(state) : null;
-    return settleEntry(state, entry, turnId ? state.provenanceByTurn[turnId] ?? null : null, turnId);
+    return settleEntry(state, entry, turnId ? state.provenanceByTurn[turnId] ?? null : null, turnId, target);
   }
   if (envelope.type === "conversation.state") {
     const { turnId, provenance } = envelope;
@@ -93,7 +221,7 @@ export function applyConversationEvent(state, envelope) {
   return state;
 }
 
-function settleEntry(state, entry, provenance, turnId = null) {
+function settleEntry(state, entry, provenance, turnId = null, streamId = null) {
   const pending = { ...state.pending };
   let pendingOrder = state.pendingOrder;
   if (turnId && pending[turnId] !== undefined) {
@@ -102,7 +230,7 @@ function settleEntry(state, entry, provenance, turnId = null) {
   }
   return {
     ...state,
-    entries: [...state.entries, rowOf(entry, provenance)],
+    entries: [...state.entries, rowOf(entry, provenance, streamId)],
     pending,
     pendingOrder,
   };
@@ -119,6 +247,10 @@ function settleEntry(state, entry, provenance, turnId = null) {
  */
 export function settleTurn(state, result) {
   if (!result?.turnId) return state;
+  // The sending session's own response of record: a settle for ANOTHER
+  // conversation of the member's never touches this pane's state (the
+  // routing law the envelopes carry).
+  if (state.sessionId !== null && result.session !== undefined && result.session !== null && result.session !== state.sessionId) return state;
   const { turnId, user, answer, provenance, toolEntries } = result;
   // Provenance of the turn rides both rows' association and the map (a
   // socket-settled answer without it gains the line at the state event).

@@ -14,6 +14,7 @@ import {
 	ToolRegistry,
 	MemoryStream,
 	TopicsStore,
+	SessionsStore,
 	KeysetStore,
 	MapBackend,
 	MemberStore,
@@ -21,6 +22,7 @@ import {
 	renderSoulInjection,
 	normalizeSoul,
 	DEFAULT_SOUL,
+	SESSION_DEFAULT,
 	McpClient,
 	StdioTransport,
 	MCP_PROTOCOL_VERSION,
@@ -36,6 +38,14 @@ test("public surface exposes the runtime of record", () => {
 	// memory / topics / SOUL injection / keysets
 	assert.equal(typeof MemoryStream, "function");
 	assert.equal(typeof TopicsStore, "function");
+	// PORCH-172: the conversation session model rides the public surface —
+	// the session index of record and the standing conversation id.
+	assert.equal(typeof SessionsStore, "function");
+	assert.equal(typeof SessionsStore.prototype.create, "function");
+	assert.equal(typeof SessionsStore.prototype.list, "function");
+	assert.equal(typeof SessionsStore.prototype.rename, "function");
+	assert.equal(typeof SessionsStore.prototype.touch, "function");
+	assert.equal(SESSION_DEFAULT, "default");
 	assert.equal(typeof KeysetStore, "function");
 	assert.equal(typeof renderSoulInjection, "function");
 	assert.equal(typeof normalizeSoul, "function");

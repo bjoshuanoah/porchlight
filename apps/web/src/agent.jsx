@@ -20,7 +20,7 @@
 // exists anywhere else.
 //
 // Pure logic and copy ride agent-model.js; the wire rides agent-actions.js.
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle,
   FormControl, FormControlLabel, IconButton, InputLabel, MenuItem, Paper,
@@ -34,8 +34,12 @@ import { AddUserPicker } from "./picker.jsx";
 // PORCH-165: the conversation state machine (event application, idempotent
 // settle) and the standing outage bound of record. The state machine is the
 // pure module (live.js twin); the transport rides agent-chat.js at app scope.
+// PORCH-172: the conversations list helpers and the page-bounded history
+// reads ride the same pure module — no parallel state, no second store.
 import {
-  applyConversationEvent, conversationFromRead, emptyConversationState, settleTurn, toolRefusalCopy,
+  applyConversationEvent, conversationFromEntriesPage, conversationRowsAfterActivity,
+  conversationRowsAfterLabel, conversationsFromList, emptyConversationState, prependConversationPage,
+  settleTurn, toolRefusalCopy, upsertConversationRow,
 } from "./agent-conversation.js";
 import { STALE_RECOVERY_MAX_ATTEMPTS } from "./stale-recovery.js";
 import { viewerRole } from "./member-directory.js";
@@ -817,6 +821,30 @@ export function AssignForm({ profiles, busy, error, onAssign, loadCandidates = n
  * mounts `scope` parts — "agents" (member card + assignments) and "llm"
  * (the model profiles). The top-level nav item does NOT render this tab — it
  * renders MemberAgentEntry, the member's own named agent surface. */
+/** PORCH-172: the member's conversations of record — the list (a
+ * projection over the runtime session index, recent-first), switching, and
+ * starting a fresh conversation. Pure surface. */
+export function ConversationList({ conversations, selectedId = null, onSelect, onStart }) {
+  const rows = Array.isArray(conversations) ? conversations : [];
+  return (
+    <Box sx={{ mt: 2 }}>
+      <Stack direction="row" spacing={0.5} sx={{ alignItems: "center", flexWrap: "wrap", rowGap: 0.5 }}>
+        {rows.map((row) => (
+          <Button key={row.id} size="small" variant={row.id === selectedId ? "contained" : "outlined"}
+            onClick={() => onSelect?.(row.id)} sx={{ textTransform: "none" }}>
+            {row.label ?? (row.origin ? "Branched conversation" : "Conversation")}
+          </Button>
+        ))}
+        {onStart && (
+          <Button size="small" startIcon={<AddOutlined />} onClick={onStart} sx={{ textTransform: "none" }}>
+            New conversation
+          </Button>
+        )}
+      </Stack>
+    </Box>
+  );
+}
+
 /** PORCH-165: the member agent's conversation pane — the member's runtime
  * memory stream rendered. PORCH-167 (identity + privacy posture): the pane
  * renders the agent's name and member labels — names, never DIDs. History
@@ -835,8 +863,11 @@ export function AssignForm({ profiles, busy, error, onAssign, loadCandidates = n
  * secret-ref — the state machine reads the envelope field-by-field, so the
  * renderer has no internals to print. Pure surface: state in props, actions
  * via callbacks; the app-scope stream (main.jsx) feeds the events. */
-export function ConversationPane({ agent, model, conversation, streamState, degraded, sendBusy = false, onSend }) {
+export function ConversationPane({ agent, model, conversation, streamState, degraded, sendBusy = false, onSend, onLoadEarlier, onFork, onRename, forkBusy = false }) {
   const [draft, setDraft] = useState("");
+  const [renaming, setRenaming] = useState(false);
+  const [labelDraft, setLabelDraft] = useState("");
+  const [renameBusy, setRenameBusy] = useState(false);
   const rows = conversation?.entries ?? [];
   const pendings = (conversation?.pendingOrder ?? [])
     .filter((turnId) => typeof conversation?.pending?.[turnId] === "string" && conversation.pending[turnId] !== "")
@@ -864,9 +895,37 @@ export function ConversationPane({ agent, model, conversation, streamState, degr
     onSend?.(text);
     setDraft("");
   };
+  const startRename = () => {
+    setLabelDraft(conversation?.label ?? "");
+    setRenaming(true);
+  };
+  const saveRename = async () => {
+    if (!labelDraft.trim()) return;
+    setRenameBusy(true);
+    try {
+      await onRename?.(labelDraft.trim());
+      setRenaming(false);
+    } finally {
+      setRenameBusy(false);
+    }
+  };
   return (
     <Box sx={{ mt: 2 }}>
-      <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>Conversation</Typography>
+      {/* PORCH-172: the conversation of record heads the pane — the agent
+          named it from the first exchange; the member may rename it inline. */}
+      <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+        <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>{conversation?.label ?? "Conversation"}</Typography>
+        {renaming ? (
+          <>
+            <TextField size="small" label="Name this conversation" value={labelDraft} autoFocus
+              onChange={(event) => setLabelDraft(event.target.value)} sx={{ minWidth: 220 }} />
+            <Button size="small" variant="outlined" onClick={() => void saveRename()} disabled={renameBusy || !labelDraft.trim()}>Save name</Button>
+            <Button size="small" onClick={() => setRenaming(false)} disabled={renameBusy}>Cancel</Button>
+          </>
+        ) : (
+          <Button size="small" onClick={startRename} sx={{ minWidth: 0 }}>Rename</Button>
+        )}
+      </Stack>
       {rearming && (
         <Typography variant="body2" sx={{ color: "text.muted", mt: 0.5 }}>Reconnecting…</Typography>
       )}
@@ -883,6 +942,11 @@ export function ConversationPane({ agent, model, conversation, streamState, degr
         </Alert>
       )}
       <Stack spacing={1} sx={{ mt: 1 }}>
+        {conversation?.hasMore && (
+          <Button size="small" onClick={() => void onLoadEarlier?.()} sx={{ alignSelf: "center" }}>
+            Load earlier messages
+          </Button>
+        )}
         {rows.map((row) => (row.entry.role === "tool" ? (() => {
           // PORCH-168: a refused tool call renders the hub's plain-language
           // refusal INLINE in the conversation — never a silent drop, never
@@ -903,6 +967,11 @@ export function ConversationPane({ agent, model, conversation, streamState, degr
             <Typography variant="body2" sx={{ whiteSpace: "pre-wrap" }}>{row.entry.text}</Typography>
             {row.entry.role === "agent" && provenanceOf(row) && (
               <Typography variant="caption" sx={{ color: "text.muted" }}>via {provenanceOf(row)}</Typography>
+            )}
+            {onFork && (
+              <Button size="small" variant="text" onClick={() => onFork(row.entry.id)} disabled={forkBusy} sx={{ display: "block", minWidth: 0, px: 0, py: 0, textTransform: "none" }}>
+                Branch here
+              </Button>
             )}
           </Box>
         )))}
@@ -952,10 +1021,19 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
   // PORCH-165: the conversation pane's state — the runtime memory stream's
   // rows, the app-scope socket's stream fact, the typed degradation, and the
   // pane's own read refusal (named inline, never silent).
+  // PORCH-172: the full conversation model rides the same state family —
+  // the conversations list (recent-first), the selected conversation's
+  // page-bounded history, forks, and the member rename. No parallel store:
+  // every read and event is the member's one runtime memory stream.
   const [conversation, setConversation] = useState(() => emptyConversationState());
+  const [conversations, setConversations] = useState(null); // null = still reading; [] = none yet
+  const [selectedId, setSelectedId] = useState(null);
+  const selectedIdRef = useRef(null);
+  selectedIdRef.current = selectedId;
   const [streamState, setStreamState] = useState(null);
   const [degraded, setDegraded] = useState(null);
   const [sendBusy, setSendBusy] = useState(false);
+  const [forkBusy, setForkBusy] = useState(false);
   const [paneError, setPaneError] = useState("");
 
   const reload = async () => {
@@ -977,31 +1055,64 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
     else setAgent(null); // eslint-disable-line react-hooks/exhaustive-deps
   }, [actions?.loadMyAgent]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // The history read rides the conversation surface of record
-  // (GET /agent/me/conversation — the runtime memory stream itself).
-  const reloadConversation = async () => {
-    try {
-      const read = await actions.loadConversation();
-      setConversation(conversationFromRead(read));
-      setPaneError("");
-    } catch (failure) {
-      setPaneError(messageOf(failure));
-    }
+  // The history read rides the conversation surfaces of record: the
+  // conversations list (GET /agent/me/conversations, recent-first) and the
+  // selected conversation's page-bounded history (GET entries — the member's
+  // one runtime memory stream, served windowed; PORCH-172). Selection picks
+  // the most recent conversation the stream carries.
+  const reloadConversations = async () => {
+    const read = await actions.loadConversations();
+    const rows = conversationsFromList(read);
+    setConversations(rows);
+    setSelectedId((current) => current ?? rows[0]?.id ?? null);
+    return rows;
+  };
+  const reloadEntries = async (conversationId) => {
+    const page = await actions.loadConversationEntries(conversationId);
+    setConversation(conversationFromEntriesPage(page, conversationId));
   };
 
   useEffect(() => {
-    if (!agent || typeof actions?.loadConversation !== "function") return undefined;
-    void reloadConversation();
+    if (!agent || typeof actions?.loadConversations !== "function") return undefined;
+    void reloadConversations().catch((failure) => setPaneError(messageOf(failure)));
     return undefined;
   }, [agent?.agentId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!selectedId || typeof actions?.loadConversationEntries !== "function") return undefined;
+    setConversation(emptyConversationState());
+    setDegraded(null);
+    void reloadEntries(selectedId).catch((failure) => setPaneError(messageOf(failure)));
+    return undefined;
+  }, [selectedId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The app-scope conversation stream (main.jsx opens it once): the pane
   // subscribes here, it never opens a socket. Transient losses re-arm via
   // the stream's own discipline; events ride the agent-chat state machine.
+  // PORCH-172: every envelope names its conversation — the open pane applies
+  // only its own (the state machine's routing law), and the member's OTHER
+  // conversations stamp the list live (labels rename rows, activity keeps
+  // the recent-first order honest). The fan-out is member-scoped: the member
+  // receives everything the hub emits for their did, each conversation
+  // renders only its own.
   useEffect(() => {
     if (!agent || typeof actions?.subscribeConversation !== "function") return undefined;
     return actions.subscribeConversation({
-      onEvent: (envelope) => setConversation((state) => applyConversationEvent(state, envelope)),
+      onEvent: (envelope) => {
+        setConversation((state) => applyConversationEvent(state, envelope));
+        const sid = typeof envelope?.session === "string" && envelope.session
+          ? envelope.session
+          : envelope?.entry?.session ?? null;
+        if (!sid) return;
+        if (envelope?.type === "conversation.label") {
+          setConversations((rows) => conversationRowsAfterLabel(rows ?? [], sid, envelope.label));
+          return;
+        }
+        if (sid !== selectedIdRef.current) {
+          setConversations((rows) => conversationRowsAfterActivity(rows ?? [], sid,
+            envelope?.entry?.at ?? new Date().toISOString()));
+        }
+      },
       onState: (state) => setStreamState(state),
     });
   }, [agent?.agentId, typeof actions?.subscribeConversation]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1028,21 +1139,80 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
   };
 
   // One send per turn: the settled POST response folds the streamed bubble
-  // and the honest record; a typed degradation renders NAMED (never silent,
-  // never a transient transport error) and the stream's user-entry event —
-  // the user text stays in the memory stream — is re-read into the history.
+  // and the honest record (it names the conversation it rode — a settle for
+  // another conversation never touches this pane); a typed degradation
+  // renders NAMED (never silent, never a transient transport error) and the
+  // pane re-reads the conversation's window from the stream of record.
   const sendConversation = async (text) => {
     setSendBusy(true);
     try {
-      const result = await actions.sendMessage(text);
+      const result = await actions.sendMessage(text, selectedId);
       setConversation((state) => settleTurn(state, result));
+      setConversations((rows) => conversationRowsAfterActivity(rows ?? [], result?.session ?? selectedId, new Date().toISOString()));
       setDegraded(null);
       setPaneError("");
     } catch (failure) {
       setDegraded(failure);
-      void reloadConversation();
+      if (selectedId) {
+        void reloadEntries(selectedId).catch(() => {});
+        void reloadConversations().catch(() => {});
+      }
     } finally {
       setSendBusy(false);
+    }
+  };
+
+  // PORCH-172: branch from any point — the fork seeds a new conversation
+  // carrying the context through that entry and opens it; the parent
+  // conversation is never mutated (the stream is append-only).
+  const forkFrom = async (entryId) => {
+    setForkBusy(true);
+    try {
+      const result = await actions.forkConversation(selectedId, entryId);
+      setConversations((rows) => upsertConversationRow(rows ?? [], result?.conversation));
+      if (result?.conversation?.id) setSelectedId(result.conversation.id);
+      setPaneError("");
+    } catch (failure) {
+      setPaneError(messageOf(failure));
+    } finally {
+      setForkBusy(false);
+    }
+  };
+
+  // The member renames the conversation of record (PORCH-172): the label is
+  // the member's choice; the list re-renders from the returned record.
+  const renameSelected = async (label) => {
+    const result = await actions.renameConversation(selectedId, label);
+    const renamed = result?.conversation;
+    setConversations((rows) => upsertConversationRow(rows ?? [], renamed));
+    if (renamed?.label !== undefined) {
+      setConversation((state) => state.sessionId === renamed?.id ? { ...state, label: renamed.label ?? null } : state);
+    }
+  };
+
+  // A fresh conversation: a new runtime session on the member's memory
+  // stream — no history, named by the agent at its first exchange.
+  const startConversation = async () => {
+    try {
+      const result = await actions.startConversation();
+      setConversations((rows) => upsertConversationRow(rows ?? [], result?.conversation));
+      if (result?.conversation?.id) setSelectedId(result.conversation.id);
+      setPaneError("");
+    } catch (failure) {
+      setPaneError(messageOf(failure));
+    }
+  };
+
+  // The load-earlier boundary: the page of record before the oldest row
+  // shown (the full-fidelity stream, served windowed — PORCH-172).
+  const loadEarlier = async () => {
+    const oldest = conversation?.entries?.[0]?.entry?.id ?? null;
+    if (!oldest || !selectedId) return;
+    try {
+      const page = await actions.loadConversationEntries(selectedId, { before: oldest });
+      setConversation((state) => prependConversationPage(state, page, selectedId));
+    } catch (failure) {
+      setPaneError(messageOf(failure));
     }
   };
 
@@ -1080,6 +1250,14 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
               <Button size="small" variant="outlined" onClick={() => navigate("/settings/ai/llm-settings")}>LLM Settings</Button>
             )}
           </Stack>
+          {/* PORCH-172: the member's conversations — switch, restart fresh,
+              branch (from any point inside the pane), rename inline. */}
+          <ConversationList
+            conversations={conversations}
+            selectedId={selectedId}
+            onSelect={(conversationId) => setSelectedId(conversationId)}
+            onStart={() => void startConversation()}
+          />
           <ConversationPane
             agent={agent}
             model={model}
@@ -1088,6 +1266,10 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
             degraded={degraded}
             sendBusy={sendBusy}
             onSend={sendConversation}
+            onLoadEarlier={() => void loadEarlier()}
+            onFork={(entryId) => void forkFrom(entryId)}
+            onRename={renameSelected}
+            forkBusy={forkBusy}
           />
           {paneError && <Alert severity="warning" sx={{ mt: 1 }}>{paneError}</Alert>}
         </>
