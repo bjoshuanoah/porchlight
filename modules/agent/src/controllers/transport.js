@@ -32,6 +32,11 @@ const STATUS_BY_CODE = {
   // seam being unwired is a 503 named state, never a fake store.
   E_AGENT_REQUIRED: 409,
   E_STORE_NOT_CONFIGURED: 503,
+  // PORCH-172: the conversations vocabulary — a foreign conversation or
+  // branch point is simply not on the member's own stream (named plainly,
+  // never guessed), and a bad page bound is a 400.
+  E_CONVERSATION_NOT_FOUND: 404,
+  E_CONVERSATION_ENTRY_NOT_FOUND: 404,
   // PORCH-164: the LLM Settings endpoint-management vocabulary.
   E_ENDPOINT_NOT_FOUND: 404,
   E_ENDPOINT_DELETE_REFERENCED: 409,

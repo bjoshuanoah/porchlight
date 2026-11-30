@@ -10,8 +10,9 @@
 // storage seam, cross-member authority mismatch refuses at the delegation
 // seam — both fail closed and both land on the refusal trail.
 
-import { MemoryStream } from "./memory.js";
+import { MemoryStream, SESSION_DEFAULT } from "./memory.js";
 import { TopicsStore } from "./topics.js";
+import { SessionsStore } from "./sessions.js";
 import { KeysetStore } from "./keyset.js";
 import { createMemberStores } from "./store.js";
 import { renderSoulInjection, DEFAULT_SOUL, normalizeSoul } from "./soul.js";
@@ -40,6 +41,7 @@ export class AgentEntity {
 		});
 		this.topics = new TopicsStore({ store: this.#stores.topics });
 		this.memory = new MemoryStream({ store: this.#stores.memory, topics: this.topics });
+		this.sessions = new SessionsStore({ store: this.#stores.sessions });
 		this.keyset = new KeysetStore({ store: this.#stores.keyset });
 		runtime.logLine(memberId, "agent entity created");
 	}
@@ -105,25 +107,35 @@ export class AgentEntity {
 	 * after the SOUL injection); the caller carries standing family laws —
 	 * the loop invents none.
 	 *
-	 * @param {{ text: string, topic?: string, maxToolTurns?: number, onToken?: (delta: string) => void, onTool?: (event: { tool: string, ok: boolean, error: string | null, entry: object }) => void, notes?: string[] }} input
+	 * @param {{ text: string, topic?: string, session?: string, maxToolTurns?: number, onToken?: (delta: string) => void, onTool?: (event: { tool: string, ok: boolean, error: string | null, entry: object }) => void, notes?: string[] }} input
 	 * @returns {Promise<{ text: string, provenance: object, toolsUsed: string[] }>}
 	 */
-	async runTurn({ text, topic = "general", maxToolTurns = 6, onToken, onTool, notes }) {
+	async runTurn({ text, topic = "general", session, maxToolTurns = 6, onToken, onTool, notes }) {
 		if (typeof text !== "string" || text.length === 0) {
 			throw new TypeError("AgentEntity.runTurn: text required");
 		}
+		if (session !== undefined && (typeof session !== "string" || session.trim().length === 0)) {
+			throw new TypeError("AgentEntity.runTurn: session must be a non-empty string");
+		}
+		const sid = session ?? SESSION_DEFAULT;
+		// The conversation's own history is the context of record (PORCH-172):
+		// one session on the member's memory stream, read by session — the
+		// other conversations' entries never ride this turn's assembly, and
+		// the default conversation coalesces the pre-session single-pane
+		// history. Nothing is read from anywhere but the one stream.
+		const chat = async () => (await this.memory.bySession(sid)).map((e) => this.#toChatMessage(e));
 		await this.topics.ensure(topic);
-		await this.memory.append({ role: "user", text, topic });
+		await this.memory.append({ role: "user", text, topic, session: sid });
 		const toolsUsed = [];
 		// The caller's standing laws ride the system message after the SOUL
 		// injection — observational context the member-facing surface carries
-		// (PORCH-168's honest-capability law); the loop invents none itself.
+		// (PORCH-168's honest-capability law); the loop invents none.
 		const noteRide = Array.isArray(notes) && notes.length > 0 ? `\n\n${notes.join("\n\n")}` : "";
 
 		for (let turn = 0; ; turn++) {
 			const messages = [
 				{ role: "system", content: `${await this.soulInjection()}${noteRide}` },
-				...(await this.memory.all()).map((e) => this.#toChatMessage(e)),
+				...(await chat()),
 			];
 			if (turn >= maxToolTurns) {
 				throw new Error(`agent loop exceeded maxToolTurns (${maxToolTurns}) without a settled answer — never silent`);
@@ -150,11 +162,11 @@ export class AgentEntity {
 
 			const calls = Array.isArray(response?.toolCalls) ? response.toolCalls : [];
 			if (calls.length === 0) {
-				await this.memory.append({ role: "agent", text: String(response?.text ?? ""), topic });
+				await this.memory.append({ role: "agent", text: String(response?.text ?? ""), topic, session: sid });
 				return { text: String(response?.text ?? ""), provenance: this.lastProvenance, toolsUsed };
 			}
 
-			await this.memory.append({ role: "agent", text: String(response?.text ?? ""), topic });
+			await this.memory.append({ role: "agent", text: String(response?.text ?? ""), topic, session: sid });
 			for (const call of calls) {
 				if (!call || typeof call.name !== "string" || !call.name) {
 					throw new Error("inference returned a tool call without a name — refusing the turn");
@@ -172,7 +184,7 @@ export class AgentEntity {
 				// The record first, the report second (PORCH-168): the entry is
 				// the stream of record; onTool observes it — refusals included,
 				// so the conversation surface can render them inline.
-				const entry = await this.memory.append({ role: "tool", text: JSON.stringify(outcome), topic, tool: call.name });
+				const entry = await this.memory.append({ role: "tool", text: JSON.stringify(outcome), topic, session: sid, tool: call.name });
 				if (typeof onTool === "function") {
 					onTool({ tool: entry.tool, ok: outcome.ok, error: outcome.ok ? null : outcome.error ?? null, entry });
 				}

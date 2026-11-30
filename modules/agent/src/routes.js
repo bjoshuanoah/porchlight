@@ -79,6 +79,15 @@ export function createAgentRouter({ governance, member }) {
   router.get("/me/conversation", member.conversation);
   router.post("/me/conversation/messages", member.sendMessage);
 
+  // PORCH-172: the full conversation model — the list (a projection over
+  // the runtime session index), one conversation's page-bounded history,
+  // a fresh conversation, the member rename, and the fork from any point.
+  router.get("/me/conversations", member.listConversations);
+  router.get("/me/conversations/:id/entries", member.readConversationEntries);
+  router.post("/me/conversations", member.createMemberConversation);
+  router.put("/me/conversations/:id", member.renameMemberConversation);
+  router.post("/me/conversations/:id/fork", member.forkMemberConversation);
+
   return router;
 }
 

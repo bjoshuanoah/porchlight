@@ -102,12 +102,58 @@ export class MemberController {
     });
   };
 
-  /** POST /me/conversation/messages {text} (PORCH-165) — one member turn; returns after settle. The typed degradation (E_PROVIDER_DEGRADED et al.) rethrows to the transport map — never a silent fallback. */
+  /** POST /me/conversation/messages {text, session?} (PORCH-165/172) — one member turn; returns after settle. The typed degradation (E_PROVIDER_DEGRADED et al.) rethrows to the transport map — never a silent fallback. */
   sendMessage = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
       const body = typeof req.body === "object" && req.body !== null ? req.body : {};
-      return this.conversations.send({ did, text: body.text });
+      return this.conversations.send({ did, text: body.text, session: body.session });
+    });
+  };
+
+  /** GET /me/conversations (PORCH-172) — the conversation list of record: a projection over the member's runtime session index, recent-first. */
+  listConversations = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#memberDid(req);
+      return this.conversations.conversations(did);
+    });
+  };
+
+  /** GET /me/conversations/:id/entries?before=&limit= (PORCH-172) — one conversation's history, page-bounded (the full-fidelity stream serves windowed). */
+  readConversationEntries = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#memberDid(req);
+      return this.conversations.conversationEntries(did, req.params?.id, {
+        before: req.query?.before ?? null,
+        limit: req.query?.limit,
+      });
+    });
+  };
+
+  /** POST /me/conversations {label?} (PORCH-172) — start a fresh conversation. */
+  createMemberConversation = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#memberDid(req);
+      const body = typeof req.body === "object" && req.body !== null ? req.body : {};
+      return this.conversations.createConversation(did, { label: body.label ?? null });
+    });
+  };
+
+  /** PUT /me/conversations/:id {label} (PORCH-172) — the member renames the conversation; the label of record is the member's choice. */
+  renameMemberConversation = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#memberDid(req);
+      const body = typeof req.body === "object" && req.body !== null ? req.body : {};
+      return this.conversations.renameConversation(did, req.params?.id, body.label);
+    });
+  };
+
+  /** POST /me/conversations/:id/fork {throughEntryId} (PORCH-172) — branch from any point; a new conversation seeded with the context through that point, the parent untouched. */
+  forkMemberConversation = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#memberDid(req);
+      const body = typeof req.body === "object" && req.body !== null ? req.body : {};
+      return this.conversations.forkConversation(did, req.params?.id, body.throughEntryId);
     });
   };
 }

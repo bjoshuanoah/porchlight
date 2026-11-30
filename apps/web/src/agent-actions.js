@@ -37,13 +37,27 @@ export function createAgentActions({ active } = {}) {
       method: "POST", body: JSON.stringify({ name }),
     }),
 
-    // PORCH-165: the member agent's conversation — the history read (the
-    // runtime memory stream's own rows) and one send per turn. The typed
-    // degradation (E_PROVIDER_DEGRADED, 503) rides the thrown error's code
-    // and renders NAMED in the pane — never a silent fallback.
-    loadConversation: () => request(connection(), "agent/me/conversation"),
-    sendMessage: (text) => request(connection(), "agent/me/conversation/messages", {
-      method: "POST", body: JSON.stringify({ text: String(text ?? "") }),
+    // PORCH-165/172: the member agent's conversation — the conversations
+    // list (a projection over the runtime session index), one
+    // conversation's page-bounded history, a fresh conversation, the
+    // member rename, the fork from any point, and one send per turn (the
+    // send names the conversation it rides). The typed degradation
+    // (E_PROVIDER_DEGRADED, 503) rides the thrown error's code and renders
+    // NAMED in the pane — never a silent fallback.
+    loadConversations: () => request(connection(), "agent/me/conversations"),
+    loadConversationEntries: (conversationId, { before } = {}) =>
+      request(connection(), `agent/me/conversations/${enc(conversationId)}/entries${before ? `?before=${enc(before)}` : ""}`),
+    startConversation: (label = null) => request(connection(), "agent/me/conversations", {
+      method: "POST", body: JSON.stringify({ label: label ?? null }),
+    }),
+    renameConversation: (conversationId, label) => request(connection(), `agent/me/conversations/${enc(conversationId)}`, {
+      method: "PUT", body: JSON.stringify({ label: String(label ?? "") }),
+    }),
+    forkConversation: (conversationId, throughEntryId) => request(connection(), `agent/me/conversations/${enc(conversationId)}/fork`, {
+      method: "POST", body: JSON.stringify({ throughEntryId: String(throughEntryId ?? "") }),
+    }),
+    sendMessage: (text, sessionId) => request(connection(), "agent/me/conversation/messages", {
+      method: "POST", body: JSON.stringify({ text: String(text ?? ""), ...(sessionId ? { session: String(sessionId) } : {}) }),
     }),
 
     // PORCH-162: the discovery-led create-profile flow — every scan rides

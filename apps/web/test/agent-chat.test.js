@@ -17,7 +17,7 @@ import { Server as SocketIOServer } from "socket.io";
 
 import { openConversationStream, closeConversationStreams } from "../src/agent-chat.js";
 import {
-  applyConversationEvent, conversationFromRead, emptyConversationState, settleTurn,
+  CONVERSATION_DEFAULT_ID, applyConversationEvent, conversationFromEntriesPage, emptyConversationState, settleTurn,
 } from "../src/agent-conversation.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -38,7 +38,7 @@ async function paneSurface() {
   if (Surface) return Surface;
   await build({
     stdin: {
-      contents: 'export { MemberAgentEntry, ConversationPane } from "./src/agent.jsx";',
+      contents: 'export { MemberAgentEntry, ConversationPane, ConversationList } from "./src/agent.jsx";',
       resolveDir: webRoot, loader: "jsx", sourcefile: "entry.jsx",
     },
     bundle: true, format: "esm", jsx: "automatic", platform: "neutral",
@@ -55,6 +55,14 @@ const AGENT = { agentId: "member-agent_1", name: "Rosie", createdAt: "2026-11-28
 const MODEL_VIEW = { state: "running", model: { name: "Ollama GLM", modelId: "glm-5.3", providerClass: "local-server" }, reason: null, fallback: null, resolvedAt: "2026-11-28T10:00:00.000Z" };
 // The history read shape (GET /agent/me/conversation): chronological
 // runtime-memory rows; the tool row carries activity, not narration.
+// PORCH-172: the conversation reads ride the page-bounded entries vertical
+// (GET /agent/me/conversations/:id/entries) — same rows of record, served
+// windowed, with the conversation's own id carrying the live routing.
+const READ_PAGE = (entries = CONVERSATION_READ.entries) => ({
+  entries,
+  hasMore: false,
+  session: { id: "default", label: null, createdAt: null, updatedAt: null },
+});
 const CONVERSATION_READ = {
   agent: AGENT,
   model: MODEL_VIEW,
@@ -250,7 +258,7 @@ test("pane ac: the history renders chronologically with the agent name as the su
   const html = renderToString(React.createElement(ConversationPane, {
     agent: AGENT,
     model: MODEL_VIEW,
-    conversation: conversationFromRead(CONVERSATION_READ),
+    conversation: conversationFromEntriesPage(READ_PAGE(), CONVERSATION_DEFAULT_ID),
     streamState: { connected: true, established: true, attempts: 0 },
     degraded: null,
     onSend: () => {},
@@ -330,7 +338,7 @@ test("pane ac: token deltas render live into the pending bubble; the settle repl
 test("pane ac: the typed degradation renders NAMED from the 503 E_PROVIDER_DEGRADED shape — never silent, never a transient error", async () => {
   const { ConversationPane } = await paneSurface();
   const html = renderToString(React.createElement(ConversationPane, {
-    agent: AGENT, model: MODEL_VIEW, conversation: conversationFromRead(CONVERSATION_READ),
+    agent: AGENT, model: MODEL_VIEW, conversation: conversationFromEntriesPage(READ_PAGE(), CONVERSATION_DEFAULT_ID),
     degraded: { code: "E_PROVIDER_DEGRADED", message: "The assigned profile could not answer this time — the endpoint refused the ride." },
     onSend: () => {},
   }));
@@ -344,7 +352,7 @@ test("pane ac: the typed degradation renders NAMED from the 503 E_PROVIDER_DEGRA
 test("pane ac: a transient loss re-arms silently — no error element at any frame until the standing attempts bound is spent (PORCH-102/117)", async () => {
   const { ConversationPane } = await paneSurface();
   const render = (streamState) => renderToString(React.createElement(ConversationPane, {
-    agent: AGENT, model: MODEL_VIEW, conversation: conversationFromRead(CONVERSATION_READ),
+    agent: AGENT, model: MODEL_VIEW, conversation: conversationFromEntriesPage(READ_PAGE(), CONVERSATION_DEFAULT_ID),
     streamState, degraded: null, onSend: () => {},
   }));
   for (const attempts of [1, 2, 3 - 1]) {
@@ -380,9 +388,11 @@ test("wiring ac: the nav names the member's own agent once loaded, 'Agent' befor
   assert.match(mainSource, /else if \(route === "\/agent"\) page = <MemberAgentEntry actions=\{actions\} navigate=\{navigate\} memberLabel=\{identity\?\.name \?\? null\} \/>;/,
     "the pane rides the existing top-level agent surface — no new route family");
   // The wire file carries the contract routes exactly.
-  assert.match(actionsSource, /"agent\/me\/conversation"/);
+  assert.match(actionsSource, /"agent\/me\/conversations"/);
+  assert.match(actionsSource, /`agent\/me\/conversations\/\$\{enc\(conversationId\)\}\/entries/);
   assert.match(actionsSource, /"agent\/me\/conversation\/messages"/);
-  assert.match(actionsSource, /JSON\.stringify\(\{ text: String\(text \?\? ""\) \}\)/);
+  assert.match(actionsSource, /JSON\.stringify\(\{ text: String\(text \?\? ""\), \.\.\.\(sessionId \? \{ session: String\(sessionId\) \} : \{\}\) \}\)/,
+    "the send names the conversation it rides — the settled turn is the member's own record");
 });
 
 /* ---- the landing (PORCH-166: creation lands in conversation; the interstitial retires) ---- */
@@ -484,7 +494,7 @@ test("identity ac (PORCH-167): the member card carries the member's label beside
   // The pane's row labels are family language: the member is "You", the
   // agent its chosen name — a DID never renders as a row label.
   const pane = renderToString(React.createElement(ConversationPane, {
-    agent: AGENT, model: MODEL_VIEW, conversation: conversationFromRead(CONVERSATION_READ),
+    agent: AGENT, model: MODEL_VIEW, conversation: conversationFromEntriesPage(READ_PAGE(), CONVERSATION_DEFAULT_ID),
     degraded: null, onSend: () => {},
   }));
   assert.ok(pane.includes(">You<"), "member rows carry the family self-label");
@@ -515,7 +525,7 @@ test("privacy ac (PORCH-167): the DOM sweep covers the model read, the provenanc
   const leakyEntries = CONVERSATION_READ.entries.map((row) => ({
     ...row, did: LEAK_DID, endpointRef: "engine:ollama-endpoint", apiKey: "ak-settled-secret",
   }));
-  let state = conversationFromRead({ ...CONVERSATION_READ, entries: leakyEntries });
+  let state = conversationFromEntriesPage(READ_PAGE(leakyEntries), CONVERSATION_DEFAULT_ID);
   state = settleTurn(state, {
     ...POST_SETTLE,
     provenance: { ...POST_SETTLE.provenance, endpointRef: "engine:ollama-endpoint", token: "sk-settle" },
@@ -603,4 +613,120 @@ test("tool ac (PORCH-168): the refusal copy helper returns the plain-language er
   assert.equal(toolRefusalCopy({ role: "tool", text: "not json at all" }), null, "unparseable rows never invent copy");
   assert.equal(toolRefusalCopy({ role: "agent", text: JSON.stringify({ ok: false, error: "x" }) }), null, "non-tool rows never narrate");
   assert.equal(toolRefusalCopy({ role: "tool", text: JSON.stringify({ ok: false, error: "" }) }), null, "an empty refusal never renders as an empty bubble");
+});
+
+/* ---- PORCH-172: sessions and forks, the full conversation model ---------- */
+
+const LIST_READ = {
+  conversations: [
+    { id: "default", label: "Porch lights", createdAt: "2026-11-28T10:00:00.000Z", updatedAt: "2026-11-29T11:00:00.000Z", origin: null },
+    { id: "s000042-abc", label: null, createdAt: "2026-11-29T09:00:00.000Z", updatedAt: "2026-11-29T10:30:00.000Z", origin: null },
+    { id: "s000047-def", label: null, createdAt: "2026-11-29T12:00:00.000Z", updatedAt: "2026-11-29T12:30:00.000Z", origin: { session: "default", entry: "e000000003" } },
+  ],
+};
+
+test("sessions ac (PORCH-172 ac-1): every envelope names its conversation — another conversation's live arrival changes nothing on the open pane", () => {
+  // The member's own fan-out (their did) carries activity for BOTH
+  // conversations; the open pane applies only its own (the state machine's
+  // routing law) — the list rides its own activity seam.
+  let state = conversationFromEntriesPage(READ_PAGE([]), "default");
+  state = applyConversationEvent(state, { ...userEntryEvent, session: "default" });
+  assert.ok(state !== null && state.entries.length === 1, "the own conversation's settled entry lands");
+  const otherConversationToken = { type: "conversation.token", did: "did:porchlight:member", session: "s000042-abc", turnId: "turn_other", delta: "hello" };
+  const routed = applyConversationEvent(state, otherConversationToken);
+  assert.equal(routed, state, "another conversation's token never touches this pane's state");
+  const ownToken = applyConversationEvent(state, { ...token("Hel", "turn_2"), session: "default" });
+  assert.notEqual(ownToken, state, "the open conversation's own live arrival streams in");
+  // No session id on the state (a 165-era read) keeps applying — the
+  // routing law only narrows when the pane carries its conversation's id.
+  const unscoped = applyConversationEvent(emptyConversationState(), otherConversationToken);
+  assert.ok(unscoped.entries.length === 0 && unscoped.pending.turn_other === "hello");
+});
+
+test("sessions ac (PORCH-172 ac-1): the list is a projection — labels rename rows live, other conversations' activity stamps the recent-first order", async () => {
+  const { conversationsFromList, conversationRowsAfterLabel, conversationRowsAfterActivity } = await import("../src/agent-conversation.js");
+  let rows = conversationsFromList(LIST_READ);
+  assert.deepEqual(rows.map((row) => row.id), ["s000047-def", "default", "s000042-abc"], "recent-first by the session index's own updatedAt");
+  rows = conversationRowsAfterLabel(rows, "s000042-abc", "Weekend plans");
+  assert.equal(rows.find((row) => row.id === "s000042-abc")?.label, "Weekend plans");
+  rows = conversationRowsAfterActivity(rows, "s000042-abc", "2026-11-29T13:00:00.000Z");
+  assert.deepEqual(rows.map((row) => row.id), ["s000042-abc", "s000047-def", "default"], "the member's other conversation rises on activity");
+  assert.equal(conversationRowsAfterLabel(rows, "nope", "x"), rows, "an unknown conversation changes nothing");
+});
+
+test("sessions ac (PORCH-172 ac-3): the conversation label rides the wire — the agent's naming and the member's rename land on the pane header and the list", () => {
+  let state = conversationFromEntriesPage(READ_PAGE([]), "default");
+  state = applyConversationEvent(state, { type: "conversation.label", did: "did:porchlight:member", session: "default", label: "Porch lights", namedBy: "agent" });
+  assert.equal(state.label, "Porch lights", "the agent's first-exchange naming heads the pane");
+  const renamed = applyConversationEvent(state, { type: "conversation.label", did: "did:porchlight:member", session: "default", label: "Weekend plans", namedBy: "member" });
+  assert.equal(renamed.label, "Weekend plans", "a member rename rides the same label wire");
+  assert.equal(applyConversationEvent(renamed, { type: "conversation.label", did: "x", session: "other", label: "nope" }), renamed,
+    "another conversation's label event changes nothing here");
+});
+
+test("sessions ac (PORCH-172 ac-2): the fork rides the list — a branched conversation joins recent-first and carries its provenance as family words", async () => {
+  const { conversationsFromList, upsertConversationRow } = await import("../src/agent-conversation.js");
+  let rows = conversationsFromList(LIST_READ);
+  rows = upsertConversationRow(rows, { id: "s000048-xyz", label: null, createdAt: "2026-11-29T13:30:00.000Z", updatedAt: "2026-11-29T13:30:00.000Z", origin: { session: "default", entry: "e000000002" } });
+  assert.equal(rows[0]?.id, "s000048-xyz", "the fork lands at the head of the recent-first list");
+  assert.deepEqual(rows[0]?.origin, { session: "default", entry: "e000000002" });
+});
+
+test("sessions ac (PORCH-172 ac-2): the branch point rides the pane — Branch here on the conversation rows, and the forked pane opens its own history", async () => {
+  const { conversationsFromList } = await import("../src/agent-conversation.js");
+  const { ConversationList, ConversationPane } = await paneSurface();
+  const list = renderToString(React.createElement(ConversationList, {
+    conversations: conversationsFromList(LIST_READ), selectedId: "default",
+    onSelect: () => {}, onStart: () => {},
+  }));
+  assert.ok(list.includes("Porch lights"), "a named conversation renders its label of record");
+  assert.ok(list.includes("Branched conversation"), "a fork with no name yet renders the family word for its provenance shape");
+  assert.ok(list.includes("New conversation"), "the fresh-conversation control renders with the list");
+  const forked = renderToString(React.createElement(ConversationPane, {
+    agent: AGENT, model: MODEL_VIEW, conversation: conversationFromEntriesPage({ ...READ_PAGE(), hasMore: true }, CONVERSATION_DEFAULT_ID),
+    degraded: null, onSend: () => {}, onLoadEarlier: () => {}, onFork: () => {} , onRename: async () => {},
+  }));
+  assert.ok(forked.includes("Branch here"), "the branch control rides the conversation rows");
+  assert.ok(forked.includes("Load earlier messages"), "the page boundary renders its own family control");
+  // The entry surface wires fork/rename/list actions — the fork opens the
+  // new conversation and the member renames inline (agent.jsx source pins).
+  assert.match(agentSource, /actions\.forkConversation\(selectedId, entryId\)/, "the fork ride the fork seam");
+  assert.match(agentSource, /actions\.renameConversation\(selectedId, label\)/, "the rename rides the rename seam");
+  assert.match(agentSource, /actions\.startConversation\(\)/, "a fresh conversation rides the create seam");
+  assert.match(agentSource, /actions\.loadConversationEntries\(selectedId, \{ before: oldest \}\)/, "the load-earlier boundary pages the stream");
+  assert.match(agentSource, /actions\.loadConversations\(\)/, "the list reads the conversations vertical");
+});
+
+test("sessions ac (PORCH-172 ac-4): the long history serves windowed — the page folds in front, deduped, chronological, hasMore honest", async () => {
+  const { conversationFromEntriesPage, prependConversationPage } = await import("../src/agent-conversation.js");
+  const page = conversationFromEntriesPage({ entries: [CONVERSATION_READ.entries.at(-1)], hasMore: true, session: { id: "default", label: "Porch lights" } }, "default");
+  assert.equal(page.hasMore, true);
+  const older = [
+    { id: "e1", role: "user", text: "What cameras light up tonight?", topic: "porch", at: CONVERSATION_READ.entries[0].at },
+    { id: "e2", role: "tool", text: "x", topic: "porch", at: CONVERSATION_READ.entries[1].at, tool: "overwatch.query" },
+  ];
+  const merged = prependConversationPage(page, { entries: [...older, CONVERSATION_READ.entries.at(-1)], hasMore: false }, "default");
+  assert.deepEqual(merged.entries.map((row) => row.entry.id), ["e1", "e2", "e3"], "the older page folds in front, chronological, no duplicate");
+  assert.equal(merged.hasMore, false);
+  assert.equal(merged.label, "Porch lights", "the conversation of record's label rides its pages");
+  assert.equal(prependConversationPage(merged, { entries: older, hasMore: false }, "default"), merged, "a replayed page folds nothing");
+  assert.equal(prependConversationPage(merged, { entries: [], hasMore: true }, "s000042-abc"), merged, "another conversation's page changes nothing here");
+});
+
+test("sessions ac (PORCH-172 ac-1): the surface mounts the conversations list on the member's named agent — one stream, no store invented", async () => {
+  const { MemberAgentEntry } = await paneSurface();
+  const entry = renderToString(React.createElement(MemberAgentEntry, {
+    initial: { agent: AGENT, model: MODEL_VIEW },
+    actions: {
+      loadConversations: async () => LIST_READ, loadConversationEntries: async () => READ_PAGE(),
+      loadMyModel: async () => MODEL_VIEW,
+    },
+  }));
+  assert.ok(entry.includes("Rosie"), "the agent's name stays the surface identity");
+  assert.ok(entry.includes("New conversation"), "the member starts a fresh conversation from the surface");
+  assert.ok(entry.includes("Message Rosie"), "the composer rides the selected conversation");
+  // The one-store pins: conversations are the runtime session index — no
+  // parallel conversation collection begins anywhere in the web bundle.
+  assert.doesNotMatch(agentSource, /conversationsRef|localStorage|sessionStorage/,
+    "no parallel conversation store on the surface");
 });
