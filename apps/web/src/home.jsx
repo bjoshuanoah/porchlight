@@ -42,6 +42,11 @@ import { narrowingPayload, providerClassLabel } from "./agent-model.js";
 // the shared did→name resolver — the DID visibility law's client half.
 import { AddUserPicker } from "./picker.jsx";
 import { ExplainedEmpty } from "./empty-state.jsx";
+// PORCH-170: the camera engine's family pairing surface — the banner model
+// reads the engine's state in family language, and connect/reconnect plus
+// the owner's disconnect ride one self-contained dialog.
+import { AddEngineDialog } from "./engine-dialog.jsx";
+import { engineStateModel, pairErrorModel } from "./engine-model.js";
 import { memberNameOf, memberNamesByDid } from "./member-directory.js";
 
 const messageOf = (error) => error?.message || "That did not work. Please try again.";
@@ -1791,6 +1796,39 @@ function CamerasSurface({ home, areas, actions, ownerHere, origin, navigate = nu
     ? { discover: actions.discoverCameras, confirm: actions.confirmDiscoveredCamera }
     : null;
 
+  // PORCH-170: the camera engine's pairing surface — the engine gathers the
+  // cameras, so its state is the surface's own banner. The banner comes from
+  // engine-model.js; connect and the owner's disconnect ride one dialog.
+  // Members carry no engine actions, so their banner explains whose surface
+  // connecting is (pairErrorModel's E_NOT_PERMITTED copy) — never a control.
+  const [engineStatus, setEngineStatus] = useState({ ready: false, status: null });
+  const [engineOpen, setEngineOpen] = useState(false);
+  const engineFlow = ownerHere && actions?.engineStatus && actions?.engineScan && actions?.pairEngine && actions?.unpairEngine
+    ? { status: actions.engineStatus, scan: actions.engineScan, pair: actions.pairEngine, unpair: actions.unpairEngine }
+    : null;
+
+  const loadEngineStatus = async () => {
+    if (!homeId || !engineFlow) return;
+    try {
+      const status = await engineFlow.status(homeId);
+      setEngineStatus({ ready: true, status: status ?? null });
+    } catch {
+      // An unreadable engine answer keeps the surface family-read: the
+      // connect entry is the repair path, and the dialog itself surfaces an
+      // earned state if the connect fails there.
+      setEngineStatus({ ready: true, status: { state: "unpaired", engine: null, reason: null } });
+    }
+  };
+
+  useEffect(() => {
+    setEngineStatus({ ready: false, status: null });
+    loadEngineStatus();
+    return () => {};
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [homeId, ownerHere]);
+
+  const engineBanner = engineStateModel({ status: engineStatus.status });
+
   const setRecording = async (feed, enabled) => {
     try {
       await actions.setCameraRecording(feed._id, enabled);
@@ -1858,9 +1896,18 @@ function CamerasSurface({ home, areas, actions, ownerHere, origin, navigate = nu
         title="Cameras"
         action={(
           ownerHere && (
-            <Button size="small" startIcon={<AddOutlined />} onClick={() => setAddOpen(true)}>
-              Add camera
-            </Button>
+            <Stack direction="row" spacing={1}>
+              <Button size="small" startIcon={<AddOutlined />} onClick={() => setAddOpen(true)}>
+                Add camera
+              </Button>
+              {engineFlow && (
+                // PORCH-170: the owner's engine entry — connect while it
+                // isn't connected, the disconnect panel once it is.
+                <Button size="small" onClick={() => setEngineOpen(true)}>
+                  {engineStatus.status?.state === "connected" ? "Camera engine" : "Connect engine"}
+                </Button>
+              )}
+            </Stack>
           )
         )}
       />
@@ -1882,17 +1929,34 @@ function CamerasSurface({ home, areas, actions, ownerHere, origin, navigate = nu
         </Box>
       )}
       {!anyCameras && !error && (
-        // PORCH-159: the explained empty — never a blank panel; for the
-        // owner the Add camera control above IS the connect path, so the
-        // link points at the settings shelf where camera management lives.
-        <ExplainedEmpty
-          title="Connect cameras to use this"
-          reason={ownerHere
-            ? "No cameras are connected to this home yet — the live grid, playback, and camera activity all ride connected cameras. Add camera starts from the network scan; you confirm what joins, and nothing joins without you."
-            : "No cameras are connected to this home yet. The family's owner connects them in Settings → Home Management → Camera."}
-          to={ownerHere ? null : '/settings/home/camera'}
-          navigate={navigate}
-        />
+        // PORCH-159: the explained empty — never a blank panel. PORCH-170:
+        // when the camera engine itself is unpaired or degraded, its banner
+        // IS the surface's connect path (the owner's action opens the engine
+        // dialog); a member reads whose surface connecting is. While the
+        // engine is connected (or its state hasn't landed yet), the camera
+        // empty stands as before.
+        engineBanner ? (
+          <ExplainedEmpty
+            title={engineBanner.title}
+            reason={ownerHere
+              ? engineBanner.reason
+              : pairErrorModel("E_NOT_PERMITTED").copy}
+            onAction={ownerHere ? () => setEngineOpen(true) : null}
+            actionLabel={engineBanner.action}
+          />
+        ) : (
+          // PORCH-159: for the owner the Add camera control above IS the
+          // connect path, so the link points at the settings shelf where
+          // camera management lives.
+          <ExplainedEmpty
+            title="Connect cameras to use this"
+            reason={ownerHere
+              ? "No cameras are connected to this home yet — the live grid, playback, and camera activity all ride connected cameras. Add camera starts from the network scan; you confirm what joins, and nothing joins without you."
+              : "No cameras are connected to this home yet. The family's owner connects them in Settings → Home Management → Camera."}
+            to={ownerHere ? null : '/settings/home/camera'}
+            navigate={navigate}
+          />
+        )
       )}
       {ownerHere && anyCameras && (
         <Box sx={{ mt: 1 }}>
@@ -2007,6 +2071,18 @@ function CamerasSurface({ home, areas, actions, ownerHere, origin, navigate = nu
           onManual={addManualCamera}
           onAdded={reload}
           closeDialog={() => setAddOpen(false)}
+        />
+      )}
+
+      {/* PORCH-170: the engine dialog — scan, pick, confirm with the code the
+          engine shows on its own screen; the owner's disconnect affordance
+          rides the same panel once the engine is connected. */}
+      {engineOpen && (
+        <AddEngineDialog
+          open={engineOpen} home={home} ownerHere={ownerHere}
+          engine={engineFlow}
+          onEngineChanged={async () => { await reload(); await loadEngineStatus(); }}
+          closeDialog={() => setEngineOpen(false)}
         />
       )}
 

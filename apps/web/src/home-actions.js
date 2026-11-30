@@ -202,6 +202,22 @@ export function createHomeActions(active, { navigate: _navigate } = {}) {
       return signed(`home/homes/${enc(homeId)}/cameras/discovery/confirm`, payload);
     },
 
+    // PORCH-170: the family engine pairing — the status read and the POST
+    // scan ride the open identity session; pair (payload { engineId, code })
+    // and unpair are the device-signed writes, the same envelope as the
+    // camera discovery confirm. Pair refusals arrive as the code classes
+    // (E_ENGINE_*); the view model renders them as earned states.
+    engineStatus: (homeId) => request(requireConnection(active), `home/homes/${enc(homeId)}/engine/status`),
+
+    engineScan: (homeId) => request(requireConnection(active), `home/homes/${enc(homeId)}/engine/scan`, { method: "POST" }),
+
+    pairEngine: (homeId, { engineId, code } = {}) => signed(
+      `home/homes/${enc(homeId)}/engine/pair`,
+      { engineId: String(engineId ?? ""), code: String(code ?? "").trim() },
+    ),
+
+    unpairEngine: (homeId) => signed(`home/homes/${enc(homeId)}/engine/unpair`, {}),
+
     loadCameras: (homeId) => request(requireConnection(active), `home/homes/${enc(homeId)}/cameras`),
 
     openViewSession: (homeId) => request(requireConnection(active), `home/homes/${enc(homeId)}/cameras/view`, { method: "POST" }),

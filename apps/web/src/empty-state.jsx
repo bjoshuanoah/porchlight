@@ -13,14 +13,15 @@ import { Box, Button, Paper, Stack, Typography } from "@mui/material";
  *   a navigate is provided.
  * @param {function} [navigate] — the shell's navigate.
  * @param {function} [onAction] — a direct action alternative to the link.
+ * @param {string} [actionLabel] — the action button's label (defaults "Open it").
  */
-export function ExplainedEmpty({ title, reason, to, navigate, onAction, sx }) {
+export function ExplainedEmpty({ title, reason, to, navigate, onAction, actionLabel = "Open it", sx }) {
   const act = onAction ?? (to && navigate ? () => navigate(to) : null);
   return <Paper elevation={0} sx={{ p: 3, borderRadius: 3, bgcolor: "var(--porch-surface)", border: "1px solid", borderColor: "var(--porch-border)", ...sx }}>
     <Stack spacing={0.75}>
       <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>{title}</Typography>
       {reason && <Typography variant="body2" sx={{ color: "text.secondary" }}>{reason}</Typography>}
-      {act && <Box><Button size="small" variant="outlined" onClick={act}>Open it</Button></Box>}
+      {act && <Box><Button size="small" variant="outlined" onClick={act}>{actionLabel}</Button></Box>}
     </Stack>
   </Paper>;
 }

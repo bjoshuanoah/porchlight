@@ -10,12 +10,17 @@ import { GrantService } from "./services/grant.service.js";
 import { HomeAuditService } from "./services/audit.service.js";
 import { CameraService } from "./services/camera.service.js";
 import { CameraDiscoveryService } from "./services/camera.discovery.service.js";
+import { EnginePairingService } from "./services/engine.pairing.service.js";
+import { createEnginePairingClient } from "./services/engine.pairing.client.js";
+import { createEngineBrowse } from "./services/engine.browse.js";
+import { createLiveEngineAdapter } from "./services/engine.live.js";
 import { EventService } from "./services/event.service.js";
 import { HomeController } from "./controllers/home.controller.js";
 import { DeviceController } from "./controllers/device.controller.js";
 import { AutomationController } from "./controllers/automation.controller.js";
 import { CameraController } from "./controllers/camera.controller.js";
 import { CameraDiscoveryController } from "./controllers/camera.discovery.controller.js";
+import { EnginePairingController } from "./controllers/engine.pairing.controller.js";
 import { EventController } from "./controllers/event.controller.js";
 import { DiscoveryController } from "./controllers/discovery.controller.js";
 import { createHomeRouter } from "./routes.js";
@@ -69,6 +74,29 @@ import { createHomeRouter } from "./routes.js";
  *     PORCH-139: the engine bridge seam (see camera.service.js) — the hub
  *     builds the transport adapters from the runtime config of record.
  *     Absent → every camera surface fails closed with plain language.
+ *   engineProvider?: (() => object | null) | null,
+ *     PORCH-170: the LIVE engine adapter resolution (the hub re-resolves
+ *     config.engine per call through the live facade) — the pairing write
+ *     re-points the connection of record after boot, and camera surfaces
+ *     see it on their next call (no restart law). Wins over `engine` when
+ *     both are supplied.
+ *   engineSecretProvider?: (() => string | null) | null,
+ *     PORCH-170: the live bridge-secret resolution for the engine-token
+ *     issuer (mint/verify resolve the current secret per call).
+ *   enginePairing?: {
+ *     browse?: { scan: () => Promise<{ engines: object[], scans: object[]}> } | null,
+ *       The engine announcement browse (the hub builds the mDNS scan);
+ *       absent → scan fails closed with the named fallback.
+ *     client?: object | null,
+ *       The engine pairing transport client override (tests); absent →
+ *       assemble builds the default fetch-based client.
+ *     engineConfig?: { read, write } | null,
+ *       The hub's config.engine seam of record (the supported write path);
+ *       absent → pairing fails closed and status reads unpaired.
+ *     machineOwner?: (() => Promise<{did, homeId}|null>) | null,
+ *       The machine-local CLI actor resolution behind the hub's ops-token
+ *       boundary; absent → the CLI path refuses closed.
+ *   } | null,
  *   engineSecret?: string | null,
  *     The shared engine-token secret of record; the bridge mints scoped
  *     camera-view tokens the engine verifies.
@@ -160,19 +188,30 @@ export function assembleHomeModule(store, options = {}) {
   // engine seam is injected (the hub builds the transport adapters from the
   // runtime config); absent, every camera surface fails closed with plain
   // language and the event pipeline still captures — the engine is
-  // consumed here, never built.
+  // consumed here, never built. PORCH-170: the LIVE provider resolution
+  // wins when supplied (the pairing write re-points the connection of
+  // record after boot; camera surfaces see it on their next call — the
+  // no-restart law).
+  const engineSeam = options.engineProvider
+    ? createLiveEngineAdapter(options.engineProvider)
+    : options.engine ?? null;
   const cameraService = new CameraService(
     cameras, cameraAccess, homeService, areas, events,
-    options.engine ?? null, audit,
+    engineSeam, audit,
     { verifySession, registeredDeviceKey },
-    options.engineSecret ? { secret: options.engineSecret, now } : null,
+    options.engineSecretProvider || options.engineSecret
+      ? {
+          ...(options.engineSecretProvider ? { secretProvider: options.engineSecretProvider } : { secret: options.engineSecret }),
+          now,
+        }
+      : null,
     now,
   );
   const eventService = new EventService(events, cameras, areas, audit, options.interpreter ?? null, {
     now,
     auth: cameraService,
   });
-  eventService.setEngine(options.engine ?? null);
+  eventService.setEngine(engineSeam);
   eventService.dedupWindowSec = options.dedupWindowSec
     ? Math.max(1, Math.floor(options.dedupWindowSec))
     : eventService.dedupWindowSec;
@@ -195,6 +234,25 @@ export function assembleHomeModule(store, options = {}) {
   const cameraDiscoveryService = new CameraDiscoveryService(
     cameraCandidates, discoveryCredentials, homeService, cameraService,
     audit, cameraDiscoveries, { verifySession, registeredDeviceKey }, now,
+  );
+
+  // PORCH-170: the engine↔hub pairing flow of record. The hub injects the
+  // transport (the mDNS browse, the pairing client) and the config.engine
+  // seam of record (the supported write path); absent pieces fail closed
+  // with plain language — never a silent half-flow.
+  const enginePairingDeps = options.enginePairing ?? {};
+  const enginePairingService = new EnginePairingService(
+    homeService, audit,
+    {
+      // An explicitly-injected null seam STAYS null (the fail-closed test
+      // shape); only an absent deps bag falls back to the defaults.
+      browse: "browse" in enginePairingDeps ? enginePairingDeps.browse : createEngineBrowse(),
+      client: "client" in enginePairingDeps ? enginePairingDeps.client : createEnginePairingClient(),
+      engineConfig: enginePairingDeps.engineConfig ?? null,
+      machineOwner: enginePairingDeps.machineOwner ?? null,
+    },
+    { verifySession, registeredDeviceKey },
+    now,
   );
 
   if (typeof options.onDeviceEvent === "function") {
@@ -231,6 +289,7 @@ export function assembleHomeModule(store, options = {}) {
     automation: new AutomationController({ scenes: sceneService, automations: automationService }),
     camera: new CameraController(cameraService),
     cameraDiscovery: new CameraDiscoveryController(cameraDiscoveryService),
+    enginePairing: new EnginePairingController(enginePairingService),
     event: new EventController(eventService, verifySession),
     discovery: new DiscoveryController(discoveryService),
   };
@@ -279,6 +338,7 @@ export function assembleHomeModule(store, options = {}) {
     adapters,
     cameraService,
     cameraDiscoveryService,
+    enginePairingService,
     eventService,
     discoveryService,
     toolSurface,

@@ -38,6 +38,19 @@ const REAUTH_STATUS: Record<string, number> = {
   E_CONFIG_UNREADABLE: 500,
 };
 
+/** PORCH-170: the engine connect command's refusal map (plain language rides the message). */
+const ENGINE_CONNECT_STATUS: Record<string, number> = {
+  E_ENGINE_NOT_FOUND: 404,
+  E_ENGINE_CODE_INVALID: 403,
+  E_ENGINE_CODE_EXPIRED: 410,
+  E_ENGINE_CODE_USED: 409,
+  E_ENGINE_UNAVAILABLE: 503,
+  E_ENGINE_SCAN_UNAVAILABLE: 503,
+  E_PAIR_WRITE: 500,
+  E_NOT_PERMITTED: 403,
+  E_VALIDATION: 400,
+};
+
 const IDENTITY_STATUS: Record<string, number> = {
   E_FIRST_NAME_REQUIRED: 400,
   E_LAST_NAME_REQUIRED: 400,
@@ -116,6 +129,8 @@ interface FrontDoorDeps {
   };
   /** PORCH-065: the shared machine-local ops-token check (update surface's token). */
   verifyOpsToken: (token: string | null) => boolean;
+  /** PORCH-170: the engine pairing flow of record behind the machine-local connect command. */
+  engineConnect?: { connectForMachine(input: { code: string }): Promise<unknown> } | null;
   hubUrl: () => string | null;
   /** PORCH-019: auth-failure capture sink; defaults to console.log. */
   log?: ((line: string) => void) | null;
@@ -124,7 +139,7 @@ interface FrontDoorDeps {
 /** Owner console's current-network row shape (network service view). */
 type NetworkRow = { _id: string; name?: string | null; hubUrl?: string | null } | null;
 
-export function createFrontDoorRouter({ invites, networks, membership, audit, accountService, deviceService, reauth, verifyOpsToken, hubUrl, log }: FrontDoorDeps): Router {
+export function createFrontDoorRouter({ invites, networks, membership, audit, accountService, deviceService, reauth, verifyOpsToken, engineConnect, hubUrl, log }: FrontDoorDeps): Router {
   const router = Router();
 
   const networkOf = async (): Promise<NetworkRow> =>
@@ -443,6 +458,44 @@ export function createFrontDoorRouter({ invites, networks, membership, audit, ac
       } catch (error) {
         const typed = error as { code?: string; message?: string };
         return res.status(REAUTH_STATUS[typed.code ?? ""] ?? 500).json({ error: typed.message, code: typed.code ?? "E_INTERNAL" });
+      }
+    })();
+  });
+
+  /**
+   * PORCH-170: POST /engine/connect — `porchlight engine connect <code>`,
+   * the headless fallback mirroring `porchlight reauth link`. The machine-
+   * local ops token is the authentication (the CLI on the hub's own
+   * machine); the pairing flow runs the same mint → exchange → write as
+   * the UI path, resolved by the pairing code the engine's own screen
+   * shows. No browser session involved.
+   */
+  router.post("/engine/connect", (req, res) => {
+    void (async () => {
+      if (!verifyOpsToken(opsTokenHeader(req))) {
+        return res.status(401).json({
+          error: "the engine connect command speaks to the hub on its own machine (the machine's ops token); run it there, or use the pairing surface in the app.",
+          code: "E_OPS_TOKEN_REQUIRED",
+        });
+      }
+      const code = typeof req.body?.code === "string" ? (req.body.code as string).trim() : "";
+      if (!code) {
+        return res.status(400).json({
+          error: "Give the pairing code shown on the engine's own screen.",
+          code: "E_VALIDATION",
+        });
+      }
+      if (!engineConnect) {
+        return res.status(503).json({
+          error: "The camera engine surfaces aren't connected to this hub yet (home serving is off) — nothing was changed.",
+          code: "E_ENGINE_SCAN_UNAVAILABLE",
+        });
+      }
+      try {
+        return res.status(201).json(await engineConnect!.connectForMachine({ code }));
+      } catch (error) {
+        const typed = error as { code?: string; message?: string };
+        return res.status(ENGINE_CONNECT_STATUS[typed.code ?? ""] ?? 500).json({ error: typed.message ?? "The engine connect command hit an unexpected error.", code: typed.code ?? "E_INTERNAL" });
       }
     })();
   });

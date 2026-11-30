@@ -323,7 +323,8 @@ declare module "@porchlight/social" {
 declare module "@porchlight/home" {
   export interface HomeModule {
     api: import("express").Router;
-    homeService: unknown;
+    /** PORCH-170: the membership surface the machine-local CLI actor resolution reads (homes for a did). */
+    homeService: { homesForActor(input: { did: string }): Promise<Array<{ homeId?: string; _id?: string; [key: string]: unknown }>> };
     areaService: unknown;
     deviceService: unknown;
     sceneService: unknown;
@@ -336,6 +337,8 @@ declare module "@porchlight/home" {
     discoveryService: unknown;
     /** PORCH-139: the camera bridge and the family event/alert pipeline. */
     cameraService: CameraServiceLike;
+    /** PORCH-170: the engine↔hub pairing flow of record (scan/pair/unpair/status + the machine-local connect). */
+    enginePairingService: EnginePairingServiceLike;
     eventService: unknown;
     /** PORCH-149: the session-free actor tool surface the agent registry rides. */
     toolSurface: Record<string, unknown>;
@@ -416,7 +419,33 @@ declare module "@porchlight/home" {
     health(engineCameraId: string): Promise<{ recording?: { state: string }; playback?: { state: string }; detection?: { state: string } }>;
     serviceHealth(): Promise<{ state: string; detail?: unknown }>;
     storage(): Promise<{ state: string; detail?: unknown }>;
+    /** PORCH-170: the live facade's connectivity read (absent on static adapters = always connected). */
+    connectivity?(): { connected: boolean };
   }
+  /** PORCH-170: the engine connection of record the hub's config seam reads/writes. */
+  export interface EngineSeamConfig {
+    baseUrl: string | null;
+    busUrl: string | null;
+    secret: string | null;
+    statusUrl?: string | null;
+  }
+  /** PORCH-170: the hub's config.engine seam of record (the supported write path). */
+  export interface EngineConfigSeam {
+    read(): EngineSeamConfig;
+    write(engine: EngineSeamConfig | null): Promise<EngineSeamConfig>;
+  }
+  /** PORCH-170: the engine pairing service surface the hub composes against. */
+  export interface EnginePairingServiceLike {
+    connectForMachine(input: { code: string }): Promise<{ state: string; engine: { id?: string | null; name?: string | null; host?: string | null }; verified?: boolean; reason?: string | null }>;
+  }
+  /** PORCH-170: the engine announcement browse of record (_porchlight-engine._tcp). */
+  export function createEngineBrowse(options?: {
+    bonjour?: object | null;
+    browseTimeMs?: number;
+    healthTimeoutMs?: number;
+    fetchImpl?: typeof fetch;
+    log?: ((line: string) => void) | null;
+  }): { size: number; scan(): Promise<{ engines: Array<{ id: string; name: string | null; host: string; port: number; health: { reachable: boolean; state: string; summary?: string | null } }>; scans: Array<{ source: string; ok: boolean; detail: string }> }> };
   /** PORCH-139: the engine's MQTT detection-bus consumer (DetectedObject facts). */
   /** PORCH-142: the engine detections topic contract of record (one copy, home-owned). */
   export const ENGINE_DETECTIONS_PREFIX: string;
@@ -448,6 +477,18 @@ declare module "@porchlight/home" {
       };
       /** PORCH-139: the engine adapter seam; null = fail closed. */
       engine?: EngineAdapter | null;
+      /** PORCH-170: the LIVE engine adapter resolution — the pairing write
+       *  re-points the connection of record after boot; wins over `engine`. */
+      engineProvider?: (() => EngineAdapter | null) | null;
+      /** PORCH-170: the live bridge-secret resolution for the engine-token issuer. */
+      engineSecretProvider?: (() => string | null) | null;
+      /** PORCH-170: the engine↔hub pairing flow's injected seams (the hub owns transport + config). */
+      enginePairing?: {
+        browse?: { size: number; scan(): Promise<{ engines: Array<{ id: string; name: string | null; host: string; port: number; health: { reachable: boolean; state: string; summary?: string | null } }>; scans: Array<{ source: string; ok: boolean; detail: string }> }> | null } | null;
+        client?: object | null;
+        engineConfig?: EngineConfigSeam | null;
+        machineOwner?: (() => Promise<{ did: string; homeId: string } | null>) | null;
+      } | null;
       /** PORCH-139: the shared engine-token secret (must pair with engine). */
       engineSecret?: string | null;
       /** PORCH-139: the engine detection bus subscription (both family consumers). */
