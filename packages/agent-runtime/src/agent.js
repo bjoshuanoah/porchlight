@@ -15,6 +15,7 @@ import { TopicsStore } from "./topics.js";
 import { SessionsStore } from "./sessions.js";
 import { KeysetStore } from "./keyset.js";
 import { createMemberStores } from "./store.js";
+import { AgentCurationError } from "./errors.js";
 import { renderSoulInjection, DEFAULT_SOUL, normalizeSoul } from "./soul.js";
 
 /** @typedef {import("./runtime.js").AgentRuntime} AgentRuntime */
@@ -64,6 +65,97 @@ export class AgentEntity {
 
 	#toolDescriptors() {
 		return this.#runtime.tools ? this.#runtime.tools.list() : [];
+	}
+
+	// ——— PORCH-173: member memory management — the curation seams of record ———
+	//
+	// A curation record is stream content ({MemoryStream.curate}), never a
+	// separate store. Two write paths, one store, one precedence law: the
+	// member's remember/set-down is protected in BOTH directions — an
+	// agent-side write against a member-protected topic refuses fail closed
+	// and lands on the refusal trail (the agent never does more than its
+	// member chose). Full history keeps every word under every curation.
+
+	/**
+	 * The member's own memory curation (the "agent remembers this topic"
+	 * member write): always allowed — the member's memory is the member's
+	 * own, and their choice of record is law from the moment it lands.
+	 * @param {{ action: "remember"|"set-down", topic: string, at?: string }} input
+	 * @returns {Promise<object>} the appended curation record
+	 */
+	async memberCurate({ action, topic, at }) {
+		const actor = "member";
+		const record = await this.memory.curate({ action, topic, actor, at });
+		this.#runtime.logLine(this.member.id, `member memory: ${action} “${topic}”`);
+		return record;
+	}
+
+	/**
+	 * TRUE member-protected topics of the member (PORCH-173): every topic
+	 * carrying any member curation record. Protected survives agent
+	 * curation passes and restarts by construction — the records are
+	 * append-only stream content keyed to the member's own namespace.
+	 * @returns {Promise<Set<string>>}
+	 */
+	async memberProtectedTopics() {
+		const protectedTopics = new Set();
+		for (const record of await this.memory.curationRecords()) {
+			if (record.actor === "member") protectedTopics.add(record.topic);
+		}
+		return protectedTopics;
+	}
+
+	/**
+	 * The agent's own curation write ("the agent curates on its own as it
+	 * works"): refuses fail closed when the topic is member-protected —
+	 * the member chose, and a curation refusal audits and trails exactly
+	 * like a delegation refusal. Otherwise the record lands with agent
+	 * attribution (the honest view renders member-set vs agent-curated).
+	 * @param {{ action: "remember"|"set-down", topic: string, at?: string }} input
+	 * @returns {Promise<object>} the appended curation record
+	 */
+	async agentCurate({ action, topic, at }) {
+		if (await MemoryStream.topicIsMemberProtected(this.memory, topic)) {
+			const attempt = { memberId: this.member.id, topic, action };
+			this.#runtime.logRefusal({
+				kind: "curation",
+				...attempt,
+				reason: "a member choice of record protects this topic — agent curation never overrides a member remember or set-down",
+			});
+			throw new AgentCurationError(
+				`refused ${action} on topic ${JSON.stringify(topic)} for member ${this.member.id}: the member's own curation of record protects this topic`,
+				attempt,
+			);
+		}
+		const record = await this.memory.curate({ action, topic, actor: "agent", at });
+		this.#runtime.logLine(this.member.id, `agent memory: ${action} “${topic}”`);
+		return record;
+	}
+
+	/**
+	 * The remembered set of record: topics whose LATEST curation record is
+	 * a remember (member or agent). These ride the agent's standing context
+	 * in every conversation (the carry-forward law); a set-down's topic —
+	 * member or agent — is absent while the full history keeps every word.
+	 * @returns {Promise<Array<{ topic: string, actor: string, at: string }>>}
+	 */
+	async rememberedTopics() {
+		const state = await this.memory.curationState();
+		return [...state.values()]
+			.filter((record) => record.action === "remember")
+			.map((record) => ({ topic: record.topic, actor: record.actor, at: record.at }))
+			.sort((a, b) => a.topic.localeCompare(b.topic));
+	}
+
+	/**
+	 * The essentials document of record (PORCH-173): the standing facts the
+	 * loop treats as always-present knowledge — the per-member injection
+	 * document rendered fresh into every turn. Plain-language content only;
+	 * the member-facing surfaces render it verbatim, never system internals.
+	 * @returns {Promise<import("./types.js").Soul>}
+	 */
+	async essentials() {
+		return (await this.#stores.soul.get("doc")) ?? DEFAULT_SOUL;
 	}
 
 	async #resolveAuthority() {

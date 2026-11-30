@@ -60,6 +60,19 @@ export function createAgentActions({ active } = {}) {
       method: "POST", body: JSON.stringify({ text: String(text ?? ""), ...(sessionId ? { session: String(sessionId) } : {}) }),
     }),
 
+    // PORCH-173: member memory management — the honest view (full history,
+    // remembered topics with attribution, essentials) and the member's own
+    // remember/set-down writes ("agent remembers this topic"). The member's
+    // choices of record are protected from agent curation hub-side.
+    loadMemory: ({ before } = {}) =>
+      request(connection(), `agent/me/memory${before ? `?before=${enc(before)}` : ""}`),
+    rememberTopic: (topic) => request(connection(), "agent/me/memory/topics", {
+      method: "POST", body: JSON.stringify({ topic: String(topic ?? ""), action: "remember" }),
+    }),
+    setDownTopic: (topic) => request(connection(), "agent/me/memory/topics", {
+      method: "POST", body: JSON.stringify({ topic: String(topic ?? ""), action: "set-down" }),
+    }),
+
     // PORCH-162: the discovery-led create-profile flow — every scan rides
     // the hub's own discovery service; the confirm write turns the picked
     // candidate (or the labeled advanced hand-entry) into the endpoint of

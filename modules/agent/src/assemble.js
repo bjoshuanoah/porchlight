@@ -12,6 +12,7 @@ import { createAgentRouter } from "./routes.js";
 import { createProfileInferenceProvider, AGENT_TYPE_HOUSEHOLD_MEMBER } from "./inference/profile-provider.js";
 import { createHubInferenceProviders } from "./inference/providers.js";
 import { ConversationService } from "./services/conversation.service.js";
+import { MemberMemoryService } from "./services/memory.service.js";
 import { ToolDelegationService } from "./tools/delegation.service.js";
 
 /**
@@ -197,6 +198,10 @@ export function assembleAgentModule(store, options = {}) {
   // providers of record, whose memory stream is the member's runtime
   // memory (the injected backend), and whose live fan-out rides the emit
   // seam. No backend → fail closed, never a fake in-memory history.
+  // PORCH-173: the conversation carries the agent's own post-turn memory
+  // curation hook (a lazy wire — the memory service is built below and
+  // reads/curates through this conversation's one runtime).
+  let memberMemory = null;
   const conversationProviders = options.inferenceProviders ?? createHubInferenceProviders({ endpoints: inferenceEndpoints, secrets: inferenceSecrets, log: null });
   const conversationService = new ConversationService({
     inference: createProfileInference({ providers: conversationProviders, log: options.log ?? null }),
@@ -207,11 +212,23 @@ export function assembleAgentModule(store, options = {}) {
     tools: toolRegistry,
     authority: authorityResolver,
     emit: options.conversationEmit ?? null,
+    curate: (input) => (memberMemory ? memberMemory.agentCuratedTopic(input) : Promise.resolve({})),
+  });
+
+  // PORCH-173: member memory management — the honest view (full history,
+  // remembered topics with attribution, essentials) and the member's own
+  // remember/set-down writes over the conversation's ONE runtime; agent
+  // curation refusals audit here like delegation refusals.
+  memberMemory = new MemberMemoryService({
+    conversations: conversationService,
+    agents,
+    audit,
+    now,
   });
 
   const controllers = {
     governance: new GovernanceController({ profiles, assignments, provenance, migration, discovery, agents, verifySession: options.verifySession }),
-    member: new MemberController({ profiles, assignments, resolution, provenance, agents, conversations: conversationService, verifySession: options.verifySession }),
+    member: new MemberController({ profiles, assignments, resolution, provenance, agents, conversations: conversationService, memory: memberMemory, verifySession: options.verifySession }),
   };
 
   return {
@@ -230,6 +247,8 @@ export function assembleAgentModule(store, options = {}) {
     memberAgentService: agents,
     /** PORCH-165: the member conversation service (the surface read + the send path). */
     conversationService,
+    /** PORCH-173: the member memory service (the honest view + the member's remember/set-down writes). */
+    memberMemoryService: memberMemory,
     /** The profile-routed inference seam consumer (composition seam 1). */
     createProfileInference,
     /** PORCH-149: the MCP-for-the-home registry (null without homeSurface). */

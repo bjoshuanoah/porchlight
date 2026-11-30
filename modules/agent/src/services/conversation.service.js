@@ -103,10 +103,14 @@ export class ConversationService {
    *   authority?: ((memberId: string) => Promise<{memberId: string, scopes: string[]}> | {memberId: string, scopes: string[]}) | null,
    *   emit?: ((memberId: string, event: object) => void) | null,
    *     The live fan-out seam (the hub's channel registry); default no-op.
+   *   curate?: ((input: { did: string, topic: string }) => Promise<{refused?: boolean}>) | null,
+   *     PORCH-173: the agent's own memory curation seam, called after each
+   *     settled turn — the agent curates on its own as it works, and a
+   *     member-protected topic refuses and audits (never a silent drop).
    *   now?: () => string,
    * }} deps
    */
-  constructor({ inference, backend, agents, resolution, provenance, tools = null, authority = null, emit = null }) {
+  constructor({ inference, backend, agents, resolution, provenance, tools = null, authority = null, emit = null, curate = null }) {
     if (!agents || typeof agents.forMember !== "function") {
       throw new TypeError("ConversationService: the member agent entity service is required — creation gates the conversation");
     }
@@ -121,6 +125,8 @@ export class ConversationService {
     this.resolution = resolution;
     this.provenance = provenance;
     this.emit = typeof emit === "function" ? emit : null;
+    // PORCH-173: the agent's own curation hook (see the curate dep doc).
+    this.#curate = typeof curate === "function" ? curate : null;
     // The user-entry emission rides the first inference call of the turn —
     // the runtime appends the member's input itself (the loop of record),
     // and by the time the seam opens, the honest entry (its own id, time,
@@ -158,6 +164,17 @@ export class ConversationService {
   #active;
   #runtime;
   #pending = new Map();
+  #curate;
+
+  /**
+   * The member's ONE runtime entity of record (PORCH-173): the memory
+   * service reads and curates through exactly this — no second runtime, no
+   * second store path. Gated upstream by the agent-entity existence check.
+   * @returns {import("@porchlight/agent-runtime").AgentEntity}
+   */
+  memberEntity(did) {
+    return this.#runtime.agentFor(did);
+  }
 
   /**
    * The member's conversation surface of record: their agent entity (the
@@ -372,7 +389,14 @@ export class ConversationService {
         onTool: ({ entry }) => sink({ type: "conversation.tool", did, session, turnId, entry }),
         // PORCH-168: the honest-capability law rides every turn's context —
         // capability questions answer from live registry verdicts.
-        notes: [CAPABILITY_LAW],
+        // PORCH-173: the remembered topics of record ride every turn's
+        // context too — the carry-forward law. A fresh conversation's
+        // assembly includes them even though its own session is empty: the
+        // note carries each remembered topic's words full-fidelity (nothing
+        // summarized), member-remembered and agent-curated alike; a
+        // set-down topic is absent from this ride while the full history
+        // keeps every word.
+        notes: await this.#turnNotes(entity, did, session),
       });
     } finally {
       this.#active.delete(did);
@@ -386,6 +410,27 @@ export class ConversationService {
     // The conversation's own activity stamps the list position (the
     // recent-first list is a projection over the session index).
     const record = await entity.sessions.touch(session);
+    // PORCH-173: the agent curates on its own as it works — the topic this
+    // turn rode joins the remembered set unless the member's own choice of
+    // record protects it (the hook refuses, audits, and returns refused:
+    // true — never silent, never an error on a settled turn).
+    if (this.#curate) {
+      try {
+        await this.#curate({ did, topic: user?.topic ?? "general" });
+      } catch (failure) {
+        // The curation seam itself failing is an environment failure, never
+        // a reason to error a settled turn: the turn stands honestly. The
+        // member-protected refusal is NOT this case (the hook returns
+        // refused and audits); this catch keeps the turn whole and names
+        // the miss on the runtime's own trail so it is never silent.
+        this.#runtime.logRefusal({
+          kind: "curation",
+          memberId: did,
+          topic: user?.topic ?? "general",
+          reason: `post-turn curation could not complete: ${failure?.message ?? "unknown failure"}`,
+        });
+      }
+    }
     // PORCH-172: the agent names the conversation from its first exchange —
     // only while no label of record exists; a member-set label is never
     // overridden (the pair-7 protection law applied to the name).
@@ -421,6 +466,36 @@ export class ConversationService {
       if (failure?.code === "E_PROFILE_UNASSIGNED" || failure?.code === "E_STORE_NOT_CONFIGURED") throw failure;
       return fallback;
     }
+  }
+
+  /**
+   * The standing notes of one turn (PORCH-173): the capability law of
+   * record (PORCH-168) plus the remembered topics' full-fidelity content —
+   * the carry-forward ride. Member-remembered and agent-curated topics
+   * ride alike; a set-down's topic is absent while the full history keeps
+   * every word untouched. Empty remembered set → no memory note, nothing
+   * invented.
+   */
+  async #turnNotes(entity, did, session) {
+    const remembered = await entity.rememberedTopics();
+    if (remembered.length === 0) return [CAPABILITY_LAW];
+    // The conversation's own rows ride the turn's context by construction —
+    // the memory note carries only what is NOT already riding (a fork's
+    // copies or the standing conversation's own history): one store, no
+    // double-ride, full fidelity either way.
+    const riding = new Set((await entity.memory.bySession(session ?? SESSION_DEFAULT)).map((e) => e.id));
+    const blocks = [];
+    for (const { topic } of remembered) {
+      const rows = (await entity.memory.byTopic(topic)).filter((e) => e.role !== "curation" && !riding.has(e.id));
+      if (rows.length === 0) continue;
+      blocks.push(`Topic “${topic}”: ${rows.map((e) => (e.role === "user" ? `the member said: ${e.text}` : e.role === "tool" ? `a home tool answered: ${e.text}` : `you answered: ${e.text}`)).join(" · ")}`);
+    }
+    if (blocks.length === 0) return [CAPABILITY_LAW];
+    return [
+      CAPABILITY_LAW,
+      "These are the topics you remember — the member's choices and the topics you carry. Their content rides with you into every conversation, including one that never mentions them; carry it naturally into your answers:",
+      ...blocks,
+    ];
   }
 
   /** The default (standing) conversation record of record — minted on demand. */

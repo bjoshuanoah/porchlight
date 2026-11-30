@@ -88,6 +88,15 @@ export function createAgentRouter({ governance, member }) {
   router.put("/me/conversations/:id", member.renameMemberConversation);
   router.post("/me/conversations/:id/fork", member.forkMemberConversation);
 
+  // PORCH-173: member memory management — the honest view of what the
+  // member's agent carries (full history read-only, remembered topics with
+  // attribution, essentials) and the member's own remember/set-down writes.
+  // The member's choices are protected curation of record; agent curation
+  // never overrides them (refusals audit hub-side). No admin path exists:
+  // administration never reads a member's memory.
+  router.get("/me/memory", member.memoryView);
+  router.post("/me/memory/topics", member.memoryCurate);
+
   return router;
 }
 

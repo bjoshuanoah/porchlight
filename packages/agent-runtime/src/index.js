@@ -19,3 +19,4 @@ export { MemberStore, MapBackend, createMemberStores, STORE_SCOPES } from "./sto
 export { renderSoulInjection, normalizeSoul, DEFAULT_SOUL } from "./soul.js";
 export { McpClient, StdioTransport, MCP_PROTOCOL_VERSION } from "./mcp/client.js";
 export { AgentIsolationError } from "./errors.js";
+export { AgentCurationError } from "./errors.js";

@@ -1,0 +1,262 @@
+// PORCH-173: member memory management — the honest view, the member's
+// protected remember/set-down curation, the carry-forward into later
+// conversations, and the agent-curation precedence law (refused + audited).
+// Every read and write rides the member's ONE runtime memory stream; no
+// parallel store; administration never reads a member's memory.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+import express from "express";
+
+import { MapBackend, createMemberStores, MemoryStream, TopicsStore } from "@porchlight/agent-runtime";
+
+import { makeAgentHub, assertDenied } from "./helpers/fixture.js";
+
+import { MemberMemoryService } from "../src/services/memory.service.js";
+import { ConversationService } from "../src/services/conversation.service.js";
+
+const ADMIN = "did:porch:admin";
+const MEMBER = "did:porch:alice";
+const MEMBER_TOKEN = "tok-secret-token-value";
+const ENDPOINT_URL = "http://10.0.0.5:11434";
+
+/** A streaming stub provider that records every call it settles. */
+function streamingStub() {
+  const calls = [];
+  return {
+    calls,
+    provider: {
+      name: "stub-local",
+      providerClass: "local-server",
+      complete: async (call) => {
+        calls.push(call);
+        if (typeof call.onToken === "function") {
+          for (const delta of ["Hello", " from ", "your agent"]) call.onToken(delta);
+        }
+        return { text: "Hello from your agent", modelId: call?.modelId };
+      },
+    },
+  };
+}
+
+/** A hub with the full conversation + memory wiring and stub providers. */
+async function setupHub({ providers } = {}) {
+  if (!providers) providers = streamingStub().provider;
+  const hub = makeAgentHub({
+    admins: [ADMIN],
+    memberBackend: new MapBackend(),
+    inferenceProviders: { "local-server": providers, "native-mlx": { name: "stub-mlx", providerClass: "native-mlx", complete: async ({ modelId }) => ({ text: "native answered", modelId }) } },
+  });
+  const { mod } = hub;
+  const profile = await mod.profileService.define({ actorDid: ADMIN, isAdmin: true, name: "Family GLM", providerClass: "local-server", modelId: "glm-5.3", endpointRef: "endpoint_secret_ref" });
+  await mod.assignmentService.assign({ actorDid: ADMIN, isAdmin: true, target: { agentType: "household-member" }, profileId: profile._id });
+  await mod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
+  return { hub, mod, profile };
+}
+
+/** The member-visible sweep: no endpoint address, no token, no secret-ref KEY, no DID anywhere. */
+function assertMemberVisible(...payloads) {
+  const text = payloads.map((payload) => JSON.stringify(payload ?? null)).join("\n");
+  assert.equal(text.includes(ENDPOINT_URL), false, "member-visible data carried the endpoint address");
+  assert.equal(text.includes(MEMBER_TOKEN), false, "member-visible data carried a token string");
+  assert.equal(text.includes("credentialRef"), false, "member-visible data carried the secret-ref field name");
+  assert.equal(text.includes("endpointRef"), false, "member-visible data carried the endpoint-ref field name");
+  assert.equal(text.includes("did:porch"), false, "member-visible data carried a DID");
+  assert.equal(text.includes("soul"), false, "member-visible data carried the internal word of record");
+}
+
+/** Seed a topic's content the way a migration import or a real exchange does: the member's own stream. */
+async function seedTopic(backend, did, topic, rows) {
+  const stores = createMemberStores({ memberId: did, backend, refuse: () => {} });
+  const memory = new MemoryStream({ store: stores.memory, topics: new TopicsStore({ store: stores.topics }) });
+  for (const [role, text] of rows) await memory.append({ role, text, topic });
+  return memory;
+}
+
+test("ac-1 over the member's real send path: the remembered note reaches context assembly", async () => {
+  const { mod } = await setupHub();
+  const stub = streamingStub();
+  const reloaded = new ConversationService({
+    inference: stub.provider,
+    backend: mod.conversationService.backend,
+    agents: mod.memberAgentService,
+    resolution: mod.resolutionService,
+    provenance: mod.provenanceService,
+    curate: (input) => mod.memberMemoryService.agentCuratedTopic(input),
+  });
+  await seedTopic(reloaded.backend, MEMBER, "weekend", [["user", "We are repainting the shed this weekend"]]);
+  await mod.memberMemoryService.remember(MEMBER, "weekend");
+
+  const freshId = (await reloaded.createConversation(MEMBER)).conversation.id;
+  await reloaded.send({ did: MEMBER, text: "what about the house this weekend?", session: freshId });
+  // The turn's inference call, not the post-settle naming call (the naming
+  // law composes its own messages): find the call that carried the turn.
+  const call = stub.calls.find((c) => c.messages?.some((m) => m.role === "user" && m.content === "what about the house this weekend?"));
+  const system = call.messages.find((m) => m.role === "system");
+  assert.ok(system.content.includes("topics you remember"), "the standing memory note rides the assembly");
+  assert.ok(system.content.includes("We are repainting the shed this weekend"), "the remembered topic's words ride full-fidelity");
+});
+
+test("ac-2: set down stops the carry while the full history keeps every word", async () => {
+  const { mod } = await setupHub();
+  const stub = streamingStub();
+  const reloaded = new ConversationService({
+    inference: stub.provider,
+    backend: mod.conversationService.backend,
+    agents: mod.memberAgentService,
+    resolution: mod.resolutionService,
+    provenance: mod.provenanceService,
+    curate: (input) => mod.memberMemoryService.agentCuratedTopic(input),
+  });
+  await seedTopic(reloaded.backend, MEMBER, "weekend", [["user", "We are repainting the shed this weekend"]]);
+  await mod.memberMemoryService.remember(MEMBER, "weekend");
+  await mod.memberMemoryService.setDown(MEMBER, "weekend");
+
+  const freshId = (await reloaded.createConversation(MEMBER)).conversation.id;
+  await reloaded.send({ did: MEMBER, text: "anything about the house?", session: freshId });
+  const system = stub.calls.at(-1).messages.find((m) => m.role === "system");
+  assert.equal(system.content.includes("repainting the shed"), false, "a set-down topic stops riding");
+
+  // Management never deletes: the full history still contains every word.
+  const view = await mod.memberMemoryService.view(MEMBER);
+  assert.equal(view.history.entries.some((e) => e.text?.includes?.("We are repainting the shed")), true);
+  const dropped = view.topics.find((t) => t.topic === "weekend");
+  assert.deepEqual([dropped.remembered, dropped.state, dropped.setBy], [true, "set-down", "member"], "the set-down choice of record stays visible on the honest view");
+});
+
+test("ac-3: the honest view renders the three phases with attribution — and nothing member-visible carries what must never render", async () => {
+  const { mod } = await setupHub();
+  const backend = mod.conversationService.backend;
+  await seedTopic(backend, MEMBER, "weekend", [["user", "Shed paint"], ["agent", "Noted — sage green."]]);
+  await mod.memberMemoryService.remember(MEMBER, "weekend");
+  await mod.conversationService.send({ did: MEMBER, text: "knock knock" }); // the agent curates the standing topic as it works
+
+  const view = await mod.memberMemoryService.view(MEMBER);
+  assert.equal(view.agent.name, "Jarvis");
+  const weekend = view.topics.find((t) => t.topic === "weekend");
+  assert.deepEqual([weekend.setBy, weekend.state, weekend.entries], ["member", "remember", 2]);
+  const general = view.topics.find((t) => t.topic === "general");
+  assert.equal(general.setBy, "agent", "the agent's own curation carries agent attribution");
+
+  // Essentials: the per-member always-present document, plain language.
+  assert.ok(typeof view.essentials.identity === "string" && view.essentials.identity.length > 0);
+
+  // Full history: every word, read-only, newest window with a cursor.
+  assert.equal(view.history.hasMore, false);
+  assert.ok(view.history.entries.some((e) => e.text === "Shed paint"));
+
+  assertMemberVisible(view, await mod.memberMemoryService.view(MEMBER));
+
+  // The page bound rides the same family the conversation history uses.
+  await assert.rejects(() => mod.memberMemoryService.view(MEMBER, { limit: 0 }), /whole-number page size/);
+});
+
+test("ac-3 over the REST vertical: GET /me/memory and POST /me/memory/topics ride the member scope", async () => {
+  const hub = makeAgentHub({
+    admins: [ADMIN],
+    memberBackend: new MapBackend(),
+    inferenceProviders: { "local-server": streamingStub().provider },
+  });
+  const { mod } = hub;
+  const profile = await mod.profileService.define({ actorDid: ADMIN, isAdmin: true, name: "Family GLM", providerClass: "local-server", modelId: "glm-5.3", endpointRef: "endpoint_secret_ref" });
+  await mod.assignmentService.assign({ actorDid: ADMIN, isAdmin: true, target: { agentType: "household-member" }, profileId: profile._id });
+  await mod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
+
+  const app = express();
+  app.use(express.json());
+  app.use("/agent", mod.api);
+  const listener = app.listen(0);
+  await new Promise((resolve) => listener.once("listening", resolve));
+  const port = listener.address().port;
+  const call = async (path, { method = "GET", token = null, body = null } = {}) => {
+    const response = await fetch(`http://127.0.0.1:${port}/agent${path}`, {
+      method,
+      headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    return { status: response.status, body: await response.json() };
+  };
+  try {
+    const unsigned = await call("/me/memory");
+    assert.equal(unsigned.status, 401);
+
+    const token = hub.sign(MEMBER);
+    assert.deepEqual((await call("/me/memory/topics", { method: "POST", token, body: { topic: "weekend", action: "dust" } })).status, 400);
+
+    const remembered = await call("/me/memory/topics", { method: "POST", token, body: { topic: "weekend", action: "remember" } });
+    assert.equal(remembered.status, 200);
+    assert.deepEqual([remembered.body.topic.state, remembered.body.topic.setBy], ["remember", "member"]);
+
+    const view = await call("/me/memory", { token });
+    assert.equal(view.status, 200);
+    assert.equal(view.body.topics.some((t) => t.topic === "weekend" && t.setBy === "member"), true);
+    assert.ok(view.body.essentials.identity.length > 0);
+    assertMemberVisible(view.body);
+
+    const setDown = await call("/me/memory/topics", { method: "POST", token, body: { topic: "weekend", action: "set-down" } });
+    assert.deepEqual([setDown.body.topic.state, setDown.body.topic.setBy], ["set-down", "member"]);
+
+    // Administration never reads a member's memory: the surface is the
+    // member's own scope (the session's identity decides whose memory it
+    // is — an admin token reads the ADMIN's agent state, never another
+    // member's; there is no admin memory path at all).
+    const admin = await call("/me/memory", { token: hub.sign(ADMIN) });
+    assert.equal(admin.status, 409, "the acting identity's own memory scope is the only door — the admin has no agent, so nothing to read");
+  } finally {
+    listener.close();
+  }
+});
+
+test("ac-4: agent curation against a member-protected topic refuses, audits, and the member choice survives — restart included", async () => {
+  const { mod } = await setupHub();
+  const backend = mod.conversationService.backend;
+  await seedTopic(backend, MEMBER, "weekend", [["user", "Shed weekend"]]);
+  await mod.memberMemoryService.remember(MEMBER, "weekend");
+
+  // The agent's own curation attempt against the member's choice refuses
+  // (ac-4) — and audits like a delegation refusal.
+  const refused = await mod.memberMemoryService.agentCuratedTopic({ did: MEMBER, topic: "weekend" });
+  assert.deepEqual(refused, { refused: true });
+  const auditRows = (await mod.auditService.list({ limit: 100 })).rows.filter((r) => r.type === "agent-curation-refused");
+  assert.equal(auditRows.length, 1);
+  assert.equal(auditRows[0].outcome, "refused");
+  assert.equal(auditRows[0].actorIdentityRef, MEMBER, "agent attribution rides inside the member's identity — one authority class");
+  assert.equal(auditRows[0].detail.topic, "weekend");
+
+  // The member-set state survives the pass — and a restart (a fresh
+  // service pair over the same backend).
+  const reborn = new MemberMemoryService({
+    conversations: mod.conversationService,
+    agents: mod.memberAgentService,
+    audit: mod.auditService,
+  });
+  const view = await reborn.view(MEMBER);
+  const weekend = view.topics.find((t) => t.topic === "weekend");
+  assert.deepEqual([weekend.setBy, weekend.state], ["member", "remember"]);
+
+  // The protection holds in the other direction too (set-down is law).
+  await mod.memberMemoryService.setDown(MEMBER, "general");
+  const refusedSetDownSide = await mod.memberMemoryService.agentCuratedTopic({ did: MEMBER, topic: "general" });
+  assert.deepEqual(refusedSetDownSide, { refused: true });
+});
+
+test("the agent curates on its own as it works — the standing topic carries agent attribution on the honest view", async () => {
+  const { mod } = await setupHub();
+  await mod.conversationService.send({ did: MEMBER, text: "the boiler is knocking again" });
+  const view = await mod.memberMemoryService.view(MEMBER);
+  const general = view.topics.find((t) => t.topic === "general");
+  assert.deepEqual([general.remembered, general.setBy], [true, "agent"]);
+});
+
+test("fail-closed posture: the honest view without the store seam names the state; the curate write validates", async () => {
+  const { mod } = await setupHub();
+  const noStore = new MemberMemoryService({
+    conversations: { backend: null, memberEntity: () => { throw new Error("never reached"); } },
+    agents: mod.memberAgentService,
+    audit: mod.auditService,
+  });
+  assertDenied(await noStore.view(MEMBER).catch((e) => e), "E_STORE_NOT_CONFIGURED");
+  assertDenied(await mod.memberMemoryService.view("did:porch:nobody").catch((e) => e), "E_AGENT_REQUIRED");
+  assertDenied(await mod.memberMemoryService.remember(MEMBER, "   ").catch((e) => e), "E_VALIDATION");
+});
