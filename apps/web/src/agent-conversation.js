@@ -23,6 +23,34 @@ export const CONVERSATION_EVENT_TYPES = [
 export const CONVERSATION_DEFAULT_ID = "default";
 
 /**
+ * PORCH-174: the guided personality draft markers of record (the member
+ * surface's copy of the hub's literals — the closed-vocabulary discipline
+ * both sides test-pin). The agent lands its plain-language draft between
+ * them; the renderers strip them (internals render nowhere) and the pane
+ * offers the draft as a confirmable card. Confirmation rides the one
+ * personality write path (PUT /agent/me/personality).
+ */
+export const PERSONALITY_DRAFT_OPEN = "PERSONALITY-DRAFT-BEGINS";
+export const PERSONALITY_DRAFT_CLOSE = "PERSONALITY-DRAFT-ENDS";
+
+/** The last complete draft of a reply, plain text (null when none). */
+export function personalityDraftOf(text) {
+  if (typeof text !== "string") return null;
+  const spans = [...text.matchAll(new RegExp(`${PERSONALITY_DRAFT_OPEN}([\\s\\S]*?)${PERSONALITY_DRAFT_CLOSE}`, "g"))];
+  const last = spans.at(-1)?.[1];
+  return last ? last.trim() : null;
+}
+
+/** The reply's rendered text: draft markers and marker runs stripped — internals render nowhere. */
+export function stripPersonalityDrafts(text) {
+  if (typeof text !== "string") return text;
+  return text
+    .replace(new RegExp(`${PERSONALITY_DRAFT_OPEN}[\\s\\S]*?${PERSONALITY_DRAFT_CLOSE}`, "g"), "")
+    .replace(new RegExp(`${PERSONALITY_DRAFT_OPEN}|${PERSONALITY_DRAFT_CLOSE}`, "g"), "")
+    .trim();
+}
+
+/**
  * The conversation list of record (GET /agent/me/conversations) as
  * application rows: recent-first, family-facing fields only (the fork
  * provenance reads as "branched from", never as internals).

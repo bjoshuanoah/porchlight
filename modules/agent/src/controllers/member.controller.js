@@ -8,6 +8,7 @@
  */
 import { delegate } from "./transport.js";
 
+
 export class MemberController {
   /**
    * @param {{
@@ -21,10 +22,14 @@ export class MemberController {
    *   memory?: import("../services/memory.service.js").MemberMemoryService,
    *     PORCH-173: the member memory service — the honest view and the
    *     member's remember/set-down writes. Always wired by the assembly.
+   *   personality?: import("../services/personality.service.js").MemberPersonalityService,
+   *     PORCH-174: the member personality service — the read of record
+   *     (the plain editor) and the ONE save path (guided confirm + editor).
+   *     Always wired by the assembly.
    *   verifySession: (token: string | null) => Promise<{ did: string, deviceId?: string } | null>,
    * }} deps
    */
-  constructor({ profiles, assignments, resolution, provenance, agents, conversations, memory, verifySession }) {
+  constructor({ profiles, assignments, resolution, provenance, agents, conversations, memory, personality, verifySession }) {
     this.profiles = profiles;
     this.assignments = assignments;
     this.resolution = resolution;
@@ -32,6 +37,10 @@ export class MemberController {
     this.agents = agents;
     this.conversations = conversations ?? null;
     this.memory = memory ?? null;
+    // PORCH-174: the member personality service — the guided confirm and
+    // the plain editor's save ride ONE write path (the versioned member
+    // instances; latest applies live). Always wired by the assembly.
+    this.personality = personality ?? null;
     this.verifySession = verifySession;
   }
 
@@ -106,12 +115,32 @@ export class MemberController {
     });
   };
 
-  /** POST /me/conversation/messages {text, session?} (PORCH-165/172) — one member turn; returns after settle. The typed degradation (E_PROVIDER_DEGRADED et al.) rethrows to the transport map — never a silent fallback. */
+  /** POST /me/conversation/messages {text, session?, guided?} (PORCH-165/172/174) — one member turn; returns after settle. The typed degradation (E_PROVIDER_DEGRADED et al.) rethrows to the transport map — never a silent fallback. The member's personality ask rides the guided law at the send seam (the tapped entry sets `guided`, the plain-language ask detects itself there). */
   sendMessage = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
       const body = typeof req.body === "object" && req.body !== null ? req.body : {};
-      return this.conversations.send({ did, text: body.text, session: body.session });
+      return this.conversations.send({ did, text: body.text, session: body.session, guided: body.guided === true });
+    });
+  };
+
+  /** GET /me/personality (PORCH-174) — the member's agent personality read of record (the current versioned instance, plain language) the plain editor renders. */
+  myPersonality = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#memberDid(req);
+      return this.personality.view(did);
+    });
+  };
+
+  /** PUT /me/personality {description, guidance?} (PORCH-174) — the ONE personality write path of record: the guided flow's confirm and the plain editor's save both ride it. The change lands a new versioned instance and applies live (the next turn carries it; nothing restarts) — never a second mechanism, never an admin path. */
+  myPersonalitySave = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#memberDid(req);
+      const body = typeof req.body === "object" && req.body !== null ? req.body : {};
+      return this.personality.save(did, {
+        description: body.description,
+        guidance: body.guidance,
+      });
     });
   };
 

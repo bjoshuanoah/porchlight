@@ -13,6 +13,7 @@ import { createProfileInferenceProvider, AGENT_TYPE_HOUSEHOLD_MEMBER } from "./i
 import { createHubInferenceProviders } from "./inference/providers.js";
 import { ConversationService } from "./services/conversation.service.js";
 import { MemberMemoryService } from "./services/memory.service.js";
+import { MemberPersonalityService } from "./services/personality.service.js";
 import { ToolDelegationService } from "./tools/delegation.service.js";
 
 /**
@@ -226,9 +227,20 @@ export function assembleAgentModule(store, options = {}) {
     now,
   });
 
+  // PORCH-174: agent personality, member-shaped — the plain read of record
+  // and the ONE versioned-instance write path (the guided flow's confirm
+  // and the plain editor's save) over the conversation's ONE runtime; the
+  // internal word of record renders nowhere member-side (source-pinned).
+  const memberPersonality = new MemberPersonalityService({
+    conversations: conversationService,
+    agents,
+    audit,
+    now,
+  });
+
   const controllers = {
     governance: new GovernanceController({ profiles, assignments, provenance, migration, discovery, agents, verifySession: options.verifySession }),
-    member: new MemberController({ profiles, assignments, resolution, provenance, agents, conversations: conversationService, memory: memberMemory, verifySession: options.verifySession }),
+    member: new MemberController({ profiles, assignments, resolution, provenance, agents, conversations: conversationService, memory: memberMemory, personality: memberPersonality, verifySession: options.verifySession }),
   };
 
   return {
@@ -249,6 +261,8 @@ export function assembleAgentModule(store, options = {}) {
     conversationService,
     /** PORCH-173: the member memory service (the honest view + the member's remember/set-down writes). */
     memberMemoryService: memberMemory,
+    /** PORCH-174: the member personality service (the plain read + the ONE versioned-instance save path). */
+    memberPersonalityService: memberPersonality,
     /** The profile-routed inference seam consumer (composition seam 1). */
     createProfileInference,
     /** PORCH-149: the MCP-for-the-home registry (null without homeSurface). */

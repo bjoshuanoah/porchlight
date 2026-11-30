@@ -16,7 +16,7 @@ test("ac-1: every console area is named by exactly one ruled item's section list
 	assert.deepEqual(settingsGroups.find((g) => g.id === "platform").items.map((i) => i.id), ["server", "storage", "updates", "address"]);
 	assert.deepEqual(settingsGroups.find((g) => g.id === "social").items.map((i) => i.id), ["invitations", "members", "families"]);
 	assert.deepEqual(settingsGroups.find((g) => g.id === "home").items.map((i) => i.id), ["homes", "camera", "devices", "overwatch", "watchlists", "people"]);
-	assert.deepEqual(settingsGroups.find((g) => g.id === "ai").items.map((i) => i.id), ["agents", "llm-settings"]);
+	assert.deepEqual(settingsGroups.find((g) => g.id === "ai").items.map((i) => i.id), ["agents", "personality", "llm-settings"]);
 });
 
 test("ac-2: every shipped console capability maps to a rendered ruled item (or to the shell chrome)", () => {

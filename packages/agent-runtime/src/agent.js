@@ -51,10 +51,38 @@ export class AgentEntity {
 		return this.member.id;
 	}
 
-	/** @param {import("./types.js").Soul} doc the member's authored SOUL */
-	async setSoul(doc) {
-		await this.#stores.soul.set("doc", normalizeSoul(doc));
-		this.#runtime.logLine(this.member.id, "SOUL document updated");
+	/**
+	 * The member's authored personality (PORCH-174): one write path —
+	 * member-guided confirmation or the plain editor — landing a NEW
+	 * versioned instance each time. The latest instance applies at context
+	 * assembly ("doc" holds it; the injection renders fresh every turn, so
+	 * the next turn carries the change with no restart); every earlier
+	 * instance persists on the member's store, never rewritten.
+	 * @param {import("./types.js").Soul} doc the member's authored personality
+	 * @param {{ at?: string }} [opts]
+	 * @returns {Promise<{ version: number, doc: import("./types.js").Soul, at: string }>}
+	 */
+	async setSoul(doc, { at } = {}) {
+		const normalized = normalizeSoul(doc);
+		const stamp = at ?? new Date().toISOString();
+		await this.#stores.soul.set("doc", normalized);
+		const versions = (await this.#stores.soul.get("versions")) ?? [];
+		const landed = { version: versions.length + 1, doc: normalized, at: stamp };
+		versions.push(landed);
+		await this.#stores.soul.set("versions", versions);
+		this.#runtime.logLine(this.member.id, `personality updated — landed instance ${landed.version}`);
+		return landed;
+	}
+
+	/**
+	 * The member's versioned personality instances of record (PORCH-174):
+	 * append-only, oldest first, the latest the one that applies. Member
+	 * surfaces render the current instance only; nothing deletes history.
+	 * @returns {Promise<Array<{ version: number, doc: import("./types.js").Soul, at: string }>>}
+	 */
+	async soulInstances() {
+		const versions = (await this.#stores.soul.get("versions")) ?? [];
+		return versions.map((row) => ({ ...row, doc: { ...row.doc } }));
 	}
 
 	/** @returns {Promise<string>} the rendered SOUL injection of record */

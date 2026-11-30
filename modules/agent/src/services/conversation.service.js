@@ -55,6 +55,57 @@ export const CAPABILITY_LAW = [
 const STORE_NOT_WIRED =
   "Agent conversation storage is not wired on this hub yet — the hub did not connect its member store. Nothing was stored or sent.";
 
+/** The draft markers themselves (the client-side copy of record mirrors both literals). */
+export const PERSONALITY_DRAFT_OPEN = "PERSONALITY-DRAFT-BEGINS";
+export const PERSONALITY_DRAFT_CLOSE = "PERSONALITY-DRAFT-ENDS";
+
+/**
+ * PORCH-174: the guided personality definition of record — one conversation
+ * pattern on the pair-1 surface (the turn rides the ordinary send path:
+ * same runtime loop, same stream, same fan-out). The note rides the turn's
+ * context when the member asks for help defining their agent's personality
+ * (tapped entry or the plain-language ask). The exchange walks the family
+ * topics of record — tone, formality around the family, what it should
+ * know about them, how it addresses people, habits and pet peeves — and
+ * lands ONE plain-language draft between the draft markers, which the
+ * member reads and confirms; confirmation writes the personality seam
+ * (MemberPersonalityService.save) and applies live. The draft markers are
+ * the only structured syntax on this surface; the member-facing renderers
+ * strip them and never print them.
+ */
+export const PERSONALITY_GUIDE_LAW =
+  "The member asked for help defining your personality. Walk them through it in everyday conversation, one question at a time — " +
+  "how you should talk (your tone), how formal you are around the family, what you should know about them, how you should address people, and your habits or pet peeves. " +
+  "Listen to their answers before moving on. When the shape feels complete, compose the whole personality as ONE short plain-language description in your own words, " +
+  `place it between the markers ${PERSONALITY_DRAFT_OPEN} and ${PERSONALITY_DRAFT_CLOSE} (each marker alone on its own line), and then ask the member to read it and confirm. ` +
+  "Describe character only — never rules about authority, machinery, or system behavior.";
+
+/** Extract the last complete drafted description from a turn's reply. */
+export function personalityDraftOf(text) {
+  if (typeof text !== "string") return null;
+  const spans = [...text.matchAll(new RegExp(`${PERSONALITY_DRAFT_OPEN}([\\s\\S]*?)${PERSONALITY_DRAFT_CLOSE}`, "g"))];
+  const last = spans.at(-1)?.[1];
+  return last ? last.trim() : null;
+}
+
+/** Remove the draft markers (and any marker run) from rendered text — internals render nowhere. */
+export function stripPersonalityDrafts(text) {
+  if (typeof text !== "string") return text;
+  return text
+    .replace(new RegExp(`${PERSONALITY_DRAFT_OPEN}[\\s\\S]*?${PERSONALITY_DRAFT_CLOSE}`, "g"), "")
+    .replace(new RegExp(`${PERSONALITY_DRAFT_OPEN}|${PERSONALITY_DRAFT_CLOSE}`, "g"), "")
+    .trim();
+}
+
+/**
+ * The plain-language ask of record (ac-1): a member typing anything in
+ * this family rides the guided law without any client flag. Deliberately
+ * narrow to the define-my-agent family — a passing mention of the word
+ * never rewrites the turn.
+ */
+export const PERSONALITY_INTENT = /(?:help me|let's|lets|can we|i want to|i'd like to|help)\s+(?:.*\s+)?define (?:my|the) agent'?s personality|^help me define my agent|define (?:my|the) agent'?s personality/i;
+
+
 /**
  * PORCH-172 pagination of record: history serving is page-bounded (the
  * full-fidelity stream is never compacted, so a long conversation reads one
@@ -165,6 +216,12 @@ export class ConversationService {
   #runtime;
   #pending = new Map();
   #curate;
+  // PORCH-174: the guided personality flows of record (member:session keys)
+  // — the law rides every turn of an in-flight definition until its draft
+  // lands. Service-instance state: the conversation history still carries
+  // the exchange across a reload; a resumed definition re-rides on the
+  // member's next ask.
+  #guidedFlows = new Set();
 
   /**
    * The member's ONE runtime entity of record (PORCH-173): the memory
@@ -199,13 +256,15 @@ export class ConversationService {
 
   /**
    * One member conversation turn. Emits to the injected fan-out seam as
-   * the turn lives: the user entry, every streamed token delta, every tool
+   * as the turn lives: the user entry, every streamed token delta, every tool
    * entry (success or refusal), the agent entry, the settle state — each
    * naming the conversation (`session`) it belongs to. Returns AFTER
-   * settle.
+   * settle. PORCH-174: `guided` rides the guided personality-definition law
+   * into this turn's context (the tapped entry or the plain-language ask) —
+   * one conversation pattern, no separate chat mechanism.
    * @returns {Promise<{turnId: string, user: object, answer: object, provenance: object, toolsUsed: string[], toolEntries: object[], session: string}>}
    */
-  async send({ did, text, session, onEvent = null } = {}) {
+  async send({ did, text, session, onEvent = null, guided = false } = {}) {
     if (typeof did !== "string" || did.length === 0) {
       return fail("E_VALIDATION", "Every conversation turn names its member.");
     }
@@ -220,8 +279,21 @@ export class ConversationService {
     const sid = await this.#resolveSession(did, session);
     // One turn at a time per member: the turn's emissions stay in order,
     // and the memory stream never races itself.
+    // PORCH-174: the member's personality ask rides the guided law — the
+    // tapped entry's explicit flag or the plain-language ask detected right
+    // here (one detection point, one conversation pattern, no separate
+    // mechanism). The law then rides the WHOLE guided exchange (every
+    // follow-up turn of that conversation) until the exchange lands its
+    // draft: the flow of record is the conversation's own, not a one-turn
+    // note. A fresh service instance over the same store simply does not
+    // know an in-flight flow — the history still carries it; a resumed
+    // definition re-rides on the member's next ask.
+    const guidedRide = guided === true || PERSONALITY_INTENT.test(text);
+    const key = `${did}:${sid}`;
+    if (guidedRide) this.#guidedFlows.add(key);
+    const guidedLawRides = guidedRide || this.#guidedFlows.has(key);
     const pending = (this.#pending.get(did) ?? Promise.resolve()).catch(() => {});
-    const result = pending.then(() => this.#runTurn({ did, text, session: sid, onEvent }));
+    const result = pending.then(() => this.#runTurn({ did, text, session: sid, onEvent, guided: guidedLawRides, guidedKey: key }));
     this.#pending.set(did, result.catch(() => {}));
     return result;
   }
@@ -367,7 +439,7 @@ export class ConversationService {
     return { agent: agentProjection(await this.agents.forMember(entity.memberId)), conversation: sessionProjection(row) };
   }
 
-  async #runTurn({ did, text, session, onEvent }) {
+  async #runTurn({ did, text, session, onEvent, guided = false, guidedKey = null }) {
     const turnId = randomUUID();
     const entity = this.#runtime.agentFor(did);
     // The settled entries of THIS turn — sliced against the pre-turn tail
@@ -396,7 +468,10 @@ export class ConversationService {
         // summarized), member-remembered and agent-curated alike; a
         // set-down topic is absent from this ride while the full history
         // keeps every word.
-        notes: await this.#turnNotes(entity, did, session),
+        // PORCH-174: the guided personality-definition law rides the turn
+        // the member's personality ask rides — one law, one conversation
+        // pattern, no separate mechanism.
+        notes: [...(guided ? [PERSONALITY_GUIDE_LAW] : []), ...(await this.#turnNotes(entity, did, session))],
       });
     } finally {
       this.#active.delete(did);
@@ -405,6 +480,9 @@ export class ConversationService {
     const answer = [...fresh].reverse().find((entry) => entry.role === "agent") ?? null;
     const user = fresh.find((entry) => entry.role === "user") ?? null;
     const settled = { turnId, session, user, answer, provenance: { provider: result.provenance.provider, providerClass: result.provenance.providerClass, modelId: result.provenance.modelId, at: result.provenance.at }, toolsUsed: Array.isArray(result.toolsUsed) ? result.toolsUsed : [], toolEntries: fresh.filter((entry) => entry.role === "tool") };
+    // PORCH-174: the guided exchange completes when its draft lands — the
+    // law stops riding and the conversation returns to normal.
+    if (guided && answer && personalityDraftOf(answer.text) && guidedKey) this.#guidedFlows.delete(guidedKey);
     if (answer) sink({ type: "conversation.entry", did, session, entry: answer });
     sink({ type: "conversation.state", did, session, turnId, provenance: settled.provenance });
     // The conversation's own activity stamps the list position (the

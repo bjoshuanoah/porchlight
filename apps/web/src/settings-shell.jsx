@@ -26,7 +26,7 @@ import { HomeDashboard, FamiliesOrganizer } from "./home.jsx";
 import { Overwatch } from "./overwatch.jsx";
 import { Watchlists } from "./watchlists.jsx";
 import { People } from "./people.jsx";
-import { Agent } from "./agent.jsx";
+import { Agent, PersonalityEditor } from "./agent.jsx";
 
 /** The Settings item renderer of record: one item, one concern. The owner
  * console re-hosts chromeless (its tab model lives on; the shell picks the
@@ -76,6 +76,11 @@ function SettingsItem({ group, item, data, actions, navigate }) {
       // Agent assignments: the member card plus the hub-admin assignment
       // surfaces. Model profiles (their own ruled item) ride LLM Settings.
       return <Agent data={data} actions={actions} navigate={navigate} scope="agents" />;
+    case 'ai/personality':
+      // PORCH-174: the plain editor of the member's own agent's personality
+      // — plain language in, plain language out; the guided flow lives in
+      // the conversation.
+      return <PersonalityEditor data={data} actions={actions} navigate={navigate} />;
     case 'ai/llm-settings':
       return <Agent data={data} actions={actions} navigate={navigate} scope="llm" />;
     default:

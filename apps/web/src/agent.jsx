@@ -40,6 +40,7 @@ import {
   applyConversationEvent, conversationFromEntriesPage, conversationRowsAfterActivity,
   conversationRowsAfterLabel, conversationsFromList, emptyConversationState, prependConversationPage,
   settleTurn, toolRefusalCopy, upsertConversationRow,
+  personalityDraftOf, stripPersonalityDrafts,
 } from "./agent-conversation.js";
 import { STALE_RECOVERY_MAX_ATTEMPTS } from "./stale-recovery.js";
 import { viewerRole } from "./member-directory.js";
@@ -845,6 +846,32 @@ export function ConversationList({ conversations, selectedId = null, onSelect, o
   );
 }
 
+/**
+ * PORCH-174: the guided flow's confirmable draft card — the plain-language
+ * personality the agent composed in conversation, rendered as a card the
+ * member reads and confirms. Confirmation rides the ONE personality write
+ * path (PUT /agent/me/personality); the card never renders template syntax
+ * and never carries anything but the member's own words back.
+ */
+export function PersonalityDraftCard({ draft, saved = false, busy = false, agentName = "Your agent", onConfirm }) {
+  return (
+    <Paper elevation={0} sx={{ p: 1.5, mt: 0.5, borderRadius: 3, bgcolor: "var(--porch-surface)", border: "1px solid", borderColor: "var(--porch-border)" }}>
+      <Typography variant="body2" sx={{ fontWeight: 600 }}>Here&apos;s the personality {agentName} heard from you</Typography>
+      <Typography variant="body2" sx={{ whiteSpace: "pre-wrap", mt: 0.5 }}>{draft}</Typography>
+      {saved ? (
+        <Typography variant="caption" sx={{ color: "text.muted", display: "block", mt: 1 }}>
+          Saved — live from your next exchange, everywhere your agent talks.
+        </Typography>
+      ) : (
+        <Stack direction="row" spacing={1} sx={{ alignItems: "center", mt: 1 }}>
+          <Button size="small" variant="contained" disabled={busy} onClick={onConfirm}>Confirm this</Button>
+          <Typography variant="caption" sx={{ color: "text.muted" }}>Confirming applies it live — nothing restarts.</Typography>
+        </Stack>
+      )}
+    </Paper>
+  );
+}
+
 /** PORCH-165: the member agent's conversation pane — the member's runtime
  * memory stream rendered. PORCH-167 (identity + privacy posture): the pane
  * renders the agent's name and member labels — names, never DIDs. History
@@ -863,7 +890,7 @@ export function ConversationList({ conversations, selectedId = null, onSelect, o
  * secret-ref — the state machine reads the envelope field-by-field, so the
  * renderer has no internals to print. Pure surface: state in props, actions
  * via callbacks; the app-scope stream (main.jsx) feeds the events. */
-export function ConversationPane({ agent, model, conversation, streamState, degraded, sendBusy = false, onSend, onLoadEarlier, onFork, onRename, forkBusy = false, topicRemembered = null, onRemember = null, onSetDown = null, memoryBusy = false }) {
+export function ConversationPane({ agent, model, conversation, streamState, degraded, sendBusy = false, onSend, onLoadEarlier, onFork, onRename, forkBusy = false, topicRemembered = null, onRemember = null, onSetDown = null, memoryBusy = false, personalitySaved = null, onConfirmPersonality = null, personalityConfirmBusy = false }) {
   const [draft, setDraft] = useState("");
   const [renaming, setRenaming] = useState(false);
   const [labelDraft, setLabelDraft] = useState("");
@@ -909,6 +936,12 @@ export function ConversationPane({ agent, model, conversation, streamState, degr
       setRenameBusy(false);
     }
   };
+  // PORCH-174: the guided flow's plain-language draft of record — the last
+  // agent row that carries one. The card renders it (saved state included);
+  // the markers themselves render nowhere (the renderers strip them).
+  const draftRow = [...rows].reverse().find((row) => row.entry.role === "agent" && personalityDraftOf(row.entry.text)) ?? null;
+  const openDraft = draftRow ? draftRow.entry.text : null;
+  const openDraftText = openDraft ? personalityDraftOf(openDraft) : null;
   return (
     <Box sx={{ mt: 2 }}>
       {/* PORCH-172: the conversation of record heads the pane — the agent
@@ -980,9 +1013,18 @@ export function ConversationPane({ agent, model, conversation, streamState, degr
         })() : (
           <Box key={row.entry.id} sx={{ maxWidth: "85%", alignSelf: row.entry.role === "user" ? "flex-end" : "flex-start" }}>
             <Typography variant="caption" sx={{ color: "text.muted" }}>{row.entry.role === "user" ? "You" : (agent?.name ?? "Your agent")}</Typography>
-            <Typography variant="body2" sx={{ whiteSpace: "pre-wrap" }}>{row.entry.text}</Typography>
+            <Typography variant="body2" sx={{ whiteSpace: "pre-wrap" }}>{row.entry.role === "agent" ? stripPersonalityDrafts(row.entry.text) : row.entry.text}</Typography>
             {row.entry.role === "agent" && provenanceOf(row) && (
               <Typography variant="caption" sx={{ color: "text.muted" }}>via {provenanceOf(row)}</Typography>
+            )}
+            {row.entry.id === draftRow?.entry?.id && openDraftText && (
+              <PersonalityDraftCard
+                draft={openDraftText}
+                saved={personalitySaved === openDraftText}
+                busy={personalityConfirmBusy}
+                agentName={agent?.name ?? "Your agent"}
+                onConfirm={() => onConfirmPersonality?.(openDraftText)}
+              />
             )}
             {onFork && (
               <Button size="small" variant="text" onClick={() => onFork(row.entry.id)} disabled={forkBusy} sx={{ display: "block", minWidth: 0, px: 0, py: 0, textTransform: "none" }}>
@@ -994,7 +1036,7 @@ export function ConversationPane({ agent, model, conversation, streamState, degr
         {pendings.map((turn) => (
           <Box key={turn.turnId} role="status" sx={{ maxWidth: "85%", alignSelf: "flex-start" }}>
             <Typography variant="caption" sx={{ color: "text.muted" }}>{agent?.name ?? "Your agent"}</Typography>
-            <Typography variant="body2" sx={{ whiteSpace: "pre-wrap" }}>{turn.text}</Typography>
+            <Typography variant="body2" sx={{ whiteSpace: "pre-wrap" }}>{stripPersonalityDrafts(turn.text)}</Typography>
           </Box>
         ))}
         {!rows.length && !pendings.length && (
@@ -1150,6 +1192,11 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
   const [showMemory, setShowMemory] = useState(false);
   const [memoryError, setMemoryError] = useState("");
   const [memoryBusy, setMemoryBusy] = useState(false);
+  // PORCH-174: the guided personality flow — the draft the member confirmed
+  // (the pane's saved state), the confirm write (the ONE seam), and the
+  // not-yet-shaped hint's read.
+  const [savedPersonality, setSavedPersonality] = useState(null);
+  const [personalityConfirmBusy, setPersonalityConfirmBusy] = useState(false);
 
   const reload = async () => {
     try {
@@ -1311,10 +1358,10 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
   // another conversation never touches this pane); a typed degradation
   // renders NAMED (never silent, never a transient transport error) and the
   // pane re-reads the conversation's window from the stream of record.
-  const sendConversation = async (text) => {
+  const sendConversation = async (text, guided = false) => {
     setSendBusy(true);
     try {
-      const result = await actions.sendMessage(text, selectedId);
+      const result = await actions.sendMessage(text, selectedId, guided);
       setConversation((state) => settleTurn(state, result));
       setConversations((rows) => conversationRowsAfterActivity(rows ?? [], result?.session ?? selectedId, new Date().toISOString()));
       setDegraded(null);
@@ -1328,6 +1375,34 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
     } finally {
       setSendBusy(false);
     }
+  };
+
+  // PORCH-174: the member reads the conversation's plain-language draft and
+  // confirms it — the ONE write path (PUT /me/personality), live from the
+  // next exchange; the honest view re-reads so the always-carried tier
+  // stays in step.
+  const confirmPersonality = async (draftText) => {
+    setPersonalityConfirmBusy(true);
+    try {
+      await actions.savePersonality({ description: draftText });
+      setSavedPersonality(draftText);
+      setPaneError("");
+      if (typeof actions?.loadMemory === "function") {
+        setMemoryBusy(true);
+        void reloadMemory().finally(() => setMemoryBusy(false));
+      }
+    } catch (failure) {
+      setPaneError(messageOf(failure));
+    } finally {
+      setPersonalityConfirmBusy(false);
+    }
+  };
+
+  // The entry of record (ac-1): one tap sends the plain-language ask into
+  // the open conversation — the guided exchange runs on the pair-1 surface.
+  const definePersonality = async () => {
+    setShowMemory(false);
+    await sendConversation("Help me define my agent's personality", true);
   };
 
   // PORCH-172: branch from any point — the fork seeds a new conversation
@@ -1412,6 +1487,9 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
           </Alert>
           <Stack direction="row" spacing={1} sx={{ mt: 1.5 }}>
             {navigate && (
+              <Button size="small" variant="outlined" onClick={() => navigate("/settings/ai/personality")}>Agent personality</Button>
+            )}
+            {navigate && (
               <Button size="small" variant="outlined" onClick={() => navigate("/settings/ai/agents")}>Model settings</Button>
             )}
             {navigate && (
@@ -1470,7 +1548,15 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
                 onRemember={(topic) => void writeMemoryTopic(topic, "remember")}
                 onSetDown={(topic) => void writeMemoryTopic(topic, "set-down")}
                 memoryBusy={memoryBusy}
+                personalitySaved={savedPersonality}
+                onConfirmPersonality={(draftText) => void confirmPersonality(draftText)}
+                personalityConfirmBusy={personalityConfirmBusy}
               />
+              {/* PORCH-174: the entry of record — one tap sends the ask into
+                  the open conversation; the guided exchange runs in the pane. */}
+              <Button size="small" onClick={() => void definePersonality()} disabled={sendBusy} sx={{ mt: 1, textTransform: "none" }}>
+                Help me define my agent&apos;s personality
+              </Button>
               {paneError && <Alert severity="warning" sx={{ mt: 1 }}>{paneError}</Alert>}
             </>
           )}
@@ -1494,6 +1580,105 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
           </Typography>
         </>
       )}
+    </Paper>
+  );
+}
+
+/**
+ * PORCH-174: the plain editor of record — Settings shows the member's
+ * agent's current personality in plain language, editable by the member;
+ * the save rides the ONE write path and applies live (nothing restarts).
+ * No system internals render here: plain text fields, family-facing copy,
+ * and the guided flow's entry beside it. Creating-admin edit rights after
+ * creation stay an open ruling — the editor carries no admin path.
+ * `initial` seeds the read for first paint (the mount read then refreshes;
+ * the same pattern MemberAgentEntry rides).
+ */
+export function PersonalityEditor({ actions, navigate, initial = null }) {
+  const [view, setView] = useState(initial ? initial : undefined); // undefined = still reading
+  const [description, setDescription] = useState(initial?.personality?.description ?? "");
+  const [guidance, setGuidance] = useState((initial?.personality?.guidance ?? []).join("\n"));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [savedVersion, setSavedVersion] = useState(null);
+  const [readError, setReadError] = useState("");
+
+  useEffect(() => {
+    if (typeof actions?.loadPersonality !== "function") {
+      setView({ personality: { description: null, guidance: [], version: 0, updatedAt: null } });
+      return undefined;
+    }
+    let stale = false;
+    void (async () => {
+      try {
+        const read = await actions.loadPersonality();
+        if (stale) return;
+        setView(read);
+        setDescription(read?.personality?.description ?? "");
+        setGuidance((read?.personality?.guidance ?? []).join("\n"));
+      } catch (failure) {
+        if (stale) return;
+        setView({ personality: { description: null, guidance: [], version: 0, updatedAt: null } });
+        setReadError(messageOf(failure));
+      }
+    })();
+    return () => { stale = true; };
+  }, [actions?.loadPersonality]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const save = async (event) => {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const result = await actions.savePersonality({
+        description,
+        guidance: guidance.split("\n").map((line) => line.trim()).filter(Boolean),
+      });
+      setView(result);
+      setSavedVersion(result?.personality?.version ?? null);
+    } catch (failure) {
+      setError(messageOf(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (view === undefined) {
+    return (
+      <Paper elevation={0} sx={surface}>
+        <Typography variant="h6" gutterBottom>Agent personality</Typography>
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>Reading your agent&apos;s personality…</Typography>
+      </Paper>
+    );
+  }
+  const notShaped = !view?.personality?.description;
+  return (
+    <Paper elevation={0} sx={surface}>
+      <Typography variant="h6" gutterBottom>Agent personality</Typography>
+      {notShaped && (
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
+          Not shaped yet — {navigate ? "open your agent and ask for help, or write it here in plain words." : "write it here in plain words."}
+        </Typography>
+      )}
+      {readError && <Alert severity="warning" sx={{ mt: 1 }}>{readError}</Alert>}
+      <Box component="form" onSubmit={save} sx={{ mt: 1.5 }}>
+        <TextField fullWidth multiline minRows={4} label="How your agent talks — the plain description"
+          value={description} onChange={(event) => setDescription(event.target.value)} />
+        <TextField fullWidth multiline minRows={2} label="Standing wishes — one per line" sx={{ mt: 1.5 }}
+          value={guidance} onChange={(event) => setGuidance(event.target.value)} />
+        <Stack direction="row" spacing={1} sx={{ mt: 1.5, alignItems: "center" }}>
+          <Button type="submit" variant="contained" disabled={busy || !String(description).trim()}>Save personality</Button>
+          {navigate && typeof navigate === "function" && (
+            <Button variant="outlined" onClick={() => navigate("/agent")}>Help me define my agent&apos;s personality</Button>
+          )}
+        </Stack>
+        {error && <Alert severity="warning" sx={{ mt: 1.5 }}>{error}</Alert>}
+        <Typography variant="caption" sx={{ color: "text.muted", display: "block", mt: 1.5 }}>
+          {savedVersion
+            ? `Saved — live from your next exchange, everywhere your agent talks (instance ${savedVersion}).`
+            : "Saving applies it live from your agent's next exchange — nothing restarts."}
+        </Typography>
+      </Box>
     </Paper>
   );
 }
