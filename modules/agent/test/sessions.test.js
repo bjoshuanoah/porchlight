@@ -1,21 +1,23 @@
 // PORCH-172: sessions and forks — the full conversation model. A
 // conversation IS a runtime session on the member's memory stream (one
 // store; no parallel conversation store ever): the list is a projection
-// over the runtime session index read through the memberBackend seam, a
-// fork copies the parent through the branch point with parent provenance
-// (append-only, the parent untouched), the agent names a conversation at
-// its first exchange (a member rename is never overridden), and every
-// envelope names its conversation so arrival stays live across all of the
-// member's conversations. History serving is page-bounded; nothing
-// member-visible carries an endpoint address, token, or secret ref.
+// over the runtime session index read through the memberBackend seam, the
+// agent names a conversation at its first exchange (a member rename is
+// never overridden), and every envelope names its conversation so arrival
+// stays live across all of the member's conversations. History serving is
+// page-bounded; nothing member-visible carries an endpoint address, token,
+// or secret ref. PORCH-176: the fork is retired (topics are the branching
+// surface of record — the service carries no fork path, historical origin
+// rows render in place, and topic arrival rides the member-scoped fan-out).
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import express from "express";
 
 import { MapBackend } from "@porchlight/agent-runtime";
 
 import { makeAgentHub } from "./helpers/fixture.js";
-import { ConversationService } from "../src/services/conversation.service.js";
 
 const ADMIN = "did:porch:admin";
 const MEMBER = "did:porch:alice";
@@ -150,60 +152,116 @@ test("ac-1: the list is the runtime session index recent-first — activity reor
   assertMemberVisible(rows);
 });
 
-test("ac-2: a fork carries the context through the branch point and the parent renders byte-identical — append-only, provenance carried", async () => {
+test("ac-4 (PORCH-176): the fork is retired — the service carries no fork path, and historical origin rows render in place never rewritten", async () => {
   const { mod } = await setupHub();
   const service = mod.conversationService;
   await service.send({ did: MEMBER, text: "opening exchange", session: "default" });
-  const mid = await service.send({ did: MEMBER, text: "second exchange", session: "default" });
+  await service.send({ did: MEMBER, text: "second exchange", session: "default" });
   await service.send({ did: MEMBER, text: "third exchange", session: "default" });
-
   const parentBefore = (await service.conversationEntries(MEMBER, "default")).entries;
-  const fork = await service.forkConversation(MEMBER, "default", mid.answer.id);
-  const forked = fork.conversation;
-  assert.deepEqual(forked.origin, { session: "default", entry: mid.answer.id }, "the fork point rides the record");
+
+  // The fork capability left the conversation service (the Nov 30 retirement
+  // ruling of record; topics are the branching surface of record).
+  assert.equal(typeof service.forkConversation, "undefined", "no fork capability rides the conversation service");
+
+  // Historical origin rows — entries already carrying parent provenance
+  // {session, entry} from PORCH-172's shipped machinery — are historical
+  // stream content: they render in place, byte for byte, never rewritten.
+  const entity = service.memberEntity(MEMBER);
+  await entity.sessions.create({ id: "s000042-hist", origin: { session: "default", entry: parentBefore[0].id } });
+  await entity.memory.append({
+    role: "user",
+    text: "a copy parked by a shipped fork",
+    topic: "porch",
+    session: "s000042-hist",
+    origin: { session: "default", entry: parentBefore[0].id },
+    count: false,
+  });
+  const historical = (await service.conversationEntries(MEMBER, "s000042-hist")).entries;
+  assert.equal(historical.length, 1);
+  assert.deepEqual(historical[0].origin ?? null, { session: "default", entry: parentBefore[0].id },
+    "the historical provenance renders in place, untouched");
 
   const parentAfter = (await service.conversationEntries(MEMBER, "default")).entries;
-  assert.deepEqual(parentAfter, parentBefore, "the parent renders byte-identical before and after (append-only, never rewritten)");
-
-  const forkEntries = (await service.conversationEntries(MEMBER, forked.id)).entries;
-  const parentIds = new Set(parentBefore.map((e) => e.id));
-  assert.ok(forkEntries.at(-1).role === "agent", "the copies stop at the branch point (no later exchange)");
-  assert.deepEqual(forkEntries.filter((e) => e.session === forked.id && !e.origin).length, 0,
-    "every row on the fork through this point is a copy naming its parent provenance");
-  assert.ok(forkEntries.every((e) => e.origin?.session === "default" && parentIds.has(e.origin.entry)),
-    "each forked row carries its parent conversation and entry");
-  const texts = forkEntries.map((e) => e.text);
-  assert.deepEqual(texts, ["opening exchange", "Hello from your agent", "second exchange", "Hello from your agent"],
-    "the fork opens carrying the context through that point");
-
-  // Nothing is deleted anywhere: the parent's own rows still resolve.
-  assert.equal(parentAfter.some((e) => e.id === mid.user.id && e.text === "second exchange"), true);
-
-  // The fork persists on the same per-member stream: a NEW service over the
-  // SAME backend (the reload/devices posture) reads the identical fork.
-  const reborn = new ConversationService({
-    inference: streamingStub().provider,
-    backend: service.backend,
-    agents: mod.memberAgentService,
-    resolution: mod.resolutionService,
-    provenance: mod.provenanceService,
-    emit: null,
-  });
-  const reloaded = await reborn.conversationEntries(MEMBER, forked.id);
-  assert.deepEqual(reloaded.entries, forkEntries, "the fork is cross-service persistent — one store, no divergence");
-  assertMemberVisible(parentBefore, parentAfter, forkEntries, fork);
+  assert.deepEqual(parentAfter, parentBefore, "the parent renders byte-identical — append-only, nothing rewritten");
+  assertMemberVisible(historical, parentAfter, parentBefore);
 });
 
-test("ac-2: fork refusals name the real state — a foreign conversation and a branch point it does not have", async () => {
-  const { mod, hub } = await setupHub();
+test("ac-3/ac-4 (PORCH-176): the fork path refuses fail-closed on the wire — the retired route refuses plain, creates nothing", async () => {
+  // The source pins of record: the fork path rides the retired refusal —
+  // never a fork capability — and the transport names the state 410.
+  const routesSource = await readFile(new URL("../src/routes.js", import.meta.url), "utf8");
+  assert.match(routesSource, /router\.post\("\/me\/conversations\/:id\/fork", member\.retiredFork\)/,
+    "the fork path wires the retired refusal");
+  assert.doesNotMatch(routesSource, /forkMemberConversation/, "the fork controller capability is gone from the routes");
+  const controllerSource = await readFile(new URL("../src/controllers/member.controller.js", import.meta.url), "utf8");
+  assert.match(controllerSource, /E_FORK_RETIRED/, "the refusal is a typed, plain-language state");
+  assert.doesNotMatch(controllerSource, /forkConversation|throughEntryId/, "the controller never reaches a fork capability");
+  const transportSource = await readFile(new URL("../src/controllers/transport.js", import.meta.url), "utf8");
+  assert.match(transportSource, /E_FORK_RETIRED:\s*410/, "a fork call fails closed at the retired state");
+
+  // And the wire lives up to the pins: an authenticated fork call refuses
+  // with the typed code, nothing is created, the parent is untouched.
+  const { mod: wired, hub } = await setupHub();
+  const app = express();
+  app.use(express.json());
+  app.use("/agent", wired.api);
+  const listener = app.listen(0);
+  await new Promise((resolve) => listener.once("listening", resolve));
+  const port = listener.address().port;
+  const call = async (path, { method = "GET", token = null, body = null } = {}) => {
+    const response = await fetch(`http://127.0.0.1:${port}/agent${path}`, {
+      method,
+      headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    return { status: response.status, body: await response.json() };
+  };
+  try {
+    const refusal = await call("/me/conversations/default/fork", {
+      method: "POST", token: hub.sign(MEMBER), body: { throughEntryId: "e000000001" },
+    });
+    assert.equal(refusal.status, 410);
+    assert.equal(refusal.body.code, "E_FORK_RETIRED");
+    assert.ok(refusal.body.error.length > 0 && !JSON.stringify(refusal.body).includes("throughEntryId"),
+      "the refusal renders plain language — no internals");
+    assert.equal(typeof refusal.body.conversation, "undefined", "a refused fork call creates nothing");
+    const list = await call("/me/conversations", { token: hub.sign(MEMBER) });
+    assert.deepEqual(list.body.conversations.map((row) => row.id), ["default"],
+      "the refused fork call minted no conversation");
+    assert.ok(!JSON.stringify(hub).includes(ENDPOINT_URL), "the sweep keeps hub state clean");
+  } finally {
+    listener.close();
+  }
+});
+
+test("ac-2 (PORCH-176): a topic arriving rides the member-scoped fan-out beside its session; a curation change rides topic-only", async () => {
+  const { mod } = await setupHub();
   const service = mod.conversationService;
-  const missingConversation = await service.forkConversation(MEMBER, "s000999-nope", "e000000001").catch((e) => e);
-  assert.equal(missingConversation.code, "E_CONVERSATION_NOT_FOUND");
-  await assert.rejects(
-    () => service.forkConversation(MEMBER, "default", "e000999-nope"),
-    (error) => error.code === "E_CONVERSATION_ENTRY_NOT_FOUND",
-  );
-  assert.ok(!JSON.stringify(hub).includes(ENDPOINT_URL), "the sweep keeps hub state clean");
+  const fresh = (await service.createConversation(MEMBER, {})).conversation.id;
+  await service.send({ did: MEMBER, text: "the porch light flickers again", session: fresh });
+
+  // The settled turn's topic arrives live: topic identity beside session
+  // identity on the member's own did key (the fan-out is member-scoped).
+  const topicRows = fanout[0].filter((row) => row.event.type === "conversation.topic");
+  assert.ok(topicRows.some((row) => row.did === MEMBER && row.event.session === fresh && row.event.topic === "general"),
+    "the turn's topic rode the wire with its session");
+  assert.ok(topicRows.every((row) => row.did === MEMBER), "the fan-out key is the member's own did");
+  assertMemberVisible(fanout[0], fanout[1]);
+
+  // The member's remember changes the topic's carried state — the member's
+  // other devices learn it live (a topic event with no session).
+  fanout[0].length = 0;
+  await mod.memberMemoryService.remember(MEMBER, "general");
+  const curationRows = fanout[0].filter((row) => row.event.type === "conversation.topic");
+  assert.deepEqual(curationRows.map((row) => [row.event.session ?? null, row.event.topic]), [[null, "general"]],
+    "a curation change rides the topic wire topic-only");
+
+  // A refused agent curation changed nothing — it emits nothing.
+  fanout[0].length = 0;
+  await mod.memberMemoryService.agentCuratedTopic({ did: MEMBER, topic: "general" });
+  assert.equal(fanout[0].filter((row) => row.event.type === "conversation.topic" && row.event.session === null).length, 0,
+    "a refused curation never rides the topic wire (nothing changed)");
 });
 
 test("ac-3: the agent names the conversation from its first exchange; the member's rename stands after", async () => {
@@ -305,7 +363,8 @@ test("the conversation gates hold on every new vertical: no agent, no conversati
   const { mod: gateless } = await setupHub({ withAgent: false });
   await assert.rejects(() => gateless.conversationService.conversations(MEMBER), (e) => e.code === "E_AGENT_REQUIRED");
   await assert.rejects(() => gateless.conversationService.createConversation(MEMBER, {}), (e) => e.code === "E_AGENT_REQUIRED");
-  await assert.rejects(() => gateless.conversationService.forkConversation(MEMBER, "default", "e1"), (e) => e.code === "E_AGENT_REQUIRED");
+  await assert.rejects(() => gateless.memberMemoryService.topics(MEMBER), (e) => e.code === "E_AGENT_REQUIRED");
+  await assert.rejects(() => gateless.memberMemoryService.view(MEMBER), (e) => e.code === "E_AGENT_REQUIRED");
   await assert.rejects(() => gateless.conversationService.renameConversation(MEMBER, "default", "x"), (e) => e.code === "E_AGENT_REQUIRED");
 
   const storeless = makeAgentHub({
@@ -316,4 +375,5 @@ test("the conversation gates hold on every new vertical: no agent, no conversati
   await storeless.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
   await assert.rejects(() => storeless.conversationService.conversations(MEMBER), (e) => e.code === "E_STORE_NOT_CONFIGURED");
   await assert.rejects(() => storeless.conversationService.conversationEntries(MEMBER, "default", {}), (e) => e.code === "E_STORE_NOT_CONFIGURED");
+  await assert.rejects(() => storeless.memberMemoryService.topics(MEMBER), (e) => e.code === "E_STORE_NOT_CONFIGURED");
 });

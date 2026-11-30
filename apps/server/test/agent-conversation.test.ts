@@ -464,7 +464,7 @@ test("socket conversation:subscribe rides the device-bound identity plane: envel
 
 /* ---- PORCH-172: sessions and forks, the full conversation model ---------- */
 
-test("the conversations vertical rides the REST surface (PORCH-172): a fresh conversation, per-conversation history, page-bounded serving, the member rename, and a fork through any point — the parent byte-identical", async (t) => {
+test("the conversations vertical rides the REST surface (PORCH-172): a fresh conversation, per-conversation history, page-bounded serving, the member rename — and the fork retired per PORCH-176, the parent byte-identical", async (t) => {
   const hub = conversationHub({ memberKvBackend: memoryKvBackend() });
   t.after(hub.close);
   const device = homePair("home-dev-172");
@@ -541,28 +541,35 @@ test("the conversations vertical rides the REST surface (PORCH-172): a fresh con
   const emptyRename = await api(hub, `/agent/me/conversations/${fresh}`, { method: "PUT", token: owner.token, body: { label: "   " } });
   assert.equal(emptyRename.status, 400, "an empty label refuses plainly");
 
-  // The fork: a new conversation seeded with the context through the chosen
-  // point; the parent renders byte-identical; every copy carries provenance.
+  // PORCH-176: the fork is retired — the path refuses fail-closed in plain
+  // language, creates nothing, and the parent renders byte-identical; no
+  // entry rewrites anywhere (historical provenance rows render in place).
   const throughEntry = ((freshEntries.body.entries as Json[]).find((row) => row.role === "agent") as Json).id as string;
   const parentBefore = await api(hub, `/agent/me/conversations/${fresh}/entries`, { token: owner.token });
   const fork = await api(hub, `/agent/me/conversations/${fresh}/fork`, { method: "POST", token: owner.token, body: { throughEntryId: throughEntry } });
-  assert.equal(fork.status, 200);
-  const forked = fork.body.conversation as Json;
-  assert.notEqual(forked.id, fresh);
-  assert.deepEqual(forked.origin, { session: fresh, entry: throughEntry }, "the fork point rides the record");
+  assert.equal(fork.status, 410);
+  assert.equal(fork.body.code, "E_FORK_RETIRED");
+  assert.equal(String(fork.body.error).length > 0, true, "the retired path refuses in plain language");
+  assert.equal((fork.body as Json).conversation, undefined, "a refused fork call creates nothing");
+  const relistedAfterFork = await api(hub, "/agent/me/conversations", { token: owner.token });
+  assert.deepEqual((relistedAfterFork.body.conversations as Json[]).map((row) => row.id), [fresh, "default"],
+    "the refused fork call minted no conversation");
   const parentAfter = await api(hub, `/agent/me/conversations/${fresh}/entries`, { token: owner.token });
-  assert.deepEqual(parentAfter.body, parentBefore.body, "the parent is unaffected — append-only, no rewrite");
-  const forkEntries = (await api(hub, `/agent/me/conversations/${forked.id}/entries`, { token: owner.token })).body.entries as Json[];
-  assert.equal(((forkEntries.at(-1)! as Json).origin as Json).entry, throughEntry, "the fork carries the context through the branch point — nothing after");
-  assert.ok(forkEntries.every((row) => (row.origin as Json | undefined)?.session === fresh), "every forked row names its parent provenance");
+  assert.deepEqual(parentAfter.body, parentBefore.body, "the parent is byte-identical — append-only, no rewrite");
 
-  // A branch point the conversation does not have refuses plainly.
-  const badFork = await api(hub, `/agent/me/conversations/${fresh}/fork`, { method: "POST", token: owner.token, body: { throughEntryId: "e000999-nope" } });
-  assert.equal(badFork.status, 404);
-  assert.equal(badFork.body.code, "E_CONVERSATION_ENTRY_NOT_FOUND");
+  // PORCH-176: the topics of record render named from the one store — the
+  // runtime topic model read through the memberBackend storage seam.
+  const topicsRead = await api(hub, "/agent/me/topics", { token: owner.token });
+  assert.equal(topicsRead.status, 200);
+  const topicRows = topicsRead.body.topics as Json[];
+  assert.ok(topicRows.some((row) => row.topic === "general" && (row.entries as number) > 0),
+    "the turns' topic renders named with its live entry count");
+  assert.ok(topicRows.every((row) => typeof row.topic === "string" && !JSON.stringify(row).includes("did:")), "topic rows carry names and counts, never a DID");
+  const anonymousTopics = await api(hub, "/agent/me/topics");
+  assert.equal(anonymousTopics.status, 401);
 
   // The member-visible sweep across the whole vertical.
-  const sweep = JSON.stringify([list.body, created.body, turnDefault.body, turnFresh.body, defaultEntries.body, freshEntries.body, page.body, older.body, renamed.body, relisted.body, fork.body, forkEntries]);
+  const sweep = JSON.stringify([list.body, created.body, turnDefault.body, turnFresh.body, defaultEntries.body, freshEntries.body, page.body, older.body, renamed.body, relisted.body, topicsRead.body, relistedAfterFork.body, fork.body]);
   assert.ok(!sweep.includes(SECRET_REF) && !sweep.includes(CREDENTIAL_TEXT), "member-visible data carried an endpoint/token string");
 });
 
@@ -586,12 +593,14 @@ test("the live fan-out names its conversation (PORCH-172): both conversations' a
 
   const channel = await openConversationChannel(hub, owner.token, t);
   const fresh = ((await api(hub, "/agent/me/conversations", { method: "POST", token: owner.token, body: {} })).body.conversation as Json).id as string;
-  // One turn per conversation: 6 envelopes each (user entry, 3 deltas,
-  // agent entry, provenance state); the fresh conversation's first exchange
-  // then names itself (the stub's reply is the name of record).
+  // One turn per conversation: 8 envelopes — the turn's seven (user entry,
+  // 3 deltas, agent entry, provenance state, the settled turn's topic —
+  // PORCH-176) plus ONE topic envelope riding the agent's own post-turn
+  // curation; the fresh conversation's first exchange then names itself
+  // (the stub's reply is the name of record). 18 for both turns.
   await api(hub, "/agent/me/conversation/messages", { method: "POST", token: owner.token, body: { text: "standing hi", session: "default" } });
   await api(hub, "/agent/me/conversation/messages", { method: "POST", token: owner.token, body: { text: "fresh hi", session: fresh } });
-  const rows = await channel.received(14);
+  const rows = await channel.received(18);
   const sessionsOnWire = new Set(rows.map((row) => row.session as string));
   assert.ok(sessionsOnWire.has("default") && sessionsOnWire.has(fresh), "both conversations' arrivals carry their session tags on one did key");
   const labelRows = rows.filter((row) => row.type === "conversation.label") as Json[];
@@ -599,9 +608,21 @@ test("the live fan-out names its conversation (PORCH-172): both conversations' a
   assert.ok(labelRows.every((row) => row.namedBy === "agent"));
   assert.deepEqual(labelRows.map((row) => row.session).sort(), ["default", fresh], "each naming names ITS conversation");
 
+  // PORCH-176: the topic wire — a turn's topic rides identity beside
+  // session; a curation change rides topic-only.
+  const topicRows = rows.filter((row) => row.type === "conversation.topic") as Json[];
+  assert.equal(topicRows.length, 4, "two turns' topics and two curation confirmations ride the topic wire");
+  assert.ok(topicRows.every((row) => row.did === owner.did), "the topic fan-out key is the member's own did");
+  const turnTopics = topicRows.filter((row) => row.session !== null && row.session !== undefined);
+  assert.deepEqual(turnTopics.map((row) => [row.topic, row.session]), [["general", "default"], ["general", fresh]],
+    "topic identity rides beside session identity");
+  const curationTopics = topicRows.filter((row) => row.session === null);
+  assert.ok(curationTopics.length === 2 && curationTopics.every((row) => row.topic === "general"),
+    "the agent's own successful curation rides topic-only");
+
   // The member's rename broadcast lands on every subscribed session.
   await api(hub, `/agent/me/conversations/${fresh}`, { method: "PUT", token: owner.token, body: { label: "Weekend plans" } });
-  const renameRows = await channel.received(15);
+  const renameRows = await channel.received(19);
   const renameEvent = renameRows.at(-1) as Json;
   assert.deepEqual(renameEvent, { type: "conversation.label", did: owner.did, session: fresh, label: "Weekend plans", namedBy: "member" });
 

@@ -130,6 +130,31 @@ export class MemberMemoryService {
   }
 
   /**
+   * The member-visible topics of record (PORCH-176 ac-1): the runtime
+   * library's topic model read through the memberBackend storage seam —
+   * the same single store the conversation and the honest view read (no
+   * topic collection invented, no parallel read path); each row carries its
+   * remembered state and attribution through the pair-7 curation records.
+   * @returns {Promise<{agent: object, topics: object[]}>}
+   */
+  async topics(did) {
+    this.#requireStore();
+    const agent = await this.agents.forMember(did);
+    if (!agent) {
+      return fail("E_AGENT_REQUIRED", "Name your agent first — its topics open once it exists.");
+    }
+    const entity = this.conversations.memberEntity(did);
+    const [topicRows, curation] = await Promise.all([
+      entity.topics.list(),
+      entity.memory.curationState(),
+    ]);
+    return {
+      agent: agentProjection(agent),
+      topics: topicRows.map((t) => topicProjection(t.name, t.entryCount, curation.get(t.name) ?? null)),
+    };
+  }
+
+  /**
    * The member remembers a topic (ac-1): always allowed — the member's
    * memory is the member's own. The record rides the per-member stream and
    * protects the topic from agent curation from the moment it lands.
@@ -157,6 +182,10 @@ export class MemberMemoryService {
     const name = topic.trim();
     await entity.topics.ensure(name);
     await entity.memberCurate({ action, topic: name });
+    // PORCH-176: the topic's curation state changed — the topic event rides
+    // the member-scoped fan-out so the member's other devices re-read the
+    // topics of record live (the one store; nothing invented client-side).
+    this.conversations.emitTopic(did, { topic: name });
     const record = (await entity.memory.curationState()).get(name) ?? null;
     const count = (await entity.topics.list()).find((t) => t.name === name)?.entryCount ?? 0;
     return { agent: agentProjection(await this.agents.forMember(did)), topic: topicProjection(name, count, record) };
@@ -174,6 +203,10 @@ export class MemberMemoryService {
     const entity = this.conversations.memberEntity(did);
     try {
       await entity.agentCurate({ action: "remember", topic });
+      // PORCH-176: the agent's own curation changed the topic's remembered
+      // state — the member-scoped fan-out learns it live (a refused write
+      // changed nothing, so it emits nothing).
+      this.conversations.emitTopic(did, { topic });
       return { refused: false };
     } catch (failure) {
       if (!(failure instanceof AgentCurationError)) throw failure;

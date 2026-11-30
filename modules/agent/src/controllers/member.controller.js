@@ -181,12 +181,21 @@ export class MemberController {
     });
   };
 
-  /** POST /me/conversations/:id/fork {throughEntryId} (PORCH-172) — branch from any point; a new conversation seeded with the context through that point, the parent untouched. */
-  forkMemberConversation = async (req, res) => {
+  /** POST /me/conversations/:id/fork (PORCH-176 retirement) — the fork left the product per Brian's Nov 30 ruling ("I don't find forked conversations to be useful or beneficial. That's what topics are for."). The device-bound identity perimeter holds first (unsigned → 401, like every member vertical); a signed call fails closed in plain language, creates nothing, and touches no store: topics and a fresh conversation are the split of record; historical origin rows render in place, never rewritten. */
+  retiredFork = async (req, res) => {
+    return delegate(res, async () => {
+      await this.#memberDid(req);
+      const refusal = new Error("Forked conversations are retired — start a fresh conversation, or let your conversation ride its topics. Nothing was created.");
+      refusal.code = "E_FORK_RETIRED";
+      throw refusal;
+    });
+  };
+
+  /** GET /me/topics (PORCH-176) — the member-visible topics of record: the runtime library's topic model read through the memberBackend storage seam (the one store; no topic collection invented), each row carrying its remembered state and attribution through the pair-7 curation records. */
+  listTopics = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
-      const body = typeof req.body === "object" && req.body !== null ? req.body : {};
-      return this.conversations.forkConversation(did, req.params?.id, body.throughEntryId);
+      return this.memory.topics(did);
     });
   };
 
