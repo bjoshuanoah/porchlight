@@ -140,6 +140,10 @@ test("ac-1: the list is the runtime session index recent-first — activity reor
   const b = (await service.createConversation(MEMBER, {})).conversation;
   let rows = await conversations(mod);
   assert.deepEqual(rows.map((row) => row.id), [b.id, a.id, "default"], "recent-first by the session index (creation order)");
+  // The reorder premise needs a real later activity stamp: a same-millisecond
+  // touch and creation tie is an honest ambiguity (latest stamp wins, then
+  // the index tiebreak), so the activity rides the clock forward.
+  await new Promise((resolve) => setTimeout(resolve, 5));
   await service.send({ did: MEMBER, text: "wake the thermostat thread", session: a.id });
   rows = await conversations(mod);
   assert.equal(rows[0].id, a.id, "the member's activity in a.conversation stamps its list position");
