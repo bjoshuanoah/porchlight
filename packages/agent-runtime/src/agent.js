@@ -96,20 +96,33 @@ export class AgentEntity {
 	 * provider MAY stream; the settled response stays the only thing the
 	 * loop appends to memory — the stream never forks the record.
 	 *
-	 * @param {{ text: string, topic?: string, maxToolTurns?: number, onToken?: (delta: string) => void }} input
+	 * PORCH-168: an optional `onTool(event)` callback reports every tool
+	 * entry AS the loop appends it — { tool, ok, error, entry } where
+	 * `entry` is the settled memory row of record (role "tool"). The loop
+	 * appends first, reports second: the report never rides ahead of the
+	 * record, and the callback is observational only (never a write path).
+	 * An optional `notes: string[]` rides the system message (rendered
+	 * after the SOUL injection); the caller carries standing family laws —
+	 * the loop invents none.
+	 *
+	 * @param {{ text: string, topic?: string, maxToolTurns?: number, onToken?: (delta: string) => void, onTool?: (event: { tool: string, ok: boolean, error: string | null, entry: object }) => void, notes?: string[] }} input
 	 * @returns {Promise<{ text: string, provenance: object, toolsUsed: string[] }>}
 	 */
-	async runTurn({ text, topic = "general", maxToolTurns = 6, onToken }) {
+	async runTurn({ text, topic = "general", maxToolTurns = 6, onToken, onTool, notes }) {
 		if (typeof text !== "string" || text.length === 0) {
 			throw new TypeError("AgentEntity.runTurn: text required");
 		}
 		await this.topics.ensure(topic);
 		await this.memory.append({ role: "user", text, topic });
 		const toolsUsed = [];
+		// The caller's standing laws ride the system message after the SOUL
+		// injection — observational context the member-facing surface carries
+		// (PORCH-168's honest-capability law); the loop invents none itself.
+		const noteRide = Array.isArray(notes) && notes.length > 0 ? `\n\n${notes.join("\n\n")}` : "";
 
 		for (let turn = 0; ; turn++) {
 			const messages = [
-				{ role: "system", content: await this.soulInjection() },
+				{ role: "system", content: `${await this.soulInjection()}${noteRide}` },
 				...(await this.memory.all()).map((e) => this.#toChatMessage(e)),
 			];
 			if (turn >= maxToolTurns) {
@@ -156,7 +169,13 @@ export class AgentEntity {
 					this.#runtime.logRefusal({ kind: "tool", memberId: this.member.id, tool: call.name, reason: err.message });
 					outcome = { ok: false, error: err.message };
 				}
-				await this.memory.append({ role: "tool", text: JSON.stringify(outcome), topic, tool: call.name });
+				// The record first, the report second (PORCH-168): the entry is
+				// the stream of record; onTool observes it — refusals included,
+				// so the conversation surface can render them inline.
+				const entry = await this.memory.append({ role: "tool", text: JSON.stringify(outcome), topic, tool: call.name });
+				if (typeof onTool === "function") {
+					onTool({ tool: entry.tool, ok: outcome.ok, error: outcome.ok ? null : outcome.error ?? null, entry });
+				}
 			}
 		}
 	}

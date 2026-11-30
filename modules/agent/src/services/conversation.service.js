@@ -18,6 +18,10 @@
  *     (client routing for multi-session fan-out; never another member's
  *     data), with the settled memory entry of record;
  *   - `conversation.token` {did, turnId, delta} — one per streamed delta;
+ *   - `conversation.tool` {did, turnId, entry} (PORCH-168) — one per tool
+ *     entry the runtime loop appends as it executes: successes AND hub-side
+ *     refusals, so the pane renders the turn's real tool activity live
+ *     (refusals render their plain language inline);
  *   - `conversation.state` {did, turnId, provenance} — the settle state of
  *     record (provider/class/model of what actually answered).
  * Envelopes carry content only: no endpoint addresses, tokens, refs, other
@@ -27,6 +31,20 @@ import { randomUUID } from "node:crypto";
 import { AgentRuntime } from "@porchlight/agent-runtime";
 import { fail } from "./errors.js";
 import { agentProjection } from "./agents.service.js";
+
+/**
+ * PORCH-168: the honest-capability law of record — the standing context
+ * every conversation turn rides. It names no capability set (advertisement
+ * derives ONLY from the live registry verdicts a tool call returns): the
+ * agent states what it can actually reach, admits an unconnected home
+ * honestly, and never narrates a result no tool produced. Family language:
+ * no system internals, no scope strings.
+ */
+export const CAPABILITY_LAW = [
+  "Your reach into the home comes only from the Porchlight home tools, one real call at a time.",
+  "Never claim you looked at, changed, or reached anything in the home unless a home tool actually answered during this conversation — and never invent a result.",
+  "When asked what you can see or do around the home, call a home tool and answer from its live answer or refusal. If nothing is reachable, say exactly that.",
+].join(" ");
 
 const STORE_NOT_WIRED =
   "Agent conversation storage is not wired on this hub yet — the hub did not connect its member store. Nothing was stored or sent.";
@@ -125,9 +143,10 @@ export class ConversationService {
 
   /**
    * One member conversation turn. Emits to the injected fan-out seam as
-   * the turn lives: the user entry, every streamed token delta, the agent
-   * entry, the settle state. Returns AFTER settle.
-   * @returns {Promise<{turnId: string, user: object, answer: object, provenance: object, toolsUsed: string[]}>}
+   * the turn lives: the user entry, every streamed token delta, every tool
+   * entry (success or refusal), the agent entry, the settle state. Returns
+   * AFTER settle.
+   * @returns {Promise<{turnId: string, user: object, answer: object, provenance: object, toolsUsed: string[], toolEntries: object[]}>}
    */
   async send({ did, text, onEvent = null } = {}) {
     if (typeof did !== "string" || did.length === 0) {
@@ -166,11 +185,18 @@ export class ConversationService {
       const result = await entity.runTurn({
         text,
         onToken: (delta) => sink({ type: "conversation.token", did, turnId, delta }),
+        // PORCH-168: every tool entry reports AS the loop appends it —
+        // successes and hub-side refusals alike — so the pane renders the
+        // turn's real tool activity live and a refusal never sits silent.
+        onTool: ({ entry }) => sink({ type: "conversation.tool", did, turnId, entry }),
+        // PORCH-168: the honest-capability law rides every turn's context —
+        // capability questions answer from live registry verdicts.
+        notes: [CAPABILITY_LAW],
       });
       const fresh = (await entity.memory.all()).slice(before);
       const answer = [...fresh].reverse().find((entry) => entry.role === "agent") ?? null;
       const user = fresh.find((entry) => entry.role === "user") ?? null;
-      const settled = { turnId, user, answer, provenance: { provider: result.provenance.provider, providerClass: result.provenance.providerClass, modelId: result.provenance.modelId, at: result.provenance.at }, toolsUsed: Array.isArray(result.toolsUsed) ? result.toolsUsed : [] };
+      const settled = { turnId, user, answer, provenance: { provider: result.provenance.provider, providerClass: result.provenance.providerClass, modelId: result.provenance.modelId, at: result.provenance.at }, toolsUsed: Array.isArray(result.toolsUsed) ? result.toolsUsed : [], toolEntries: fresh.filter((entry) => entry.role === "tool") };
       if (answer) sink({ type: "conversation.entry", did, entry: answer });
       sink({ type: "conversation.state", did, turnId, provenance: settled.provenance });
       return settled;

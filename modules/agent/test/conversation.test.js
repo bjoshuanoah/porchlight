@@ -319,8 +319,206 @@ test("the model view carries the profile's NAME beside its class and model id", 
   assert.deepEqual(surface.model.model, { name: "Family GLM", modelId: "glm-5.3", providerClass: "local-server" });
 });
 
-/* ---- PORCH-167: single source of record for identity and provenance ---- */
+/* ---- PORCH-168: grounded home tooling in conversation ---- */
 
+/** A scripted home tool surface: the exact seams the home module's toolSurface carries. */
+function homeSurfaceDouble({ homes = [] } = {}) {
+  const calls = [];
+  const surface = {
+    homes: async ({ did }) => { calls.push(["homes", { did }]); return homes; },
+    status: async ({ did, homeId }) => { calls.push(["status", { did, homeId }]); return { areas: [], scenes: [], devices: [{ _id: "dev-1", name: "Porch light", capabilities: ["light"] }] }; },
+    listDevices: async ({ did, homeId }) => { calls.push(["listDevices", { did, homeId }]); return { devices: [{ _id: "dev-1", name: "Porch light" }] }; },
+    sendCommand: async ({ did, deviceId, command, detail }) => { calls.push(["sendCommand", { did, deviceId, command, detail }]); return { deviceId, command, accepted: true }; },
+    runScene: async ({ did, sceneId, detail }) => { calls.push(["runScene", { did, sceneId, detail }]); return { sceneId, dispatched: true }; },
+    reviewEvents: async ({ did, homeId }) => { calls.push(["reviewEvents", { did, homeId }]); return { events: [], total: 0, hasMore: false }; },
+  };
+  return { surface, calls };
+}
+
+/** A scripted provider: the tool-calling loop of record over a queue. */
+function toolScript(script) {
+  const calls = [];
+  const queue = [...script];
+  const provider = {
+    name: "scripted",
+    providerClass: "local-server",
+    complete: async (call) => {
+      calls.push(call);
+      return queue.shift() ?? { text: "settled", toolCalls: [] };
+    },
+  };
+  return { calls, provider };
+}
+
+/** Standard profile + assignment for the conversation provider class of record. */
+async function assignProfile(mod) {
+  const profile = await mod.profileService.define({ actorDid: ADMIN, isAdmin: true, name: "Family GLM", providerClass: "local-server", modelId: "glm-5.3" });
+  await mod.assignmentService.assign({ actorDid: ADMIN, isAdmin: true, target: { agentType: "household-member" }, profileId: profile._id });
+  return profile;
+}
+
+test("ac-1 (PORCH-168): home questions through chat ride the registry — real surface seams, agent attribution detail, tool rows on the wire and in the stream", async () => {
+  const { surface, calls: surfaceCalls } = homeSurfaceDouble({
+    homes: [{ homeId: "home_1", name: "Fieldstone", accessClass: "owner-membership" }],
+  });
+  const { provider } = toolScript([
+    { text: "Checking the home for you…", toolCalls: [{ name: "home_list_devices", args: { homeId: "home_1" } }] },
+    { text: "", toolCalls: [{ name: "home_device_command", args: { deviceId: "dev-1", command: "on", homeId: "home_1" } }] },
+    { text: "", toolCalls: [{ name: "home_run_scene", args: { sceneId: "scene-1" } }] },
+    { text: "", toolCalls: [{ name: "home_status", args: { homeId: "home_1" } }] },
+    { text: "", toolCalls: [{ name: "home_review_events", args: { homeId: "home_1" } }] },
+    { text: "Done — the porch light is on, the movie scene ran, and I reviewed the latest events." },
+  ]);
+  const hub = makeAgentHub({
+    admins: [ADMIN],
+    memberBackend: new MapBackend(),
+    conversationEmit: multiSessionEmit(),
+    homeSurface: surface,
+    inferenceProviders: { "local-server": provider },
+  });
+  const { mod } = hub;
+  await assignProfile(mod);
+  await mod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
+
+  const settled = await mod.conversationService.send({ did: MEMBER, text: "What devices do we have, and turn the porch light on?" });
+
+  // The registry executed the home module's OWN seams — the actor the tool
+  // acted for is the member themself, resolved live per call (authority
+  // re-resolves before EVERY tool execution).
+  const homesCalls = surfaceCalls.filter(([seam]) => seam === "homes");
+  assert.equal(homesCalls.length, 5, "authority re-resolves live from the surface before EVERY one of the five tool calls");
+  assert.ok(homesCalls.every(([, args]) => args.did === MEMBER), "the actor of record is the member themself, every call");
+  assert.deepEqual(surfaceCalls.find(([seam]) => seam === "listDevices")[1], { did: MEMBER, homeId: "home_1" });
+  assert.deepEqual(
+    surfaceCalls.find(([seam]) => seam === "sendCommand")[1],
+    { did: MEMBER, deviceId: "dev-1", command: "on", detail: { agentTool: "home_device_command" } },
+    "the command seam carried the agent attribution detail the home audit family stamps",
+  );
+  assert.deepEqual(
+    surfaceCalls.find(([seam]) => seam === "runScene")[1],
+    { did: MEMBER, sceneId: "scene-1", detail: { agentTool: "home_run_scene" } },
+    "the scene seam carried the attribution detail too",
+  );
+  assert.deepEqual(surfaceCalls.find(([seam]) => seam === "status")[1], { did: MEMBER, homeId: "home_1" });
+  assert.deepEqual(surfaceCalls.find(([seam]) => seam === "reviewEvents")[1], { did: MEMBER, homeId: "home_1" });
+  assert.deepEqual(settled.toolsUsed, ["home_list_devices", "home_device_command", "home_run_scene", "home_status", "home_review_events"],
+    "all five home question kinds rode the registry's real seams");
+  assert.deepEqual(settled.toolEntries.map((entry) => entry.tool), settled.toolsUsed);
+  assert.equal(settled.answer.text, "Done — the porch light is on, the movie scene ran, and I reviewed the latest events.");
+
+  // The stream of record carries the tool rows; the wire carries them TOO
+  // (conversation.tool), refusals and successes alike.
+  const stream = await mod.conversationService.surface(MEMBER);
+  for (const toolEntry of settled.toolEntries) {
+    const inStream = stream.entries.find((e) => e.id === toolEntry.id);
+    assert.ok(inStream, "each tool row lives in the ONE memory stream");
+    assert.equal(inStream.role, "tool");
+  }
+  assert.deepEqual(JSON.parse(settled.toolEntries[0].text), { ok: true, result: { devices: [{ _id: "dev-1", name: "Porch light" }] } });
+
+  const toolWires = sessions[0].filter((row) => row.event.type === "conversation.tool");
+  assert.equal(toolWires.length, 5, "every tool entry rode the fan-out as it landed");
+  for (const [index, wire] of toolWires.entries()) {
+    assert.equal(wire.event.turnId, settled.turnId);
+    assert.deepEqual(wire.event.entry, settled.toolEntries[index]);
+    assert.equal(wire.event.did, MEMBER, "the envelope keys the member's own did only");
+  }
+  assertMemberVisible(settled, sessions.flatMap((s) => s.map((r) => r.event)));
+});
+
+test("ac-2 (PORCH-168): a tool call beyond the member's scopes refuses hub-side and renders plain-language inline — never fabricated success, never a silent drop", async () => {
+  // The member holds home_1 only; the scripted turn reaches for a home
+  // their authorizations never name.
+  const { surface, calls: surfaceCalls } = homeSurfaceDouble({
+    homes: [{ homeId: "home_1", name: "Fieldstone", accessClass: "owner-membership" }],
+  });
+  const { provider } = toolScript([
+    { text: "", toolCalls: [{ name: "home_status", args: { homeId: "home_other" } }] },
+    { text: "I can't reach that home — no access for you is on record there." },
+  ]);
+  const hub = makeAgentHub({
+    admins: [ADMIN],
+    memberBackend: new MapBackend(),
+    conversationEmit: multiSessionEmit(),
+    homeSurface: surface,
+    inferenceProviders: { "local-server": provider },
+  });
+  const { mod } = hub;
+  await assignProfile(mod);
+  await mod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
+
+  const settled = await mod.conversationService.send({ did: MEMBER, text: "What's happening at the lake house?" });
+
+  // The refusal was hub-side BEFORE the home service ever saw a homeId it
+  // could answer — the underlying service never ran.
+  assert.deepEqual(surfaceCalls.filter(([seam]) => seam === "status"), []);
+  assert.deepEqual(settled.toolsUsed, [], "a refused call never reports as used");
+  const refusalEntry = settled.toolEntries[0];
+  const refusalOutcome = JSON.parse(refusalEntry.text);
+  assert.equal(refusalOutcome.ok, false);
+  assert.match(refusalOutcome.error, /can't act in that home/);
+
+  // The delegation law audits the refusal with the agent attribution of
+  // record (the member it acted for, the tool, the agent-tool via).
+  const trail = await mod.auditService.list({ limit: 20 });
+  const refusal = trail.rows.find((row) => row.type === "tool-refusal" && row.outcome === "refused");
+  assert.ok(refusal, "the refusal is audited");
+  assert.equal(refusal.actorIdentityRef, MEMBER);
+  assert.deepEqual({ via: refusal.detail.via, tool: refusal.detail.tool }, { via: "agent-tool", tool: "home_status" });
+
+  // Plain language rides the wire inline — the refusal renders, never a
+  // caption drop and never a fabricated success.
+  const toolWire = sessions[0].find((row) => row.event.type === "conversation.tool").event;
+  assert.deepEqual(toolWire.entry, refusalEntry);
+  assert.equal(toolWire.turnId, settled.turnId);
+
+  // The full member-visible surface stays clean.
+  assertMemberVisible(settled, sessions.flatMap((s) => s.map((r) => r.event)));
+});
+
+test("ac-3 (PORCH-168): an unconnected home gets honest capability answers from live registry verdicts — the capability law rides every turn, no static list", async () => {
+  // NO homes at all: the member's authorization resolution answers empty.
+  const { surface, calls: surfaceCalls } = homeSurfaceDouble({ homes: [] });
+  const { calls, provider } = toolScript([
+    { text: "", toolCalls: [{ name: "home_status", args: { homeId: "guess" } }] },
+    { text: "Right now I can't reach any home — nothing is on record for you, so I can't see or change anything." },
+  ]);
+  const hub = makeAgentHub({
+    admins: [ADMIN],
+    memberBackend: new MapBackend(),
+    conversationEmit: multiSessionEmit(),
+    homeSurface: surface,
+    inferenceProviders: { "local-server": provider },
+  });
+  const { mod } = hub;
+  await assignProfile(mod);
+  await mod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
+
+  const settled = await mod.conversationService.send({ did: MEMBER, text: "What can you see around the house?" });
+
+  // The capability question resolved through the LIVE registry verdicts,
+  // never a static list: authority resolved from the real surface (empty),
+  // the probing call refused hub-side, and the answer states the real set.
+  assert.deepEqual(surfaceCalls[0], ["homes", { did: MEMBER }], "the authorization surface was consulted live");
+  assert.deepEqual(settled.toolsUsed, []);
+  const refusal = JSON.parse(settled.toolEntries[0].text);
+  assert.equal(refusal.ok, false);
+  assert.match(refusal.error, /can't act in that home/);
+  assert.match(settled.answer.text, /can't reach any home/);
+
+  // The honest-capability law of record rides EVERY turn's context; the
+  // registry's real tools ride the turn with no static capability verdicts
+  // and no system internals in the descriptors.
+  const { CAPABILITY_LAW } = await import("../src/services/conversation.service.js");
+  for (const call of calls) {
+    assert.ok(call.messages[0].content.includes(CAPABILITY_LAW), "the capability law rides the system message");
+    for (const tool of call.tools ?? []) {
+      assert.deepEqual(Object.keys(tool).sort(), ["description", "name"], "descriptors carry names and descriptions only");
+    }
+  }
+  assert.ok(calls.some((call) => (call.tools ?? []).some((tool) => tool.name === "home_status")), "the real registry tools ride the turn");
+  assertMemberVisible(settled, sessions.flatMap((s) => s.map((r) => r.event)));
+});
 test("single-source (PORCH-167): surface() resolves identity and provenance from the injected services only — one projection, no parallel identity path", async () => {
   const { mod } = await setupHub();
   const service = mod.conversationService;

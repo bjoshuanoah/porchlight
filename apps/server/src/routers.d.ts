@@ -746,13 +746,16 @@ declare module "@porchlight/agent" {
       list(input: { agentType?: string | null }): Promise<{ state?: string; detail?: string; rows: Array<Record<string, unknown>> }>;
       resolvesAdmin(did: string): Promise<boolean>;
     };
-    resolutionService: unknown;
+    resolutionService: { memberModelView(input: object): Promise<object> };
     provenanceService: unknown;
     auditService: unknown;
+    /** PORCH-162: the per-member agent-entity service (the naming/creation flow). */
+    memberAgentService: { create(input: { actorDid: string; name: string }): Promise<unknown> };
     /** PORCH-165: the member conversation service (surface read + send path). */
     conversationService: {
       surface(did: string): Promise<{ agent: { agentId: string; name: string; createdAt: string } | null; model: object; entries: Array<object> }>;
-      send(input: { did: string; text: string; onEvent?: (event: object) => void }): Promise<{ turnId: string; user: object; answer: object; provenance: { provider: string; providerClass: string; modelId: string | null; at: string }; toolsUsed: string[] }>;
+      /** PORCH-168: the settle returns the turn's toolEntries beside toolsUsed. */
+      send(input: { did: string; text: string; onEvent?: (event: object) => void }): Promise<{ turnId: string; user: object; answer: object; provenance: { provider: string; providerClass: string; modelId: string | null; at: string }; toolsUsed: string[]; toolEntries: Array<{ id?: string; text?: string; tool?: string }> }>;
     };
     /** The profile-routed inference seam consumer (composition seam 1). */
     createProfileInference(input: { providers?: Record<string, { name: string; providerClass: string; complete(r: object): Promise<object> }>; log?: (memberId: string, line: string) => void }): unknown;
@@ -762,4 +765,22 @@ declare module "@porchlight/agent" {
     /** Composition seam 2: (memberId) => { memberId, scopes }. */
     authorityResolver: ((memberId: string) => Promise<{ memberId: string; scopes: string[] }>) | null;
   };
+  /** PORCH-168: the honest-capability law of record (the standing turn context). */
+  export const CAPABILITY_LAW: string;
+  /** PORCH-165: the conversation service class itself (the hub composes it; tests may drive it directly). */
+  export class ConversationService {
+    readonly backend: KeyValueBackend | null;
+    constructor(options: {
+      inference: { name: string; providerClass?: string; providerClasses?: string[]; complete(request: object): Promise<object> };
+      backend?: KeyValueBackend;
+      agents: unknown;
+      resolution: { memberModelView(input: object): Promise<object> };
+      provenance: unknown;
+      tools?: import("@porchlight/agent-runtime").ToolRegistry | null;
+      authority?: ((memberId: string) => Promise<{ memberId: string; scopes: string[] }> | { memberId: string; scopes: string[] }) | null;
+      emit?: ((memberId: string, event: object) => void) | null;
+    });
+    surface(did: string): Promise<{ agent: { agentId: string; name: string; createdAt: string } | null; model: object; entries: Array<object> }>;
+    send(input: { did: string; text: string; onEvent?: (event: object) => void }): Promise<{ turnId: string; user: object; answer: object | null; provenance: { provider: string; providerClass: string; modelId: string | null; at: string }; toolsUsed: string[]; toolEntries: Array<{ id?: string; text?: string; tool?: string }> }>;
+  }
 }

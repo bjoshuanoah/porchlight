@@ -6,9 +6,8 @@ import { DEFAULT_CONFIG, createMemoryStore, normalizeConfig, canonicalJson } fro
 import type { PorchlightConfig, StoreLike } from "@porchlight/shared";
 import { AgentRuntime, MapBackend } from "@porchlight/agent-runtime";
 import type { ToolRegistry } from "@porchlight/agent-runtime";
-import { assembleAgentModule } from "@porchlight/agent";
+import { assembleAgentModule, ConversationService, HOME_TOOLS } from "@porchlight/agent";
 import { assembleHomeModule } from "@porchlight/home";
-import { HOME_TOOLS } from "@porchlight/agent";
 import { BootstrapService } from "../src/services/bootstrap.service.js";
 import { createServer } from "../src/router.js";
 import type { Router } from "express";
@@ -44,6 +43,9 @@ interface World {
 	agentModule: {
 		toolRegistry: ToolRegistry | null;
 		authorityResolver: ((memberId: string) => Promise<{ memberId: string; scopes: string[] }>) | null;
+		memberAgentService: { create(input: { actorDid: string; name: string }): Promise<unknown> };
+		resolutionService: { memberModelView(input: object): Promise<object> };
+		provenanceService: unknown;
 	};
 	call(path: string, method?: string, payload?: object | null, extra?: object | null): Promise<{ status: number; body: Json }>;
 	signed(path: string, payload: object): Promise<{ status: number; body: Json }>;
@@ -341,4 +343,83 @@ test("PORCH-149 ac-5: a UI command and an agent tool command under the same memb
 	assert.equal((uiRow.detail as Json).command, (agentRow.detail as Json).command);
 	assert.equal(uiRow.outcome, agentRow.outcome);
 	assert.equal((agentRow.detail as Json).agentTool, "home_device_command");
+});
+
+/* ---- PORCH-168: grounded tooling in the conversation ---------------------- */
+
+test("PORCH-168 chat e2e: conversation turns execute REAL home-service tooling with agent attribution, refusing beyond scopes with the refusal rendered inline", async (t) => {
+	const world = await setupWorld(t);
+	const emits: Array<{ memberId: string; event: object }> = [];
+	const conversation = new ConversationService({
+		// The conversation's inference seam: scripted (the profile router's
+		// transport contract is the agent-conversation e2e's; this is the
+		// tooling chain).
+		inference: scriptedProvider([
+			// The owner's turn: a home question answered from the real vertical.
+			{ text: "", toolCalls: [{ name: "home_list_devices", args: { homeId: world.homeA } }] },
+			{ text: "Your home shows two devices: the Porch light and the Living lamp." },
+			// The visitor's turn: one command beyond the distributed set (the
+			// home service denies under the live verdicts), then a home the
+			// visitor holds nothing for (the hub-side pre-check refuses).
+			{ text: "", toolCalls: [{ name: "home_device_command", args: { deviceId: world.lampDevice, command: "turnOn" }, }] },
+			{ text: "", toolCalls: [{ name: "home_status", args: { homeId: world.homeB } }] },
+			{ text: "I couldn't turn on the lamp — no access for you is on record there. I won't pretend I did." },
+		]),
+		backend: new MapBackend(),
+		agents: world.agentModule.memberAgentService as unknown,
+		resolution: world.agentModule.resolutionService as { memberModelView(input: object): Promise<object> },
+		provenance: world.agentModule.provenanceService as unknown,
+		tools: world.agentModule.toolRegistry!,
+		authority: (memberId: string) => world.agentModule.authorityResolver!(memberId),
+		emit: (memberId: string, event: object) => emits.push({ memberId, event }),
+	});
+	await world.agentModule.memberAgentService.create({ actorDid: world.owner.did, name: "Rosie" });
+	await world.agentModule.memberAgentService.create({ actorDid: world.visitorDid, name: "Scout" });
+
+	const ownerTurn = await conversation.send({ did: world.owner.did, text: "What devices do I have?" });
+	assert.deepEqual(ownerTurn.toolsUsed, ["home_list_devices"]);
+	assert.equal((ownerTurn.answer as { text?: string } | null)?.text, "Your home shows two devices: the Porch light and the Living lamp.");
+	const listed = JSON.parse(String((ownerTurn.toolEntries[0] as { text: string }).text)) as { ok: boolean; result: { devices: Array<{ name: string }> } };
+	assert.equal(listed.ok, true);
+	assert.deepEqual(
+		listed.result.devices.map((device) => device.name).sort(),
+		["Living lamp", "Porch light"],
+		"the owner's own membership verdicts: the FULL home slice, answered from the live listing",
+	);
+
+	const refusedTurn = await conversation.send({ did: world.visitorDid, text: "Turn on the lamp, then tell me what's at the lake house." });
+	assert.deepEqual(refusedTurn.toolsUsed, [], "neither refused call ever reports as used");
+	assert.equal(refusedTurn.toolEntries.length, 2);
+	const denied = JSON.parse(String((refusedTurn.toolEntries[0] as { text: string }).text)) as { ok: boolean; error?: string };
+	const unreachable = JSON.parse(String((refusedTurn.toolEntries[1] as { text: string }).text)) as { ok: boolean; error?: string };
+	assert.equal(denied.ok, false);
+	assert.ok(denied.error && denied.error.length > 0, "the service denial carries plain language");
+	assert.equal(unreachable.ok, false);
+	assert.match(unreachable.error ?? "", /can't act in that home/, "the hub-side refusal renders its plain language");
+
+	// The agent-audit family carries the refusals with the agent attribution:
+	// the member the tool acted for, the tool, the agent-tool via.
+	const agentRows = (await hubRows(world, "agent_audit")) as Json[];
+	const refusalRows = agentRows.filter((row) => row.type === "tool-refusal" && row.actorIdentityRef === world.visitorDid);
+	assert.equal(refusalRows.length, 2, "both refusals are audited");
+	assert.equal(refusalRows.every((row) => (row.detail as Json).via === "agent-tool"), true);
+	assert.deepEqual(
+		refusalRows.map((row) => (row.detail as Json).tool).sort(),
+		["home_device_command", "home_status"],
+	);
+
+	// The home audit family: the denied command lands its row exactly like a
+	// refused UI command — source agent, actor = the visitor.
+	const homeRows = (await hubRows(world, "home_audit")) as Json[];
+	const deniedRow = homeRows.find((row) => row.type === "command" && row.deviceId === world.lampDevice);
+	assert.ok(deniedRow, "the beyond-scopes command landed the home audit family");
+	assert.equal(deniedRow.outcome, "denied");
+	assert.equal(deniedRow.actorIdentityRef, world.visitorDid);
+	assert.equal((deniedRow.detail as Json).source, "agent");
+
+	// The wire: every tool entry rides conversation.tool as it lands.
+	const toolWires = emits.filter((row) => (row.event as Json).type === "conversation.tool");
+	assert.deepEqual(toolWires.map((row) => (row.event as Json).type), ["conversation.tool", "conversation.tool", "conversation.tool"]);
+	const wireDids = toolWires.map((row) => (row.event as Json).did);
+	assert.ok(wireDids.every((did) => did === world.owner.did || did === world.visitorDid), "each envelope keys its own member's did");
 });
