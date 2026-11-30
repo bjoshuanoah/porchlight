@@ -17,10 +17,12 @@ import { Router } from "express";
 export function createAgentRouter({ governance, member }) {
   const router = Router();
 
-  // Profiles: admin definitions and the availability flip (audited).
+  // Profiles: admin definitions, the availability flip (audited), and the
+  // guarded removal (PORCH-169 — refuses while referenced, fail closed).
   router.post("/profiles", governance.createProfile);
   router.get("/profiles", governance.listProfiles);
   router.put("/profiles/:profileId/availability", governance.setAvailability);
+  router.delete("/profiles/:profileId", governance.deleteProfile);
 
   // Assignments: type defaults, member-specific overrides, revocation, and
   // the explicit unassigned state for a queried type.

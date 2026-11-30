@@ -720,6 +720,8 @@ declare module "@porchlight/agent" {
       adminFacts?: { isAdmin: (did: string) => Promise<boolean> | boolean };
       /** The identity-plane family facts the parental narrowing composes against. */
       familyFacts?: { familiesForMember?: (did: string) => Promise<Array<{ _id: string; parentIdentityRefs?: string[]; memberIdentityRefs?: string[]; [key: string]: unknown }>> };
+      /** PORCH-169: the identity-plane member-name resolver the profile removal guardrail's plain-language refusals ride (member names, never DIDs). */
+      memberNames?: (dids: string[]) => Promise<Array<{ did: string; displayName: string | null }>>;
       /** The live-apply change seam (every profile write publishes). */
       onProfileChange?: (event: object) => void;
       /** The member's agent type resolver; default the household-member agent. */

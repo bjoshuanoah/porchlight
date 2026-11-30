@@ -34,11 +34,16 @@ import { ToolDelegationService } from "./tools/delegation.service.js";
  *       The hub-admin fact of record (who defines profiles, assigns them,
  *       and flips availability). Unwired → the admin operations fail closed.
  *   },
- *   familyFacts?: {
- *     familiesForMember: (did: string) => Promise<Array<{ _id: string, name?: string, parentIdentityRefs: string[], memberIdentityRefs: string[] }>>,
- *       The identity-plane family facts the parental narrowing resolves
- *       against (consumed via identity services, never a model import).
- *   },
+  familyFacts?: {
+     *     familiesForMember: (did: string) => Promise<Array<{ _id: string, name?: string, parentIdentityRefs: string[], memberIdentityRefs: string[] }>>,
+     *       The identity-plane family facts the parental narrowing resolves
+     *       against (consumed via identity services, never a model import).
+     *   },
+   *   memberNames?: (dids: string[]) => Promise<Array<{ did: string, displayName: string | null }>>,
+   *     PORCH-169: the identity-plane member-name resolver the profile
+   *     removal guardrail renders its plain-language refusals through
+   *     (member names, never DIDs). Unwired → refusals fall back to the
+   *     agent's member-chosen name or "A family member", never a DID.
  *   onProfileChange?: (event: object) => void,
  *     The live-apply change seam: every profile/assignment/narrowing write
  *     publishes here (the wiring onto the hub's realtime transport rides
@@ -108,7 +113,22 @@ export function assembleAgentModule(store, options = {}) {
 
   const audit = new AgentAuditService(agentAudit, now);
   const publishChange = typeof options.onProfileChange === "function" ? options.onProfileChange : null;
-  const profiles = new ProfileService(inferenceProfiles, audit, { publishChange }, now);
+  // PORCH-162: the per-member agent entity — the real naming/creation flow.
+  // (Constructed ahead of the profile service: the removal guardrail reads
+  // the member-chosen agent names for its plain-language refusals.)
+  const agents = new MemberAgentService(memberAgents, audit, now);
+  const profiles = new ProfileService(inferenceProfiles, audit, {
+    publishChange,
+    // PORCH-169: the removal guardrail's reference stores — the assignment
+    // rows, the parental narrowing rows, the agent entities, and the
+    // identity-plane member-name seam (refusals name members, never DIDs).
+    removal: {
+      assignments: profileAssignments,
+      permissive: memberProfilePermissive,
+      agents,
+      memberNames: typeof options.memberNames === "function" ? options.memberNames : null,
+    },
+  }, now);
   const isAdmin = options.adminFacts?.isAdmin ?? (() => false);
   const assignments = new AssignmentService(
     profileAssignments,
@@ -134,9 +154,6 @@ export function assembleAgentModule(store, options = {}) {
   // profile collection rides in for the removal guardrail — a referenced
   // endpoint delete refuses, never cascades.
   const discovery = new InferenceDiscoveryService(inferenceEndpoints, audit, options.discoverySeam ?? {}, now, inferenceProfiles, inferenceSecrets);
-
-  // PORCH-162: the per-member agent entity — the real naming/creation flow.
-  const agents = new MemberAgentService(memberAgents, audit, now);
 
   // PORCH-151: the per-member nanobot-class migration service. The export
   // artifact is the ONLY input surface (one-time artifact, never a bridge,

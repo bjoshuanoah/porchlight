@@ -13,6 +13,18 @@
 import { fail } from "./errors.js";
 import { PROVIDER_CLASSES } from "@porchlight/agent-runtime";
 
+/**
+ * The plain-language agent-type labels of record (the naming law: the
+ * schema key 'household-member' never renders — every surface names the
+ * member's agent the member-friendly way). Unknown types render their own
+ * key, exactly as the web surface's labeler does.
+ */
+const AGENT_TYPE_LABELS = { "household-member": "Personal agents (per member)" };
+
+export function agentTypeLabel(agentType) {
+  return AGENT_TYPE_LABELS[agentType] ?? String(agentType ?? "Unknown agent type");
+}
+
 /** The one member-facing projection of an InferenceProfile — never the address. */
 export function memberProjection(profile) {
   return {
@@ -28,13 +40,32 @@ export class ProfileService {
   /**
    * @param {import("@porchlight/shared").CollectionLike} profiles
    * @param {import("./audit.service.js").AgentAuditService} audit
-   * @param {{ publishChange?: (event: object) => void }} [seam]
+   * @param {{
+   *   publishChange?: (event: object) => void,
+   *   removal?: {
+   *     assignments: import("@porchlight/shared").CollectionLike,
+   *       The ProfileAssignment rows of record (PORCH-169's removal guardrail
+   *       refuses while any agent-type or member-level target references the
+   *       profile).
+   *     permissive: import("@porchlight/shared").CollectionLike,
+   *       The parental permissive-set narrowing rows (a member's narrowing
+   *       naming the profile is the second reference class).
+   *     agents?: import("./agents.service.js").MemberAgentService,
+   *       The member agent entities — the member-chosen agent names the
+   *       plain-language refusal renders beside the member's name.
+   *     memberNames?: (dids: string[]) => Promise<Array<{ did: string, displayName: string | null }>>,
+   *       The identity-plane member-name seam (the same injected-callback
+   *       boundary every module reads names through — never a model import):
+   *       refusals name members, never DIDs.
+   *   },
+   * }} [seam]
    * @param {() => string} [now]
    */
   constructor(profiles, audit, seam = {}, now = defaultNow) {
     this.profiles = profiles;
     this.audit = audit;
     this.publishChange = typeof seam.publishChange === "function" ? seam.publishChange : null;
+    this.removal = seam.removal ?? null;
     this.now = now;
   }
 
@@ -135,6 +166,118 @@ export class ProfileService {
     });
     this.#publish({ type: "profile-changed", profileId: profile._id });
     return adminProjection(updated);
+  }
+
+  /**
+   * PORCH-169: the admin removes a model profile — the endpoint removal law
+   * at the profile level. A profile referenced by any live ProfileAssignment
+   * row (agent-type or member-level target) or named in any member's
+   * parental permissive-set narrowing refuses deletion naming every
+   * reference in plain language, fail closed; the refusal and the attempt
+   * land audit rows (actor, profile, every named reference), and the profile
+   * stays fully functional for its references. An unreferenced profile
+   * deletes clean and audited — never a cascade: no assignment, narrowing,
+   * endpoint, or other profile row changes.
+   */
+  async deleteProfile({ actorDid, isAdmin, profileId } = {}) {
+    await requireAdmin({ actorDid, isAdmin, audit: this.audit, action: "profile-delete" });
+    const profile = await this.get(profileId);
+    if (!profile) return fail("E_PROFILE_NOT_FOUND", "That profile does not exist.");
+    const references = await this.#removalReferences(profile);
+    if (references.length > 0) {
+      const labels = references.map((row) => row.label);
+      await this.audit.record({
+        type: "profile-deleted",
+        actorIdentityRef: actorDid,
+        outcome: "denied",
+        detail: {
+          profileId: profile._id,
+          name: profile.name,
+          referencedBy: references.map((row) => row.ref),
+          referenceLabels: labels,
+        },
+      });
+      return fail(
+        "E_PROFILE_DELETE_REFERENCED",
+        `“${profile.name}” can't be removed yet — these assignments or family settings still use it: ${labels.join(", ")}. Unassign those targets or update the family settings first.`,
+      );
+    }
+    await this.profiles.deleteOne({ _id: profile._id });
+    await this.audit.record({
+      type: "profile-deleted",
+      actorIdentityRef: actorDid,
+      detail: { profileId: profile._id, name: profile.name, providerClass: profile.providerClass, modelId: profile.modelId },
+    });
+    this.#publish({ type: "profile-changed", profileId: profile._id });
+    return { deleted: true, profileId: profile._id, name: profile.name };
+  }
+
+  /**
+   * Every live reference to the profile, each as a plain-language label:
+   * type assignments name the agent type (the schema key never renders);
+   * member-level assignments name the member and their agent; parental
+   * narrowing rows name the family member. Member names ride the identity
+   * seam — never DIDs. The guardrail rides the real stores; a missing store
+   * refuses the same way a live reference does (fail closed, never an
+   * optimistic delete).
+   */
+  async #removalReferences(profile) {
+    const removal = this.removal ?? {};
+    if (
+      !removal.assignments || typeof removal.assignments.find !== "function" ||
+      !removal.permissive || typeof removal.permissive.find !== "function"
+    ) {
+      return [{ ref: profile._id, label: "the hub's assignment records (unreachable — nothing can be confirmed unassigned)" }];
+    }
+    const referenced = [];
+    const assignmentRows = await removal.assignments.find({ profileRef: profile._id });
+    const memberIds = new Set();
+    for (const row of assignmentRows) {
+      if (row.target?.agentType) {
+        referenced.push({ ref: row._id, label: agentTypeLabel(row.target.agentType) });
+      } else if (row.target?.memberId) {
+        memberIds.add(row.target.memberId);
+      }
+    }
+    // The narrowing list rides the member's own document — the membership
+    // check resolves in the read, not in a store-specific array filter.
+    const permissiveRows = await removal.permissive.find({});
+    for (const row of permissiveRows) {
+      if (Array.isArray(row.permittedProfileRefs) && row.permittedProfileRefs.includes(profile._id) && row.memberId) {
+        memberIds.add(row.memberId);
+      }
+    }
+    const memberLabels = await this.#memberLabels([...memberIds], removal);
+    for (const row of assignmentRows) {
+      if (row.target?.memberId) {
+        referenced.push({ ref: row._id, label: memberLabels.get(row.target.memberId) ?? "A family member" });
+      }
+    }
+    for (const row of permissiveRows) {
+      if (Array.isArray(row.permittedProfileRefs) && row.permittedProfileRefs.includes(profile._id) && row.memberId) {
+        referenced.push({ ref: row._id, label: `the family settings for ${memberLabels.get(row.memberId) ?? "a family member"}` });
+      }
+    }
+    return referenced;
+  }
+
+  /** Plain-language member labels, deduped across the reference classes. */
+  async #memberLabels(memberIds, removal) {
+    const labels = new Map();
+    if (memberIds.length === 0) return labels;
+    const agentRows = removal.agents && typeof removal.agents.forMembers === "function"
+      ? await removal.agents.forMembers(memberIds)
+      : [];
+    const agentByMember = new Map((agentRows.filter(Boolean) ?? []).map((row) => [row.memberId, row.name]));
+    const nameRows = typeof removal.memberNames === "function" ? await removal.memberNames(memberIds) : [];
+    const nameByMember = new Map((nameRows ?? []).map((row) => [row.did, row.displayName]));
+    for (const memberId of memberIds) {
+      const name = nameByMember.get(memberId) ?? null;
+      const agentName = agentByMember.get(memberId) ?? null;
+      const person = typeof name === "string" && name.trim() ? name.trim() : null;
+      labels.set(memberId, person && agentName ? `${person} (their agent “${agentName}”)` : (person ?? (agentName ? `${agentName} (the member's agent)` : null)));
+    }
+    return labels;
   }
   #publish(event) {
     if (!this.publishChange) return;

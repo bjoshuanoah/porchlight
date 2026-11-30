@@ -574,6 +574,10 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       familyFacts: {
         familiesForMember: (did: string) => identityModule!.familyService.familiesForMember(did),
       },
+      // PORCH-169: the removal guardrail's plain-language refusals ride the
+      // SAME identity-plane name resolver the member directory reads through
+      // (member names, never DIDs).
+      memberNames: identityModule ? (dids: string[]) => identityModule.accountService.namesFor(dids) : undefined,
       // PORCH-149: the MCP-for-the-home tool registry rides the home
       // module's OWN service verticals through its session-free actor seams
       // (toolSurface) — the same callables the UI routes resolve into, no
