@@ -19,6 +19,7 @@
     "lint": "eslint ."
   },
   "devDependencies": {
+    "@porchlight/config": "0.5.3",
     "typescript": "^5.6.3"
   },
   "publishConfig": {
