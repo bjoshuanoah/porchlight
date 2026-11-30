@@ -85,6 +85,13 @@ export function createLiveEngineAdapter(engineProvider) {
 			if (!engine) return { state: "unavailable" };
 			return engine.storage();
 		},
+		/** PORCH-171: the storage question's relay to the engine console's
+		 * REST surface of record; unwired answers the transport-failed state. */
+		async storageConsole(input) {
+			const engine = resolve();
+			if (!engine?.storageConsole) return { status: 0, body: null };
+			return engine.storageConsole(input);
+		},
 		/** The pairing state read (PORCH-170): the camera service's
 		 * fail-closed guard distinguishes "no connection of record" from
 		 * "configured but unreachable". A static injected adapter (tests)

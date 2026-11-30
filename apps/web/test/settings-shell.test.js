@@ -143,7 +143,12 @@ test("the everyday Home surface carries the ruled sub-navigation with deep links
   assert.match(homeSource, /next === 'rooms' \? '\/home' : `\/home\/\$\{next\}`/);
   assert.match(homeSource, /id=\{`home-tab-\$\{entry\.id\}`\}/);
   const mainSource = readFileSync(join(webRoot, "src", "main.jsx"), "utf8");
-  assert.match(mainSource, /<HomeDashboard \{\.\.\.props\} section=\{\(route\.split\("\/"\)\[2\] \|\| "rooms"\)\} \/>/);
+  // Every step deep-links at /home/<section>; /home/cameras/wizard is the
+  // PORCH-171 bring-up wizard's own deep link (the surface opens with the
+  // wizard already up, resuming at the step of record).
+  assert.match(mainSource, /wizardDeepLink \? "cameras" : \(route\.split\("\/"\)\[2\] \|\| "rooms"\)/);
+  assert.match(mainSource, /route\.startsWith\("\/home\/cameras\/wizard"\)/);
+  assert.match(mainSource, /wizardOpen=\{wizardDeepLink\}/, "the wizard deep link rides the surface's wizard-open prop");
 });
 
 test("the Security surface renders the shared components with deep-linkable sub-nav", () => {

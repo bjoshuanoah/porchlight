@@ -149,13 +149,15 @@ test("every string in the engine copy set passes the family-vocabulary rule (ac:
   }
 });
 
-test("home.jsx renders the engine banner with the model's title, the owner's action, and the member's ask-the-owner copy", async () => {
+test("home.jsx renders the engine banner with the model's title, the wizard's door action, and the member's ask-the-owner copy", async () => {
   const { source } = await parseLiterals("../src/home.jsx");
   assert.match(source, /engineStateModel\(\{ status: engineStatus\.status \}\)/);
   assert.match(source, /title=\{engineBanner\.title\}/);
-  assert.match(source, /actionLabel=\{engineBanner\.action\}/);
+  // PORCH-171: the banner gains its path — the primary action opens the
+  // bring-up wizard (the fail-closed posture is unchanged).
+  assert.match(source, /actionLabel=\{wizardEntry\.actionLabel\}/);
+  assert.match(source, /onAction=\{ownerHere && wizardFlow \? \(\) => setWizardOpen\(true\) : null\}/);
   assert.match(source, /pairErrorModel\("E_NOT_PERMITTED"\)/);
-  assert.match(source, /onAction=\{ownerHere \? \(\) => setEngineOpen\(true\) : null\}/);
 });
 
 test("home.jsx mounts the engine dialog on the owner's engine actions and reloads on change", async () => {

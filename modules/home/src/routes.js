@@ -5,7 +5,7 @@ import { Router } from "express";
  * (or assembleHomeModule in tests) injects the fully assembled controllers.
  * Route → controller → service → model lives self-contained under the
  * /api/home prefix (PORCH-137).
- *
+/**
  * @param {{
  *   home: import("./controllers/home.controller.js").HomeController,
  *   device: import("./controllers/device.controller.js").DeviceController,
@@ -13,13 +13,14 @@ import { Router } from "express";
  *   camera: import("./controllers/camera.controller.js").CameraController,
  *   cameraDiscovery: import("./controllers/camera.discovery.controller.js").CameraDiscoveryController,
  *   enginePairing: import("./controllers/engine.pairing.controller.js").EnginePairingController,
+ *   engineStorage: import("./controllers/engine.storage.controller.js").EngineStorageController,
  *   event: import("./controllers/event.controller.js").EventController,
  *   discovery: import("./controllers/discovery.controller.js").DiscoveryController,
  * }} controllers
  */
 export function createHomeRouter(controllers) {
   const router = Router();
-  const { home, device, automation, camera, cameraDiscovery, enginePairing, event, discovery } = controllers;
+  const { home, device, automation, camera, cameraDiscovery, enginePairing, engineStorage, event, discovery } = controllers;
 
   // Homes: create, list, rename, and the in-view read the home switch rides.
   router.post("/homes", home.create);
@@ -91,6 +92,17 @@ export function createHomeRouter(controllers) {
   router.post("/homes/:homeId/engine/pair", enginePairing.pair);
   router.post("/homes/:homeId/engine/unpair", enginePairing.unpair);
   router.get("/homes/:homeId/engine/status", enginePairing.status);
+
+  // PORCH-171: the storage question — the wizard consumes the engine's
+  // validated setup plane (PORCH-136): the status read, the write-test
+  // passthrough, and the signed configure that writes the configuration
+  // of record. Owner-gated; the engine's refusal passes back verbatim.
+  router.get("/homes/:homeId/engine/storage", engineStorage.status);
+  router.post("/homes/:homeId/engine/storage/test", engineStorage.test);
+  // The signed configure rides the device-signed POST envelope of record
+  // (every member-issued write on this router); the relay itself carries
+  // the PUT to the engine console's plane.
+  router.post("/homes/:homeId/engine/storage", engineStorage.configure);
 
   // Playback (PORCH-139): segments from the engine's segment index, seek to
   // a known time, and the explained gap when the footage cannot carry it.

@@ -11,6 +11,7 @@ import { HomeAuditService } from "./services/audit.service.js";
 import { CameraService } from "./services/camera.service.js";
 import { CameraDiscoveryService } from "./services/camera.discovery.service.js";
 import { EnginePairingService } from "./services/engine.pairing.service.js";
+import { EngineStorageService } from "./services/engine.storage.service.js";
 import { createEnginePairingClient } from "./services/engine.pairing.client.js";
 import { createEngineBrowse } from "./services/engine.browse.js";
 import { createLiveEngineAdapter } from "./services/engine.live.js";
@@ -21,6 +22,7 @@ import { AutomationController } from "./controllers/automation.controller.js";
 import { CameraController } from "./controllers/camera.controller.js";
 import { CameraDiscoveryController } from "./controllers/camera.discovery.controller.js";
 import { EnginePairingController } from "./controllers/engine.pairing.controller.js";
+import { EngineStorageController } from "./controllers/engine.storage.controller.js";
 import { EventController } from "./controllers/event.controller.js";
 import { DiscoveryController } from "./controllers/discovery.controller.js";
 import { createHomeRouter } from "./routes.js";
@@ -255,6 +257,17 @@ export function assembleHomeModule(store, options = {}) {
     now,
   );
 
+  // PORCH-171: the storage question's relay — the wizard consumes the
+  // engine console's validated setup plane of record (PORCH-136) through
+  // the live engine seam; absent seam fails closed with plain language.
+  const engineStorageService = new EngineStorageService(
+    homeService,
+    audit,
+    { verifySession, registeredDeviceKey },
+    engineSeam,
+    now,
+  );
+
   if (typeof options.onDeviceEvent === "function") {
     options.onDeviceEvent((event) => automationService.handleEvent(event));
   }
@@ -290,6 +303,7 @@ export function assembleHomeModule(store, options = {}) {
     camera: new CameraController(cameraService),
     cameraDiscovery: new CameraDiscoveryController(cameraDiscoveryService),
     enginePairing: new EnginePairingController(enginePairingService),
+    engineStorage: new EngineStorageController(engineStorageService),
     event: new EventController(eventService, verifySession),
     discovery: new DiscoveryController(discoveryService),
   };
@@ -339,6 +353,7 @@ export function assembleHomeModule(store, options = {}) {
     cameraService,
     cameraDiscoveryService,
     enginePairingService,
+    engineStorageService,
     eventService,
     discoveryService,
     toolSurface,

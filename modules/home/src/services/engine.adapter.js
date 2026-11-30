@@ -123,6 +123,31 @@ export function createHttpEngineAdapter({ baseUrl, fetchImpl = globalThis.fetch 
         return { state: "unavailable" };
       }
     },
+    /**
+     * PORCH-171: the storage plane's relay to the engine console's REST
+     * surface of record (PORCH-136: GET /api/storage, PUT /api/storage,
+     * POST /api/storage/test). The wizard consumes the engine's validated
+     * setup question through this one seam — the write-test and the config
+     * write stay engine-side, nothing is reimplemented here. The relay
+     * answers `{ status, body }` (never throws): the caller surfaces the
+     * engine's refusal verbatim, and a transport failure is its own state.
+     */
+    async storageConsole({ method = "GET", path = "", body = null } = {}) {
+      const verb = ["GET", "PUT", "POST"].includes(String(method).toUpperCase()) ? String(method).toUpperCase() : "GET";
+      const suffix = String(path ?? "").replace(/^\/+/, "");
+      const init = body === null
+        ? { method: verb }
+        : { method: verb, headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
+      try {
+        // A refusal's own body carries the plain-language reason of record
+        // (the engine's 422s say what failed and why) — read it verbatim.
+        const response = await fetchImpl(root + `/api/storage${suffix ? `/${suffix}` : ""}`, init);
+        const payload = await response.json().catch(() => null);
+        return { status: response.status, body: payload };
+      } catch {
+        return { status: 0, body: null };
+      }
+    },
   };
 }
 
