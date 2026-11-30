@@ -108,6 +108,11 @@ export function createAgentActions({ active } = {}) {
       request(connection(), `agent/profiles/${enc(profileId)}/availability`, {
         method: "PUT", body: JSON.stringify({ memberSelectable: Boolean(memberSelectable) }),
       }),
+    // PORCH-169: guarded profile removal — the hub's refusal names every
+    // referencing assignment or family setting in plain language and renders
+    // in place on the profile list.
+    deleteProfile: (profileId) =>
+      request(connection(), `agent/profiles/${enc(profileId)}`, { method: "DELETE" }),
     loadAssignments: ({ agentType } = {}) =>
       request(connection(), `agent/assignments${agentType ? `?agentType=${enc(agentType)}` : ""}`),
     assignProfile: (target, profileId) => request(connection(), "agent/assignments", {

@@ -35,6 +35,9 @@ const STATUS_BY_CODE = {
   // PORCH-164: the LLM Settings endpoint-management vocabulary.
   E_ENDPOINT_NOT_FOUND: 404,
   E_ENDPOINT_DELETE_REFERENCED: 409,
+  // PORCH-169: the guarded model-profile removal vocabulary (the endpoint
+  // removal law at the profile level).
+  E_PROFILE_DELETE_REFERENCED: 409,
 };
 
 export function memberError(res, error) {

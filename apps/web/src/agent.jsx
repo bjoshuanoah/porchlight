@@ -118,8 +118,10 @@ export function MyAgentCard({ agentName, memberLabel = null, model, profiles, bu
 
 /** One admin profile row: name, model, class, endpointRef reference (admin
  * projection only — the member-facing surfaces never receive this field),
- * and the availability flip whose withholding is the hub's audited ceiling. */
-export function ProfileRow({ profile, busy, onAvailability }) {
+ * the availability flip whose withholding is the hub's audited ceiling, and
+ * the PORCH-169 removal control (the hub's guarded delete — refusals render
+ * in place on the list, naming every reference in plain language). */
+export function ProfileRow({ profile, busy, onAvailability, onDelete }) {
   return (
     <Stack direction={{ xs: "column", sm: "row" }} spacing={{ xs: 0.5, sm: 1.5 }} sx={{ py: 0.75, borderBottom: "1px solid", borderColor: "var(--porch-border)" }} alignItems={{ sm: "center" }}>
       <Typography variant="body2" sx={{ fontWeight: 600, minWidth: { sm: 160 } }}>{profile.name}</Typography>
@@ -134,6 +136,7 @@ export function ProfileRow({ profile, busy, onAvailability }) {
           {profile.memberSelectable ? "Members can use" : "Withheld from members"}
         </Typography>}
       />
+      <Button size="small" color="error" disabled={busy} onClick={() => onDelete(profile)}>Remove</Button>
     </Stack>
   );
 }
@@ -669,7 +672,7 @@ export function EditEndpointDialog({ open, endpoint, busy, error, onClose, onSav
 /** The hub-admin profiles card: every defined profile (including withheld
  * ones — availability is the admin's ruling to make, not hide) and the
  * define action. A non-admin's read refuses hub-side; the refusal renders. */
-export function ProfilesAdmin({ profiles, error, busy, onAvailability, onOpenCreate }) {
+export function ProfilesAdmin({ profiles, error, busy, deleteError, onAvailability, onOpenCreate, onDelete }) {
   return (
     <Paper elevation={0} sx={surface}>
       <SectionHeader title="Model profiles" action={(
@@ -679,11 +682,12 @@ export function ProfilesAdmin({ profiles, error, busy, onAvailability, onOpenCre
         Each profile names where an agent thinks — model and provider class. Endpoint references resolve in the hub's existing secrets handling; members never see addresses or keys.
       </Typography>
       {error && <Alert severity="warning" sx={{ mb: 1.5 }}>{error}</Alert>}
+      {deleteError && <Alert severity="warning" sx={{ mb: 1.5 }}>{deleteError}</Alert>}
       {!error && Array.isArray(profiles) && profiles.length === 0 && (
         <EmptyLine>No profiles defined yet — define one to assign it to an agent type or member.</EmptyLine>
       )}
       {(profiles ?? []).map((profile) => (
-        <ProfileRow key={profile._id} profile={profile} busy={busy} onAvailability={onAvailability} />
+        <ProfileRow key={profile._id} profile={profile} busy={busy} onAvailability={onAvailability} onDelete={onDelete} />
       ))}
     </Paper>
   );
@@ -1134,6 +1138,9 @@ export function Agent({ data = null, actions, scope = "all" }) {
   const [deleteEndpointError, setDeleteEndpointError] = useState("");
   const [addEndpointOpen, setAddEndpointOpen] = useState(false);
   const [editEndpointTarget, setEditEndpointTarget] = useState(null);
+  // PORCH-169: guarded profile removal — the hub's refusal (naming every
+  // referencing assignment or family setting) renders in place on the list.
+  const [deleteProfileError, setDeleteProfileError] = useState("");
 
   const reloadMember = async () => {
     setMemberError("");
@@ -1322,6 +1329,25 @@ export function Agent({ data = null, actions, scope = "all" }) {
     }
   };
 
+  // PORCH-169: guarded profile removal — a refused delete leaves the profile
+  // untouched and renders the hub's plain-language refusal (every named
+  // reference) in place; a clean delete reloads and disappears everywhere.
+  const deleteProfileRow = async (profile) => {
+    setAdminBusy(true);
+    setDeleteProfileError("");
+    try {
+      await actions.deleteProfile(profile._id);
+      await reloadAdmin();
+      setDeleteProfileError("");
+      return true;
+    } catch (failure) {
+      setDeleteProfileError(messageOf(failure));
+      return false;
+    } finally {
+      setAdminBusy(false);
+    }
+  };
+
   const assign = async (target, profileId) => {
     setAssignError("");
     setAdminBusy(true);
@@ -1421,8 +1447,10 @@ export function Agent({ data = null, actions, scope = "all" }) {
             profiles={adminProfiles ?? []}
             error={adminError}
             busy={adminBusy}
+            deleteError={deleteProfileError}
             onAvailability={flipAvailability}
-            onOpenCreate={() => { setCreateError(""); setCreateOpen(true); }}
+            onOpenCreate={() => { setCreateError(""); setDeleteProfileError(""); setCreateOpen(true); }}
+            onDelete={deleteProfileRow}
           />
         </>
       )}

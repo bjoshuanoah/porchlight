@@ -90,6 +90,18 @@ export class GovernanceController {
     });
   };
 
+  /** DELETE /profiles/:profileId — PORCH-169's removal guardrail: refuses while any assignment or parental narrowing references the profile (naming every reference in plain language), otherwise deletes clean, audited, never a cascade. */
+  deleteProfile = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#actor(req);
+      return this.profiles.deleteProfile({
+        actorDid: did,
+        isAdmin: await this.assignments.resolvesAdmin(did),
+        profileId: req.params?.profileId,
+      });
+    });
+  };
+
   /** POST /assignments — the admin assigns to an agent type or member. */
   assign = async (req, res) => {
     return delegate(res, async () => {
