@@ -119,9 +119,10 @@ const localIdentities = [...new Set(initialConnections.map((item) => item.identi
 // nav of record): Timeline first, Groups, Compose (+), Home, Security, and
 // the member agent by name. Settings and the admin surfaces leave the top
 // level — Settings rides the avatar dropdown (User settings, Settings,
-// Owner settings, Sign out), and the member agent's chat surface names the
-// item once the member agent experience ships (PORCH-I-011); today the
-// entry is "Agent" and renders the explained not-yet-available state.
+// Owner settings, Sign out), and the last entry IS the member agent:
+// PORCH-166 retired the not-yet-available interstitial — the entry is the
+// member's own named-agent conversation, and before creation the same
+// surface carries the naming flow that lands right back in conversation.
 const primary = ["/timeline", "/groups", "/compose", "/home", "/security", "/agent"];
 const labels = ["Timeline", "Groups", "Compose", "Home", "Security", "Agent"];
 // PORCH-165: the last item IS the member agent — its label is the member's
@@ -2163,10 +2164,13 @@ function App() {
   else if (route === "/home" || route.startsWith("/home/")) page = <HomeDashboard {...props} section={(route.split("/")[2] || "rooms")} />;
   // PORCH-159: the Overwatch, People & Things, and Watchlists surfaces leave
   // the top level (Settings / Security host them); the top-level agent item
-  // names the member agent experience.
+  // IS the member agent experience.
   // PORCH-162: that surface is the member's OWN named agent — the member-
-  // chosen name at the top level, and before any agent exists the explained
-  // empty state with the real creation path (naming persists hub-side).
+  // chosen name at the top level, and before any agent exists the same
+  // surface carries the real creation path (naming persists hub-side).
+  // PORCH-166: creation lands in conversation — after naming (either path)
+  // the conversation with the named agent is the next surface, and the
+  // interstitial of record retires with it (source pins hold in CI).
   else if (route === "/agent") page = <MemberAgentEntry actions={actions} navigate={navigate} />;
   else if (!connections.length) page = <Join {...props} />;
   else page = <Timeline {...props} />;

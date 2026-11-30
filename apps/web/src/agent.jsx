@@ -984,7 +984,14 @@ export function MemberAgentEntry({ actions, navigate, initial = null }) {
     setBusy(true);
     setError("");
     try {
-      await actions.createMyAgent(name);
+      // PORCH-166: the ruled landing — creation completes into conversation
+      // in the SAME interaction: the POST returns the new agent entity and
+      // the surface resolves to the pane immediately (no dashboard detour,
+      // no settings tour). The follow-up read lands the running-model view
+      // and the nav name of record; the entity already decides the branch.
+      const result = await actions.createMyAgent(name);
+      const created = result?.agent ?? null;
+      if (created) setAgent(created);
       await reload();
     } catch (failure) {
       setError(messageOf(failure));
