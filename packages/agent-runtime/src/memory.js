@@ -33,9 +33,29 @@ export const SESSION_DEFAULT = "default";
  * @property {{ session: string, entry: string }} [origin] fork provenance:
  *   the parent session and the PARENT entry this copy was carried from
  *   (present only on forked-in copies).
+ * @property {"remember"|"set-down"} [action] curation rows only
+ *   (role "curation", PORCH-173): what the memory-management record did.
+ * @property {"member"|"agent"} [actor] curation rows only: whose
+ *   choice of record landed this curation — member choices are protected
+ *   from agent curation; the full-history view renders the attribution.
+ *
+ * Curation rows carry no session tag: they are member-level management
+ * records, never a conversation's turns (bySession/recent exclude them;
+ * all() and byTopic keep them — nothing hidden).
  */
 
 const ALLOWED_ROLES = new Set(["user", "agent", "tool"]);
+
+/**
+ * PORCH-173: the curation actions of record. A curation entry is stream
+ * content (the module- or loop-side write of "the agent remembers this
+ * topic", member or agent), never a separate store: `remember` carries the
+ * topic into every later conversation's context, `set-down` stops the
+ * carry — the full history keeps every word either way, so management
+ * never deletes history.
+ */
+const CURATION_ACTIONS = new Set(["remember", "set-down"]);
+const CURATION_ACTORS = new Set(["member", "agent"]);
 
 export class MemoryStream {
 	/**
@@ -93,12 +113,14 @@ export class MemoryStream {
 	}
 
 	/**
-	 * The most recent n entries, chronological.
+	 * The most recent n entries, chronological. Curation records are
+	 * memory-management rows, not conversation turns — they never ride the
+	 * recent-conversation window (PORCH-173).
 	 * @returns {Promise<MemoryEntry[]>}
 	 */
 	async recent(n = 20) {
 		const all = await this.all();
-		return all.slice(-n);
+		return all.filter((e) => e.role !== "curation").slice(-n);
 	}
 
 	/** @returns {Promise<MemoryEntry[]>} the whole member stream, chronological */
@@ -123,11 +145,82 @@ export class MemoryStream {
 	/**
 	 * Entries of one conversation (PORCH-172). Untagged pre-session entries
 	 * coalesce into SESSION_DEFAULT — the same one stream, read by session.
+	 * Curation records (PORCH-173) are member-level memory-management rows,
+	 * never a conversation's turns, and never ride any session read.
 	 * @returns {Promise<MemoryEntry[]>}
 	 */
 	async bySession(session) {
 		const sid = normalizeSession(session);
-		return (await this.all()).filter((e) => (e.session ?? SESSION_DEFAULT) === sid);
+		return (await this.all()).filter((e) => e.role !== "curation" && (e.session ?? SESSION_DEFAULT) === sid);
+	}
+
+	/**
+	 * Every curation record of the member, chronological (PORCH-173).
+	 * @returns {Promise<MemoryEntry[]>}
+	 */
+	async curationRecords() {
+		return (await this.all()).filter((e) => e.role === "curation");
+	}
+
+	/**
+	 * The curation state of record per topic: the LATEST record wins (a
+	 * set-down after a remember stops the carry; a member record after an
+	 * agent one overrides it). Full history keeps every word regardless —
+	 * the stream is append-only, nothing summarized, nothing destroyed.
+	 * @returns {Promise<Map<string, MemoryEntry>>} topic name → latest curation record
+	 */
+	async curationState() {
+		const state = new Map();
+		for (const record of await this.curationRecords()) {
+			state.set(record.topic, record);
+		}
+		return state;
+	}
+
+	/**
+	 * Append one curation record (PORCH-173): the "agent remembers this
+	 * topic" write of record — the member's or the agent's, never a third
+	 * actor, never a history edit. The record is stream content: it rides
+	 * `all()` (the honest view renders it with its attribution) and is
+	 * excluded from conversation reads (it is not a turn).
+	 * @param {{ action: "remember"|"set-down", topic: string, actor: "member"|"agent", at?: string }} input
+	 * @returns {Promise<MemoryEntry>}
+	 */
+	async curate({ action, topic, actor, at }) {
+		if (!CURATION_ACTIONS.has(action)) {
+			throw new TypeError(`MemoryStream.curate: action ${JSON.stringify(action)} not in ${[...CURATION_ACTIONS].join(", ")}`);
+		}
+		if (!CURATION_ACTORS.has(actor)) {
+			throw new TypeError(`MemoryStream.curate: actor ${JSON.stringify(actor)} not in ${[...CURATION_ACTORS].join(", ")}`);
+		}
+		if (typeof topic !== "string" || topic.trim().length === 0) {
+			throw new TypeError("MemoryStream.curate: topic string required");
+		}
+		const who = actor === "member" ? "The member" : "Your agent";
+		const did = action === "remember" ? "remembered the topic" : "set the topic down";
+		const entry = {
+			id: `e${String(await this.#nextSeq()).padStart(9, "0")}`,
+			role: "curation",
+			action,
+			topic,
+			actor,
+			text: `${who} ${did} “${topic}”.`,
+			at: (at ? new Date(at) : new Date()).toISOString(),
+		};
+		await this.#store.set(`entry:${entry.id}`, entry);
+		return entry;
+	}
+
+	/**
+	 * Whether the topic carries ANY member curation choice (PORCH-173): a
+	 * member remember or set-down is the member's law of record in both
+	 * directions — agent curation never overrides it.
+	 * @param {MemoryStream} stream
+	 * @param {string} topic
+	 * @returns {Promise<boolean>}
+	 */
+	static async topicIsMemberProtected(stream, topic) {
+		return (await stream.curationRecords()).some((r) => r.actor === "member" && r.topic === topic);
 	}
 }
 

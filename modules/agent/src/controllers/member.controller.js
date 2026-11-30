@@ -18,16 +18,20 @@ export class MemberController {
    *   conversations?: import("../services/conversation.service.js").ConversationService,
    *     PORCH-165: the member conversation service. Always wired by the
    *     module's assembly.
+   *   memory?: import("../services/memory.service.js").MemberMemoryService,
+   *     PORCH-173: the member memory service — the honest view and the
+   *     member's remember/set-down writes. Always wired by the assembly.
    *   verifySession: (token: string | null) => Promise<{ did: string, deviceId?: string } | null>,
    * }} deps
    */
-  constructor({ profiles, assignments, resolution, provenance, agents, conversations, verifySession }) {
+  constructor({ profiles, assignments, resolution, provenance, agents, conversations, memory, verifySession }) {
     this.profiles = profiles;
     this.assignments = assignments;
     this.resolution = resolution;
     this.provenance = provenance;
     this.agents = agents;
     this.conversations = conversations ?? null;
+    this.memory = memory ?? null;
     this.verifySession = verifySession;
   }
 
@@ -154,6 +158,32 @@ export class MemberController {
       const did = await this.#memberDid(req);
       const body = typeof req.body === "object" && req.body !== null ? req.body : {};
       return this.conversations.forkConversation(did, req.params?.id, body.throughEntryId);
+    });
+  };
+
+  /** GET /me/memory?before=&limit= (PORCH-173) — the honest view of what the member's agent carries: the full history (page-bounded, read-only), the remembered topics with attribution, and the essentials. The member's own; administration reads none of this. */
+  memoryView = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#memberDid(req);
+      return this.memory.view(did, {
+        before: req.query?.before ?? null,
+        limit: req.query?.limit,
+      });
+    });
+  };
+
+  /** POST /me/memory/topics {topic, action} (PORCH-173) — the member marks a topic remembered ("agent remembers this topic") or sets it down. Remember carries the topic into later conversations; set-down stops the carry while the full history keeps every word. The member's choice of record is protected from agent curation. */
+  memoryCurate = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#memberDid(req);
+      const body = typeof req.body === "object" && req.body !== null ? req.body : {};
+      const action = body.action === "set-down" ? "set-down" : body.action === "remember" ? "remember" : null;
+      if (!action) {
+        const refusal = new Error("A memory choice either remembers a topic or sets it down.");
+        refusal.code = "E_VALIDATION";
+        throw refusal;
+      }
+      return action === "remember" ? this.memory.remember(did, body.topic) : this.memory.setDown(did, body.topic);
     });
   };
 }

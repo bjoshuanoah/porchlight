@@ -863,7 +863,7 @@ export function ConversationList({ conversations, selectedId = null, onSelect, o
  * secret-ref — the state machine reads the envelope field-by-field, so the
  * renderer has no internals to print. Pure surface: state in props, actions
  * via callbacks; the app-scope stream (main.jsx) feeds the events. */
-export function ConversationPane({ agent, model, conversation, streamState, degraded, sendBusy = false, onSend, onLoadEarlier, onFork, onRename, forkBusy = false }) {
+export function ConversationPane({ agent, model, conversation, streamState, degraded, sendBusy = false, onSend, onLoadEarlier, onFork, onRename, forkBusy = false, topicRemembered = null, onRemember = null, onSetDown = null, memoryBusy = false }) {
   const [draft, setDraft] = useState("");
   const [renaming, setRenaming] = useState(false);
   const [labelDraft, setLabelDraft] = useState("");
@@ -925,6 +925,22 @@ export function ConversationPane({ agent, model, conversation, streamState, degr
         ) : (
           <Button size="small" onClick={startRename} sx={{ minWidth: 0 }}>Rename</Button>
         )}
+        {/* PORCH-173: the member's own "agent remembers this topic" — the
+            topic of record of this conversation, remembered or set down by
+            the member; the choice of record is protected from agent
+            curation hub-side. */}
+        {(() => {
+          const turns = conversation?.entries ?? [];
+          const topic = turns.length ? (turns[turns.length - 1]?.entry?.topic ?? "general") : null;
+          if (!topic || !onRemember) return null;
+          if (topicRemembered && !onSetDown) return null;
+          return (
+            <Button size="small" sx={{ minWidth: 0 }} disabled={memoryBusy}
+              onClick={() => (topicRemembered ? onSetDown?.(topic) : onRemember?.(topic))}>
+              {topicRemembered ? `Set “${topic}” down` : `Remember “${topic}”`}
+            </Button>
+          );
+        })()}
       </Stack>
       {rearming && (
         <Typography variant="body2" sx={{ color: "text.muted", mt: 0.5 }}>Reconnecting…</Typography>
@@ -998,6 +1014,97 @@ export function ConversationPane({ agent, model, conversation, streamState, degr
   );
 }
 
+/**
+ * PORCH-173: the member memory surface — "one honest view" of what the
+ * member's agent carries. The three phases of record in family words: the
+ * full history (everything ever said, kept full-fidelity, read-only in V1
+ * — management is topic-level, nothing is ever deleted), the remembered
+ * topics (each row carries its attribution: marked by the member or the
+ * agent's own curation) with the remember/set-down controls, and the
+ * essentials (the standing facts the agent always carries, plain language).
+ * Nothing the agent carries is hidden; nothing renders a DID, an endpoint,
+ * a token, or system internals.
+ */
+export function MemoryPanel({ agent, memory, busy = false, error = "", onLoadEarlier = null, onRemember = null, onSetDown = null }) {
+  const rows = memory?.history?.entries ?? [];
+  const topics = memory?.topics ?? [];
+  const essentials = memory?.essentials ?? null;
+  const rememberedRowCopy = (row) => {
+    if (row.setBy === "member") return "Marked by you";
+    if (row.setBy === "agent") return `Carried by ${agent?.name ?? "your agent"}`;
+    return "Not carried";
+  };
+  return (
+    <Box sx={{ mt: 2 }}>
+      <Typography variant="body2" sx={{ color: "text.secondary" }}>
+        Everything you and {agent?.name ?? "your agent"} have ever said stays here in full — nothing is summarized, nothing is removed. Remembering a topic carries it into every conversation; setting one down stops the carrying (the words stay).
+      </Typography>
+      {error && <Alert severity="warning" sx={{ mt: 1 }}>{error}</Alert>}
+      <SectionHeader title="Always carried" />
+      <Paper elevation={0} sx={{ p: 1.5, borderRadius: 3, bgcolor: "var(--porch-surface)", border: "1px solid", borderColor: "var(--porch-border)" }}>
+        {essentials?.identity ? (
+          <>
+            <Typography variant="body2">{essentials.identity}</Typography>
+            {essentials.voice && <Typography variant="body2" sx={{ mt: 1, color: "text.secondary" }}>{essentials.voice}</Typography>}
+            {Array.isArray(essentials.law) && essentials.law.length > 0 && (
+              <Stack spacing={0.5} sx={{ mt: 1 }}>
+                {essentials.law.map((line, index) => (
+                  <Typography key={index} variant="body2" sx={{ color: "text.secondary" }}>{line}</Typography>
+                ))}
+              </Stack>
+            )}
+          </>
+        ) : (
+          <Typography variant="body2" sx={{ color: "text.muted" }}>
+            The standing facts {agent?.name ?? "your agent"} always carries will appear here as you shape your agent.
+          </Typography>
+        )}
+      </Paper>
+      <SectionHeader title="Remembered topics" />
+      <Stack spacing={1}>
+        {topics.map((row) => (
+          <Paper key={row.topic} elevation={0} sx={{ p: 1.5, borderRadius: 3, bgcolor: "var(--porch-surface)", border: "1px solid", borderColor: "var(--porch-border)" }}>
+            <Stack direction="row" spacing={1} sx={{ alignItems: "baseline", justifyContent: "space-between" }}>
+              <Box>
+                <Typography variant="body2" sx={{ fontWeight: 600 }}>{row.topic}</Typography>
+                <Typography variant="caption" sx={{ color: "text.muted" }}>
+                  {rememberedRowCopy(row)} · {row.entries} {row.entries === 1 ? "entry" : "entries"}
+                </Typography>
+              </Box>
+              {row.remembered ? (
+                <Button size="small" onClick={() => void onSetDown?.(row.topic)} disabled={busy}>Set down</Button>
+              ) : (
+                <Button size="small" variant="outlined" onClick={() => void onRemember?.(row.topic)} disabled={busy}>Remember</Button>
+              )}
+            </Stack>
+          </Paper>
+        ))}
+        {!topics.length && (
+          <Typography variant="body2" sx={{ color: "text.muted" }}>Topics appear as conversations happen.</Typography>
+        )}
+      </Stack>
+      <SectionHeader title="Full history" />
+      <Stack spacing={1}>
+        {memory?.history?.hasMore && (
+          <Button size="small" sx={{ alignSelf: "center" }} onClick={() => void onLoadEarlier?.()}>Load earlier</Button>
+        )}
+        {rows.map((row) => (
+          <Box key={row.id}>
+            <Typography variant="caption" sx={{ color: "text.muted" }}>
+              {row.role === "user" ? "You" : row.role === "tool" ? "Home tool" : row.role === "curation" ? "Memory" : (agent?.name ?? "Your agent")}
+              {row.action ? ` · ${row.actor === "member" ? "you" : "your agent"} ${row.action === "remember" ? "remembered" : "set down"}` : ""}
+            </Typography>
+            <Typography variant="body2" sx={{ whiteSpace: "pre-wrap" }}>{row.text}</Typography>
+          </Box>
+        ))}
+        {!rows.length && (
+          <Typography variant="body2" sx={{ color: "text.muted" }}>The conversation record opens here — everything kept, in order.</Typography>
+        )}
+      </Stack>
+    </Box>
+  );
+}
+
 /** The top-level member-agent surface (PORCH-162, the IA pair + naming law):
  * the member's OWN agent entity is the surface's subject. With an agent, the
  * member-chosen name renders at the top level with the member's own label
@@ -1035,6 +1142,14 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
   const [sendBusy, setSendBusy] = useState(false);
   const [forkBusy, setForkBusy] = useState(false);
   const [paneError, setPaneError] = useState("");
+  // PORCH-173: the honest view of the member's memory — the memory panel's
+  // read of record (no parallel store; GET /me/memory is the runtime
+  // stream's own projection), the view toggle, and the member's protected
+  // remember/set-down writes.
+  const [memoryView, setMemoryView] = useState(null); // null = not read yet
+  const [showMemory, setShowMemory] = useState(false);
+  const [memoryError, setMemoryError] = useState("");
+  const [memoryBusy, setMemoryBusy] = useState(false);
 
   const reload = async () => {
     try {
@@ -1070,6 +1185,59 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
   const reloadEntries = async (conversationId) => {
     const page = await actions.loadConversationEntries(conversationId);
     setConversation(conversationFromEntriesPage(page, conversationId));
+  };
+
+  // The honest memory read (PORCH-173): panel refresh on open and after
+  // the member's own writes (earlier pages ride loadMemoryEarlier).
+  const reloadMemory = async () => {
+    const view = await actions.loadMemory();
+    setMemoryView(view);
+    setMemoryError("");
+    return view;
+  };
+
+  useEffect(() => {
+    if (!agent || typeof actions?.loadMemory !== "function") return undefined;
+    void reloadMemory().catch((failure) => setMemoryError(messageOf(failure)));
+    return undefined;
+  }, [agent?.agentId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The conversation's topic curation state of record (the pane's own
+  // remember/set-down control reads this; null until the honest view loads).
+  const turns = conversation?.entries ?? [];
+  const conversationTopic = turns.length ? (turns[turns.length - 1]?.entry?.topic ?? "general") : null;
+  const topicState = memoryView?.topics?.find((t) => t.topic === conversationTopic) ?? null;
+
+  const writeMemoryTopic = async (topic, action) => {
+    setMemoryBusy(true);
+    try {
+      const result = action === "remember" ? await actions.rememberTopic(topic) : await actions.setDownTopic(topic);
+      if (result?.topic) {
+        setMemoryView((current) => current ? {
+          ...current,
+          topics: current.topics.map((row) => (row.topic === result.topic.topic ? result.topic : row)),
+        } : current);
+      }
+      setMemoryError("");
+    } catch (failure) {
+      setMemoryError(messageOf(failure));
+    } finally {
+      setMemoryBusy(false);
+    }
+  };
+
+  const loadMemoryEarlier = async () => {
+    const oldest = memoryView?.history?.entries?.[0]?.id ?? null;
+    if (!oldest) return;
+    try {
+      const page = await actions.loadMemory({ before: oldest });
+      setMemoryView((current) => current ? {
+        ...page,
+        history: { ...page.history, entries: [...current.history.entries, ...page.history.entries] },
+      } : page);
+    } catch (failure) {
+      setMemoryError(messageOf(failure));
+    }
   };
 
   useEffect(() => {
@@ -1250,28 +1418,62 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
               <Button size="small" variant="outlined" onClick={() => navigate("/settings/ai/llm-settings")}>LLM Settings</Button>
             )}
           </Stack>
-          {/* PORCH-172: the member's conversations — switch, restart fresh,
-              branch (from any point inside the pane), rename inline. */}
-          <ConversationList
-            conversations={conversations}
-            selectedId={selectedId}
-            onSelect={(conversationId) => setSelectedId(conversationId)}
-            onStart={() => void startConversation()}
-          />
-          <ConversationPane
-            agent={agent}
-            model={model}
-            conversation={conversation}
-            streamState={streamState}
-            degraded={degraded}
-            sendBusy={sendBusy}
-            onSend={sendConversation}
-            onLoadEarlier={() => void loadEarlier()}
-            onFork={(entryId) => void forkFrom(entryId)}
-            onRename={renameSelected}
-            forkBusy={forkBusy}
-          />
-          {paneError && <Alert severity="warning" sx={{ mt: 1 }}>{paneError}</Alert>}
+          {/* PORCH-173: the honest view toggle — the conversation pane and
+              the memory view are two renderings of the same one store. */}
+          <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
+            <Button size="small" variant={showMemory ? "outlined" : "contained"}
+              onClick={() => setShowMemory(false)}>Conversations</Button>
+            <Button size="small" variant={showMemory ? "contained" : "outlined"}
+              onClick={() => {
+                setShowMemory(true);
+                if (typeof actions?.loadMemory === "function") {
+                  setMemoryBusy(true);
+                  void reloadMemory().finally(() => setMemoryBusy(false));
+                }
+              }}>
+              What your agent remembers
+            </Button>
+          </Stack>
+          {showMemory ? (
+            <MemoryPanel
+              agent={agent}
+              memory={memoryView}
+              busy={memoryBusy}
+              error={memoryError}
+              onLoadEarlier={() => void loadMemoryEarlier()}
+              onRemember={(topic) => void writeMemoryTopic(topic, "remember")}
+              onSetDown={(topic) => void writeMemoryTopic(topic, "set-down")}
+            />
+          ) : (
+            <>
+              {/* PORCH-172: the member's conversations — switch, restart
+                  fresh, branch (from any point inside the pane), rename inline. */}
+              <ConversationList
+                conversations={conversations}
+                selectedId={selectedId}
+                onSelect={(conversationId) => setSelectedId(conversationId)}
+                onStart={() => void startConversation()}
+              />
+              <ConversationPane
+                agent={agent}
+                model={model}
+                conversation={conversation}
+                streamState={streamState}
+                degraded={degraded}
+                sendBusy={sendBusy}
+                onSend={sendConversation}
+                onLoadEarlier={() => void loadEarlier()}
+                onFork={(entryId) => void forkFrom(entryId)}
+                onRename={renameSelected}
+                forkBusy={forkBusy}
+                topicRemembered={topicState?.remembered ?? null}
+                onRemember={(topic) => void writeMemoryTopic(topic, "remember")}
+                onSetDown={(topic) => void writeMemoryTopic(topic, "set-down")}
+                memoryBusy={memoryBusy}
+              />
+              {paneError && <Alert severity="warning" sx={{ mt: 1 }}>{paneError}</Alert>}
+            </>
+          )}
         </>
       ) : (
         <>

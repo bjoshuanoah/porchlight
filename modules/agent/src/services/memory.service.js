@@ -1,0 +1,192 @@
+/**
+ * The member memory service (PORCH-173). The honest view of what the
+ * member's agent carries — the runtime memory system's own records, read
+ * through the ONE runtime the conversation owns (no parallel store, no
+ * second memory read path). Full history is read-only (management is
+ * topic-level in V1: nothing is ever deleted); remembered topics carry
+ * attribution (member-set vs agent-curated); the member's remember and
+ * set-down choices are the curation records of record and are protected
+ * from agent curation by the runtime's precedence law (the refusal audits
+ * here, like a delegation refusal).
+ */
+import { fail } from "./errors.js";
+import { agentProjection } from "./agents.service.js";
+import { AgentCurationError } from "@porchlight/agent-runtime";
+
+const STORE_NOT_WIRED =
+  "Agent conversation storage is not wired on this hub yet — the hub did not connect its member store. Nothing was stored or sent.";
+
+/**
+ * PORCH-173 pagination of record: the honest view serves the full-history
+ * window page-bounded (the stream is never compacted; the same page law
+ * the conversation history rides).
+ */
+const MEMORY_PAGE_DEFAULT = 100;
+const MEMORY_PAGE_MAX = 200;
+
+/** @returns {number} a page bound: the caller's limit clamped to the record */
+function pageLimit(limit) {
+  const n = Number(limit ?? MEMORY_PAGE_DEFAULT);
+  if (!Number.isInteger(n) || n < 1) {
+    return fail("E_VALIDATION", "History serving takes a whole-number page size.");
+  }
+  return Math.min(n, MEMORY_PAGE_MAX);
+}
+
+/** The essentials of record, mapped for the member surface: plain language, nothing internal. */
+function essentialsProjection(doc) {
+  return {
+    identity: typeof doc?.identity === "string" ? doc.identity : "",
+    ...(typeof doc?.voice === "string" && doc.voice.trim() ? { voice: doc.voice } : {}),
+    ...(Array.isArray(doc?.law) && doc.law.length ? { law: doc.law.filter((l) => typeof l === "string" && l.trim()) } : {}),
+  };
+}
+
+/** One remembered-topic row: state, who set it (attribution), when. */
+function topicProjection(name, count, record) {
+  return {
+    topic: name,
+    entries: count,
+    remembered: Boolean(record),
+    state: record ? record.action : null,
+    setBy: record ? record.actor : null,
+    at: record ? record.at : null,
+  };
+}
+
+export class MemberMemoryService {
+  /**
+   * @param {{
+   *   conversations: import("./conversation.service.js").ConversationService,
+   *     The conversation service of record — its one runtime owns the
+   *     member entities; the memory view never builds a second runtime.
+   *   agents: import("./agents.service.js").MemberAgentService,
+   *   audit: import("./audit.service.js").AgentAuditService,
+   *   now?: () => string,
+   * }} deps
+   */
+  constructor({ conversations, agents, audit, now = () => new Date().toISOString() }) {
+    if (!conversations || typeof conversations.memberEntity !== "function") {
+      throw new TypeError("MemberMemoryService: the conversation service is required — the memory view reads the member's one runtime stream");
+    }
+    if (!agents || typeof agents.forMember !== "function") {
+      throw new TypeError("MemberMemoryService: the member agent entity service is required — creation gates the memory view");
+    }
+    if (!audit || typeof audit.record !== "function") {
+      throw new TypeError("MemberMemoryService: the audit service is required — agent curation refusals audit like delegation refusals");
+    }
+    this.conversations = conversations;
+    this.agents = agents;
+    this.audit = audit;
+    this.now = now;
+  }
+
+  /** Fail closed when the hub never wired its storage seam — never a fake view. */
+  #requireStore() {
+    if (!this.conversations.backend) {
+      return fail("E_STORE_NOT_CONFIGURED", STORE_NOT_WIRED);
+    }
+  }
+
+  /** The member's agent-gated runtime entity (E_AGENT_REQUIRED before creation). */
+  async #entity(did) {
+    const agent = await this.agents.forMember(did);
+    if (!agent) {
+      return fail("E_AGENT_REQUIRED", "Name your agent first — its memory opens once it exists.");
+    }
+    return this.conversations.memberEntity(did);
+  }
+
+  /**
+   * The honest view of record (ac-3): full history (page-bounded,
+   * read-only), the remembered topics with attribution and the member
+   * controls' data, and the essentials — nothing the agent carries is
+   * hidden; administration reads none of this (no admin surface exists).
+   * @returns {Promise<{agent: object, essentials: object, topics: object[], history: {entries: object[], hasMore: boolean}}>}
+   */
+  async view(did, { before = null, limit } = {}) {
+    this.#requireStore();
+    const agent = await this.agents.forMember(did);
+    if (!agent) {
+      return fail("E_AGENT_REQUIRED", "Name your agent first — its memory opens once it exists.");
+    }
+    const entity = this.conversations.memberEntity(did);
+    const [topicRows, curation, essentials, all] = await Promise.all([
+      entity.topics.list(),
+      entity.memory.curationState(),
+      entity.essentials(),
+      entity.memory.all(),
+    ]);
+    const cap = pageLimit(limit);
+    const cursor = typeof before === "string" && before ? before : null;
+    const eligible = cursor ? all.filter((e) => String(e.id).localeCompare(cursor) < 0) : all;
+    const windowStart = Math.max(0, eligible.length - cap);
+    return {
+      agent: agentProjection(agent),
+      essentials: essentialsProjection(essentials),
+      topics: topicRows.map((t) => topicProjection(t.name, t.entryCount, curation.get(t.name) ?? null)),
+      history: { entries: eligible.slice(windowStart), hasMore: windowStart > 0 },
+    };
+  }
+
+  /**
+   * The member remembers a topic (ac-1): always allowed — the member's
+   * memory is the member's own. The record rides the per-member stream and
+   * protects the topic from agent curation from the moment it lands.
+   * @returns {Promise<{agent: object, topic: object}>}
+   */
+  async remember(did, topic) {
+    return this.#memberCurate(did, topic, "remember");
+  }
+
+  /**
+   * The member sets a topic down (ac-2): later conversations stop carrying
+   * it while the full history keeps every word (management never deletes).
+   * @returns {Promise<{agent: object, topic: object}>}
+   */
+  async setDown(did, topic) {
+    return this.#memberCurate(did, topic, "set-down");
+  }
+
+  async #memberCurate(did, topic, action) {
+    this.#requireStore();
+    const entity = await this.#entity(did);
+    if (typeof topic !== "string" || topic.trim().length === 0) {
+      return fail("E_VALIDATION", "Pick one of the conversation's topics to manage — a memory choice names a real topic.");
+    }
+    const name = topic.trim();
+    await entity.topics.ensure(name);
+    await entity.memberCurate({ action, topic: name });
+    const record = (await entity.memory.curationState()).get(name) ?? null;
+    const count = (await entity.topics.list()).find((t) => t.name === name)?.entryCount ?? 0;
+    return { agent: agentProjection(await this.agents.forMember(did)), topic: topicProjection(name, count, record) };
+  }
+
+  /**
+   * The agent's own curation as it works (the conversation's post-turn
+   * call): an agent-side write against a member-protected topic refuses
+   * fail closed at the runtime seam and the refusal audits here (ac-4) —
+   * it never errors the settled turn and it never silently passes.
+   * @returns {Promise<{refused?: boolean}>}
+   */
+  async agentCuratedTopic({ did, topic }) {
+    if (typeof topic !== "string" || topic.trim().length === 0) return {};
+    const entity = this.conversations.memberEntity(did);
+    try {
+      await entity.agentCurate({ action: "remember", topic });
+      return { refused: false };
+    } catch (failure) {
+      if (!(failure instanceof AgentCurationError)) throw failure;
+      // The refusal of record: audited with agent attribution inside the
+      // member's identity (the agent acts as the member — one authority
+      // class), plain language, never a silent drop.
+      await this.audit.record({
+        type: "agent-curation-refused",
+        actorIdentityRef: did,
+        detail: { topic, action: "remember", reason: "a member choice of record protects this topic" },
+        outcome: "refused",
+      });
+      return { refused: true };
+    }
+  }
+}

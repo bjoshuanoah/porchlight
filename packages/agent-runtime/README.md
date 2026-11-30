@@ -50,6 +50,10 @@ A `ToolRegistry` holds registry-registered tools; `runtime.tools` receives it. `
 
 `createMemberStores({ memberId, backend, refuse })` opens the four member scopes (`memory`, `topics`, `keyset`, `soul`) over one injected `KeyValueBackend` `{ get, set, delete, list(prefix) }`. `MapBackend` is the standalone default; the hub module injects its own persistent backend. Keys are flat (`:`-separated); nothing crosses a member namespace.
 
+## Member memory curation (PORCH-173)
+
+Memory management is stream content, never a separate store. `entity.memberCurate({ action, topic })` lands the member's remember/set-down choice of record; `entity.agentCurate({ action, topic })` is the agent's own curation — and it refuses fail closed (`AgentCurationError`, refusal trail) whenever the topic carries ANY member curation record: the member's choice of record is law in both directions, and the agent never does more than its member chose. `entity.rememberedTopics()` is the carry-forward set of record (latest record per topic wins); `entity.essentials()` reads the per-member always-present document (plain-language content, rendered fresh into every turn). Curation records are excluded from conversation reads (`bySession`/`recent`) and included in the honest history (`all()`), so nothing the agent carries is hidden and full history keeps every word under every curation.
+
 ## MCP client
 
 `McpClient` speaks JSON-RPC 2.0 (initialize → `tools/list` → `tools/call`) over an injected transport; `StdioTransport` (newline-delimited JSON) is the default. Errors normalize to plain-language failures — never silent.
