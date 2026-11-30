@@ -218,6 +218,26 @@ export function createHomeActions(active, { navigate: _navigate } = {}) {
 
     unpairEngine: (homeId) => signed(`home/homes/${enc(homeId)}/engine/unpair`, {}),
 
+    // PORCH-171: the storage question rides the bring-up wizard. The status
+    // read and the write-test ride the open identity session; the answer
+    // writes device-signed (the same envelope as engine pair) and lands the
+    // same configuration of record the engine console owns.
+    engineStorageStatus: (homeId) => request(requireConnection(active), `home/homes/${enc(homeId)}/engine/storage`),
+
+    engineStorageTest: (homeId, location) => request(requireConnection(active), `home/homes/${enc(homeId)}/engine/storage/test`, {
+      method: "POST",
+      body: JSON.stringify({ location: String(location ?? "").trim() }),
+    }),
+
+    engineStorageConfigure: (homeId, { primary, failover, eventRetentionDays } = {}) => {
+      const answer = {
+        primary: String(primary ?? "").trim(),
+        ...(String(failover ?? "").trim() ? { failover: String(failover).trim() } : {}),
+        ...(Number.isInteger(eventRetentionDays) && eventRetentionDays >= 1 ? { eventRetentionDays } : {}),
+      };
+      return signed(`home/homes/${enc(homeId)}/engine/storage`, answer);
+    },
+
     loadCameras: (homeId) => request(requireConnection(active), `home/homes/${enc(homeId)}/cameras`),
 
     openViewSession: (homeId) => request(requireConnection(active), `home/homes/${enc(homeId)}/cameras/view`, { method: "POST" }),

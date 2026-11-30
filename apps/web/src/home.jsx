@@ -47,6 +47,11 @@ import { ExplainedEmpty } from "./empty-state.jsx";
 // the owner's disconnect ride one self-contained dialog.
 import { AddEngineDialog } from "./engine-dialog.jsx";
 import { engineStateModel, pairErrorModel } from "./engine-model.js";
+// PORCH-171: the bring-up wizard — the unpaired banner's action affords the
+// family path to working cameras (the three-step wizard in
+// camera-wizard.jsx); the empty-camera surface points into it too.
+import { CameraBringUpWizard } from "./camera-wizard.jsx";
+import { wizardEntryModel } from "./camera-wizard-model.js";
 import { memberNameOf, memberNamesByDid } from "./member-directory.js";
 
 const messageOf = (error) => error?.message || "That did not work. Please try again.";
@@ -1721,7 +1726,7 @@ function CameraAccessPanel({ home, actions, origin, ownerHere, navigate = null }
   );
 }
 
-function CamerasSurface({ home, areas, actions, ownerHere, origin, navigate = null }) {
+function CamerasSurface({ home, areas, actions, ownerHere, origin, navigate = null, initialWizardOpen = false }) {
   const [cameras, setCameras] = useState([]);
   const [token, setToken] = useState(null);
   const [error, setError] = useState("");
@@ -1829,6 +1834,31 @@ function CamerasSurface({ home, areas, actions, ownerHere, origin, navigate = nu
 
   const engineBanner = engineStateModel({ status: engineStatus.status });
 
+  // PORCH-171: the bring-up wizard — the banner's action affords the family
+  // path to working cameras, and the surface's empty state points into the
+  // same wizard. It derives its own stage on open (engine status → storage
+  // answer → first camera), so the banner, the header entry, and the deep
+  // link /home/cameras/wizard all resume at the same step. Members carry no
+  // wizard (it is the owner's surface), so their banner keeps its plain
+  // who-this-belongs-to copy without the action.
+  const [wizardOpen, setWizardOpen] = useState(initialWizardOpen);
+  const wizardFlow = ownerHere && actions?.engineStatus && actions?.engineScan && actions?.pairEngine
+    && actions?.engineStorageStatus && actions?.engineStorageTest && actions?.engineStorageConfigure
+    && actions?.discoverCameras && actions?.confirmDiscoveredCamera && actions?.addCamera
+    ? {
+      engineStatus: actions.engineStatus,
+      engineScan: actions.engineScan,
+      pairEngine: actions.pairEngine,
+      storageStatus: actions.engineStorageStatus,
+      storageTest: actions.engineStorageTest,
+      storageConfigure: actions.engineStorageConfigure,
+      discoverCameras: actions.discoverCameras,
+      confirmDiscoveredCamera: actions.confirmDiscoveredCamera,
+      addCamera: actions.addCamera,
+    }
+    : null;
+  const wizardEntry = wizardEntryModel();
+
   const setRecording = async (feed, enabled) => {
     try {
       await actions.setCameraRecording(feed._id, enabled);
@@ -1901,9 +1931,11 @@ function CamerasSurface({ home, areas, actions, ownerHere, origin, navigate = nu
                 Add camera
               </Button>
               {engineFlow && (
-                // PORCH-170: the owner's engine entry — connect while it
-                // isn't connected, the disconnect panel once it is.
-                <Button size="small" onClick={() => setEngineOpen(true)}>
+                // PORCH-170: the owner's engine entry. PORCH-171: while the
+                // engine isn't connected, that entry IS the wizard door (the
+                // banner's action too — one path, never two); connected, it
+                // stays the disconnect panel dialog.
+                <Button size="small" onClick={() => (engineStatus.status?.state === "connected" ? setEngineOpen(true) : setWizardOpen(true))}>
                   {engineStatus.status?.state === "connected" ? "Camera engine" : "Connect engine"}
                 </Button>
               )}
@@ -1939,20 +1971,24 @@ function CamerasSurface({ home, areas, actions, ownerHere, origin, navigate = nu
           <ExplainedEmpty
             title={engineBanner.title}
             reason={ownerHere
-              ? engineBanner.reason
+              ? `${engineBanner.reason} ${wizardEntry.reasonSuffix}`
               : pairErrorModel("E_NOT_PERMITTED").copy}
-            onAction={ownerHere ? () => setEngineOpen(true) : null}
-            actionLabel={engineBanner.action}
+            onAction={ownerHere && wizardFlow ? () => setWizardOpen(true) : null}
+            actionLabel={wizardEntry.actionLabel}
           />
         ) : (
           // PORCH-159: for the owner the Add camera control above IS the
           // connect path, so the link points at the settings shelf where
-          // camera management lives.
+          // camera management lives. PORCH-171: the empty camera surface now
+          // POINTS INTO the wizard too — the owner's one family path to
+          // working cameras — while members keep the settings link.
           <ExplainedEmpty
             title="Connect cameras to use this"
             reason={ownerHere
-              ? "No cameras are connected to this home yet — the live grid, playback, and camera activity all ride connected cameras. Add camera starts from the network scan; you confirm what joins, and nothing joins without you."
+              ? "No cameras are connected to this home yet — the live grid, playback, and camera activity all ride connected cameras. The bring-up wizard finishes whatever's left in plain language."
               : "No cameras are connected to this home yet. The family's owner connects them in Settings → Home Management → Camera."}
+            onAction={ownerHere && wizardFlow ? () => setWizardOpen(true) : null}
+            actionLabel={ownerHere && wizardFlow ? wizardEntry.actionLabel : null}
             to={ownerHere ? null : '/settings/home/camera'}
             navigate={navigate}
           />
@@ -2086,6 +2122,18 @@ function CamerasSurface({ home, areas, actions, ownerHere, origin, navigate = nu
         />
       )}
 
+      {/* PORCH-171: the bring-up wizard — the banner's door. Stage derives
+          from the hub's state of record on open (engine → storage → first
+          camera), so quitting and returning resumes at the same step. */}
+      {wizardOpen && wizardFlow && (
+        <CameraBringUpWizard
+          open={wizardOpen} home={home} areas={areas} ownerHere={ownerHere}
+          flow={wizardFlow} cameraCount={cameras.length}
+          closeWizard={() => setWizardOpen(false)}
+          onChanged={async () => { await reload(); await loadEngineStatus(); }}
+        />
+      )}
+
       {viewer && (
         <CameraViewer feed={viewer} origin={origin} token={token} homeId={homeId} onClose={() => setViewer(null)} />
       )}
@@ -2106,7 +2154,7 @@ const HOME_SECTIONS = [
   { id: 'automations', label: 'Automations' },
 ];
 
-export function HomeDashboard({ data, actions, section = null, subNav = true, navigate = null }) {
+export function HomeDashboard({ data, actions, section = null, subNav = true, navigate = null, wizardOpen = false }) {
   const myDidOuter = data?.identity?.id ?? "";
   // PORCH-159 DID visibility law: the did→name table every family member
   // surface on this screen renders from — self from the open identity, the
@@ -2626,9 +2674,12 @@ export function HomeDashboard({ data, actions, section = null, subNav = true, na
 
       {/* Cameras (PORCH-139): the family surface rides the engine bridge —
           live grid with per-feed audio, playback with explained gaps, and
-          the event/alert surface. Owner controls are in the owner's panel. */}
+          the event/alert surface. Owner controls are in the owner's panel.
+          PORCH-171: /home/cameras/wizard deep-links the bring-up wizard —
+          the surface opens with the wizard already up, resuming at the step
+          of record. */}
       {home && !visitorAccess && shows('cameras') && (
-        <CamerasSurface home={home} areas={areas} actions={actions} ownerHere={ownerHere} origin={origin} navigate={navigate} />
+        <CamerasSurface home={home} areas={areas} actions={actions} ownerHere={ownerHere} origin={origin} navigate={navigate} initialWizardOpen={wizardOpen} />
       )}
 
       {shows('devices') && (

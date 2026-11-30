@@ -2161,7 +2161,14 @@ function App() {
   else if (route === "/search") page = <Search {...props} />;
   // PORCH-137: the everyday Home tab with its ruled sub-navigation deep
   // links (/home defaults to Rooms and Areas; /home/<section> for the rest).
-  else if (route === "/home" || route.startsWith("/home/")) page = <HomeDashboard {...props} section={(route.split("/")[2] || "rooms")} />;
+  // PORCH-171: /home/cameras/wizard is the bring-up wizard's own deep link —
+  // it opens the Cameras surface with the wizard already up, resuming at the
+  // step of record.
+  else if (route === "/home" || route.startsWith("/home/")) {
+    const wizardDeepLink = route.startsWith("/home/cameras/wizard");
+    const homeSection = wizardDeepLink ? "cameras" : (route.split("/")[2] || "rooms");
+    page = <HomeDashboard {...props} section={homeSection} wizardOpen={wizardDeepLink} />;
+  }
   // PORCH-159: the Overwatch, People & Things, and Watchlists surfaces leave
   // the top level (Settings / Security host them); the top-level agent item
   // IS the member agent experience.

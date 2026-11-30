@@ -150,7 +150,9 @@ test("ac-4: the camera-dependent surface renders the explained empty state that 
     homeSource.indexOf("const HOME_SECTIONS"),
   );
   assert.match(camerasSlice, /Connect cameras to use this/, "the empty state names the state, never a blank panel");
-  assert.match(camerasSlice, /Add camera starts from the network scan; you confirm what joins, and nothing joins without you\./,
+  // PORCH-171: the empty state POINTS INTO the bring-up wizard — the named
+  // prerequisite path is the wizard, resuming at the step of record.
+  assert.match(camerasSlice, /The bring-up wizard finishes whatever's left in plain language\./,
     "the discovery-first path IS the named prerequisite path for the owner");
   assert.match(camerasSlice, /<AddCameraDiscoveryDialog/, "the named path is the discovery dialog itself, mounted on the surface");
 });
