@@ -56,8 +56,17 @@ export function createAgentActions({ active } = {}) {
     forkConversation: (conversationId, throughEntryId) => request(connection(), `agent/me/conversations/${enc(conversationId)}/fork`, {
       method: "POST", body: JSON.stringify({ throughEntryId: String(throughEntryId ?? "") }),
     }),
-    sendMessage: (text, sessionId) => request(connection(), "agent/me/conversation/messages", {
-      method: "POST", body: JSON.stringify({ text: String(text ?? ""), ...(sessionId ? { session: String(sessionId) } : {}) }),
+    sendMessage: (text, sessionId, guided = false) => request(connection(), "agent/me/conversation/messages", {
+      method: "POST", body: JSON.stringify({ text: String(text ?? ""), ...(sessionId ? { session: String(sessionId) } : {}), ...(guided ? { guided: true } : {}) }),
+    }),
+
+    // PORCH-174: agent personality, member-shaped — the plain editor's read
+    // and the ONE write path (the guided flow's confirm and this editor's
+    // save both ride it). The latest versioned instance applies live; no
+    // second mechanism, no admin path.
+    loadPersonality: () => request(connection(), "agent/me/personality"),
+    savePersonality: ({ description, guidance } = {}) => request(connection(), "agent/me/personality", {
+      method: "PUT", body: JSON.stringify({ description: String(description ?? ""), ...(Array.isArray(guidance) ? { guidance: guidance.map(String) } : {}) }),
     }),
 
     // PORCH-173: member memory management — the honest view (full history,

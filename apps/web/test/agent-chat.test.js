@@ -391,8 +391,8 @@ test("wiring ac: the nav names the member's own agent once loaded, 'Agent' befor
   assert.match(actionsSource, /"agent\/me\/conversations"/);
   assert.match(actionsSource, /`agent\/me\/conversations\/\$\{enc\(conversationId\)\}\/entries/);
   assert.match(actionsSource, /"agent\/me\/conversation\/messages"/);
-  assert.match(actionsSource, /JSON\.stringify\(\{ text: String\(text \?\? ""\), \.\.\.\(sessionId \? \{ session: String\(sessionId\) \} : \{\}\) \}\)/,
-    "the send names the conversation it rides — the settled turn is the member's own record");
+  assert.match(actionsSource, /JSON\.stringify\(\{ text: String\(text \?\? ""\), \.\.\.\(sessionId \? \{ session: String\(sessionId\) \} : \{\}\), \.\.\.\(guided \? \{ guided: true \} : \{\}\) \}\)/,
+    "the send names the conversation it rides (and the guided personality ride, PORCH-174) — the settled turn is the member's own record");
 });
 
 /* ---- the landing (PORCH-166: creation lands in conversation; the interstitial retires) ---- */

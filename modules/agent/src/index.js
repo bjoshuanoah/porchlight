@@ -10,6 +10,8 @@ export { MigrationService, validateExport, topicPlan, MIGRATION_FORMAT, MIGRATIO
 export { InferenceDiscoveryService } from "./services/discovery.service.js";
 export { MemberAgentService, agentProjection } from "./services/agents.service.js";
 export { ConversationService } from "./services/conversation.service.js";
+export { MemberPersonalityService } from "./services/personality.service.js";
+export { PERSONALITY_GUIDE_LAW, PERSONALITY_DRAFT_OPEN, PERSONALITY_DRAFT_CLOSE, personalityDraftOf, stripPersonalityDrafts, PERSONALITY_INTENT } from "./services/conversation.service.js";
 export { createHubInferenceProviders } from "./inference/providers.js";
 export { ToolDelegationService, HOME_TOOLS, createHomeTools } from "./tools/delegation.service.js";
 export { createProfileInferenceProvider, PROFILE_PROVIDER_NAME, AGENT_TYPE_HOUSEHOLD_MEMBER } from "./inference/profile-provider.js";

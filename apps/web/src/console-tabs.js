@@ -51,6 +51,10 @@ export const settingsGroups = [
 		label: 'AI',
 		items: [
 			{ id: 'agents', label: 'Agents', sections: ['Agent assignments'] },
+			// PORCH-174: agent personality, member-shaped — the plain editor
+			// of the member's own agent's personality (plain language only;
+			// the guided flow lives in the conversation).
+			{ id: 'personality', label: 'Personality', sections: ['Agent personality'] },
 			// LLM Settings: the hub admin's LLM endpoints (add/manage, PORCH-164)
 			// and the model profiles the admin defines and keeps available or
 			// withheld.
@@ -105,6 +109,9 @@ export const consoleCapabilities = {
 	addLlmEndpoint: 'ai/llm-settings',
 	editLlmEndpoint: 'ai/llm-settings',
 	removeLlmEndpoint: 'ai/llm-settings',
+	// ai/personality (PORCH-174): the member's own agent personality, plain
+	// language only; the guided definition flow lives in the conversation.
+	editAgentPersonality: 'ai/personality',
 };
 
 /** Resolve the group/item pair for a deep-linkable settings route fragment

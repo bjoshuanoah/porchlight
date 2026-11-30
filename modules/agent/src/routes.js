@@ -97,6 +97,13 @@ export function createAgentRouter({ governance, member }) {
   router.get("/me/memory", member.memoryView);
   router.post("/me/memory/topics", member.memoryCurate);
 
+  // PORCH-174: agent personality, member-shaped — the plain read of record
+  // (the current versioned instance in plain language) and the ONE save
+  // path both the guided flow's confirm and the plain editor ride. The
+  // change applies live (the next turn carries it); no admin path exists.
+  router.get("/me/personality", member.myPersonality);
+  router.put("/me/personality", member.myPersonalitySave);
+
   return router;
 }
 
