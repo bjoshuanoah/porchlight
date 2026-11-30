@@ -138,9 +138,16 @@ test("ac-1: two conversations, one store — each renders its own history from t
 test("ac-1: the list is the runtime session index recent-first — activity reorders it, nothing else is invented", async () => {
   const { mod } = await setupHub();
   const service = mod.conversationService;
-  const a = (await service.createConversation(MEMBER, { label: "Thermostat" })).conversation;
-  const b = (await service.createConversation(MEMBER, {})).conversation;
+  // The standing conversation mints on the list's first read; the creation
+  // order of record needs real later stamps — a same-millisecond creation
+  // and mint tie is an honest ordering ambiguity (latest stamp wins, then
+  // the id tiebreak), so the clock rides forward before each creation.
   let rows = await conversations(mod);
+  await new Promise((resolve) => setTimeout(resolve, 2));
+  const a = (await service.createConversation(MEMBER, { label: "Thermostat" })).conversation;
+  await new Promise((resolve) => setTimeout(resolve, 2));
+  const b = (await service.createConversation(MEMBER, {})).conversation;
+  rows = await conversations(mod);
   assert.deepEqual(rows.map((row) => row.id), [b.id, a.id, "default"], "recent-first by the session index (creation order)");
   // The reorder premise needs a real later activity stamp: a same-millisecond
   // touch and creation tie is an honest ambiguity (latest stamp wins, then
