@@ -12,6 +12,8 @@ import { MapBackend, createMemberStores, MemoryStream, TopicsStore } from "@porc
 
 import { makeAgentHub, assertDenied } from "./helpers/fixture.js";
 
+import { ConversationService } from "../src/services/conversation.service.js";
+
 const ADMIN = "did:porch:admin";
 const MEMBER = "did:porch:alice";
 const MEMBER_TOKEN = "tok-secret-token-value";
@@ -315,4 +317,45 @@ test("the model view carries the profile's NAME beside its class and model id", 
   const { mod } = await setupHub();
   const surface = await mod.conversationService.surface(MEMBER);
   assert.deepEqual(surface.model.model, { name: "Family GLM", modelId: "glm-5.3", providerClass: "local-server" });
+});
+
+/* ---- PORCH-167: single source of record for identity and provenance ---- */
+
+test("single-source (PORCH-167): surface() resolves identity and provenance from the injected services only — one projection, no parallel identity path", async () => {
+  const { mod } = await setupHub();
+  const service = mod.conversationService;
+  const realAgents = service.agents;
+  const realResolution = service.resolution;
+  let agentReads = 0;
+  let modelReads = 0;
+  service.agents = { forMember: async (did) => { agentReads += 1; return realAgents.forMember(did); } };
+  service.resolution = { memberModelView: async (args) => { modelReads += 1; return realResolution.memberModelView(args); } };
+
+  const surface = await service.surface(MEMBER);
+  assert.equal(agentReads, 1, "the agent entity reads MemberAgentService exactly once — no second lookup");
+  assert.equal(modelReads, 1, "the running model read rides the resolution service exactly once");
+  // The identity projection of record carries exactly {agentId, createdAt,
+  // name}: the member's DID stays store-side, member-side surfaces receive
+  // names.
+  assert.deepEqual(Object.keys(surface.agent).sort(), ["agentId", "createdAt", "name"]);
+  assert.deepEqual(surface.model.model, { name: "Family GLM", modelId: "glm-5.3", providerClass: "local-server" });
+  assertMemberVisible(surface);
+
+  // The store row keeps its owner — the projection is what never carries it.
+  const entity = await realAgents.forMember(MEMBER);
+  assert.equal(entity.memberId, MEMBER, "ownership lives on the entity, not the member projection");
+
+  // A conversation service lacking its injected sources refuses to exist —
+  // no parallel identity store or duplicate lookup path can be constructed.
+  const inference = { name: "stub", complete: async () => ({ text: "" }) };
+  assert.throws(
+    () => new ConversationService({ inference, backend: new MapBackend(), provenance: mod.provenanceService }),
+    /entity service is required/,
+    "no agents source → no service",
+  );
+  assert.throws(
+    () => new ConversationService({ inference, backend: new MapBackend(), agents: realAgents, provenance: mod.provenanceService }),
+    /resolution service is required/,
+    "no resolution source → no service",
+  );
 });

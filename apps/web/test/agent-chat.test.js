@@ -377,7 +377,7 @@ test("wiring ac: the nav names the member's own agent once loaded, 'Agent' befor
     "exactly one app-scope conversation stream exists");
   assert.match(mainSource, /subscribeConversation: \(listener\)/,
     "views subscribe through the actions seam");
-  assert.match(mainSource, /else if \(route === "\/agent"\) page = <MemberAgentEntry actions=\{actions\} navigate=\{navigate\} \/>;/,
+  assert.match(mainSource, /else if \(route === "\/agent"\) page = <MemberAgentEntry actions=\{actions\} navigate=\{navigate\} memberLabel=\{identity\?\.name \?\? null\} \/>;/,
     "the pane rides the existing top-level agent surface — no new route family");
   // The wire file carries the contract routes exactly.
   assert.match(actionsSource, /"agent\/me\/conversation"/);
@@ -447,4 +447,100 @@ test("landing ac (PORCH-166): an admin-created agent lands the member in convers
   assert.ok(visit.includes("Message Percy"), "the visit resolves to conversation with the named agent");
   assert.ok(!visit.includes("Create your agent"),
     "no creation flow renders — the surface simply is the conversation");
+});
+
+/* ---- PORCH-167: member-surface identity and privacy posture -------------- */
+
+// The leak classes of record (the PORCH-148/165 sweep family), planted in
+// every non-rendered field a fixture can carry: the sweep proves the
+// renderer cannot print them even when they ride the payload.
+const LEAK_DID = "did:porchlight:member";
+const LEAKS = [
+  LEAK_DID, "memberId-token-never", "http://192.168.1.24:11434", "engine:ollama-endpoint",
+  "secret-ref:engine-cred", "sk-live-a1b2c3", "tok-secret-token-value", "endpointRef",
+];
+
+test("identity ac (PORCH-167): the agent's name heads the surface with the member's label beside it — names, never DIDs", async () => {
+  const { MemberAgentEntry } = await paneSurface();
+  const entry = renderToString(React.createElement(MemberAgentEntry, {
+    memberLabel: "June",
+    initial: { agent: { ...AGENT, memberId: LEAK_DID }, model: MODEL_VIEW },
+    actions: { loadConversation: async () => CONVERSATION_READ, loadMyModel: async () => MODEL_VIEW },
+  }));
+  assert.ok(entry.includes("Rosie"), "the agent's chosen name is the surface identity");
+  assert.ok(entry.includes("June"), "the member's label renders beside the agent name");
+  assert.ok(entry.includes("Conversation") && entry.includes("Message Rosie"),
+    "the conversation is the surface the identity heads");
+  assert.ok(!entry.includes(LEAK_DID), "a DID riding the agent payload renders nowhere");
+  const unlabeled = renderToString(React.createElement(MemberAgentEntry, {
+    initial: { agent: AGENT, model: MODEL_VIEW }, actions: {
+      loadConversation: async () => CONVERSATION_READ, loadMyModel: async () => MODEL_VIEW,
+    } }));
+  assert.ok(unlabeled.includes("You"), "an unread identity label falls back to the family self-label");
+});
+
+test("identity ac (PORCH-167): the member card carries the member's label beside the agent name — the same identity law", async () => {
+  const { ConversationPane } = await paneSurface();
+  // The pane's row labels are family language: the member is "You", the
+  // agent its chosen name — a DID never renders as a row label.
+  const pane = renderToString(React.createElement(ConversationPane, {
+    agent: AGENT, model: MODEL_VIEW, conversation: conversationFromRead(CONVERSATION_READ),
+    degraded: null, onSend: () => {},
+  }));
+  assert.ok(pane.includes(">You<"), "member rows carry the family self-label");
+  assert.ok(!pane.includes(LEAK_DID), "the envelope's did key never renders as a row label");
+  // The wiring: the label rides the open identity session (identity
+  // services), the agent name rides MemberAgentService's read — no third
+  // identity path exists on the surface.
+  assert.match(agentSource, /memberLabel=\{data\?\.identity\?\.name \?\? null\}/,
+    "the member card's label resolves from the open identity session");
+  assert.match(agentSource, /export function MyAgentCard\(\{ agentName, memberLabel = null,/,
+    "the card takes the label as its prop — no parallel read inside the component");
+});
+
+test("privacy ac (PORCH-167): the DOM sweep covers the model read, the provenance rows, and the settled history — the leak classes render nowhere", async () => {
+  const { ConversationPane } = await paneSurface();
+  // The model read with non-contract fields riding it (what a leak would
+  // look like), the settled rows with internal extras, and a provenance
+  // line carrying more than its contract: the field-by-field readers render
+  // only the name/model/class of record.
+  const leakyModel = {
+    ...MODEL_VIEW,
+    did: LEAK_DID,
+    endpoint: "http://192.168.1.24:11434",
+    token: "sk-live-a1b2c3",
+    secretRef: "secret-ref:engine-cred",
+    model: { ...MODEL_VIEW.model, endpointRef: "engine:ollama-endpoint", token: "tok-secret-token-value" },
+  };
+  const leakyEntries = CONVERSATION_READ.entries.map((row) => ({
+    ...row, did: LEAK_DID, endpointRef: "engine:ollama-endpoint", apiKey: "ak-settled-secret",
+  }));
+  let state = conversationFromRead({ ...CONVERSATION_READ, entries: leakyEntries });
+  state = settleTurn(state, {
+    ...POST_SETTLE,
+    provenance: { ...POST_SETTLE.provenance, endpointRef: "engine:ollama-endpoint", token: "sk-settle" },
+  });
+  const html = renderToString(React.createElement(ConversationPane, {
+    agent: { ...AGENT, memberId: LEAK_DID }, model: leakyModel, conversation: state,
+    degraded: null, onSend: () => {},
+  }));
+  for (const leak of LEAKS) {
+    assert.ok(!html.includes(leak), `a leak class of record (${leak}) never renders on the conversation surface`);
+  }
+  assert.ok(!html.includes("apiKey") && !html.includes("secretRef"), "internal field names never render either");
+  assert.ok(html.includes("glm-5.3"), "the provenance line still renders — the contract fields, nothing more");
+});
+
+test("single-source ac (PORCH-167): identity and provenance reads resolve the existing services only — no parallel read begins here", () => {
+  // The member label rides the ONE identity session read; the agent name
+  // rides MemberAgentService (GET /me/agent via loadMyAgent); the model
+  // rides the profile schema through loadMyModel. The surfaces gain no
+  // fetch, no name map, no second lookup path.
+  assert.match(mainSource, /memberLabel=\{identity\?\.name \?\? null\}/,
+    "the top-level surface's label comes from the open identity session");
+  assert.match(agentSource, /memberLabel=\{data\?\.identity\?\.name \?\? null\}/,
+    "the member card's label comes from the same identity session");
+  const entryBody = agentSource.slice(agentSource.indexOf("function MemberAgentEntry"));
+  assert.doesNotMatch(entryBody.slice(0, entryBody.indexOf("export function Agent")), /request\(|fetch\(|loadMemberNames/,
+    "the member agent surface performs no identity fetch of its own");
 });
