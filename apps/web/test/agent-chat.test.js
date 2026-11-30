@@ -6,7 +6,7 @@
 // socket.io hub (the realtime.test.js harness pattern).
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { readFile, rm, mkdir } from "node:fs/promises";
+import { readFile, readdir, rm, mkdir } from "node:fs/promises";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -383,4 +383,68 @@ test("wiring ac: the nav names the member's own agent once loaded, 'Agent' befor
   assert.match(actionsSource, /"agent\/me\/conversation"/);
   assert.match(actionsSource, /"agent\/me\/conversation\/messages"/);
   assert.match(actionsSource, /JSON\.stringify\(\{ text: String\(text \?\? ""\) \}\)/);
+});
+
+/* ---- the landing (PORCH-166: creation lands in conversation; the interstitial retires) ---- */
+
+// Copy of record (Brian's paste, Nov 29, 2026), retired verbatim at ship —
+// no surface explains a missing experience that exists (PRD 2, TS 2).
+const RETIRED_INTERSTITIAL = [
+  "Your member agent",
+  "The member agent experience is not available yet.",
+  "Naming your agent and chatting with it arrive with the member agent experience work. Until then, the model your agent runs lives in Settings → AI → Agents, and the profile definitions live in Settings → AI → LLM Settings.",
+];
+
+test("landing ac (PORCH-166): the three interstitial strings of record render nowhere — source pins assert their absence in CI", async () => {
+  const srcDir = join(webRoot, "src");
+  const files = (await readdir(srcDir)).filter((file) => /\.(js|jsx)$/.test(file));
+  assert.ok(files.includes("agent.jsx") && files.includes("main.jsx"),
+    "the absence sweep covers the member surfaces of record");
+  for (const file of files) {
+    const source = await src(file);
+    for (const string of RETIRED_INTERSTITIAL) {
+      assert.ok(!source.includes(string),
+        `the retired interstitial copy renders nowhere: "${string}" appeared in ${file}`);
+    }
+  }
+});
+
+test("landing ac (PORCH-166): naming resolves to conversation in the SAME interaction — the POST's entity decides the branch, the first message composes immediately", async () => {
+  // The create flow applies the POST-returned agent entity immediately (no
+  // dashboard detour, no settings tour); the follow-up read lands the
+  // running-model view and the nav name of record.
+  assert.match(agentSource, /const created = result\?\.agent \?\? null;/,
+    "the creation POST carries the new agent entity the landing applies");
+  assert.match(agentSource, /if \(created\) setAgent\(created\);/,
+    "the surface resolves to conversation in the same interaction");
+  assert.match(agentSource, /await reload\(\);/,
+    "the follow-up read refreshes the model view and the nav name");
+  // The landing render: with the created entity, the conversation IS the
+  // next surface — the composer is present and nothing interstitial remains.
+  const { MemberAgentEntry } = await paneSurface();
+  const landed = renderToString(React.createElement(MemberAgentEntry, { initial: { agent: AGENT, model: MODEL_VIEW }, actions: {
+    loadConversation: async () => CONVERSATION_READ, loadMyModel: async () => MODEL_VIEW,
+  } }));
+  assert.ok(landed.includes("Rosie"), "the newly named agent is the landing's surface identity");
+  assert.ok(landed.includes("opens here"), "the conversation opens composable on the landing");
+  assert.ok(landed.includes("Message Rosie"), "the first message composes immediately");
+  assert.ok(!landed.includes("Your member agent") && !landed.includes("not available yet"),
+    "no interstitial copy renders on the landing");
+  assert.ok(!agentSource.includes("createdBy"),
+    "the landing never distinguishes who created the agent — both paths land identically");
+});
+
+test("landing ac (PORCH-166): an admin-created agent lands the member in conversation on their next visit — the surface simply is the conversation", async () => {
+  // The member's mount read (the existing loadMyAgent vertical) resolves the
+  // admin-created entity; no notification requirement is invented. SSR
+  // proves the visit's rendered contract.
+  const { MemberAgentEntry } = await paneSurface();
+  const adminCreated = { agentId: "member-agent_2", name: "Percy", createdAt: "2026-11-29T10:00:00.000Z" };
+  const visit = renderToString(React.createElement(MemberAgentEntry, { initial: { agent: adminCreated, model: MODEL_VIEW }, actions: {
+    loadConversation: async () => CONVERSATION_READ, loadMyModel: async () => MODEL_VIEW,
+  } }));
+  assert.ok(visit.includes("Percy"), "the admin-created agent's name is the surface");
+  assert.ok(visit.includes("Message Percy"), "the visit resolves to conversation with the named agent");
+  assert.ok(!visit.includes("Create your agent"),
+    "no creation flow renders — the surface simply is the conversation");
 });

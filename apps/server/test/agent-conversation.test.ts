@@ -131,6 +131,12 @@ async function identitySession(hub: { port: Promise<number> }, device: DevicePai
   assert.equal(created.status, 201);
   const body = (await created.json()) as Json;
   const did = ((body.account as Json) ?? body).did as string;
+  return openDeviceSession(hub, device, did);
+}
+
+/** The device-bound session half of the identity flow: nonce challenge → signature proof → token. */
+async function openDeviceSession(hub: { port: Promise<number> }, device: DevicePair, did: string): Promise<{ token: string; did: string }> {
+  const port = await hub.port;
   const challenge = await fetch(`http://127.0.0.1:${port}/api/identity/session/challenge`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -145,6 +151,22 @@ async function identitySession(hub: { port: Promise<number> }, device: DevicePai
   });
   assert.equal(session.status, 201);
   return { token: ((await session.json()) as Json).accessToken as string, did };
+}
+
+/** A second member on the same hub: the identity + device rows ride the store
+ * (the owner-console bootMember pattern), then the SAME device-bound session. */
+async function memberSession(hub: { db: StoreLike; port: Promise<number> }, deviceId: string, displayName: string): Promise<{ token: string; did: string }> {
+  const device = homePair(deviceId);
+  const did = `did:porchlight:${deviceId}`;
+  await hub.db.collection("identities").insertOne({
+    _id: `ident_${deviceId}`, did, actorType: "human", displayName, email: null, handle: null,
+    profile: {}, homingStatus: "home", migratedToIssuer: null, createdAt: new Date().toISOString(),
+  });
+  await hub.db.collection("device_registrations").insertOne({
+    _id: `reg_${deviceId}`, did, deviceId, label: null, publicKeyJwk: device.publicKeyJwk,
+    createdBy: "agent", status: "active", revokedAt: null, createdAt: new Date().toISOString(),
+  });
+  return openDeviceSession(hub, device, did);
 }
 
 type ApiInit = { method?: string; token?: string | null; body?: object };
@@ -291,6 +313,65 @@ test("the settled POST round-trip: agent gating, the turn, and the history read 
   assert.ok(!sweep.includes(SECRET_REF), `member-visible data carried the endpoint reference: ${sweep}`);
   assert.ok(!sweep.includes(CREDENTIAL_TEXT), "member-visible data carried credential text");
   assert.ok(!sweep.includes("credentialRef") && !sweep.includes("endpointRef") && !sweep.includes("serviceAddress"), "member-visible data carried a secret-ref field name");
+});
+
+test("admin-create lands the member in conversation (PORCH-166): the hub admin's POST /agents resolves the member's surface verticals to the named conversation, and nobody else can create for another", async (t) => {
+  const hub = conversationHub({ memberKvBackend: memoryKvBackend() });
+  t.after(hub.close);
+  const owner = await identitySession(hub, homePair("owner-dev-9"));
+  const member = await memberSession(hub, "porch-member-dev-9", "Robin");
+
+  // The admin-for-member path: the hub admin creates the member's agent with
+  // the member-chosen name (POST /agents, the PORCH-162 governance vertical).
+  const created = await api(hub, "/agent/agents", { method: "POST", token: owner.token, body: { name: "Percy", memberId: member.did } });
+  assert.equal(created.status, 200);
+  const adminAgent = (created.body.agent ?? created.body) as Json;
+  assert.equal(adminAgent.name, "Percy");
+
+  // The member's next visit: the agent surface's mount read resolves the
+  // admin-created entity — no notification requirement is invented.
+  const agentRead = await api(hub, "/agent/me/agent", { token: member.token });
+  assert.equal(agentRead.status, 200);
+  assert.equal(((agentRead.body.agent ?? {}) as Json).name, "Percy");
+
+  // The profile + household-member assignment the member's inference rides
+  // (the PORCH-148/162 configuration chain), then the landing's first
+  // message under the assigned profile.
+  const profile = await api(hub, "/agent/profiles", {
+    method: "POST",
+    token: owner.token,
+    body: { name: "Family GLM", providerClass: "local-server", modelId: "glm-5.3", endpointRef: SECRET_REF },
+  });
+  const profileId = ((profile.body.profile ?? profile.body) as Json)._id as string;
+  await api(hub, "/agent/assignments", {
+    method: "POST",
+    token: owner.token,
+    body: { target: { agentType: "household-member" }, profileId },
+  });
+  const surface = await api(hub, "/agent/me/conversation", { token: member.token });
+  assert.equal(surface.status, 200);
+  assert.equal((surface.body.agent as Json).name, "Percy");
+  const sent = await api(hub, "/agent/me/conversation/messages", { method: "POST", token: member.token, body: { text: "hi there" } });
+  assert.equal(sent.status, 200);
+  assert.equal((sent.body.answer as Json).text, "Hello from your agent");
+  assert.equal((sent.body.provenance as Json).providerClass, "local-server");
+  const history = await api(hub, "/agent/me/conversation", { token: member.token });
+  assert.deepEqual((history.body.entries as Json[]).map((row) => row.role), ["user", "agent"]);
+
+  // Authority boundary intact (one authority class: agent acts as the
+  // member): a member cannot create an agent for another member.
+  const refused = await api(hub, "/agent/agents", { method: "POST", token: member.token, body: { name: "Sneaky", memberId: owner.did } });
+  assert.equal(refused.status, 403);
+  assert.equal(refused.body.code, "E_NOT_PERMITTED");
+
+  // One per member, either creation path.
+  const duplicate = await api(hub, "/agent/agents", { method: "POST", token: owner.token, body: { name: "Percy II", memberId: member.did } });
+  assert.equal(duplicate.status, 409);
+
+  // The member-visible sweep: every payload above carries no endpoint or
+  // credential string.
+  const sweep = JSON.stringify([created.body, agentRead.body, surface.body, sent.body, history.body]);
+  assert.ok(!sweep.includes(SECRET_REF) && !sweep.includes(CREDENTIAL_TEXT), "member-visible data carried an endpoint/token string");
 });
 
 test("socket conversation:subscribe rides the device-bound identity plane: envelopes fan out to every session of the SAME member, and another member's channel receives nothing", async (t) => {
