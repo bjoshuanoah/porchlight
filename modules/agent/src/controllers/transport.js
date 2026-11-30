@@ -37,6 +37,9 @@ const STATUS_BY_CODE = {
   // never guessed), and a bad page bound is a 400.
   E_CONVERSATION_NOT_FOUND: 404,
   E_CONVERSATION_ENTRY_NOT_FOUND: 404,
+  // PORCH-176: the fork retired from the surface — the path refuses
+  // fail-closed (a gone state, nothing created, the parent untouched).
+  E_FORK_RETIRED: 410,
   // PORCH-164: the LLM Settings endpoint-management vocabulary.
   E_ENDPOINT_NOT_FOUND: 404,
   E_ENDPOINT_DELETE_REFERENCED: 409,

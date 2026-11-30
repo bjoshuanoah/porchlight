@@ -38,7 +38,7 @@ async function paneSurface() {
   if (Surface) return Surface;
   await build({
     stdin: {
-      contents: 'export { MemberAgentEntry, ConversationPane, ConversationList } from "./src/agent.jsx";',
+      contents: 'export { MemberAgentEntry, ConversationPane, ConversationList, TopicsPanel } from "./src/agent.jsx";',
       resolveDir: webRoot, loader: "jsx", sourcefile: "entry.jsx",
     },
     bundle: true, format: "esm", jsx: "automatic", platform: "neutral",
@@ -643,6 +643,12 @@ test("sessions ac (PORCH-172 ac-1): every envelope names its conversation — an
   assert.ok(unscoped.entries.length === 0 && unscoped.pending.turn_other === "hello");
 });
 
+test("topics ac (PORCH-176 ac-2): a topic arrival is not a pane event — the topics layer re-reads the store instead", () => {
+  let state = conversationFromEntriesPage(READ_PAGE(), "default");
+  const next = applyConversationEvent(state, { type: "conversation.topic", did: "did:porchlight:member", session: "default", topic: "porch" });
+  assert.equal(next, state, "the pane never invents topics client-side — the closed vocabulary ignores a topic envelope");
+});
+
 test("sessions ac (PORCH-172 ac-1): the list is a projection — labels rename rows live, other conversations' activity stamps the recent-first order", async () => {
   const { conversationsFromList, conversationRowsAfterLabel, conversationRowsAfterActivity } = await import("../src/agent-conversation.js");
   let rows = conversationsFromList(LIST_READ);
@@ -664,15 +670,16 @@ test("sessions ac (PORCH-172 ac-3): the conversation label rides the wire — th
     "another conversation's label event changes nothing here");
 });
 
-test("sessions ac (PORCH-172 ac-2): the fork rides the list — a branched conversation joins recent-first and carries its provenance as family words", async () => {
+test("retention (PORCH-176): a historical branched conversation renders its provenance in place, recent-first — nothing rewritten", async () => {
   const { conversationsFromList, upsertConversationRow } = await import("../src/agent-conversation.js");
   let rows = conversationsFromList(LIST_READ);
+  assert.ok(rows.some((row) => row.origin?.session === "default"), "a historical origin row rides the list as shipped");
   rows = upsertConversationRow(rows, { id: "s000048-xyz", label: null, createdAt: "2026-11-29T13:30:00.000Z", updatedAt: "2026-11-29T13:30:00.000Z", origin: { session: "default", entry: "e000000002" } });
-  assert.equal(rows[0]?.id, "s000048-xyz", "the fork lands at the head of the recent-first list");
+  assert.equal(rows[0]?.id, "s000048-xyz", "the historical row stays recent-first in the list projection");
   assert.deepEqual(rows[0]?.origin, { session: "default", entry: "e000000002" });
 });
 
-test("sessions ac (PORCH-172 ac-2): the branch point rides the pane — Branch here on the conversation rows, and the forked pane opens its own history", async () => {
+test("retention (PORCH-176): the conversation list renders a branded historical row's family word — the pane carries no branch control", async () => {
   const { conversationsFromList } = await import("../src/agent-conversation.js");
   const { ConversationList, ConversationPane } = await paneSurface();
   const list = renderToString(React.createElement(ConversationList, {
@@ -680,21 +687,59 @@ test("sessions ac (PORCH-172 ac-2): the branch point rides the pane — Branch h
     onSelect: () => {}, onStart: () => {},
   }));
   assert.ok(list.includes("Porch lights"), "a named conversation renders its label of record");
-  assert.ok(list.includes("Branched conversation"), "a fork with no name yet renders the family word for its provenance shape");
+  assert.ok(list.includes("Branched conversation"), "a historical provenance row renders in place (nothing rewritten)");
   assert.ok(list.includes("New conversation"), "the fresh-conversation control renders with the list");
-  const forked = renderToString(React.createElement(ConversationPane, {
+  const pane = renderToString(React.createElement(ConversationPane, {
     agent: AGENT, model: MODEL_VIEW, conversation: conversationFromEntriesPage({ ...READ_PAGE(), hasMore: true }, CONVERSATION_DEFAULT_ID),
-    degraded: null, onSend: () => {}, onLoadEarlier: () => {}, onFork: () => {} , onRename: async () => {},
+    degraded: null, onSend: () => {}, onLoadEarlier: () => {}, onRename: async () => {},
   }));
-  assert.ok(forked.includes("Branch here"), "the branch control rides the conversation rows");
-  assert.ok(forked.includes("Load earlier messages"), "the page boundary renders its own family control");
-  // The entry surface wires fork/rename/list actions — the fork opens the
-  // new conversation and the member renames inline (agent.jsx source pins).
-  assert.match(agentSource, /actions\.forkConversation\(selectedId, entryId\)/, "the fork ride the fork seam");
+  assert.ok(pane.includes("Load earlier messages"), "the page boundary renders its own family control");
+});
+
+test("fork retirement (PORCH-176 ac-3): no fork affordance, fork control, or fork call renders anywhere member-side — source pins in CI", async () => {
+  // The affordance and its wiring are gone from every member-surface source:
+  assert.doesNotMatch(agentSource, /onFork/, "no fork affordance prop rides the pane");
+  assert.doesNotMatch(agentSource, /forkBusy/, "no fork busy state rides the surface");
+  assert.doesNotMatch(agentSource, /Branch here/, "no branch control renders on the pane");
+  assert.doesNotMatch(agentSource, /actions\.forkConversation/, "no fork call rides the surface seam");
+  assert.doesNotMatch(actionsSource, /forkConversation|conversations\/[^"]*\/fork/, "no fork action rides the wire seam");
+  // The pane and list render nothing fork-shaped:
+  const { ConversationPane } = await paneSurface();
+  const pane = renderToString(React.createElement(ConversationPane, {
+    agent: AGENT, model: MODEL_VIEW, conversation: conversationFromEntriesPage(READ_PAGE(), CONVERSATION_DEFAULT_ID),
+    degraded: null, onSend: () => {}, onLoadEarlier: () => {}, onRename: async () => {},
+  }));
+  assert.ok(!pane.includes("Branch here"), "the branch control renders nowhere on the pane");
+  // The rename and fresh-conversation seams stay wired (ac-5 retention):
   assert.match(agentSource, /actions\.renameConversation\(selectedId, label\)/, "the rename rides the rename seam");
   assert.match(agentSource, /actions\.startConversation\(\)/, "a fresh conversation rides the create seam");
   assert.match(agentSource, /actions\.loadConversationEntries\(selectedId, \{ before: oldest \}\)/, "the load-earlier boundary pages the stream");
   assert.match(agentSource, /actions\.loadConversations\(\)/, "the list reads the conversations vertical");
+});
+
+test("topics ac (PORCH-176 ac-1): the runtime's topics render named on the member's surface with the pair-7 remember/set-down controls", async () => {
+  const { TopicsPanel } = await paneSurface();
+  const TOPICS = [
+    { topic: "porch", entries: 3, remembered: true, state: "remember", setBy: "member", at: "2026-11-29T13:00:00.000Z" },
+    { topic: "weekend", entries: 2, remembered: false, state: null, setBy: null, at: null },
+    { topic: "heater", entries: 1, remembered: true, state: "remember", setBy: "agent", at: "2026-11-29T14:00:00.000Z" },
+  ];
+  const panel = renderToString(React.createElement(TopicsPanel, {
+    agent: AGENT, topics: TOPICS, busy: false, onRemember: () => {}, onSetDown: () => {},
+  }));
+  assert.ok(panel.includes("Conversation topics"), "the topics layer heads the chat surface");
+  assert.ok(panel.includes("porch") && panel.includes("weekend") && panel.includes("heater"), "every topic renders named from the one store");
+  assert.ok(panel.includes("3 entries") && panel.includes("1 entry"), "entry counts render plainly");
+  assert.ok(panel.includes("Marked by you"), "member attribution renders as family words");
+  assert.ok(panel.includes("Carried by Rosie"), "agent-attributed curation names the agent");
+  assert.ok(panel.includes("Remember") && panel.includes("Set down"), "the pair-7 controls ride the rows");
+  // The read of record is the topics vertical (GET /agent/me/topics), and a
+  // topic arrival re-reads it — the hub's store, never a client invention:
+  assert.match(agentSource, /actions\.loadTopics\(\)/, "the topics of record read the topics vertical");
+  assert.match(agentSource, /conversation\.topic/, "a topic arriving or changing re-reads the topics of record");
+  assert.match(agentSource, /<TopicsPanel/, "the topics layer mounts on the member's agent surface");
+  const empty = renderToString(React.createElement(TopicsPanel, { agent: AGENT, topics: [] }));
+  assert.ok(empty.includes("Topics appear as conversations happen."), "an empty stream names its state plainly");
 });
 
 test("sessions ac (PORCH-172 ac-4): the long history serves windowed — the page folds in front, deduped, chronological, hasMore honest", async () => {

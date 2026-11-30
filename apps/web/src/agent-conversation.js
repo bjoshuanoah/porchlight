@@ -52,8 +52,10 @@ export function stripPersonalityDrafts(text) {
 
 /**
  * The conversation list of record (GET /agent/me/conversations) as
- * application rows: recent-first, family-facing fields only (the fork
- * provenance reads as "branched from", never as internals).
+ * application rows: recent-first, family-facing fields only (a historical
+ * origin row renders in place, PORCH-176: the fork left the surface and a
+ * branched conversation keeps its provenance as shipped — nothing
+ * rewritten).
  */
 export function conversationsFromList(read) {
   return sortConversations((Array.isArray(read?.conversations) ? read.conversations : [])
@@ -72,7 +74,7 @@ function sortConversations(rows) {
     || String(b.id).localeCompare(String(a.id)));
 }
 
-/** One create/fork result joins the list (replace-or-prepend), recent-first. */
+/** One create/rename result joins the list (replace-or-prepend), recent-first. */
 export function upsertConversationRow(conversations, conversation) {
   if (!conversation?.id) return conversations;
   const row = {

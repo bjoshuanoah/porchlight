@@ -125,6 +125,28 @@ test("ac-2: set down stops the carry while the full history keeps every word", a
   assert.deepEqual([dropped.remembered, dropped.state, dropped.setBy], [true, "set-down", "member"], "the set-down choice of record stays visible on the honest view");
 });
 
+test("ac-1 (PORCH-176): the member-visible topics render named from the one store — the same projection the honest view carries", async () => {
+  const { mod } = await setupHub();
+  const backend = mod.conversationService.backend;
+  await seedTopic(backend, MEMBER, "weekend", [["user", "Shed paint"]]);
+  await mod.memberMemoryService.remember(MEMBER, "weekend");
+  await mod.conversationService.send({ did: MEMBER, text: "knock knock" });
+
+  const read = await mod.memberMemoryService.topics(MEMBER);
+  assert.equal(read.agent.name, "Jarvis");
+  const weekend = read.topics.find((t) => t.topic === "weekend");
+  assert.deepEqual([weekend.entries, weekend.remembered, weekend.state, weekend.setBy], [1, true, "remember", "member"],
+    "the topic renders named with its count and the member's protected-curation attribution");
+  const general = read.topics.find((t) => t.topic === "general");
+  assert.ok(general && general.entries >= 2, "the turn's topic renders its entry count from the one store");
+
+  // The topics read is the SAME projection the honest view carries — one
+  // read path over the one store, never a parallel topic read.
+  const view = await mod.memberMemoryService.view(MEMBER);
+  assert.deepEqual(read.topics, view.topics);
+  assertMemberVisible(read);
+});
+
 test("ac-3: the honest view renders the three phases with attribution — and nothing member-visible carries what must never render", async () => {
   const { mod } = await setupHub();
   const backend = mod.conversationService.backend;
@@ -180,6 +202,7 @@ test("ac-3 over the REST vertical: GET /me/memory and POST /me/memory/topics rid
   try {
     const unsigned = await call("/me/memory");
     assert.equal(unsigned.status, 401);
+    assert.equal((await call("/me/topics")).status, 401, "the topics read rides the member scope too");
 
     const token = hub.sign(MEMBER);
     assert.deepEqual((await call("/me/memory/topics", { method: "POST", token, body: { topic: "weekend", action: "dust" } })).status, 400);
@@ -187,6 +210,14 @@ test("ac-3 over the REST vertical: GET /me/memory and POST /me/memory/topics rid
     const remembered = await call("/me/memory/topics", { method: "POST", token, body: { topic: "weekend", action: "remember" } });
     assert.equal(remembered.status, 200);
     assert.deepEqual([remembered.body.topic.state, remembered.body.topic.setBy], ["remember", "member"]);
+
+    // PORCH-176: the topics of record render named from the one store.
+    const topicsList = await call("/me/topics", { token });
+    assert.equal(topicsList.status, 200);
+    assert.equal(topicsList.body.topics.some((t) => t.topic === "weekend" && t.setBy === "member"), true,
+      "the topics read renders the member's topics of record with attribution");
+    assert.equal(typeof topicsList.body.agent.name, "string");
+    assertMemberVisible(topicsList.body);
 
     const view = await call("/me/memory", { token });
     assert.equal(view.status, 200);
@@ -257,6 +288,8 @@ test("fail-closed posture: the honest view without the store seam names the stat
     audit: mod.auditService,
   });
   assertDenied(await noStore.view(MEMBER).catch((e) => e), "E_STORE_NOT_CONFIGURED");
+  assertDenied(await noStore.topics(MEMBER).catch((e) => e), "E_STORE_NOT_CONFIGURED");
   assertDenied(await mod.memberMemoryService.view("did:porch:nobody").catch((e) => e), "E_AGENT_REQUIRED");
+  assertDenied(await mod.memberMemoryService.topics("did:porch:nobody").catch((e) => e), "E_AGENT_REQUIRED");
   assertDenied(await mod.memberMemoryService.remember(MEMBER, "   ").catch((e) => e), "E_VALIDATION");
 });

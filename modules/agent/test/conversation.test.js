@@ -152,7 +152,13 @@ test("ac-2: token deltas, entry order user → agent, multi-session fan-out of t
   assert.deepEqual(types.slice(1, 4), ["conversation.token", "conversation.token", "conversation.token"]);
   assert.equal(types[4], "conversation.entry", "the agent entry settles the stream");
   assert.equal(types[5], "conversation.state");
-  assert.deepEqual(types.slice(6), [], "nothing else is emitted — the vocabulary is closed");
+  // PORCH-176: the vocabulary grew by ONE type — the settled turn's topic
+  // rides the fan-out, then the agent's own post-turn curation rides a
+  // topic-only confirmation. Nothing else is emitted — the vocabulary is
+  // closed, now including `conversation.topic`.
+  assert.deepEqual(types.slice(6, 8), ["conversation.topic", "conversation.topic"], "the turn's topic and the curation confirmation ride the topic wire");
+  assert.deepEqual(types.slice(8), [], "nothing else is emitted — the vocabulary is closed");
+  assert.ok(firstSession.slice(6).every((row) => row.event.topic === "general"), "each topic event names the turn's topic");
 
   const userEvent = firstSession[0];
   assert.equal(userEvent.did, MEMBER, "the envelope's did key is the member's own (routing key only)");

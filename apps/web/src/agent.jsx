@@ -890,7 +890,7 @@ export function PersonalityDraftCard({ draft, saved = false, busy = false, agent
  * secret-ref — the state machine reads the envelope field-by-field, so the
  * renderer has no internals to print. Pure surface: state in props, actions
  * via callbacks; the app-scope stream (main.jsx) feeds the events. */
-export function ConversationPane({ agent, model, conversation, streamState, degraded, sendBusy = false, onSend, onLoadEarlier, onFork, onRename, forkBusy = false, topicRemembered = null, onRemember = null, onSetDown = null, memoryBusy = false, personalitySaved = null, onConfirmPersonality = null, personalityConfirmBusy = false }) {
+export function ConversationPane({ agent, model, conversation, streamState, degraded, sendBusy = false, onSend, onLoadEarlier, onRename, topicRemembered = null, onRemember = null, onSetDown = null, memoryBusy = false, personalitySaved = null, onConfirmPersonality = null, personalityConfirmBusy = false }) {
   const [draft, setDraft] = useState("");
   const [renaming, setRenaming] = useState(false);
   const [labelDraft, setLabelDraft] = useState("");
@@ -1026,11 +1026,6 @@ export function ConversationPane({ agent, model, conversation, streamState, degr
                 onConfirm={() => onConfirmPersonality?.(openDraftText)}
               />
             )}
-            {onFork && (
-              <Button size="small" variant="text" onClick={() => onFork(row.entry.id)} disabled={forkBusy} sx={{ display: "block", minWidth: 0, px: 0, py: 0, textTransform: "none" }}>
-                Branch here
-              </Button>
-            )}
           </Box>
         )))}
         {pendings.map((turn) => (
@@ -1147,6 +1142,52 @@ export function MemoryPanel({ agent, memory, busy = false, error = "", onLoadEar
   );
 }
 
+/**
+ * PORCH-176: the member-visible topics of record — the runtime library's
+ * topic model rendered named on the member's agent surface, read from the
+ * ONE store (the member's memory stream; no topic collection is invented
+ * client-side — a topic arriving or changing re-reads the topics vertical
+ * live). Each row carries its remembered state and attribution through the
+ * pair-7 curation records; per-topic remember/set-down rides the same
+ * protected-curation controls the memory surface carries (the member's
+ * choice of record is protected from agent curation hub-side).
+ */
+export function TopicsPanel({ agent, topics, busy = false, onRemember = null, onSetDown = null }) {
+  const rows = Array.isArray(topics) ? topics : [];
+  const rememberedRowCopy = (row) => {
+    if (row.setBy === "member") return "Marked by you";
+    if (row.setBy === "agent") return `Carried by ${agent?.name ?? "your agent"}`;
+    return "Not carried";
+  };
+  return (
+    <Box sx={{ mt: 1.5 }}>
+      <SectionHeader title="Conversation topics" />
+      <Stack spacing={1}>
+        {rows.map((row) => (
+          <Paper key={row.topic} elevation={0} sx={{ p: 1.5, borderRadius: 3, bgcolor: "var(--porch-surface)", border: "1px solid", borderColor: "var(--porch-border)" }}>
+            <Stack direction="row" spacing={1} sx={{ alignItems: "baseline", justifyContent: "space-between" }}>
+              <Box>
+                <Typography variant="body2" sx={{ fontWeight: 600 }}>{row.topic}</Typography>
+                <Typography variant="caption" sx={{ color: "text.muted" }}>
+                  {`${rememberedRowCopy(row)} · ${row.entries} ${row.entries === 1 ? "entry" : "entries"}`}
+                </Typography>
+              </Box>
+              {row.remembered ? (
+                <Button size="small" onClick={() => void onSetDown?.(row.topic)} disabled={busy}>Set down</Button>
+              ) : (
+                <Button size="small" variant="outlined" onClick={() => void onRemember?.(row.topic)} disabled={busy}>Remember</Button>
+              )}
+            </Stack>
+          </Paper>
+        ))}
+        {!rows.length && (
+          <Typography variant="body2" sx={{ color: "text.muted" }}>Topics appear as conversations happen.</Typography>
+        )}
+      </Stack>
+    </Box>
+  );
+}
+
 /** The top-level member-agent surface (PORCH-162, the IA pair + naming law):
  * the member's OWN agent entity is the surface's subject. With an agent, the
  * member-chosen name renders at the top level with the member's own label
@@ -1182,7 +1223,6 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
   const [streamState, setStreamState] = useState(null);
   const [degraded, setDegraded] = useState(null);
   const [sendBusy, setSendBusy] = useState(false);
-  const [forkBusy, setForkBusy] = useState(false);
   const [paneError, setPaneError] = useState("");
   // PORCH-173: the honest view of the member's memory — the memory panel's
   // read of record (no parallel store; GET /me/memory is the runtime
@@ -1287,6 +1327,20 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
     }
   };
 
+  // PORCH-176: the member-visible topics of record re-read from the one
+  // store (the light topics vertical) — a topic arriving or changing
+  // refreshes the layer live; the rows are the store's own projection, never
+  // invented client-side. A transient keeps the honest rows on screen (the
+  // re-arm family: the next arrival re-reads; no error copy for a refresh).
+  const refreshTopics = async () => {
+    try {
+      const read = await actions.loadTopics();
+      setMemoryView((current) => (current ? { ...current, topics: read?.topics ?? [] } : current));
+    } catch {
+      // The live refresh re-arms — nothing renders as an error.
+    }
+  };
+
   useEffect(() => {
     if (!agent || typeof actions?.loadConversations !== "function") return undefined;
     void reloadConversations().catch((failure) => setPaneError(messageOf(failure)));
@@ -1314,6 +1368,14 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
     if (!agent || typeof actions?.subscribeConversation !== "function") return undefined;
     return actions.subscribeConversation({
       onEvent: (envelope) => {
+        // PORCH-176: a topic appearing or changing arrives live — the
+        // member's topics of record re-read from the one store (session
+        // identity rides the envelope when a turn carries the topic;
+        // curation changes ride a topic event with no session).
+        if (envelope?.type === "conversation.topic") {
+          void refreshTopics();
+          return;
+        }
         setConversation((state) => applyConversationEvent(state, envelope));
         const sid = typeof envelope?.session === "string" && envelope.session
           ? envelope.session
@@ -1403,23 +1465,6 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
   const definePersonality = async () => {
     setShowMemory(false);
     await sendConversation("Help me define my agent's personality", true);
-  };
-
-  // PORCH-172: branch from any point — the fork seeds a new conversation
-  // carrying the context through that entry and opens it; the parent
-  // conversation is never mutated (the stream is append-only).
-  const forkFrom = async (entryId) => {
-    setForkBusy(true);
-    try {
-      const result = await actions.forkConversation(selectedId, entryId);
-      setConversations((rows) => upsertConversationRow(rows ?? [], result?.conversation));
-      if (result?.conversation?.id) setSelectedId(result.conversation.id);
-      setPaneError("");
-    } catch (failure) {
-      setPaneError(messageOf(failure));
-    } finally {
-      setForkBusy(false);
-    }
   };
 
   // The member renames the conversation of record (PORCH-172): the label is
@@ -1525,7 +1570,9 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
           ) : (
             <>
               {/* PORCH-172: the member's conversations — switch, restart
-                  fresh, branch (from any point inside the pane), rename inline. */}
+                  fresh, rename inline. PORCH-176: the fork left the surface;
+                  the topics layer below is the conversation organization of
+                  record. */}
               <ConversationList
                 conversations={conversations}
                 selectedId={selectedId}
@@ -1541,9 +1588,7 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
                 sendBusy={sendBusy}
                 onSend={sendConversation}
                 onLoadEarlier={() => void loadEarlier()}
-                onFork={(entryId) => void forkFrom(entryId)}
                 onRename={renameSelected}
-                forkBusy={forkBusy}
                 topicRemembered={topicState?.remembered ?? null}
                 onRemember={(topic) => void writeMemoryTopic(topic, "remember")}
                 onSetDown={(topic) => void writeMemoryTopic(topic, "set-down")}
@@ -1552,6 +1597,19 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
                 onConfirmPersonality={(draftText) => void confirmPersonality(draftText)}
                 personalityConfirmBusy={personalityConfirmBusy}
               />
+              {/* PORCH-176: the runtime's topics render named and live on the
+                  member's surface — the conversation partitions of record,
+                  read from the one store; per-topic remember/set-down rides
+                  the pair-7 protected-curation controls. */}
+              {memoryView && (
+                <TopicsPanel
+                  agent={agent}
+                  topics={memoryView.topics ?? []}
+                  busy={memoryBusy}
+                  onRemember={(topic) => void writeMemoryTopic(topic, "remember")}
+                  onSetDown={(topic) => void writeMemoryTopic(topic, "set-down")}
+                />
+              )}
               {/* PORCH-174: the entry of record — one tap sends the ask into
                   the open conversation; the guided exchange runs in the pane. */}
               <Button size="small" onClick={() => void definePersonality()} disabled={sendBusy} sx={{ mt: 1, textTransform: "none" }}>

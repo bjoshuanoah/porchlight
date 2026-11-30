@@ -80,13 +80,22 @@ export function createAgentRouter({ governance, member }) {
   router.post("/me/conversation/messages", member.sendMessage);
 
   // PORCH-172: the full conversation model — the list (a projection over
-  // the runtime session index), one conversation's page-bounded history,
-  // a fresh conversation, the member rename, and the fork from any point.
+  // the runtime session index), one conversation's page-bounded history, a
+  // fresh conversation, and the member rename. PORCH-176: the fork left the
+  // product — the path refuses fail-closed in plain language, creates
+  // nothing, and the parent renders byte-identical (historical origin rows
+  // stay on the stream, rendered in place, never rewritten).
   router.get("/me/conversations", member.listConversations);
   router.get("/me/conversations/:id/entries", member.readConversationEntries);
   router.post("/me/conversations", member.createMemberConversation);
   router.put("/me/conversations/:id", member.renameMemberConversation);
-  router.post("/me/conversations/:id/fork", member.forkMemberConversation);
+  router.post("/me/conversations/:id/fork", member.retiredFork);
+
+  // PORCH-176: the member-visible topics of record — the runtime library's
+  // topic model rendered named and live from the one store (read through
+  // the memberBackend storage seam; no topic collection invented), per-topic
+  // remember/set-down riding the pair-7 protected-curation path above.
+  router.get("/me/topics", member.listTopics);
 
   // PORCH-173: member memory management — the honest view of what the
   // member's agent carries (full history read-only, remembered topics with

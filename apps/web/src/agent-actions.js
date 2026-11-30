@@ -40,10 +40,12 @@ export function createAgentActions({ active } = {}) {
     // PORCH-165/172: the member agent's conversation — the conversations
     // list (a projection over the runtime session index), one
     // conversation's page-bounded history, a fresh conversation, the
-    // member rename, the fork from any point, and one send per turn (the
-    // send names the conversation it rides). The typed degradation
-    // (E_PROVIDER_DEGRADED, 503) rides the thrown error's code and renders
-    // NAMED in the pane — never a silent fallback.
+    // member rename, and one send per turn (the send names the conversation
+    // it rides). The typed degradation (E_PROVIDER_DEGRADED, 503) rides the
+    // thrown error's code and renders NAMED in the pane — never a silent
+    // fallback. PORCH-176: the fork left the surface (topics are the
+    // conversation organization of record); the topics of record read the
+    // runtime topic model through the one store.
     loadConversations: () => request(connection(), "agent/me/conversations"),
     loadConversationEntries: (conversationId, { before } = {}) =>
       request(connection(), `agent/me/conversations/${enc(conversationId)}/entries${before ? `?before=${enc(before)}` : ""}`),
@@ -53,9 +55,7 @@ export function createAgentActions({ active } = {}) {
     renameConversation: (conversationId, label) => request(connection(), `agent/me/conversations/${enc(conversationId)}`, {
       method: "PUT", body: JSON.stringify({ label: String(label ?? "") }),
     }),
-    forkConversation: (conversationId, throughEntryId) => request(connection(), `agent/me/conversations/${enc(conversationId)}/fork`, {
-      method: "POST", body: JSON.stringify({ throughEntryId: String(throughEntryId ?? "") }),
-    }),
+    loadTopics: () => request(connection(), "agent/me/topics"),
     sendMessage: (text, sessionId, guided = false) => request(connection(), "agent/me/conversation/messages", {
       method: "POST", body: JSON.stringify({ text: String(text ?? ""), ...(sessionId ? { session: String(sessionId) } : {}), ...(guided ? { guided: true } : {}) }),
     }),

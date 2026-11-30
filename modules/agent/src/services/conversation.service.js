@@ -29,7 +29,12 @@
  *   - `conversation.label` {did, session, label, namedBy} (PORCH-172) — the
  *     conversation's label of record when the agent names it from its first
  *     exchange or the member renames it; every subscribed session of the
- *     member learns the name live.
+ *     member learns the name live;
+ *   - `conversation.topic` {did, session, topic} (PORCH-176) — a topic of the
+ *     member's stream appeared or changed (a turn's topic created or counted,
+ *     a remember/set-down landing anywhere): topic identity beside session
+ *     identity; the member surfaces re-read their topics of record from the
+ *     one store on arrival.
  * Envelopes carry content only: no endpoint addresses, tokens, refs, other
  * members' keys.
  */
@@ -390,53 +395,21 @@ export class ConversationService {
   }
 
   /**
-   * Branch a conversation from any point (PORCH-172): the fork reads the
-   * parent session through `throughEntryId` and seeds a NEW runtime session
-   * with that context — the copies are appended entries carrying parent
-   * provenance, and the parent is never mutated (append-only; no rewrite,
-   * no deletion). The fork lands on the same per-member stream: persistent,
-   * cross-device, live.
-   * @returns {Promise<{agent: object, conversation: object}>}
+   * PORCH-176: a topic of the member's stream appeared or changed — one
+   * member-scoped `conversation.topic` envelope (topic identity beside
+   * session identity when a turn carries it; a null session for a curation
+   * change, which rides no conversation). The hub's channel registry fans
+   * it to every subscribed session of the member; the surfaces re-read
+   * their topics of record from the one store on arrival. The fork
+   * capability this event's sibling once carried is retired (PORCH-172's
+   * `forkConversation`/`#copyFork` left the service per the Nov 30 ruling
+   * of record — "That's what topics are for"): historical origin rows on
+   * the stream render in place, never rewritten (append-only law).
+   * @returns {void}
    */
-  async forkConversation(did, sessionId, throughEntryId) {
-    this.#requireStore();
-    const agent = await this.agents.forMember(did);
-    if (!agent) {
-      return fail("E_AGENT_REQUIRED", "Name your agent first — the conversations open once it exists.");
-    }
-    if (typeof throughEntryId !== "string" || throughEntryId.trim().length === 0) {
-      return fail("E_VALIDATION", "Pick the message to branch from — a fork carries the conversation through that point.");
-    }
-    await this.#resolveSession(did, sessionId);
-    const entity = this.#runtime.agentFor(did);
-    const entries = await entity.memory.bySession(sessionId);
-    const through = entries.findIndex((e) => e.id === throughEntryId);
-    if (through === -1) {
-      return fail("E_CONVERSATION_ENTRY_NOT_FOUND", "That message is not in this conversation — the branch carries it through a point the conversation actually has.");
-    }
-    // The fork rides the member's own turn serialization: the copied set is
-    // the settled stream at branch time, never mid-turn.
-    const pending = (this.#pending.get(did) ?? Promise.resolve()).catch(() => {});
-    const result = pending.then(() => this.#copyFork(entity, sessionId, entries.slice(0, through + 1)));
-    this.#pending.set(did, result.catch(() => {}));
-    return result;
-  }
-
-  async #copyFork(entity, parentId, context) {
-    const row = await entity.sessions.create({ origin: { session: parentId, entry: context.at(-1).id } });
-    for (const entry of context) {
-      await entity.memory.append({
-        role: entry.role,
-        text: entry.text,
-        topic: entry.topic,
-        at: entry.at,
-        ...(entry.tool ? { tool: entry.tool } : {}),
-        session: row.id,
-        origin: { session: parentId, entry: entry.id },
-        count: false,
-      });
-    }
-    return { agent: agentProjection(await this.agents.forMember(entity.memberId)), conversation: sessionProjection(row) };
+  emitTopic(did, { topic, session = null } = {}) {
+    if (typeof topic !== "string" || !topic.trim()) return;
+    this.#emit(did, session, { type: "conversation.topic", topic });
   }
 
   async #runTurn({ did, text, session, onEvent, guided = false, guidedKey = null }) {
@@ -485,6 +458,10 @@ export class ConversationService {
     if (guided && answer && personalityDraftOf(answer.text) && guidedKey) this.#guidedFlows.delete(guidedKey);
     if (answer) sink({ type: "conversation.entry", did, session, entry: answer });
     sink({ type: "conversation.state", did, session, turnId, provenance: settled.provenance });
+    // PORCH-176: the turn's topic arrived (created or counted on the member's
+    // stream) — the topic event rides the fan-out beside the turn's session
+    // so the member's topics render live from the one store.
+    this.emitTopic(did, { topic: user?.topic ?? "general", session });
     // The conversation's own activity stamps the list position (the
     // recent-first list is a projection over the session index).
     const record = await entity.sessions.touch(session);
