@@ -13,6 +13,7 @@
 export const CONVERSATION_EVENT_TYPES = [
   "conversation.token",
   "conversation.entry",
+  "conversation.tool",
   "conversation.state",
 ];
 
@@ -50,8 +51,10 @@ function lastPendingTurn(state) {
 }
 
 /** Apply one socket arrival. Unknown types are ignored — the vocabulary is
- * closed, never guessed at. tool rows never ride this wire (the hub emits
- * user entries, token deltas, agent entries, provenance state only). */
+ * closed, never guessed at. PORCH-168: tool rows ride this wire as
+ * conversation.tool (each entry the runtime loop appends — successes AND
+ * refused tool calls), so the pane renders the turn's real tool activity
+ * live and a refusal renders its plain language inline. */
 export function applyConversationEvent(state, envelope) {
   if (!CONVERSATION_EVENT_TYPES.includes(envelope?.type)) return state;
   if (envelope.type === "conversation.token") {
@@ -65,6 +68,12 @@ export function applyConversationEvent(state, envelope) {
       };
     }
     return { ...state, pending: { ...state.pending, [turnId]: state.pending[turnId] + delta } };
+  }
+  if (envelope.type === "conversation.tool") {
+    const entry = envelope.entry;
+    if (!entry?.id) return state;
+    if (state.entries.some((row) => row.entry.id === entry.id)) return state; // replay: idempotent
+    return { ...state, entries: [...state.entries, rowOf(entry, null)] };
   }
   if (envelope.type === "conversation.entry") {
     const entry = envelope.entry;
@@ -101,19 +110,24 @@ function settleEntry(state, entry, provenance, turnId = null) {
 
 /**
  * The POST settle (the sending session's own response of record):
- * { turnId, user, answer, provenance, toolsUsed }. The pending bubble folds
- * into the settled answer; a replay (the socket entry event already landed
- * the rows) dedupes by id and changes nothing — idempotent at every order
- * the wire can produce.
+ * { turnId, user, answer, provenance, toolsUsed, toolEntries }. The pending
+ * bubble folds into the settled answer; the turn's tool rows (PORCH-168 —
+ * refusals included, so a send-only session still renders the refusal
+ * inline) land idempotently beside them; a replay (the socket events
+ * already landed the rows) dedupes by id and changes nothing — idempotent
+ * at every order the wire can produce.
  */
 export function settleTurn(state, result) {
   if (!result?.turnId) return state;
-  const { turnId, user, answer, provenance } = result;
+  const { turnId, user, answer, provenance, toolEntries } = result;
   // Provenance of the turn rides both rows' association and the map (a
   // socket-settled answer without it gains the line at the state event).
   let next = state.provenanceByTurn[turnId] === provenance || !provenance ? state : {
     ...state, provenanceByTurn: { ...state.provenanceByTurn, [turnId]: provenance },
   };
+  for (const entry of Array.isArray(toolEntries) ? toolEntries : []) {
+    next = appendTurnRow(next, entry, null, null);
+  }
   next = appendTurnRow(next, user, null, turnId);
   next = appendTurnRow(next, answer, provenance ?? state.provenanceByTurn[turnId] ?? null, turnId);
   return next;
@@ -151,4 +165,22 @@ function appendTurnRow(state, entry, provenance, turnId) {
  * confused with a transient transport loss. */
 export function isProviderDegraded(error) {
   return error?.code === "E_PROVIDER_DEGRADED";
+}
+
+/**
+ * PORCH-168: the inline refusal copy of a tool row. The tool entry's text is
+ * the runtime loop's settled JSON outcome ({ok, result} or {ok, error}); a
+ * refused call renders the hub's plain-language refusal verbatim inline —
+ * never raw JSON, never an invented stand-in, never a fabricated success.
+ * A successful (or unparseable) row returns null: tool activity is named,
+ * not narrated.
+ * @returns {string | null}
+ */
+export function toolRefusalCopy(entry) {
+  if (entry?.role !== "tool" || typeof entry?.text !== "string") return null;
+  try {
+    const outcome = JSON.parse(entry.text);
+    if (outcome?.ok === false && typeof outcome.error === "string" && outcome.error.length > 0) return outcome.error;
+  } catch { /* unparseable — no copy invented */ }
+  return null;
 }

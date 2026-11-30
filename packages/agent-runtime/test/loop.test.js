@@ -142,3 +142,89 @@ test("runTurn input validation refuses before any inference", async () => {
 	await assert.rejects(() => entity.runTurn({}), TypeError);
 	assert.deepEqual(runtime.logsForMember("alice").filter((l) => l.line.startsWith("inference:")), []);
 });
+
+// PORCH-168: the onTool + notes seams — the observational tool report (the
+// record first, the report second) and the caller-carried standing laws on
+// the system message. The loop invents neither a write path nor a law.
+test("runTurn reports every tool entry through onTool — successes and refusals, record first", async () => {
+	const registry = new ToolRegistry();
+	registry.register({ name: "reach_home", run: async () => ({ devices: 2 }) });
+	const flaky = new ToolRegistry();
+	flaky.register({ name: "reach_home", run: async () => { throw new Error("no access for this member in that home."); } });
+	let phase = 0;
+	const reports = [];
+	const runtime = new AgentRuntime({
+		inference: {
+			name: "test",
+			providerClass: "openai-spec",
+			complete: async () => {
+				phase++;
+				return phase === 1
+					? { text: "checking", toolCalls: [{ name: "reach_home" }] }
+					: { text: "settled" };
+			},
+		},
+		tools: phase === 99 ? flaky : registry,
+		authority: async (memberId) => ({ memberId, scopes: ["home:home_1:owner-membership"] }),
+	});
+	const entity = runtime.agentFor("alice");
+	const result = await entity.runTurn({
+		text: "look at the porch",
+		onTool: (event) => reports.push(event),
+	});
+	const entries = await entity.memory.all();
+	assert.deepEqual(reports, [{
+		tool: "reach_home",
+		ok: true,
+		error: null,
+		entry: entries.find((e) => e.role === "tool"),
+	}], "one report, carrying the settled stream entry of record");
+	assert.deepEqual(result.toolsUsed, ["reach_home"]);
+
+	// Refusals report too — ok:false with the plain-language error, still
+	// after the stream landed the refusal entry.
+	const reports2 = [];
+	let failingPhase = 0;
+	const failingRuntime = new AgentRuntime({
+		inference: {
+			name: "test",
+			providerClass: "openai-spec",
+			complete: async () => {
+				failingPhase++;
+				return failingPhase === 1
+					? { text: "checking", toolCalls: [{ name: "reach_home" }] }
+					: { text: "settled honestly" };
+			},
+		},
+		tools: flaky,
+		authority: async (memberId) => ({ memberId, scopes: [] }),
+	});
+	const entity2 = failingRuntime.agentFor("bob");
+	const entries2Pre = (await entity2.memory.all()).length;
+	await failingRuntime.agentFor("bob").runTurn({ text: "look there", onTool: (event) => reports2.push(event) });
+	const entries2 = (await entity2.memory.all()).slice(entries2Pre);
+	const refusedReport = reports2.at(-1);
+	assert.equal(refusedReport.ok, false);
+	assert.match(refusedReport.error, /no access for this member/);
+	assert.deepEqual(refusedReport.entry, entries2.find((e) => e.role === "tool"));
+	assert.equal(JSON.parse(refusedReport.entry.text).ok, false, "the stream of record carries the refusal");
+});
+
+test("runTurn rides the caller's standing laws on the system message — the loop invents none", async () => {
+	const seen = [];
+	const runtime = new AgentRuntime({
+		inference: {
+			name: "test",
+			providerClass: "openai-spec",
+			complete: async ({ messages }) => {
+				seen.push(messages[0]);
+				return { text: "settled" };
+			},
+		},
+	});
+	await runtime.agentFor("alice").runTurn({ text: "hello", notes: ["ONLY claim a reach a tool actually answered."] });
+	assert.match(seen[0].content, /You are the member's personal agent/, "the SOUL injection still heads the system message");
+	assert.match(seen[0].content, /ONLY claim a reach a tool actually answered\./u, "the note rides AFTER the injection");
+	await runtime.agentFor("alice").runTurn({ text: "again" });
+	assert.doesNotMatch(seen[1].content, /ONLY claim a reach/, "notes are per-turn, never sticky");
+});

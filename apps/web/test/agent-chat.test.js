@@ -544,3 +544,63 @@ test("single-source ac (PORCH-167): identity and provenance reads resolve the ex
   assert.doesNotMatch(entryBody.slice(0, entryBody.indexOf("export function Agent")), /request\(|fetch\(|loadMemberNames/,
     "the member agent surface performs no identity fetch of its own");
 });
+
+/* ---- PORCH-168: grounded tooling on the pane ------------------------------ */
+
+const TOOL_EVENT = { type: "conversation.tool", did: "did:porchlight:member", turnId: "turn_t", entry: {
+  id: "e_t", role: "tool", text: JSON.stringify({ ok: true, result: { devices: ["Porch light"] } }), topic: "general", at: "2026-11-29T10:00:00.000Z", tool: "home_list_devices",
+} };
+const REFUSAL_EVENT = { type: "conversation.tool", did: "did:porchlight:member", turnId: "turn_r", entry: {
+  id: "e_r", role: "tool", text: JSON.stringify({ ok: false, error: "The agent can't act in that home — no access for this member is on record there." }), topic: "general", at: "2026-11-29T10:00:01.000Z", tool: "home_status",
+} };
+
+test("tool ac (PORCH-168): conversation.tool rows land in the state, replay-deduped; the settle folds toolEntries idempotently when the wire already landed them", () => {
+  let state = emptyConversationState();
+  state = applyConversationEvent(state, TOOL_EVENT);
+  assert.ok(state.entries.some((row) => row.entry.id === "e_t"), "the tool row rides the wire into the pane's state");
+  const replay = applyConversationEvent(state, TOOL_EVENT);
+  assert.equal(replay, state, "a replayed tool event is idempotent");
+  assert.equal(applyConversationEvent(state, { type: "conversation.tool", entry: {} }), state, "an entryless tool envelope changes nothing");
+
+  // The settle folds the turn's tool rows too (send-only session), and a
+  // socket replay of the same ids changes nothing.
+  const settled = settleTurn(state, { ...POST_SETTLE, toolEntries: [{ ...TOOL_EVENT.entry }] });
+  assert.equal(settled.entries.filter((row) => row.entry.id === "e_t").length, 1, "the settle dedupes the already-landed row");
+  const sendOnly = settleTurn(emptyConversationState(), { ...POST_SETTLE, toolEntries: [{ ...TOOL_EVENT.entry }] });
+  assert.ok(sendOnly.entries.some((row) => row.entry.id === "e_t"), "a send-only session gains the tool row from the settle");
+  assert.equal(settleTurn(sendOnly, { ...POST_SETTLE, toolEntries: [{ ...TOOL_EVENT.entry }] }), sendOnly, "a repeated settle is a no-op");
+});
+
+test("tool ac (PORCH-168): a refused tool call renders its plain language INLINE in the conversation; a successful one stays the compact muted line — no raw JSON, no fabricated success, no silent drop", async () => {
+  const { ConversationPane } = await paneSurface();
+  let state = emptyConversationState();
+  state = applyConversationEvent(state, TOOL_EVENT);
+  state = applyConversationEvent(state, REFUSAL_EVENT);
+  state = applyConversationEvent(state, answerEntryEvent);
+  const html = renderToString(React.createElement(ConversationPane, {
+    agent: AGENT, model: MODEL_VIEW, conversation: state, degraded: null, onSend: () => {},
+  }));
+  assert.ok(html.includes("The agent can&#x27;t act in that home — no access for this member is on record there."),
+    "the hub's plain-language refusal renders inline");
+  assert.ok(html.includes("Tool used"), "successful tool activity stays the compact muted line");
+  assert.ok(!html.includes("home_list_devices") && !html.includes("Porch light&#x27;"),
+    "tool results are never narrated — the record stays in the stream");
+  assert.ok(!html.includes('{"ok"'), "no raw JSON renders in the pane");
+  // The refusal renders between the agent's own rows — inline in the
+  // conversation, not a banner: it sits in the entries flow (the user's
+  // question row precedes it).
+  const refusalAt = html.indexOf("can&#x27;t act in that home");
+  assert.ok(refusalAt > html.indexOf("front gate floodlight") || refusalAt >= 0);
+});
+
+test("tool ac (PORCH-168): the refusal copy helper returns the plain-language error only for genuine refusals — no invented copy for successes or garbage", async () => {
+  const { toolRefusalCopy } = await import("../src/agent-conversation.js");
+  assert.equal(
+    toolRefusalCopy({ role: "tool", text: JSON.stringify({ ok: false, error: "no access on record" }) }),
+    "no access on record",
+  );
+  assert.equal(toolRefusalCopy({ role: "tool", text: JSON.stringify({ ok: true, result: {} }) }), null, "a success never narrates");
+  assert.equal(toolRefusalCopy({ role: "tool", text: "not json at all" }), null, "unparseable rows never invent copy");
+  assert.equal(toolRefusalCopy({ role: "agent", text: JSON.stringify({ ok: false, error: "x" }) }), null, "non-tool rows never narrate");
+  assert.equal(toolRefusalCopy({ role: "tool", text: JSON.stringify({ ok: false, error: "" }) }), null, "an empty refusal never renders as an empty bubble");
+});

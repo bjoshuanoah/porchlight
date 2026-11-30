@@ -35,7 +35,7 @@ import { AddUserPicker } from "./picker.jsx";
 // settle) and the standing outage bound of record. The state machine is the
 // pure module (live.js twin); the transport rides agent-chat.js at app scope.
 import {
-  applyConversationEvent, conversationFromRead, emptyConversationState, settleTurn,
+  applyConversationEvent, conversationFromRead, emptyConversationState, settleTurn, toolRefusalCopy,
 } from "./agent-conversation.js";
 import { STALE_RECOVERY_MAX_ATTEMPTS } from "./stale-recovery.js";
 import { viewerRole } from "./member-directory.js";
@@ -817,8 +817,10 @@ export function AssignForm({ profiles, busy, error, onAssign, loadCandidates = n
  * memory stream rendered. PORCH-167 (identity + privacy posture): the pane
  * renders the agent's name and member labels — names, never DIDs. History
  * rows render chronologically (user +
- * agent); a tool row is one compact muted line with its text omitted (tool
- * activity is named, never narrated). The live turn streams into a pending
+ * agent); a successful tool row is one compact muted line with its text
+ * omitted (tool activity is named, never narrated), while a REFUSED tool
+ * call (PORCH-168) renders its plain-language refusal inline in the
+ * conversation — never a silent drop. The live turn streams into a pending
  * bubble keyed by its turnId and folds into the settled answer at settle —
  * idempotent (agent-chat.js owns the state machine). The typed degradation
  * (E_PROVIDER_DEGRADED) renders NAMED via the memberStateCopy law; the
@@ -877,9 +879,21 @@ export function ConversationPane({ agent, model, conversation, streamState, degr
         </Alert>
       )}
       <Stack spacing={1} sx={{ mt: 1 }}>
-        {rows.map((row) => (row.entry.role === "tool" ? (
-          <Typography key={row.entry.id} variant="caption" sx={{ color: "text.muted" }}>Tool used</Typography>
-        ) : (
+        {rows.map((row) => (row.entry.role === "tool" ? (() => {
+          // PORCH-168: a refused tool call renders the hub's plain-language
+          // refusal INLINE in the conversation — never a silent drop, never
+          // a fabricated success. A successful call stays the compact muted
+          // line of record (tool activity is named, never narrated).
+          const refusal = toolRefusalCopy(row.entry);
+          return refusal ? (
+            <Box key={row.entry.id} sx={{ alignSelf: "flex-start" }}>
+              <Typography variant="caption" sx={{ color: "text.muted" }}>{agent?.name ?? "Your agent"}</Typography>
+              <Typography variant="body2" sx={{ whiteSpace: "pre-wrap", color: "text.secondary" }}>{refusal}</Typography>
+            </Box>
+          ) : (
+            <Typography key={row.entry.id} variant="caption" sx={{ color: "text.muted" }}>Tool used</Typography>
+          );
+        })() : (
           <Box key={row.entry.id} sx={{ maxWidth: "85%", alignSelf: row.entry.role === "user" ? "flex-end" : "flex-start" }}>
             <Typography variant="caption" sx={{ color: "text.muted" }}>{row.entry.role === "user" ? "You" : (agent?.name ?? "Your agent")}</Typography>
             <Typography variant="body2" sx={{ whiteSpace: "pre-wrap" }}>{row.entry.text}</Typography>
