@@ -12,13 +12,14 @@ import { Router } from "express";
  *   automation: import("./controllers/automation.controller.js").AutomationController,
  *   camera: import("./controllers/camera.controller.js").CameraController,
  *   cameraDiscovery: import("./controllers/camera.discovery.controller.js").CameraDiscoveryController,
+ *   enginePairing: import("./controllers/engine.pairing.controller.js").EnginePairingController,
  *   event: import("./controllers/event.controller.js").EventController,
  *   discovery: import("./controllers/discovery.controller.js").DiscoveryController,
  * }} controllers
  */
 export function createHomeRouter(controllers) {
   const router = Router();
-  const { home, device, automation, camera, cameraDiscovery, event, discovery } = controllers;
+  const { home, device, automation, camera, cameraDiscovery, enginePairing, event, discovery } = controllers;
 
   // Homes: create, list, rename, and the in-view read the home switch rides.
   router.post("/homes", home.create);
@@ -85,6 +86,11 @@ export function createHomeRouter(controllers) {
   router.post("/camera-access/:accessId/revoke", camera.revokeAccess);
   router.put("/cameras/:cameraId", camera.update);
   router.post("/cameras/:cameraId/recording", camera.setRecording);
+
+  router.post("/homes/:homeId/engine/scan", enginePairing.scan);
+  router.post("/homes/:homeId/engine/pair", enginePairing.pair);
+  router.post("/homes/:homeId/engine/unpair", enginePairing.unpair);
+  router.get("/homes/:homeId/engine/status", enginePairing.status);
 
   // Playback (PORCH-139): segments from the engine's segment index, seek to
   // a known time, and the explained gap when the footage cannot carry it.

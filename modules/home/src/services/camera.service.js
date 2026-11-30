@@ -149,13 +149,26 @@ export class CameraService {
   }
 
   /**
+   * The engine connection of record may re-point after boot (PORCH-170
+   * pairing): the live facade answers `connectivity()`, a static adapter
+   * (tests, boot-wired config) carries no such read and stays
+   * always-connected. Unwired (no seam at all) or unwired-by-facade →
+   * the fail-closed family copy applies.
+   */
+  engineReady() {
+    if (!this.engine) return false;
+    if (typeof this.engine.connectivity === "function") return this.engine.connectivity().connected === true;
+    return true;
+  }
+
+  /**
    * Require the engine connection of record. Camera surfaces are the
    * bridge's projection of an engine that is a separate service: with no
    * connection they fail closed and explain themselves — never a healthy
    * blank surface.
    */
   requireEngine() {
-    if (!this.engine) {
+    if (!this.engineReady()) {
       return fail("E_ENGINE_NOT_CONNECTED", "The camera engine isn't connected yet — live feeds, playback, and health return when it is.");
     }
     return this.engine;
@@ -234,7 +247,7 @@ export class CameraService {
    * "verified".
    */
   async verifyLive(cameraRef) {
-    if (!this.engine) {
+    if (!this.engineReady()) {
       return { outcome: "unavailable", reason: "the camera engine isn't connected" };
     }
     // The served view carries no engineCameraId — resolve the stored
@@ -464,12 +477,20 @@ export class CameraService {
         health: await this.#health(camera),
       });
     }
-    const token = this.engineToken.mint({
-      did: authorized.did,
-      homeId: String(homeId),
-      cameras: cams.map((cam) => cam.engineCameraId),
-    });
-    return { homeId: String(homeId), token, expiresIn: this.engineToken.ttl, cameras: descriptors };
+    let mintable;
+    try {
+      mintable = this.engineToken.mint({
+        did: authorized.did,
+        homeId: String(homeId),
+        cameras: cams.map((cam) => cam.engineCameraId),
+      });
+    } catch (error) {
+      if (error?.code === "E_ENGINE_NOT_CONNECTED") {
+        return fail("E_ENGINE_NOT_CONNECTED", error.message);
+      }
+      throw error;
+    }
+    return { homeId: String(homeId), token: mintable, expiresIn: this.engineToken.ttl, cameras: descriptors };
   }
 
   /**
@@ -642,7 +663,7 @@ export class CameraService {
   }
 
   async #health(camera) {
-    const engine = this.engine;
+    const engine = this.engineReady() ? this.engine : null;
     if (!engine) {
       return { recording: { state: "unavailable" }, playback: { state: "unavailable" }, detection: { state: "unavailable" }, audio: { state: "unavailable" } };
     }
@@ -663,7 +684,7 @@ export class CameraService {
   }
 
   async #serviceHealth() {
-    if (!this.engine) return { state: "unavailable" };
+    if (!this.engineReady()) return { state: "unavailable" };
     try {
       const health = await this.engine.serviceHealth();
       return { state: health?.state ?? "unavailable", detail: health?.detail ?? null };
@@ -673,7 +694,7 @@ export class CameraService {
   }
 
   async #storage() {
-    if (!this.engine) return { state: "unavailable" };
+    if (!this.engineReady()) return { state: "unavailable" };
     try {
       const storage = await this.engine.storage();
       return { state: storage?.state ?? "unavailable", detail: storage?.detail ?? null };

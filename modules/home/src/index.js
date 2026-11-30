@@ -17,4 +17,8 @@ export * from "./services/engine.adapter.js";
 export { assembleHomeModule } from "./assemble.js";
 export { createHomeRouter } from "./routes.js";
 export * from "./services/camera.discovery.service.js";
+export * from "./services/engine.pairing.service.js";
+export * from "./services/engine.pairing.client.js";
+export * from "./services/engine.browse.js";
+export * from "./services/engine.live.js";
 export * from "./services/discovery.camera.scanners.js";

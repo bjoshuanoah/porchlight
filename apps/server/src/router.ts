@@ -15,7 +15,8 @@ import type { FrontDoorAccountService, FrontDoorDeviceService } from "./routes/f
 import { assembleIdentityModule, treatAvatar } from "@porchlight/identity";
 import { assembleSocialModule } from "@porchlight/social";
 import { assembleAgentModule } from "@porchlight/agent";
-import { assembleHomeModule, createHttpEngineAdapter, createMqttEngineConsumer, ENGINE_DETECTIONS_PREFIX, DeviceDiscoveries, createMdnsDiscoverer, createSsdpDiscoverer, createCameraScanPipeline } from "@porchlight/home";
+import { assembleHomeModule, createHttpEngineAdapter, createMqttEngineConsumer, createEngineBrowse, ENGINE_DETECTIONS_PREFIX, DeviceDiscoveries, createMdnsDiscoverer, createSsdpDiscoverer, createCameraScanPipeline } from "@porchlight/home";
+import type { EngineAdapter, EngineSeamConfig, HomeModule } from "@porchlight/home";
 import { TRACKED_CLASSES, extendTrackedVocabulary } from "@porchlight/overwatch";
 import mqtt from "mqtt";
 import { loadConfig, saveConfig } from "@porchlight/shared";
@@ -115,6 +116,12 @@ export interface ServerOptions {
    */
   memberKvBackend?: KeyValueBackend | null;
   /**
+   * PORCH-170: the engine announcement browse seam override (tests inject
+   * a fake browse; production rides the real `_porchlight-engine._tcp`
+   * mDNS browse). Always the owner's explicit scan — never ambient.
+   */
+  engineBrowse?: { size: number; scan(): Promise<{ engines: Array<{ id: string; name: string | null; host: string; port: number; health: { reachable: boolean; state: string; summary?: string | null } }>; scans: Array<{ source: string; ok: boolean; detail: string }> }> } | null;
+  /**
    * PORCH-165: per-class inference providers overriding the hub's network
    * providers of record (createHubInferenceProviders over the
    * inference_endpoints collection). Contract-test seam through the SAME
@@ -140,11 +147,23 @@ function createEngineDetectionPublisher(busUrl: string, log: ((line: string) => 
   const sink = log ?? ((line: string) => console.error(line));
   const client = mqtt.connect(busUrl, { clientId: "porchlight-recognition-publish", reconnectPeriod: 5000, clean: true });
   client.on("error", (error) => sink(`[engine-publish] connection error: ${error.message}`));
-  return async (detection: { camera: string; trackId: string; cls: string; conf: number; t?: number; provider: string }): Promise<void> => {
-    const topic = `${ENGINE_DETECTIONS_PREFIX}/${detection.camera}/${detection.cls}`;
-    const { promise, resolve, reject } = Promise.withResolvers<void>();
-    client.publish(topic, JSON.stringify(detection), { qos: 0 }, (error) => (error ? reject(error) : resolve()));
-    return promise;
+  return {
+    /** PORCH-170: the stale bus drains on a re-point before the new one dials. */
+    close: () =>
+      new Promise<void>((resolve) => {
+        if (!client.connected) {
+          client.end(true);
+          resolve();
+          return;
+        }
+        client.end(false, {}, () => resolve());
+      }),
+    publish: async (detection: { camera: string; trackId: string; cls: string; conf: number; t?: number; provider: string }): Promise<void> => {
+      const topic = `${ENGINE_DETECTIONS_PREFIX}/${detection.camera}/${detection.cls}`;
+      const { promise, resolve, reject } = Promise.withResolvers<void>();
+      client.publish(topic, JSON.stringify(detection), { qos: 0 }, (error) => (error ? reject(error) : resolve()));
+      return promise;
+    },
   };
 }
 
@@ -174,6 +193,9 @@ export interface OgTagSet {
  */
 export function createServerRouter(options: ServerOptions): { api: Router; wellKnown: Router | null; realtime: unknown; ogTags: ((path: string) => Promise<OgTagSet | null>) | null; agentChat: AgentChatGatewayOptions | null } {
   const router: Router = Router();
+  // PORCH-170: the assembled home module reference the front door's
+  // machine-local engine connect route reads (null when home serving is off).
+  let assembledHomeRef: HomeModule | null = null;
   // Auth-scoped JSON is never cacheable: a browser-conditional revalidation
   // (304) carries no body, and a member's cached read would otherwise
   // silently degrade to empty on every revisit.
@@ -489,20 +511,79 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
     // engine's detection/entity events feed automations from there.
     // PORCH-139: the engine bridge seam builds from the runtime config of
     // record — unwired config assembles a fail-closed bridge.
-    const engineConfig = options.config.engine ?? { baseUrl: null, busUrl: null, secret: null };
-    const engine = engineConfig.baseUrl && engineConfig.secret
-      ? createHttpEngineAdapter({ baseUrl: engineConfig.baseUrl })
-      : null;
-    const engineSecret = engineConfig.secret ?? null;
-    const onEngineEvent = engineConfig.busUrl
-      ? (handler: (detection: Record<string, unknown>) => Promise<unknown>) => {
-          createMqttEngineConsumer({
-            url: engineConfig.busUrl!,
-            log: options.log ?? undefined,
-            onEvent: handler,
-          });
-        }
-      : undefined;
+    // PORCH-170: the seam is LIVE. The pairing write re-points config.engine
+    // after boot, and every engine consumer re-resolves per call — the
+    // no-restart law (the pair flow reports connected while the hub runs).
+    // The MQTT detection-bus consumers are rebuilt on a re-point, stale
+    // clients draining first so a replaced bus never keeps feeding.
+    const engineConfigDir = options.bootstrap.configDir;
+    const ENGINE_SEAM_NULL = { baseUrl: null, busUrl: null, secret: null, statusUrl: null };
+    const readEngineConfigFile = (): PorchlightConfig | null => {
+      try {
+        return loadConfig(engineConfigDir);
+      } catch {
+        return null;
+      }
+    };
+    const readEngineConfig = (): EngineSeamConfig =>
+      readEngineConfigFile()?.engine ?? (options.config.engine as EngineSeamConfig) ?? { ...ENGINE_SEAM_NULL };
+    const engineAdapterCache = new Map<string, EngineAdapter>();
+    const engineProvider = (): EngineAdapter | null => {
+      const cfg = readEngineConfig();
+      if (!cfg.baseUrl || !cfg.secret) return null;
+      const key = `${cfg.baseUrl}|${cfg.secret}`;
+      let adapter = engineAdapterCache.get(key);
+      if (!adapter) {
+        adapter = createHttpEngineAdapter({ baseUrl: cfg.baseUrl });
+        engineAdapterCache.set(key, adapter);
+      }
+      return adapter;
+    };
+    const engineSecretProvider = (): string | null => readEngineConfig().secret ?? null;
+    const engineBus = {
+      homeHandler: null as ((detection: Record<string, unknown>) => Promise<unknown>) | null,
+      homeConsumer: null as { status(): Record<string, unknown>; close(): Promise<void> } | null,
+      recognition: null as ((busUrl: string | null) => Promise<void>) | null,
+    };
+    const onEngineEvent = (handler: (detection: Record<string, unknown>) => Promise<unknown>) => {
+      engineBus.homeHandler = handler;
+      const busUrl = readEngineConfig().busUrl;
+      if (busUrl) {
+        engineBus.homeConsumer = createMqttEngineConsumer({
+          url: busUrl,
+          log: options.log ?? undefined,
+          onEvent: handler,
+        });
+      }
+      return null;
+    };
+    // The re-wire of record behind the pairing write (the config seam's
+    // write callback): home consumer first, then the recognition plane's
+    // publisher + subscription bus (registered by the recognition block).
+    let rewireEngineBus: (engine: EngineSeamConfig) => Promise<void> = async () => {};
+    const engineConfigSeam = {
+      read: (): EngineSeamConfig => readEngineConfig(),
+      write: async (engine: EngineSeamConfig | null): Promise<EngineSeamConfig> => {
+        const current = readEngineConfigFile() ?? options.config;
+        const merged: PorchlightConfig = { ...current, engine: { ...ENGINE_SEAM_NULL, ...(engine ?? {}) } };
+        const saved = saveConfig(engineConfigDir, merged);
+        await rewireEngineBus(saved.engine ?? { ...ENGINE_SEAM_NULL });
+        return saved.engine ?? { ...ENGINE_SEAM_NULL };
+      },
+    };
+    // The CLI fallback's actor resolution (PORCH-170): the hub's own owner
+    // (the identity plane's account of record) and their first home — the
+    // machine-local ops token already authenticated the operator, so the
+    // pairing flow treats the actor as authenticated.
+    let assembledHome: HomeModule | null = null;
+    const engineMachineOwner = async (): Promise<{ did: string; homeId: string } | null> => {
+      if (!identityModule || !assembledHome) return null;
+      const account = (await identityModule.accountService.get()) as { did?: string } | null;
+      if (!account?.did) return null;
+      const homes = (await assembledHome.homeService.homesForActor({ did: account.did })) as Array<{ homeId?: string; _id?: string }>;
+      const homeId = homes[0]?.homeId ?? homes[0]?._id ?? null;
+      return homeId ? { did: account.did, homeId: String(homeId) } : null;
+    };
     // PORCH-161: discovery-first device onboarding — the hub builds the
     // LAN scan sources of record at the transport layer: the DNS-SD browse
     // (Matter commissioning candidates first-class, HomeKit, ESPHome) and
@@ -532,8 +613,16 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
         familiesForMember: (did: string) => identityModule!.familyService.familiesForMember(did),
       },
       // PORCH-139: the engine bridge seam from the config of record.
-      engine,
-      engineSecret,
+      // PORCH-170: live resolution — the pairing write re-points it, no
+      // restart; the pairing flow rides the module with the hub-built
+      // browse + config seam and the machine-local CLI actor resolution.
+      engineProvider,
+      engineSecretProvider,
+      enginePairing: {
+        browse: options.engineBrowse ?? createEngineBrowse(),
+        engineConfig: engineConfigSeam,
+        machineOwner: engineMachineOwner,
+      },
       onEngineEvent,
       // PORCH-161: the discovery seam implementations.
       discoveries,
@@ -542,6 +631,33 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       log: options.log ?? null,
     });
     router.use("/home", homeModule.api);
+    // PORCH-170: the assembled module is now reachable for the machine-local
+    // CLI actor resolution, and the pairing write's bus re-wire is live.
+    assembledHome = homeModule as HomeModule;
+    assembledHomeRef = assembledHome;
+    rewireEngineBus = async (engine: EngineSeamConfig): Promise<void> => {
+      if (engineBus.homeConsumer) {
+        const stale = engineBus.homeConsumer;
+        engineBus.homeConsumer = null;
+        try {
+          await stale.close();
+        } catch {
+          /* a half-drained stale client never blocks the re-point */
+        }
+      }
+      const busUrl = engine?.busUrl ?? null;
+      if (engineBus.homeHandler && busUrl) {
+        engineBus.homeConsumer = createMqttEngineConsumer({
+          url: busUrl,
+          log: options.log ?? undefined,
+          onEvent: engineBus.homeHandler,
+        });
+      }
+      await engineBus.recognition?.(busUrl);
+      (options.log ?? ((line: string) => console.log(line)))(
+        `[engine] connection of record re-pointed — the bridge re-resolves live (${busUrl ? "detection bus attached" : "no detection bus on the connection"})`,
+      );
+    };
     // PORCH-148: the agent module's model-profile machinery mounts under the
     // hub's JSON /api prefix on the SAME identity perimeter — the device-bound
     // identity plane verifies every session, the hub-admin fact resolves
@@ -624,9 +740,45 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       // bus when the bus of record exists; absent, classification still
       // runs and lands as detection rows — nothing publishes. Tracked
       // classes of record stay @porchlight/overwatch's static set.
-      const publishDetection = engineConfig.busUrl
-        ? createEngineDetectionPublisher(engineConfig.busUrl, options.log ?? null)
+      // PORCH-170: publisher + subscription are LIVE — a pairing write
+      // re-points the bus of record and this block re-wires both, the
+      // stale client draining first so a replaced bus never keeps feeding.
+      interface EngineDetectionFact { camera: string; trackId: string; cls: string; conf: number; t?: number; provider: string }
+      let recognitionPublisher: { publish(fact: EngineDetectionFact): Promise<void>; close(): Promise<void> } | null = readEngineConfig().busUrl
+        ? createEngineDetectionPublisher(readEngineConfig().busUrl as string, options.log ?? null)
         : null;
+      let recognitionConsumer: { close(): Promise<void> } | null = null;
+      engineBus.recognition = async (busUrl: string | null): Promise<void> => {
+        if (recognitionPublisher) {
+          const stalePublisher = recognitionPublisher;
+          recognitionPublisher = null;
+          try {
+            await stalePublisher.close();
+          } catch {
+            /* a half-drained stale publisher never blocks the re-point */
+          }
+        }
+        if (recognitionConsumer) {
+          const staleConsumer = recognitionConsumer;
+          recognitionConsumer = null;
+          try {
+            await staleConsumer.close();
+          } catch {
+            /* a half-drained stale consumer never blocks the re-point */
+          }
+        }
+        if (busUrl) {
+          recognitionPublisher = createEngineDetectionPublisher(busUrl, options.log ?? null);
+          recognitionConsumer = createMqttEngineConsumer({
+            url: busUrl,
+            clientId: "porchlight-recognition",
+            log: options.log ?? undefined,
+            onEvent: (detection: Record<string, unknown>) => recognitionPlane.ingestEngineDetection(detection),
+          });
+        }
+      };
+      const publishDetection = (fact: EngineDetectionFact): Promise<void> =>
+        recognitionPublisher ? recognitionPublisher.publish(fact) : Promise.resolve();
       // PORCH-142: the trained vocabulary of record re-extends the entity
       // layer's tracked set — once at boot, then after every watchlist
       // mutation (the plane's onVocabularyChanged hook). Never fatal.
@@ -659,13 +811,9 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       // SAME detections the home module's event ingest consumes. Only
       // recognition-bearing evidence (bus `reid`, locally read `plateText`)
       // triggers a run; the switch of record bites before anything runs.
-      if (engineConfig.busUrl) {
-        createMqttEngineConsumer({
-          url: engineConfig.busUrl,
-          clientId: "porchlight-recognition",
-          log: options.log ?? undefined,
-          onEvent: (detection: Record<string, unknown>) => recognitionPlane.ingestEngineDetection(detection),
-        });
+      // PORCH-170: the same re-wireable seam (never a second pathway).
+      if (readEngineConfig().busUrl) {
+        void engineBus.recognition(readEngineConfig().busUrl);
       }
     }
   }
@@ -712,6 +860,9 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       // update surface — one minted token, one compare).
       reauth: reauthService,
       verifyOpsToken: (token: string | null) => (token ? update.verifyToken(token) : false),
+      // PORCH-170: the machine-local engine connect fallback rides the same
+      // pairing flow of record the family app uses (no second mechanic).
+      engineConnect: assembledHomeRef?.enginePairingService ?? null,
       hubUrl,
       // PORCH-019: 401 auth-failure capture.
       log: options.log ?? null,

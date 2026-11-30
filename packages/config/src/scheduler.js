@@ -62,7 +62,16 @@ export function createScheduler({ profiles, now = () => new Date() }) {
 				}
 			}
 			// Exiting edge: the window(s) we were in have all ended → home.
+			// PORCH-170 (CI finding): a scheduler constructed mid-window (the
+			// HTTP server boots on the real clock) inherits a baseline OUTSIDE
+			// any activation — the first off-tick is an exit edge with nothing
+			// ever scheduled-active, and reporting a deactivation event for
+			// nothing is the wall-clock flake. The edge only clears what is
+			// actually active; an inactive baseline reports no event.
 			if (inWas.length > 0 && inNow.length === 0) {
+				if (!profiles.activeState().profileId) {
+					return { activated: null, deactivated: false };
+				}
 				const deactivated = profiles.deactivate();
 				return { activated: null, deactivated };
 			}

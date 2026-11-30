@@ -17,8 +17,12 @@ import {
 	createTranscriptCascade,
 } from "@porchlight/transcript";
 import { resolveHal } from "@porchlight/hal";
+import os from "node:os";
+import { readPlatformConfig, writePlatformConfig } from "@porchlight/config";
 import { aggregateHealth, createStatusServer } from "./status-page.js";
 import { loadPlatformConfig } from "./config.js";
+import { createEnginePairing } from "./pairing.js";
+import { createEngineAnnouncer } from "./announce.js";
 import { runNetworkProbe } from "./tcc.js";
 
 /**
@@ -67,6 +71,9 @@ function defaultLocalNetworkProbe(log) {
  *   transcriptionEnabledFor?: (cameraId: string) => Promise<boolean|{value: boolean, source: string}>|boolean|{value: boolean, source: string},
  *   transcriptionEventReader?: (span: {cameraId: string, from: number, to: number}) => Promise<{data: Float32Array, sampleRate: number}|null>,
  *   transcriptionWindowMs?: number,
+ *   platformConfigPath?: string,
+ *   announce?: boolean,
+ *   bonjour?: unknown,
  * }} opts
  */
 export async function startPlatformRuntime(opts = {}) {
@@ -77,7 +84,12 @@ export async function startPlatformRuntime(opts = {}) {
 		halStatus,
 		localNetworkProbe,
 		localNetworkProbeMs = 60_000,
+		platformConfigPath,
+		// The announcer is runtime wiring, not a family surface: enabled unless
+		// the caller or the config of record explicitly opts out (tests).
+		announce = /** @type {boolean|undefined} */ (opts.announce ?? /** @type {any} */ (config).announce),
 	} = opts;
+	const shouldAnnounce = announce !== false;
 	// The bus FIRST (PORCH-129 ac-1, the vetting decision in
 	// docs/event-bus-transport.md): the engine's event bus is provisioned by
 	// the product's own setup — an embedded MQTT broker bound to loopback,
@@ -203,13 +215,76 @@ export async function startPlatformRuntime(opts = {}) {
 		transcription,
 		bus: broker ? broker.status() : { transport: "mqtt", mode: "external", state: "external", url: /** @type {string} */ (config.busUrl), clients: null },
 	});
+	// The pairing state machine (PORCH-170): engineId generated ONCE and
+	// persisted into the config of record, the single-use pairing code on the
+	// console, and the accept step that writes bridgeSecret back through the
+	// same atomic persist contract the rest of the platform uses. Without a
+	// config path the pairing runs memory-only — a stated line, tests only.
+	/** @returns {string|null} The engine's seam port of record, or null. */
+	const seamPort = () => {
+		const port = runtimeConfig.port;
+		return Number.isInteger(port) && port > 0 ? /** @type {number} */ (port) : null;
+	};
+	/** The machine's LAN address of record (first non-internal IPv4), or null. */
+	const lanAddress = () => {
+		for (const addrs of Object.values(os.networkInterfaces())) {
+			for (const addr of addrs ?? []) {
+				if (addr.family === "IPv4" && !addr.internal) return addr.address;
+			}
+		}
+		return null;
+	};
+	const isLoopbackPeer = (peer) => {
+		if (!peer) return false;
+		const addr = peer.startsWith("::ffff:") ? peer.slice(7) : peer;
+		return addr === "::1" || addr === "127.0.0.1" || addr.startsWith("127.");
+	};
+	const pairing = createEnginePairing({
+		...(platformConfigPath
+			? {
+					readDoc: () => readPlatformConfig(platformConfigPath),
+					persist: (patch) => writePlatformConfig(platformConfigPath, { ...readPlatformConfig(platformConfigPath), ...patch }),
+				}
+			: {}),
+		busUrl: () => runtimeConfig.busUrl ?? null,
+		// The pairing never guesses an address: the runtime resolves the peer.
+		getPeerBase: (peerAddress) => {
+			const port = seamPort();
+			if (!peerAddress || !port) return null;
+			if (isLoopbackPeer(peerAddress)) return `http://127.0.0.1:${port}`;
+			const lan = lanAddress();
+			return lan ? `http://${lan}:${port}` : null;
+		},
+		health: aggregate,
+		log,
+	});
 	const status = createStatusServer({
 		aggregate,
 		port: /** @type {number} */ (runtimeConfig.statusPort ?? 8970),
 		host: /** @type {string} */ (runtimeConfig.statusHost ?? "0.0.0.0"),
+		pairing,
 	});
 	await status.listening();
 	log(`[runtime] status page on http://${runtimeConfig.statusHost ?? "0.0.0.0"}:${runtimeConfig.statusPort ?? 8970}/`);
+	// Discovery AFTER the health plane answers (PORCH-170): the engine is only
+	// discoverable once its status surface is up to speak for it. Any mDNS
+	// failure is a stated, non-fatal line — the daemon stays up.
+	/** @type {ReturnType<typeof createEngineAnnouncer>|null} */
+	let announcer = null;
+	if (shouldAnnounce) {
+		announcer = createEngineAnnouncer({
+			name: `Porchlight engine ${pairing.name() ?? pairing.engineId().slice(0, 8)}`,
+			port: /** @type {number} */ (runtimeConfig.statusPort ?? 8970),
+			txt: () => ({ id: pairing.engineId(), name: pairing.name() ?? "engine", v: version }),
+			bonjour: opts.bonjour ?? null,
+			logger: log,
+		});
+		announcer.start();
+	}
+	const announceInterval = announcer
+		? setInterval(() => announcer?.refresh(), 30_000) // renamed engines re-announce under their current name
+		: null;
+	announceInterval?.unref();
 	await runProbe(); // the first probe rides boot — the page is already up and stating "unprobed"
 	const interval = setInterval(() => { void runProbe(); }, localNetworkProbeMs);
 	interval.unref();
@@ -221,12 +296,16 @@ export async function startPlatformRuntime(opts = {}) {
 		aggregate,
 		transcription,
 		broker,
+		pairing,
+		announcer,
 		/** @type {string} */
 		busUrl: /** @type {string} */ (runtimeConfig.busUrl),
 		/** @returns {Promise<void>} */
 		stop: async () => {
 			clearInterval(interval);
+			clearInterval(announceInterval);
 			await status.close();
+			await announcer?.stop();
 			// The recorder stops before the manager: its recordings drain from
 			// the manager's relay lanes, so the manager closes last — and the
 			// bus closes after every client has drained from it (PORCH-129).
@@ -246,7 +325,7 @@ export async function startPlatformRuntime(opts = {}) {
  */
 export async function runDaemon({ configPath, version = "unknown", signals = true, log = console.log } = {}) {
 	const config = loadPlatformConfig(configPath);
-	const rt = await startPlatformRuntime({ config, version, log });
+	const rt = await startPlatformRuntime({ config, version, log, platformConfigPath: configPath });
 	if (signals) {
 		let stopping = false;
 		const onSignal = () => {

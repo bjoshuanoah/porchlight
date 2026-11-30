@@ -208,6 +208,10 @@ export function createConfigService(opts = {}) {
 }
 
 export { wireComputeRepoints };
+// PORCH-170: the engine's pairing state reads and atomically persists the
+// platform config of record at <root>/config/config.yaml — the same
+// read/write contract the config server uses.
+export { readPlatformConfig, writePlatformConfig } from "./compute.js";
 
 // The PORCH-130 creators, exported for their own seams: the segment index,
 // the entity event feed, and the first-run wizard service.

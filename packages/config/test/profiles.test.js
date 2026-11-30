@@ -156,6 +156,26 @@ test("deleting the active profile clears the activation", () => {
 	}
 });
 
+// PORCH-170 (CI finding): a scheduler constructed INSIDE a scheduled window
+// (e.g. the hub booting at night, real clock) inherits that in-window
+// baseline with nothing scheduled-active. When the window later exits, the
+// edge finds no activation to clear — the exit reports no event, never a
+// synthetic deactivation of nothing.
+test("a scheduler constructed mid-window clears nothing when the window exits", () => {
+	const { service, cleanup } = makeService({ now: clockAt("2026-06-15T23:00:00") }); // inside the night window
+	try {
+		service.base.setScope("_default", { recordingMode: "continuous" });
+		service.profiles.create({
+			name: "night_watch",
+			knobs: { recordingMode: "event" },
+			schedule: { start: "22:00", end: "06:00", days: [0, 1, 2, 3, 4, 5, 6] },
+		});
+		assert.deepEqual(service.scheduler.tick("2026-06-16T07:00:00"), { activated: null, deactivated: false }, "the window exit found nothing scheduled-active to clear");
+	} finally {
+		cleanup();
+	}
+});
+
 test("schedule edge switching with an injected clock (midnight-crossing window)", () => {
 	const { service, cleanup } = makeService({ now: clockAt("2026-06-15T12:00:00") }); // Monday noon
 	try {

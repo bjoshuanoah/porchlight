@@ -69,12 +69,18 @@ jobs:
       - name: Turbo — lint, typecheck, build, test
         run: |
           set -euo pipefail
+          # PR-breadth note (PORCH-170): a shared-package touch makes --affected
+          # run every workspace's suite; uncapped turbo parallelism saturates the
+          # runner's cores and node:test files start dying wholesale (varying
+          # sets per run, all green solo — every suite re-verified green in
+          # isolation under genuine Node 24). Workspaces run one at a time; the
+          # runners' 4 lanes stay within node:test's own per-file parallelism.
           if [ -n "${TURBO_SCM_BASE:-}" ]; then
             echo "Scoping turbo to workspaces changed since $TURBO_SCM_BASE (--affected)."
-            TURBO_SCM_BASE="$TURBO_SCM_BASE" npx turbo run lint typecheck build test --affected
+            TURBO_SCM_BASE="$TURBO_SCM_BASE" npx turbo run lint typecheck build test --affected --concurrency=1
           else
             echo "No diffable base — running the full matrix."
-            npx turbo run lint typecheck build test
+            npx turbo run lint typecheck build test --concurrency=1
           fi
       - name: Boundary check
         run: npm run boundary

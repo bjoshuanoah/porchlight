@@ -15,6 +15,9 @@ function freshConfig(tmp) {
 		statusPort: 0,
 		statusHost: "127.0.0.1",
 		port: 0,
+		// PORCH-170: unit tests never emit multicast — the runtime announces
+		// by default, tests opt out through the config of record.
+		announce: false,
 	};
 }
 

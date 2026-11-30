@@ -272,24 +272,128 @@ ${rows}
 }
 
 /**
+ * The engine status HTTP surface (node:http only — repo law). With the
+ * optional `pairing` seam wired, it also serves the hub pairing routes:
+ * GET /pairing/status, POST /pairing/claim, POST /pairing/accept (PORCH-170)
+ * and gates /health with the bridge credential when one is configured. Every
+ * pairing response computes its addresses THROUGH the pairing state machine —
+ * this layer never guesses a URL: it only passes the socket peer in.
  * @param {{ aggregate: () => ReturnType<typeof aggregateHealth>, port: number,
- *           host?: string }} opts
+ *           host?: string,
+ *           pairing?: import("./pairing.js").EnginePairing | null }} opts
  */
-export function createStatusServer({ aggregate, port, host = "0.0.0.0" }) {
+export function createStatusServer({ aggregate, port, host = "0.0.0.0", pairing = null }) {
+	/** Hard ceiling for pairing request bodies (an 8KB envelope is generous for {code, secret}). */
+	const BODY_LIMIT = 8 * 1024;
+
+	/** @type {(req: import("node:http").IncomingMessage, res: import("node:http").ServerResponse, onBody: (body: string) => void) => void} */
+	const readBody = (req, res, onBody) => {
+		let size = 0;
+		let aborted = false;
+		/** @type {Buffer[]} */
+		const chunks = [];
+		req.on("data", (chunk) => {
+			if (aborted) return;
+			size += /** @type {Buffer} */ (chunk).length;
+			if (size > BODY_LIMIT) {
+				aborted = true;
+				res.writeHead(413, { "content-type": "application/json" });
+				res.end(JSON.stringify({
+					error: "too-large",
+					message: "That request was too large. Send just the pairing code and the access key.",
+				}));
+				// Drain what already left the client; the answer is stated.
+				return;
+			}
+			chunks.push(chunk);
+		});
+		req.on("end", () => {
+			if (aborted) return;
+			aborted = true;
+			onBody(Buffer.concat(chunks).toString("utf8"));
+		});
+		req.on("error", () => {
+			if (aborted) return;
+			aborted = true;
+		});
+	};
+
+	/** @type {(body: unknown) => Record<string, unknown>|null} */
+	const parseJson = (body) => {
+		try {
+			const parsed = JSON.parse(body);
+			return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+		} catch {
+			return null;
+		}
+	};
+
 	const server = http.createServer((req, res) => {
 		const url = req.url ?? "/";
 		if (url === "/health" || url === "/health/") {
+			// The bridge gate (PORCH-170): a presented engine access key is
+			// verified against the pairing state of record BEFORE the
+			// aggregate leaves the process. No configured secret or no header
+			// — the console plane is unchanged.
+			const presented = req.headers["x-porchlight-engine-secret"];
+			if (pairing && typeof presented === "string" && presented.length > 0) {
+				const verdict = pairing.verify({ secret: presented });
+				if (verdict === true) {
+					res.writeHead(200, { "content-type": "application/json" });
+					res.end(JSON.stringify({ ...aggregate(), verifiedSecret: true }));
+					return;
+				}
+				if (verdict === false) {
+					res.writeHead(403, { "content-type": "application/json" });
+					res.end(JSON.stringify({
+						state: "secret-refused",
+						message: "The request didn't carry the right access key — it was turned away.",
+					}));
+					return;
+				}
+				// {state: "unconfigured"} — no secret of record: keep the
+				// no-secret console behavior.
+			}
 			res.writeHead(200, { "content-type": "application/json" });
 			res.end(JSON.stringify(aggregate()));
 			return;
+		}
+		if (url === "/pairing/status") {
+			if (!pairing) return notFound(res);
+			res.writeHead(200, { "content-type": "application/json" });
+			res.end(JSON.stringify(pairing.status()));
+			return;
+		}
+		if (url === "/pairing/claim") {
+			if (!pairing) return notFound(res);
+			return readBody(req, res, (body) => {
+				const parsed = parseJson(body);
+				if (!parsed) return badRequest(res);
+				const result = pairing.claim({ code: asString(parsed.code), peerAddress: peerOf(req) });
+				sendJson(res, result.ok ? 200 : 403, result);
+			});
+		}
+		if (url === "/pairing/accept") {
+			if (!pairing) return notFound(res);
+			return readBody(req, res, (body) => {
+				const parsed = parseJson(body);
+				if (!parsed || typeof parsed.code !== "string" || typeof parsed.secret !== "string" || !parsed.secret) {
+					return badRequest(res, "The request needs the pairing code and the access key as plain JSON.");
+				}
+				const result = pairing.accept({
+					code: parsed.code,
+					secret: parsed.secret,
+					peerAddress: peerOf(req),
+				});
+				sendJson(res, result.ok ? 200 : 403, result);
+			});
 		}
 		if (url === "/" || url.startsWith("/?") || url === "/index.html" || url === "/status") {
 			res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
 			res.end(renderStatusHtml(aggregate()));
 			return;
 		}
-		res.writeHead(404, { "content-type": "application/json" });
-		res.end(JSON.stringify({ error: "not-found" }));
+		notFound(res);
 	});
 	server.listen(port, host);
 	return {
@@ -301,6 +405,37 @@ export function createStatusServer({ aggregate, port, host = "0.0.0.0" }) {
 		}),
 		close: () => new Promise((resolve) => server.close(() => resolve())),
 	};
+}
+
+/** @param {import("node:http").ServerResponse} res */
+function notFound(res) {
+	res.writeHead(404, { "content-type": "application/json" });
+	res.end(JSON.stringify({ error: "not-found" }));
+}
+
+/** @param {import("node:http").ServerResponse} res @param {string} [message] */
+function badRequest(res, message = "The request body wasn't readable — send the pairing code as plain JSON.") {
+	res.writeHead(400, { "content-type": "application/json" });
+	res.end(JSON.stringify({
+		error: "bad-request",
+		message,
+	}));
+}
+
+/** @param {import("node:http").ServerResponse} res @param {unknown} payload */
+function sendJson(res, status, payload) {
+	res.writeHead(status, { "content-type": "application/json" });
+	res.end(JSON.stringify(payload));
+}
+
+/** @param {unknown} v @returns {string|null} */
+function asString(v) {
+	return typeof v === "string" ? v : null;
+}
+
+/** @param {import("node:http").IncomingMessage} req @returns {string|null} */
+function peerOf(req) {
+	return req.socket?.remoteAddress ?? null;
 }
 
 import http from "node:http";

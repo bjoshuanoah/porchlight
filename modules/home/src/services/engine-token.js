@@ -21,10 +21,18 @@ function hmac(secret, payload) {
   return createHmac("sha256", String(secret)).update(payload).digest("base64url");
 }
 
-export function createEngineTokenService({ secret, now = defaultNow, ttlSeconds = 300 } = {}) {
-  if (typeof secret !== "string" || secret.length === 0) {
-    throw new Error("engine token secret required");
-  }
+/**
+ * The secret of record is a static string (tests, boot-wired config) or a
+ * live provider (PORCH-170: the pairing write re-points the connection of
+ * record after boot, so mint/verify resolve the CURRENT secret per call).
+ * An unwired provider resolves null and mint/verify fail closed.
+ */
+export function createEngineTokenService({ secret, secretProvider = null, now = defaultNow, ttlSeconds = 300 } = {}) {
+  const resolveSecret = () => {
+    if (typeof secretProvider === "function") return secretProvider() ?? null;
+    if (typeof secret !== "string" || secret.length === 0) return null;
+    return secret;
+  };
   return {
     ttl: ttlSeconds,
     /**
@@ -39,18 +47,26 @@ export function createEngineTokenService({ secret, now = defaultNow, ttlSeconds 
         error.code = "E_VALIDATION";
         throw error;
       }
+      const mintSecret = resolveSecret();
+      if (!mintSecret) {
+        const error = new Error("The camera bridge can't mint engine sessions yet — the engine connection isn't configured.");
+        error.code = "E_ENGINE_NOT_CONNECTED";
+        throw error;
+      }
       const issuedAt = Math.floor(parseEpoch(now()));
       const exp = issuedAt + Math.max(1, Math.floor(ttl));
       const claims = { v: 1, did, homeId, cameras: (cameras ?? []).map(String), iat: issuedAt, exp };
       const payload = b64url(canonicalJson(claims));
-      return PREFIX + payload + "." + hmac(secret, payload);
+      return PREFIX + payload + "." + hmac(mintSecret, payload);
     },
     /** Verify one token: shape, signature (timing-safe), and expiry. */
     verify(token) {
       if (typeof token !== "string" || !token.startsWith(PREFIX)) return null;
       const [payload, signature] = token.slice(PREFIX.length).split(".");
       if (!payload || !signature) return null;
-      const expected = hmac(secret, payload);
+      const verifySecret = resolveSecret();
+      if (!verifySecret) return null;
+      const expected = hmac(verifySecret, payload);
       const actual = Buffer.from(signature);
       const check = Buffer.from(expected);
       if (actual.length !== check.length || !timingSafeEqual(actual, check)) return null;

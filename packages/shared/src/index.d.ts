@@ -61,6 +61,13 @@ export interface PorchlightConfig {
     baseUrl: string | null;
     busUrl: string | null;
     secret: string | null;
+    /**
+     * PORCH-170: the engine's health/pairing plane of record — the surface
+     * the hub verifies the bridge live on (health plane reachable with the
+     * issued secret) and live-reads the connection state from. Null on
+     * unwired or pre-pairing (hand-edit era) connections.
+     */
+    statusUrl?: string | null;
   };
 }
 
