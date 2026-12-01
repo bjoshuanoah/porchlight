@@ -104,7 +104,7 @@ export function createHubInferenceProviders({ endpoints, secrets = null, fetchIm
       messages: chatMessages(call),
       stream: streaming,
     };
-    if (Array.isArray(call?.tools) && call.tools.length > 0) body.tools = call.tools;
+    if (Array.isArray(call?.tools) && call.tools.length > 0) body.tools = wireTools(call.tools);
     let response;
     try {
       response = await fetchImpl(new URL("/chat/completions", row.serviceAddress), {
@@ -133,7 +133,7 @@ export function createHubInferenceProviders({ endpoints, secrets = null, fetchIm
       messages: chatMessages(call),
       stream: streaming,
     };
-    if (Array.isArray(call?.tools) && call.tools.length > 0) body.tools = call.tools;
+    if (Array.isArray(call?.tools) && call.tools.length > 0) body.tools = wireTools(call.tools);
     let response;
     try {
       response = await fetchImpl(new URL("/api/chat", row.serviceAddress), {
@@ -156,6 +156,30 @@ export function createHubInferenceProviders({ endpoints, secrets = null, fetchIm
     "openai-spec": { name: "openai-spec", providerClass: "openai-spec", complete: completeOpenAISpec },
     "local-server": { name: "local-server", providerClass: "local-server", complete: completeLocalServer },
   };
+}
+
+/**
+ * The registry hands over its own descriptors ({name, description, uiRoute,
+ * homeScope?, run}) — never wire-shaped tool declarations. THE WIRE needs
+ * the OpenAI/Ollama common shape {type: "function", function: {name,
+ * description, parameters}} and BOTH protocols refuse anything else
+ * (Ollama: HTTP 500 "Unsupported tool type" — the Nov 30 member-agent
+ * "Degraded — provider could not answer" wave). Descriptors carry no
+ * argument schema of record, so every projected function declares the
+ * empty-object schema; the runtime's settled-answer law (arguments parse
+ * or the turn refuses) already guards interpretation.
+ */
+function wireTools(tools) {
+	return tools
+		.filter((tool) => typeof tool?.name === "string" && tool.name.length > 0)
+		.map((tool) => ({
+			type: "function",
+			function: {
+				name: tool.name,
+				description: typeof tool.description === "string" ? tool.description : "",
+				parameters: { type: "object", properties: {}, required: [] },
+			},
+		}));
 }
 
 /** The chat message projection both wire protocols share. */
