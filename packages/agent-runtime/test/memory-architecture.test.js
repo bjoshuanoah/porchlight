@@ -15,13 +15,15 @@ import assert from "node:assert/strict";
 import { AgentRuntime, MapBackend, SESSION_DEFAULT } from "../src/index.js";
 
 /**
- * The inference double: distinguishes the three seams the loop runs —
- * the conversational turn, the summarizer, and the drift check — and
- * records every call for driving assertions.
+ * The inference double: distinguishes the four seams the loop runs — the
+ * conversational turn, the summarizer, the drift evaluation/boundary
+ * machinery, and the titler — and records every call for driving
+ * assertions. The drift seam replies in the four-way verdict pipeline's
+ * JSON shape (PORCH-183).
  */
 function inferenceDouble({ script = null } = {}) {
 	const calls = [];
-	const state = { driftReply: "STAY" };
+	const state = { driftVerdict: "continue" };
 	const provider = {
 		name: "stub",
 		providerClass: "local-server",
@@ -32,7 +34,9 @@ function inferenceDouble({ script = null } = {}) {
 				const refreshed = /the fresh summary content/.test(call.messages.at(-1).content) ? " (refreshed)" : "";
 				return { text: `TITLE: Weekend Plans${refreshed}\nSUMMARY: The member plans to repaint the shed this weekend.${refreshed}` };
 			}
-			if (system.includes("You watch a family conversation for topic drift")) return { text: state.driftReply };
+			if (system.startsWith("You are a conversation topic drift detector.")) return { text: `{"verdict": "${state.driftVerdict}"}` };
+			if (system.startsWith("You are a conversation topic titler.")) return { text: "Thermostat Plans" };
+			if (system.startsWith("You are a conversation topic boundary detector.")) return { text: '{"boundary": 8}' };
 			if (typeof script === "function") return { ...(script(call) ?? {}), modelId: "glm-5.3" };
 			return { text: "settled answer", modelId: "glm-5.3" };
 		},
@@ -41,11 +45,11 @@ function inferenceDouble({ script = null } = {}) {
 }
 
 /** A runtime with the engine's timings made deterministic for tests. */
-function buildRuntime({ inference, backend, windowSize = 60, floor = 5, driftAfterTurns = 4, driftDebounceMs = 120000, summarizeDebounceMs = 0 } = {}) {
+function buildRuntime({ inference, backend, windowSize = 60, floor = 5, driftBatchSize = 5, summarizeDebounceMs = 0 } = {}) {
 	return new AgentRuntime({
 		inference,
 		...(backend ? { backend } : {}),
-		engine: { windowSize, floor, driftAfterTurns, driftDebounceMs, summarizeDebounceMs },
+		engine: { windowSize, floor, driftBatchSize, summarizeDebounceMs },
 	});
 }
 
@@ -103,7 +107,7 @@ test("ac-1: topic records carry the tri-state curation model — the guards hold
 test("ac-2: JIT summarization — debounced, idempotent, the 5-entry floor, all four triggers", async () => {
 	// The floor + idempotency.
 	const inf = inferenceDouble();
-	const runtime = buildRuntime({ inference: inf.provider, driftAfterTurns: 1, driftDebounceMs: 0 });
+	const runtime = buildRuntime({ inference: inf.provider, driftBatchSize: 1 });
 	const entity = runtime.agentFor("alice");
 	for (let i = 0; i < 4; i++) {
 		await entity.memory.append({ role: "user", text: `turn ${i}`, topic: "weekend" });
@@ -133,7 +137,7 @@ test("ac-2: JIT summarization — debounced, idempotent, the 5-entry floor, all 
 
 	// Debounced coalescing: two rapid triggers inside one window → one job.
 	const inf2 = inferenceDouble();
-	const runtime2 = buildRuntime({ inference: inf2.provider, driftAfterTurns: 1, driftDebounceMs: 0, summarizeDebounceMs: 25 });
+	const runtime2 = buildRuntime({ inference: inf2.provider, driftBatchSize: 1, summarizeDebounceMs: 25 });
 	const entity2 = runtime2.agentFor("alice");
 	for (let i = 0; i < 8; i++) {
 		await entity2.memory.append({ role: "user", text: `turn ${i}`, topic: "weekend" });
@@ -144,11 +148,13 @@ test("ac-2: JIT summarization — debounced, idempotent, the 5-entry floor, all 
 	await new Promise((r) => setTimeout(r, 60));
 	assert.equal(summarizerCalls(inf2.calls), 1, "two triggers inside the debounce window coalesce into one job");
 
-	// Trigger 1, the drift fork: drift detected → the boundary moves
-	// silently and the outgoing topic enters the summarization pipeline.
+	// Trigger 1, the drift fork: a fork verdict → the silent fork — the
+	// boundary moves (PORCH-183: boundary scan-back relocates the
+	// bleed-over rows), the new topic is the active pointer, and the
+	// outgoing topic enters the summarization pipeline.
 	const inf3 = inferenceDouble();
-	inf3.state.driftReply = "DRIFT: Thermostat Plans";
-	const runtime3 = buildRuntime({ inference: inf3.provider, driftAfterTurns: 1, driftDebounceMs: 0 });
+	inf3.state.driftVerdict = "fork";
+	const runtime3 = buildRuntime({ inference: inf3.provider, driftBatchSize: 1 });
 	const entity3 = runtime3.agentFor("alice");
 	await entity3.sessions.create({ id: SESSION_DEFAULT });
 	for (let i = 0; i < 8; i++) {
@@ -157,11 +163,13 @@ test("ac-2: JIT summarization — debounced, idempotent, the 5-entry floor, all 
 	}
 	await entity3.engine.driftCycle({ session: SESSION_DEFAULT });
 	assert.equal((await entity3.sessions.get(SESSION_DEFAULT)).activeTopic, "Thermostat Plans", "the drift fork moves the boundary silently");
-	assert.ok((await entity3.topics.byName("weekend")).summary, "the drift fork's outgoing topic rides the summarization pipeline");
+	const weekendAfterFork = await entity3.topics.byName("weekend");
+	assert.ok(weekendAfterFork.summary, "the drift fork's outgoing topic carries its regenerated final state");
+	assert.ok(weekendAfterFork.entryCount < 16, "the boundary relocation left the bleed-over rows out of the prior topic");
 
 	// Trigger 3, the always-on cycle's refresh: the active topic grows
 	// beyond the floor since its last summary → re-summarized in place.
-	inf3.state.driftReply = "STAY";
+	inf3.state.driftVerdict = "continue";
 	for (let i = 0; i < 6; i++) {
 		await entity3.memory.append({ role: "user", text: `thermostat turn ${i} — the fresh summary content`, topic: "Thermostat Plans", session: SESSION_DEFAULT });
 		await entity3.memory.append({ role: "agent", text: `thermo reply ${i}`, topic: "Thermostat Plans", session: SESSION_DEFAULT });

@@ -383,6 +383,49 @@ test("ac-4: the send path and surfaces name their conversation — no member-vis
   assertMemberVisible(turn, read, listed, created);
 });
 
+test("ac-1/ac-6 (PORCH-183): a drift fork announces the new topic live through the member fan-out — the runtime's topic event rides the one channel of record", async () => {
+  // A four-way pipeline double: the first windowed evaluation lands fork,
+  // the titler names the new subject, the boundary scan-back relocates the
+  // bleed-over rows.
+  let driftEvals = 0;
+  const provider = {
+    name: "stub-local",
+    providerClass: "local-server",
+    complete: async (call) => {
+      const system = call.messages?.[0]?.content ?? "";
+      if (system.startsWith("You are a conversation topic drift detector.")) {
+        return { text: ++driftEvals === 1 ? '{"verdict": "fork"}' : '{"verdict": "continue"}' };
+      }
+      if (system.startsWith("You are a conversation topic titler.")) return { text: "Backyard Lights" };
+      if (system.startsWith("You are a conversation topic boundary detector.")) return { text: '{"boundary": 10}' };
+      if (system.startsWith("You are a whole-topic conversation auditor.")) return { text: '{"outcome": "continue"}' };
+      if (system.startsWith("You write a topic's title and running summary")) return { text: "TITLE: Weekend Plans\nSUMMARY: the shed repaint decided." };
+      return { text: "settled answer", modelId: "stub-model" };
+    },
+  };
+  const { mod } = await setupHub({ providers: provider });
+  const service = mod.conversationService;
+  const created = (await service.createConversation(MEMBER, {})).conversation;
+  for (let i = 0; i < 8; i++) {
+    await service.send({ did: MEMBER, text: `the weekend plan part ${i}`, session: created.id });
+  }
+  // The pipeline cycle runs fire-and-forget after each settled turn (the
+  // always-on cadence); this drives it once more against the member's one
+  // runtime — the same engine the member's turns ride.
+  await service.memberEntity(MEMBER).engine.driftCycle({ session: created.id });
+  const forkRows = (fanout[0].concat(fanout[1])).filter((row) => row.event.type === "conversation.topic" && row.event.topic === "Backyard Lights");
+  assert.ok(forkRows.some((row) => row.did === MEMBER && row.event.session === created.id),
+    "the fork's new topic rode the member-scoped fan-out beside its session");
+  assert.ok(forkRows.every((row) => row.did === MEMBER), "the fan-out key is the member's own did");
+  assertMemberVisible(fanout[0], fanout[1]);
+  // The topics of record already carry the forked subject (one store; the
+  // re-read is what member surfaces do on arrival).
+  const topics = (await mod.memberMemoryService.topics(MEMBER)).topics;
+  assert.equal(topics.some((t) => t.topic === "Backyard Lights"), true, "the forked topic is on the member's topics of record");
+  const prior = topics.find((t) => t.topic === "general") ?? topics.find((t) => t.topic.startsWith("weekend"));
+  if (prior) assert.ok((await service.memberEntity(MEMBER).sessions.get(created.id)).activeTopic === "Backyard Lights");
+});
+
 test("the conversation gates hold on every new vertical: no agent, no conversations; no store, no fake", async () => {
   const { mod: gateless } = await setupHub({ withAgent: false });
   await assert.rejects(() => gateless.conversationService.conversations(MEMBER), (e) => e.code === "E_AGENT_REQUIRED");

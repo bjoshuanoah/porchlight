@@ -28,6 +28,9 @@ const mainSource = await src("main.jsx");
 const agentSource = await src("agent.jsx");
 const surfaceSource = await src("agent-chat-surface.jsx");
 const actionsSource = await src("agent-actions.js");
+const topicsPanel = await src("agent-chat-topics.jsx");
+const curationContract = await src("agent-chat-curation.js");
+const sidebarSource = await src("agent-chat-sidebar.jsx");
 
 const EXTERNALS = ["react", "react-dom", "@mui/*", "@emotion/*", "@noble/*"];
 const tmpRoot = join(here, `.tmp165-${process.pid}`);
@@ -1092,6 +1095,33 @@ test("porch-182 ac (curation): the icon cycle advances one state — remember, r
     "the tri-state writes through the runtime's curation path");
   assert.match(agentSource, /actions\.curateTopic\(row\.topic, action\)/, "the icon's click curates the topic");
   assert.match(agentSource, /refreshTopics\(\)/, "the write re-reads the topics of record from the one store");
+  // PORCH-183 ac: the four actions of the runtime's guarded path are
+  // wired end to end (the hub vertical accepts remember | set-down |
+  // retire | un-retire per the memory vertical's own tests; the member
+  // surface rides remember, retire, and the member-only un-retire — the
+  // not-remembered state is the un-retire landing, the retired state rides
+  // its icon). The actions surface names the runtime's own vocabulary:
+  for (const action of ["remember", "retire", "un-retire"]) {
+    assert.match(actionsSource, new RegExp(action.replace(/-/g, "-?")), `the runtime path names the ${action} action`);
+  }
+  assert.doesNotMatch(actionsSource, /"essentials"|"essential tier"/, "the dead invented vocabulary renders nowhere on the wire seam");
+});
+
+test("porch-183 ac (curation): the two-state 'Remember / Set down' controls and the dead vocabulary are retired — source pins in CI", () => {
+  // The member surfaces carry no two-state curation controls and no
+  // 'set down' affordance anywhere (the tri-state icon cycle replaced
+  // them; the runtime's own 'set-down' action stays hub machinery).
+  const memberSources = [agentSource, surfaceSource, topicsPanel, curationContract, sidebarSource];
+  for (const source of memberSources) {
+    assert.doesNotMatch(source, /Set down|set down/i, "no 'Set down' control or label renders member-side");
+    assert.doesNotMatch(source, /"Remember \/ Set down"/, "the two-state control of record renders nowhere");
+    if (source === agentSource) {
+      assert.doesNotMatch(source, /(action|actionFor)[^;]*"set-down"/, "the icon cycle sends no direct set-down — the runtime's action stays hub machinery");
+    }
+  }
+  // The icon cycle is the curation surface of record: the tri-state read
+  // and the member-only fourth click (un-retire) are still wired.
+  assert.match(agentSource, /row\.deprecated \? "un-retire" : row\.remembered \? "retire" : "remember"/, "the tri-state cycle of record rides the curation path");
 });
 
 test("porch-182 ac (previews + sidebar rows): the conversations projection carries the last-message preview for the sidebar rows", async () => {

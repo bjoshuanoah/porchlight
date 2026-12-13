@@ -34,6 +34,7 @@ export class AgentRuntime {
 	 *   tools?: import("./tools.js").ToolRegistry,
 	 *   authority?: (memberId: string) => Promise<MemberAuthority>,
 	 *   onRefusal?: (entry: object) => void,
+	 *   onTopicEvent?: (event: object) => void,
 	 *   sessionId?: string,
 	 *   engine?: object,
 	 * }} opts
@@ -53,6 +54,12 @@ export class AgentRuntime {
 		}
 		this.authority = typeof opts.authority === "function" ? opts.authority : null;
 		this.onRefusal = typeof opts.onRefusal === "function" ? opts.onRefusal : null;
+		// PORCH-183: the topic lifecycle seam of record — the drift pipeline's
+		// fork and label-refresh events (plus any other engine topic event)
+		// ride here, keyed by member; the hub maps them onto its member-
+		// scoped fan-out. Observational: the engine's writes of record have
+		// already landed when the event fires.
+		this.onTopicEvent = typeof opts.onTopicEvent === "function" ? opts.onTopicEvent : null;
 		this.sessionId = opts.sessionId ?? randomUUID();
 		// PORCH-178: the memory engine's configuration — timings, window and
 		// floor sizes, the carry cache's orgId identity segment. The hub may

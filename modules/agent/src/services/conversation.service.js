@@ -226,6 +226,26 @@ export class ConversationService {
       ...(tools ? { tools } : {}),
       ...(authority ? { authority } : {}),
       backend: this.backend ?? undefined,
+      // PORCH-183: the drift pipeline's topic lifecycle rides the member
+      // fan-out — a drift fork announces the new active topic live (the new
+      // topic arrives in the conversation scroll and on the topics list
+      // without a reload), and a label refresh (regenerate_label or the JIT
+      // summarization's fresh title) re-announces its topic the same way.
+      // The surfaces re-read their topics of record from the one store on
+      // arrival; the event carries the topic name and, when a turn carried
+      // it, the session beside it — the same envelope shape memberCurate
+      // already emits.
+      onTopicEvent: (event) => {
+        if (typeof this.emit !== "function") return;
+        const topic = event?.type === "fork" ? event.to : event?.topic;
+        if (typeof topic !== "string" || !topic.trim()) return;
+        try {
+          this.emitTopic(event.memberId, { topic, session: event.session ?? null });
+        } catch {
+          // An unreachable fan-out never becomes an error on the engine's
+          // settled write: the topics re-read on the next arrival instead.
+        }
+      },
     });
   }
 

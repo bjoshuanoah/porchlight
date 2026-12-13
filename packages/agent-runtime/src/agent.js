@@ -329,10 +329,12 @@ export class AgentEntity {
 	 *
 	 * PORCH-178 topics: an explicit `topic` that differs from the
 	 * conversation's active topic is a manual new topic (the runtime's
-	 * topic-boundary flow; the outgoing topic enters the summarization
-	 * pipeline). Without an explicit topic the conversation rides its
-	 * active pointer, and after every settled turn the always-on drift
-	 * cycle runs (debounced, never erroring the turn).
+	 * internal topic-boundary flow; the outgoing topic enters the
+	 * summarization pipeline). Without an explicit topic the conversation
+	 * rides its active pointer, and after every settled turn the drift
+	 * pipeline's cycle runs (fire-and-forget, never erroring the turn):
+	 * the four-way evaluation on its cadence, the checkpoint audit on its
+	 * milestones, and the refresh leg of the summarization pipeline.
 	 *
 	 * @param {{ text: string, topic?: string, session?: string, maxToolTurns?: number, onToken?: (delta: string) => void, onTool?: (event: { tool: string, ok: boolean, error: string | null, entry: object }) => void, onSteer?: () => Promise<Array<string | { text: string }>>, onSteered?: (entry: object) => void, onEvent?: (event: object) => void, signal?: AbortSignal, notes?: string[] }} input
 	 * @returns {Promise<{ text: string, provenance: object, toolsUsed: string[], stopped?: boolean, stopReason?: string, capped?: boolean }>}

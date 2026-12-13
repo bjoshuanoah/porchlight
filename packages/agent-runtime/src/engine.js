@@ -1,15 +1,17 @@
-// engine.js — the driftless memory architecture (PORCH-178, MC-I-064).
+// engine.js — the driftless memory architecture (PORCH-178; the drift
+// pipeline of record is PORCH-183's four-way engine).
 //
 // Three mechanisms of record, built on the runtime's own stores — no
 // parallel memory store anywhere:
 //
 //   1. JIT topic summarization — debounced, idempotent, with the 5-entry
 //      floor. Triggers of record: a drift fork, a manual new topic, the
-//      always-on per-turn drift cycle, and session exit. Summarization
-//      regenerates the topic's title, summary, and (via the curation law)
-//      its memory flag from the topic's history — the refreshed entry
-//      reflects the conversation's final state, never a stale snapshot —
-//      and never overrides a member-set flag (the manual-set guards).
+//      always-on per-turn drift cycle's refresh, and session exit.
+//      Summarization regenerates the topic's title, summary, and (via
+//      the curation law) its memory flag from the topic's history — the
+//      refreshed entry reflects the conversation's final state, never a
+//      stale snapshot from the topic's first turns — and never overrides
+//      a member-set flag (the manual-set guards).
 //
 //   2. Remembered topics riding the standing context — promoted topics
 //      (keepInMemory true, deprecated false) ride [Memory] as
@@ -24,6 +26,15 @@
 //      carry-forward result is cached per the runtime's identity scope
 //      (agentId:userId:orgId) until a curation change invalidates it.
 //
+// PORCH-183 — the drift pipeline of record (drift.js, ported from the
+// reference engine): windowed batch evaluation every DRIFT_BATCH_SIZE
+// user turns over the trailing DRIFT_EVAL_WINDOW turn pairs, the four-way
+// verdict family (fork | tangent | continue | regenerate_label), the
+// silent fork with boundary scan-back relocating bleed-over rows, prior-
+// topic regeneration + continuity carry, checkpoint audits at message
+// milestones, the forced-fork ceiling, and the exit-audit state machine.
+// The single-shot STAY-or-DRIFT prompt this file used to carry is retired.
+//
 // The memory tool family (get_topic_messages, search_session_messages,
 // get_session_messages, manage_topic_memory, notes, important_info)
 // executes HERE, against the agent's own stream — never through the
@@ -31,6 +42,24 @@
 // agent's memory is its own operations.
 
 import { randomUUID } from "node:crypto";
+
+import {
+	DRIFT_BATCH_SIZE,
+	DRIFT_FORCE_FORK_CEILING,
+	DRIFT_RECENT_MESSAGES,
+	DRIFT_SCAN_BACK_CAP,
+	MIN_MEMORY_TURNS,
+	DRIFT_EVAL_FAILURE_VERDICT,
+	evaluateDrift,
+	detectBoundary,
+	runCheckpointAudit,
+	isCheckpointDue,
+	computeRelocation,
+	snapRelocationToTurnBoundary,
+	computeForcedForkBoundary,
+	generateForkTitle,
+	deriveFallbackTitle,
+} from "./drift.js";
 
 /** The memory tool names of record — re-exported from memory-tools.js. */
 export { MEMORY_TOOL_NAMES } from "./memory-tools.js";
@@ -41,16 +70,18 @@ export const ENGINE_DEFAULTS = Object.freeze({
 	windowSize: 60,
 	/** The 5-turn floor: summarization never fires below this many topic entries. */
 	floor: 5,
-	/** Minimum settled turns between drift checks on one session. */
-	driftAfterTurns: 4,
-	/** Wall-clock debounce between drift checks on one session (ms). */
-	driftDebounceMs: 120_000,
+	/** The windowed drift evaluation's cadence: one evaluation per DRIFT_BATCH_SIZE user turns within the topic (PORCH-183: window ≠ cadence). */
+	driftBatchSize: DRIFT_BATCH_SIZE,
 	/** Wall-clock debounce window coalescing summarization jobs (ms). */
 	summarizeDebounceMs: 5_000,
 	/** The identity scope's org segment when the hub injects none. */
 	orgId: "porchlight",
 	/** The always-on drift cycle — the per-settled-turn check. */
 	driftEnabled: true,
+	/** The forced-fork ceiling: a topic above this entry count partitions whatever the verdict (the reference's HARD invariant). */
+	driftForceForkCeiling: DRIFT_FORCE_FORK_CEILING,
+	/** The exit floor: below this many user turns a topic never enters an exit audit. */
+	minMemoryTurns: MIN_MEMORY_TURNS,
 });
 
 const SUMMARIZER_LAW =
@@ -58,10 +89,12 @@ const SUMMARIZER_LAW =
 	"TITLE: a plain-language title of three to six everyday words. " +
 	"SUMMARY: one short plain-language paragraph capturing where the conversation stands — its final state, decisions, and open threads — never a running narration.";
 
-const DRIFT_LAW =
-	"You watch a family conversation for topic drift. The conversation has a current topic (its title and summary below). " +
-	"Read the member's latest message. If it stays on the current topic's subject, reply exactly: STAY. " +
-	"If it has moved to a different subject, reply exactly: DRIFT: <a fresh plain-language topic name of three to six everyday words>. No other text.";
+// The single-shot STAY-or-DRIFT drift law of the shipped port is retired
+// (PORCH-183): the four-way verdict pipeline (drift.js) is the engine of
+// record — windowed batch evaluation, fork | tangent | continue |
+// regenerate_label, bounded retries with the distinct failure verdict,
+// boundary scan-back with relocation, checkpoint audits, and the
+// exit-audit state machine.
 
 /** @returns {void} argument shape checks that refuse plainly */
 function assertArgs(args, shape) {
@@ -251,9 +284,25 @@ export class MemoryEngine {
 		return prior.sort();
 	}
 
-	// ——— topic boundaries + the always-on drift cycle (ac-2) ————————————
+	// ——— topic boundaries + the PORCH-183 four-way drift funnel ————————————
 
-	#driftBook = new Map(); // session → { turns: number, lastAt: number }
+	// One evaluation at a time per session (the loop's in-flight guard): a
+	// settled turn and a steered drain never race two LLM evaluations.
+	#auditFlights = new Map(); // session → Promise
+	// The exit-audit's in-flight guard (one instance per session): every
+	// exit trigger funnels through the durable claim, and concurrent
+	// triggers inside this process await the same flight.
+	#exitFlights = new Map(); // session → Promise
+
+	/** Emit one topic lifecycle event on the runtime's seam (hub fan-out of record). */
+	#emitTopic(event) {
+		if (typeof this.#runtime.onTopicEvent !== "function") return;
+		try {
+			this.#runtime.onTopicEvent({ memberId: this.memberId, ...event });
+		} catch (failure) {
+			this.#runtime.logLine(this.memberId, `topic event skipped: ${failure?.message ?? "unknown failure"}`);
+		}
+	}
 
 	/**
 	 * The session's active topic: the pointer when the session record is
@@ -270,10 +319,11 @@ export class MemoryEngine {
 
 	/**
 	 * Resolve the topic this turn appends into. An explicit topic that
-	 * differs from the active one is a manual new topic (the member's
-	 * "New topic" affordance rides the runtime's flow): the boundary moves,
-	 * and the outgoing topic enters the summarization pipeline (trigger:
-	 * manual new topic).
+	 * differs from the active one is a manual new topic — the runtime's
+	 * INTERNAL machinery (the member surface renders no new-topic path per
+	 * the Dec 13, 2026 ruling; the loop's explicit-topic seam stays
+	 * runtime-side): the boundary moves, and the outgoing topic enters the
+	 * summarization pipeline (trigger: manual new topic).
 	 * @returns {Promise<{ topic: string, boundary: boolean }>}
 	 */
 	async resolveTopic({ session, explicitTopic }) {
@@ -290,63 +340,83 @@ export class MemoryEngine {
 	}
 
 	/**
-	 * The always-on drift cycle, fired after every settled turn
+	 * The always-on pipeline cycle, fired after every settled turn
 	 * (fire-and-forget by the loop — a failure lands on the runtime's trail,
-	 * never on the settled turn). Debounced per session by both turns and
-	 * wall clock. On drift: the silent fork — a new topic becomes the
-	 * active pointer and the outgoing topic enters the summarization
-	 * pipeline (trigger: drift fork). Either way, the active topic's fresh
-	 * growth (≥ floor entries beyond the last summary) enters the
-	 * summarization pipeline (trigger: the always-on drift cycle's refresh).
+	 * never on the settled turn). Order of record per session:
+	 *   1. re-arm: a settled exit audit re-arms on fresh conversation
+	 *      (done → none; done is per idle period, never forever);
+	 *   2. the exit-audit backstop: a pending claim left by an exit trigger
+	 *      is consumed right here, by the next turn in that conversation;
+	 *   3. the checkpoint audit when its message milestone is due;
+	 *   4. the windowed four-way evaluation when the DRIFT_BATCH_SIZE
+	 *      cadence is due — fork/tangent/continue/regenerate_label;
+	 *   5. the refresh leg (unchanged): the active topic with ≥ floor fresh
+	 *      turns beyond its last summary re-enters the summarization
+	 *      pipeline.
 	 * @returns {Promise<void>}
 	 */
 	async driftCycle({ session }) {
 		if (this.#config.driftEnabled === false) return;
-		const book = this.#driftBook.get(session) ?? { turns: 0, lastAt: 0 };
-		book.turns += 1;
-		this.#driftBook.set(session, book);
-		const now = Date.now();
-		if (book.turns < this.#config.driftAfterTurns || now - book.lastAt < this.#config.driftDebounceMs) return;
-		book.lastAt = now;
-
 		const topicName = await this.activeTopicName(session);
-		await this.#detectDrift({ session, topicName });
+		const topic = await this.#topics.byName(topicName);
+		if (topic) {
+			if (topic.exitAuditState === "done") {
+				await this.#topics.setFields(topic.id, { exitAuditState: "none" });
+			} else if (topic.exitAuditState === "pending") {
+				// The exit-audit backstop (the resume/message leg): consume the
+				// claim through the same funnel — reconnect advances nothing;
+				// only a real conversation turn (or a second exit attempt) does.
+				const existing = this.#exitFlights.get(session);
+				if (existing) await existing;
+				await this.#exitAudit({ session, topicName, trigger: "backstop" });
+				return;
+			}
+		}
+		if (topic && topic.entryCount > this.#config.driftForceForkCeiling) {
+			await this.#runForcedFork({ session, topicName });
+			return;
+		}
+		if (topic && isCheckpointDue({ entryCount: topic.entryCount, checkpointAuditedAt: topic.checkpointAuditedAt })) {
+			const checkpointVerdict = await this.#runCheckpoint({ session, topicName });
+			// A checkpoint fork already re-homed the subject — the fresh
+			// active topic carries its own fresh cadence stamp.
+			if (checkpointVerdict !== "fork") {
+				const active = await this.activeTopicName(session);
+				if (active === topicName) {
+					const rows = (await this.#memory.byTopic(topicName)).filter((e) => e.role !== "curation");
+					const userTurns = rows.filter((e) => e.role === "user").length;
+					const topicNow = await this.#topics.byName(topicName);
+					if (
+						topicNow &&
+						userTurns >= (Number.isInteger(this.#config.driftBatchSize) ? this.#config.driftBatchSize : DRIFT_BATCH_SIZE) &&
+						userTurns - (Number.isInteger(topicNow.lastDriftEvalAtTurns) ? topicNow.lastDriftEvalAtTurns : 0) >=
+							(Number.isInteger(this.#config.driftBatchSize) ? this.#config.driftBatchSize : DRIFT_BATCH_SIZE)
+					) {
+						await this.#runEvaluation({ session, topicName, trigger: "cadence" });
+					}
+				}
+			}
+			await this.#refreshIfGrown(await this.activeTopicName(session), "drift-cycle");
+			return;
+		}
+		const rows = (await this.#memory.byTopic(topicName)).filter((e) => e.role !== "curation");
+		const userTurns = rows.filter((e) => e.role === "user").length;
+		if (
+			topic &&
+			userTurns >= (Number.isInteger(this.#config.driftBatchSize) ? this.#config.driftBatchSize : DRIFT_BATCH_SIZE) &&
+			userTurns - (Number.isInteger(topic.lastDriftEvalAtTurns) ? topic.lastDriftEvalAtTurns : 0) >=
+				(Number.isInteger(this.#config.driftBatchSize) ? this.#config.driftBatchSize : DRIFT_BATCH_SIZE)
+		) {
+			await this.#runEvaluation({ session, topicName, trigger: "cadence" });
+		}
 		await this.#refreshIfGrown(await this.activeTopicName(session), "drift-cycle");
 	}
 
-	/** The fork path: move the boundary, never rewrite an entry. */
-	async #detectDrift({ session, topicName }) {
-		const rows = (await this.#memory.bySession(session)).filter((e) => e.role === "user").slice(-6);
-		if (rows.length === 0) return;
-		const topic = await this.#topics.byName(topicName);
-		try {
-			const response = await this.#runtime.inference.complete({
-				memberId: this.memberId,
-				messages: [
-					{ role: "system", content: DRIFT_LAW },
-					{
-						role: "user",
-						content:
-							`Current topic: ${JSON.stringify(topicName)}; title: ${JSON.stringify(topic?.title ?? topicName)}; summary: ${JSON.stringify(topic?.summary ?? "(none yet)")}\n` +
-							`The member's latest message: ${JSON.stringify(rows[rows.length - 1]?.text ?? "")}`,
-					},
-				],
-			});
-			const drifted = /(^|\n)DRIFT:\s*(.+)/.exec(String(response?.text ?? ""));
-			if (!drifted) {
-				this.#runtime.logLine(this.memberId, `drift check: stayed on ${JSON.stringify(topicName)}`);
-				return;
-			}
-			const next = (await this.#uniqueTopicName(drifted[2].trim().slice(0, 80))) || `New topic ${randomUUID().slice(0, 4)}`;
-			await this.#sessions.setActiveTopic(session, next);
-			this.#runtime.logLine(this.memberId, `drift fork: ${JSON.stringify(topicName)} → ${JSON.stringify(next)} (silent)`);
-			await this.scheduleSummarize({ topic: topicName, reason: "drift-fork" });
-		} catch (failure) {
-			this.#runtime.logLine(this.memberId, `drift check skipped: ${failure?.message ?? "unknown failure"}`);
-		}
-	}
 
-	/** A generated topic name that does not collide with an existing topic. */
+	/**
+	 * A generated topic name that does not collide with an existing topic.
+	 * @returns {Promise<string | null>}
+	 */
 	async #uniqueTopicName(base) {
 		const clean = String(base ?? "").trim();
 		if (!clean) return null;
@@ -356,6 +426,332 @@ export class MemoryEngine {
 			if (!(await this.#topics.byName(candidate))) return candidate;
 		}
 		return null;
+	}
+
+	/** The prior topics of one session as {name, title, summary} (the evaluation prompt's context). */
+	async #priorTopicsFor(session, activeName) {
+		const rows = await this.#memory.bySession(session);
+		const names = [...new Set(rows.map((e) => e.topic))].filter((n) => n !== activeName);
+		const priors = [];
+		for (const name of names) {
+			const topic = await this.#topics.byName(name);
+			if (topic) priors.push({ name, title: topic.title ?? name, summary: topic.summary ?? null });
+		}
+		return priors;
+	}
+
+	/**
+	 * The four-way evaluation funnel — the ONE place that decides
+	 * fork-versus-stay for a session's active topic (the reference's single
+	 * pipeline: the cadence leg, the checkpoint leg, and the exit audit all
+	 * delegate here). Verdict handling of record:
+	 *
+	 *   fork             → the silent fork (boundary scan-back, row
+	 *                      relocation, prior-topic regeneration, continuity
+	 *                      carry, new title from the first exchange).
+	 *   regenerate_label → the label is stale: an in-place title/summary
+	 *                      regeneration, no fork.
+	 *   tangent/continue → stay; the verdict is recorded so a known
+	 *                      digression is not re-litigated.
+	 *   evaluation_failed→ the distinct failure verdict is recorded, never
+	 *                      a fabricated continue or fork.
+	 *
+	 * Best effort — any failure lands on the runtime's trail, never thrown
+	 * at the caller's turn.
+	 * @returns {Promise<{ verdict: string, evaluated: boolean, forked?: boolean }>}
+	 */
+	async #runEvaluation({ session, topicName, trigger }) {
+		const inFlight = this.#auditFlights.get(session);
+		if (inFlight) return inFlight;
+		const flight = (async () => {
+			const topic = await this.#topics.byName(topicName);
+			if (!topic || topic.deprecated) return { verdict: "continue", evaluated: false };
+			const rows = (await this.#memory.byTopic(topicName)).filter((e) => e.role !== "curation");
+			const userTurns = rows.filter((e) => e.role === "user").length;
+			const stamp = { lastDriftEvalAtTurns: userTurns };
+			let verdict = "continue";
+			let evaluated = false;
+			let forked = false;
+			try {
+				const outcome = await evaluateDrift({
+					inference: this.#runtime.inference,
+					memberId: this.memberId,
+					rows,
+					topicTitle: topic.title ?? topicName,
+					priorTopics: await this.#priorTopicsFor(session, topicName),
+					lastVerdict: topic.lastDriftVerdict || undefined,
+				});
+				verdict = outcome.verdict;
+				evaluated = outcome.evaluated === true;
+				// The evaluator's own trail: one line per attempt so a live
+				// trail settles what every attempt built and received.
+				if (Array.isArray(outcome.attemptResolutions)) {
+					for (const resolution of outcome.attemptResolutions) {
+						this.#runtime.logLine(
+							this.memberId,
+							`drift evaluation attempt ${resolution.attempt}/${outcome.attempts ?? outcome.attemptResolutions.length} (${trigger}): prompt ${resolution.promptChars}c, reply ${resolution.contentChars ?? "n/a"}c${resolution.verdict ? `, result ${resolution.verdict}` : `, parse error ${resolution.error ?? "unparseable"}`}`,
+						);
+					}
+				}
+				if (!evaluated) {
+					const error = outcome.error && outcome.error !== "no-turns" ? outcome.error : "unparseable";
+					// The distinct failure verdict — never a fabricated continue
+					// and never a fabricated fork; the last GENUINE verdict
+					// stays on record (a failure verdict never rides the next
+					// evaluation's prompt as verdict context).
+					await this.#topics.setFields(topic.id, {
+						...stamp,
+						lastDriftEvalError: String(error),
+					});
+					this.#runtime.logLine(this.memberId, `drift evaluation failed on ${JSON.stringify(topicName)} (${trigger}): ${outcome.error ?? "unparseable"}${outcome.detail ? ` — ${outcome.detail}` : ""}`);
+					return { verdict: DRIFT_EVAL_FAILURE_VERDICT, evaluated: false };
+				}
+				if (verdict === "fork") {
+					const fork = await this.#runSilentFork({ session, priorName: topicName });
+					forked = Boolean(fork);
+					await this.#topics.setFields(topic.id, fork ? { ...stamp, lastDriftVerdict: "fork" } : { ...stamp, lastDriftEvalError: null, lastDriftVerdict: verdict });
+					return { verdict, evaluated: true, forked };
+				}
+				if (verdict === "regenerate_label") {
+					// The label is stale, not the subject: regenerate in place,
+					// no fork. The refresh is the summarization path (one
+					// regeneration per evaluation).
+					const refreshed = await this.#regenerateTopicFromRows(topicName, rows);
+					if (refreshed) {
+						this.#emitTopic({ type: "label-refresh", session, topic: topicName });
+					}
+					this.#runtime.logLine(this.memberId, `drift verdict regenerate_label on ${JSON.stringify(topicName)} (${trigger}): the label refreshed${refreshed ? "" : " (regeneration skipped)"}`);
+					await this.#topics.setFields(topic.id, { ...stamp, lastDriftEvalError: null, lastDriftVerdict: verdict });
+					return { verdict, evaluated: true };
+				}
+				// tangent | continue: stay in the topic; the verdict of record is
+				// durable so the next evaluation does not re-litigate a known
+				// digression.
+				await this.#topics.setFields(topic.id, { ...stamp, lastDriftEvalError: null, lastDriftVerdict: verdict });
+				this.#runtime.logLine(this.memberId, `drift verdict ${verdict} on ${JSON.stringify(topicName)} (${trigger})`);
+				return { verdict, evaluated: true };
+			} catch (failure) {
+				this.#runtime.logLine(this.memberId, `drift evaluation skipped: ${failure?.message ?? "unknown failure"}`);
+				return { verdict: DRIFT_EVAL_FAILURE_VERDICT, evaluated: false };
+			}
+		})();
+		this.#auditFlights.set(session, flight);
+		try {
+			return await flight;
+		} finally {
+			this.#auditFlights.delete(session);
+		}
+	}
+
+	/**
+	 * The whole-topic checkpoint audit (the message-milestone layer on top
+	 * of the windowed loop): the topic's complete arc is judged against the
+	 * label at 20 entries first, then every 50. Milestone recorded under
+	 * every outcome (the audit never re-fires on the same count); fork and
+	 * regenerate_label land through the funnel's own paths.
+	 */
+	async #runCheckpoint({ session, topicName }) {
+		const topic = await this.#topics.byName(topicName);
+		if (!topic) return "continue";
+		const rows = (await this.#memory.byTopic(topicName)).filter((e) => e.role !== "curation");
+		await this.#topics.setFields(topic.id, { checkpointAuditedAt: topic.entryCount });
+		const audit = await runCheckpointAudit({
+			inference: this.#runtime.inference,
+			memberId: this.memberId,
+			topicTitle: topic.title ?? topicName,
+			rows,
+		});
+		this.#runtime.logLine(this.memberId, `drift checkpoint audit on ${JSON.stringify(topicName)}: outcome ${audit.outcome} (${rows.length} entries)`);
+		if (audit.outcome === "fork") {
+			await this.#runSilentFork({ session, priorName: topicName });
+			return "fork";
+		}
+		if (audit.outcome === "regenerate_label") {
+			const refreshed = await this.#regenerateTopicFromRows(topicName, rows);
+			if (refreshed) this.#emitTopic({ type: "label-refresh", session, topic: topicName });
+		}
+		// tangent | continue: the arc is anchored — nothing beyond the
+		// milestone, which was already recorded.
+		return audit.outcome;
+	}
+
+	/**
+	 * The silent fork of record (the reference's boundary scan-back with row
+	 * relocation, adapted to the one store): a new topic becomes the active
+	 * pointer, the scan-back window's bleed-over rows join it (no-empty
+	 * guards, turn-pair snapping), the prior topic's title/summary
+	 * regenerate from its remaining rows when they still carry a real
+	 * conversation, and the new topic carries the prior topic's summary for
+	 * continuity. The single-shot DRIFT-name path this replaces is retired.
+	 * @returns {Promise<boolean>} whether the fork landed
+	 */
+	async #runSilentFork({ session, priorName }) {
+		const priorTopic = await this.#topics.byName(priorName);
+		const priorRows = (await this.#memory.byTopic(priorName)).filter((e) => e.role !== "curation");
+		if (!priorTopic || priorRows.length === 0) return false;
+		try {
+			// The new topic's title: generated from the first exchange of the
+			// new subject (the rows that triggered the fork), never a
+			// placeholder.
+			const generated = await generateForkTitle({
+				inference: this.#runtime.inference,
+				memberId: this.memberId,
+				rows: priorRows.slice(-DRIFT_RECENT_MESSAGES),
+			});
+			const next = (await this.#uniqueTopicName(generated)) || deriveFallbackTitle(priorRows);
+			// Boundary scan-back: the semantic boundary inside the trailing
+			// window (capped), with no-empty guards and turn-pair snapping.
+			const windowStart = Math.max(0, priorRows.length - DRIFT_SCAN_BACK_CAP);
+			const { boundary } = await detectBoundary({
+				inference: this.#runtime.inference,
+				memberId: this.memberId,
+				rows: priorRows.slice(windowStart),
+				topicLabel: generated,
+			});
+			let { relocateFromIdx } = computeRelocation({
+				totalMessages: priorRows.length,
+				windowStart,
+				boundary,
+			});
+			relocateFromIdx = snapRelocationToTurnBoundary(priorRows, relocateFromIdx);
+			if (relocateFromIdx >= priorRows.length) {
+				// An empty relocation is never persisted: the fork would create
+				// a topic with nothing in it — skip instead.
+				this.#runtime.logLine(this.memberId, `drift fork skipped on ${JSON.stringify(priorName)}: the relocation decision moved nothing`);
+				return false;
+			}
+			const remaining = priorRows.slice(0, relocateFromIdx);
+			const movedIds = priorRows.slice(relocateFromIdx).map((e) => e.id);
+			// 1. The move lands and the fork announces live (the fork event
+			//    leads the trail — the member's surface re-homes at once).
+			const moved = await this.#memory.relocate({ ids: movedIds, from: priorName, to: next });
+			const nextTopic = await this.#topics.ensure(next);
+			// The cadence stamp of the new topic counts the rows that arrived
+			// by relocation: the next windowed evaluation fires DRIFT_BATCH_SIZE
+			// user turns BEYOND this fork's own subject (the cadence counter
+			// resets at the boundary, never mid-subject).
+			await this.#topics.setFields(nextTopic.id, {
+				lastDriftEvalAtTurns: movedIds.filter((id) => {
+					const row = priorRows.find((e) => e.id === id);
+					return row?.role === "user";
+				}).length,
+			});
+			await this.#sessions.setActiveTopic(session, next);
+			// The fork announces live before the settlement passes continue:
+			// the member's surface re-homes at once.
+			this.#runtime.logLine(this.memberId, `drift fork: ${JSON.stringify(priorName)} → ${JSON.stringify(next)} (silent, ${moved} entries relocated)`);
+			this.#emitTopic({ type: "fork", session, from: priorName, to: next });
+			// Continuity carry at fork time: the new topic carries the prior
+			// topic's summary so the conversation keeps its thread without
+			// riding raw history. A landed regeneration (below) upgrades it to
+			// the prior topic's fresh final-state summary.
+			const immediateCarry = priorTopic.summary ?? null;
+			if (immediateCarry) await this.#topics.setFields(nextTopic.id, { summary: immediateCarry });
+			// The prior topic's title/summary regenerate from its REMAINING
+			// rows (its final state), only while they still carry a real
+			// conversation.
+			const regen =
+				remaining.filter((e) => e.role === "user").length >= this.#config.floor
+					? await this.#regenerateTopicFromRows(priorName, remaining)
+					: null;
+			if (regen?.summary) await this.#topics.setFields(nextTopic.id, { summary: regen.summary });
+			// The outgoing topic rides the summarization pipeline too — the
+			// fork's trigger of record (idempotent when an inline
+			// regeneration already landed its fresh state).
+			await this.scheduleSummarize({ topic: priorName, reason: "drift-fork" });
+			return true;
+		} catch (failure) {
+			this.#runtime.logLine(this.memberId, `drift fork failed on ${JSON.stringify(priorName)}: ${failure?.message ?? "unknown failure"}`);
+			return false;
+		}
+	}
+
+	/**
+	 * The forced-fork backstop (the reference's HARD invariant): a topic
+	 * above the forced-fork ceiling partitions through the fork's own
+	 * array-move with zero LLM in the move — the last DRIFT_RECENT_MESSAGES
+	 * relocate, snapped to a turn boundary — whatever the verdicts landed
+	 * before. A dead evaluator cannot accumulate an unbounded topic.
+	 */
+	async #runForcedFork({ session, topicName }) {
+		const inFlight = this.#auditFlights.get(session);
+		if (inFlight) return inFlight;
+		const flight = (async () => {
+			try {
+				const priorRows = (await this.#memory.byTopic(topicName)).filter((e) => e.role !== "curation");
+				const { relocateFromIdx, moveCount } = computeForcedForkBoundary(priorRows);
+				if (moveCount <= 0) {
+					this.#runtime.logLine(this.memberId, `forced fork skipped on ${JSON.stringify(topicName)}: nothing to partition at the ceiling`);
+					return;
+				}
+				const next = (await this.#uniqueTopicName("Later in this conversation")) || deriveFallbackTitle(priorRows);
+				const carried = (await this.#topics.byName(topicName))?.summary ?? null;
+				await this.#memory.relocate({ ids: priorRows.slice(relocateFromIdx).map((e) => e.id), from: topicName, to: next });
+				const nextTopic = await this.#topics.ensure(next);
+				if (carried) await this.#topics.setFields(nextTopic.id, { summary: carried });
+				await this.#sessions.setActiveTopic(session, next);
+				this.#runtime.logLine(this.memberId, `drift fork: ${JSON.stringify(topicName)} → ${JSON.stringify(next)} (forced at the ${this.#config.driftForceForkCeiling}-entry ceiling, ${moveCount} entries relocated)`);
+				this.#emitTopic({ type: "fork", session, from: topicName, to: next });
+			} catch (failure) {
+				this.#runtime.logLine(this.memberId, `forced fork failed on ${JSON.stringify(topicName)}: ${failure?.message ?? "unknown failure"}`);
+			}
+		})();
+		this.#auditFlights.set(session, flight);
+		try {
+			return await flight;
+		} finally {
+			this.#auditFlights.delete(session);
+		}
+	}
+
+	/**
+	 * The exit-audit state machine (the reference's durable
+	 * none → pending → done on the topic record). The exit trigger of
+	 * record in this runtime is exitSession (the member switched away);
+	 * every trigger funnels through one flight per session and one durable
+	 * claim on the active topic. A settled claim lands `done` — including a
+	 * failed evaluation (the distinct failure verdict, never pending-
+	 * forever once an inference was attempted); a trigger with no inference
+	 * seam leaves the claim pending for the next turn's backstop.
+	 * @returns {Promise<{ settled?: boolean, skipped?: boolean, verdict?: string }>}
+	 */
+	async #exitAudit({ session, topicName, trigger }) {
+		const inFlight = this.#exitFlights.get(session);
+		if (inFlight) return inFlight;
+		const flight = (async () => {
+			const topic = await this.#topics.byName(topicName);
+			if (!topic || topic.deprecated) return { skipped: true };
+			const rows = (await this.#memory.byTopic(topicName)).filter((e) => e.role !== "curation");
+			const userTurns = rows.filter((e) => e.role === "user").length;
+			if (userTurns < this.#config.minMemoryTurns) {
+				return { skipped: true, reason: "below-the-exit-floor" };
+			}
+			// The durable claim: the state machine serializes concurrent
+			// triggers — a second exit attempt on a pending claim re-evaluates
+			// (the reference's ruling: an exit attempt always evaluates), and
+			// the settled topic re-arms on the next fresh turn.
+			await this.#topics.setFields(topic.id, { exitAuditState: "pending" });
+			const evaluation = await this.#runEvaluation({ session, topicName, trigger: `exit-audit:${trigger}` });
+			if (evaluation.verdict === DRIFT_EVAL_FAILURE_VERDICT && evaluation.evaluated === false) {
+				const recorded = await this.#topics.byName(topicName);
+				// The inference seam never produced a usable reply: leave the
+				// claim pending for the backstop — never pending-forever once
+				// a real attempt landed (the backstop settles it).
+				if (recorded?.lastDriftEvalError === "no-inference") return { skipped: true, reason: "no-inference" };
+			}
+			await this.#topics.setFields((await this.#topics.byName(topicName)).id, {
+				exitAuditState: "done",
+				lastExitAuditedAt: new Date().toISOString(),
+			});
+			this.#runtime.logLine(this.memberId, `exit audit settled on ${JSON.stringify(topicName)} (${trigger}): ${evaluation.verdict}`);
+			return { settled: true, verdict: evaluation.verdict };
+		})();
+		this.#exitFlights.set(session, flight);
+		try {
+			return await flight;
+		} finally {
+			this.#exitFlights.delete(session);
+		}
 	}
 
 	/**
@@ -393,13 +789,25 @@ export class MemoryEngine {
 
 	/**
 	 * Session exit of record: the member left the conversation (switched
-	 * away). The session's touched topics enter the summarization pipeline
-	 * (trigger: session-exit) so each carries its final state afterward.
+	 * away). Two legs ride here:
+	 *   1. the touched topics' summarization (trigger: session-exit) so each
+	 *      carries its final state afterward; and
+	 *   2. the exit audit (PORCH-183): the active topic claims the durable
+	 *      `pending` state and the four-way evaluation runs through the one
+	 *      funnel — a drifted final exchange re-homes before it sits
+	 *      misfiled until the member's return. The claim settles `done` even
+	 *      when the evaluation failed (the distinct failure verdict, never
+	 *      pending-forever once the inference was attempted); below the exit
+	 *      floor the topic is never due.
 	 * @returns {Promise<void>}
 	 */
 	async exitSession(session) {
 		const names = [...new Set((await this.#memory.bySession(session)).map((e) => e.topic))];
 		for (const name of names) await this.scheduleSummarize({ topic: name, reason: "session-exit" });
+		const active = await this.activeTopicName(session);
+		if (names.includes(active)) {
+			await this.#exitAudit({ session, topicName: active, trigger: "exit" });
+		}
 	}
 
 	// ——— JIT summarization: debounced, idempotent, 5-entry floor ————————
@@ -458,44 +866,64 @@ export class MemoryEngine {
 				this.#runtime.logLine(this.memberId, `summarization is fresh (idempotent skip): ${JSON.stringify(topicName)}`);
 				return;
 			}
-			const transcript = rows
-				.map((e) => (e.role === "user" ? `the member said: ${e.text}` : e.role === "tool" ? `a tool answered: ${e.text}` : `you answered: ${e.text}`))
-				.join("\n");
-			const response = await this.#runtime.inference.complete({
-				memberId: this.memberId,
-				messages: [
-					{ role: "system", content: SUMMARIZER_LAW },
-					{ role: "user", content: `Topic name: ${JSON.stringify(topicName)}\n\nTranscript:\n${transcript}` },
-				],
-			});
-			const parsed = this.#parseSummary(String(response?.text ?? ""));
-			if (!parsed) {
+			const landed = await this.#regenerateTopicFromRows(topicName, rows);
+			if (!landed) {
 				this.#runtime.logLine(this.memberId, `summarization response unparseable — the topic's summary of record stays: ${JSON.stringify(topicName)}`);
-				return;
-			}
-			await this.#topics.setFields(topic.id, {
-				title: parsed.title,
-				summary: parsed.summary,
-				summarizedAt: new Date().toISOString(),
-				summarizedSeq: rows[rows.length - 1].id,
-			});
-			this.invalidateCarry();
-			this.#runtime.logLine(this.memberId, `summarized topic ${JSON.stringify(topicName)} (final state of ${rows.length} entries)`);
-			// The agent curates by default during summarization: the memory
-			// flag follows the curation law, and the manual-set guards hold —
-			// a member demote/retire is never overridden (the guard's refusal
-			// here IS the guard working, never a failure).
-			try {
-				await this.agentCurate({ action: "remember", topic: topicName });
-			} catch {
-				// The manual-set guard refused (already trailed with its reason
-				// by the curation seam): the member's choice of record holds
-				// across the cycle — that refusal IS the guard working.
-				this.#runtime.logLine(this.memberId, `summarization curation skipped on ${JSON.stringify(topicName)} — the member's choice of record holds`);
 			}
 		} catch (failure) {
 			this.#runtime.logLine(this.memberId, `summarization failed for ${JSON.stringify(topicName)}: ${failure?.message ?? "unknown failure"} — nothing rewritten`);
 		}
+	}
+
+	/**
+	 * One title/summary regeneration over explicit rows — the shared write
+	 * behind the JIT summarization pass and the drift pipeline's
+	 * regenerate_label/fork paths (one generation path, never
+	 * duplicated). Writes title, summary, and the freshness markers, emits
+	 * the label-refresh event when the title changed (member surfaces
+	 * update live), and lands the default agent curation with its guard.
+	 * @returns {Promise<{title, summary} | null>} the regenerated pair, or
+	 *   null when the summary could not be parsed (the record stays)
+	 */
+	async #regenerateTopicFromRows(topicName, rows) {
+		if (!Array.isArray(rows) || rows.length === 0) return null;
+		const topic = await this.#topics.byName(topicName);
+		if (!topic) return null;
+		const transcript = rows
+			.map((e) => (e.role === "user" ? `the member said: ${e.text}` : e.role === "tool" ? `a tool answered: ${e.text}` : `you answered: ${e.text}`))
+			.join("\n");
+		const response = await this.#runtime.inference.complete({
+			memberId: this.memberId,
+			messages: [
+				{ role: "system", content: SUMMARIZER_LAW },
+				{ role: "user", content: `Topic name: ${JSON.stringify(topicName)}\n\nTranscript:\n${transcript}` },
+			],
+		});
+		const parsed = this.#parseSummary(String(response?.text ?? ""));
+		if (!parsed) return null;
+		const titleChanged = (topic.title ?? topicName) !== parsed.title;
+		await this.#topics.setFields(topic.id, {
+			title: parsed.title,
+			summary: parsed.summary,
+			summarizedAt: new Date().toISOString(),
+			summarizedSeq: rows[rows.length - 1].id,
+		});
+		this.invalidateCarry();
+		this.#runtime.logLine(this.memberId, `summarized topic ${JSON.stringify(topicName)} (final state of ${rows.length} entries)`);
+		if (titleChanged) this.#emitTopic({ type: "label-refresh", topic: topicName, session: rows[0]?.session ?? null });
+		// The agent curates by default during summarization: the memory
+		// flag follows the curation law, and the manual-set guards hold —
+		// a member demote/retire is never overridden (the guard's refusal
+		// here IS the guard working, never a failure).
+		try {
+			await this.agentCurate({ action: "remember", topic: topicName });
+		} catch {
+			// The manual-set guard refused (already trailed with its reason
+			// by the curation seam): the member's choice of record holds
+			// across the cycle — that refusal IS the guard working.
+			this.#runtime.logLine(this.memberId, `summarization curation skipped on ${JSON.stringify(topicName)} — the member's choice of record holds`);
+		}
+		return parsed;
 	}
 
 	#parseSummary(text) {

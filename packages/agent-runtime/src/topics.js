@@ -31,9 +31,15 @@ import { randomUUID } from "node:crypto";
  * @property {boolean} [deprecated] the topic is retired — carried title-only flagged [DEPRECATED], never its summary
  * @property {boolean} [deprecatedManuallySet] the member retired it — agent deprecation refused, un-deprecation member-only
  * @property {boolean} [pendingDeprecation] the agent asked the member to retire it — awaiting the member's confirmation
+ * @property {string} [lastDriftVerdict] the last landed four-way drift verdict (PORCH-183: fork/tangent/continue/regenerate_label)
+ * @property {number} [lastDriftEvalAtTurns] the topic's user-turn count at the last windowed evaluation (the cadence stamp)
+ * @property {string} [lastDriftEvalError] the machine-readable reason of the last failed evaluation (never a fabricated verdict)
+ * @property {number} [checkpointAuditedAt] the topic's entry count at the last whole-topic checkpoint audit
+ * @property {"none"|"pending"|"done"} [exitAuditState] the exit-audit state machine's durable state (PORCH-183)
+ * @property {string} [lastExitAuditedAt] ISO 8601 — when the exit audit last settled
  */
 
-/** Topic curation fields the record-level write path may touch. */
+/** Topic fields the record-level write path may touch: the curation model plus the drift pipeline's durable bookkeeping (PORCH-183) — verdicts, evaluation stamps, checkpoint milestones, and the exit-audit state machine's durable state. Identity and count bookkeeping still refuse. */
 const TOPIC_CURATION_FIELDS = new Set([
 	"title",
 	"summary",
@@ -44,6 +50,13 @@ const TOPIC_CURATION_FIELDS = new Set([
 	"deprecated",
 	"deprecatedManuallySet",
 	"pendingDeprecation",
+	// PORCH-183: the four-way drift pipeline's durable state on the topic.
+	"lastDriftVerdict",
+	"lastDriftEvalAtTurns",
+	"lastDriftEvalError",
+	"checkpointAuditedAt",
+	"exitAuditState",
+	"lastExitAuditedAt",
 ]);
 
 export class TopicsStore {
@@ -123,6 +136,20 @@ export class TopicsStore {
 		const topic = await this.get(topicId);
 		if (!topic) return null;
 		topic.entryCount += 1;
+		await this.#store.set(`topic:${topicId}`, topic);
+		return topic;
+	}
+
+	/**
+	 * Adjust a topic's entry count by a signed delta (PORCH-183: the silent
+	 * fork's boundary relocation moves rows between topic records — the
+	 * counts stay the honest reflection of the stream).
+	 * @returns {Promise<Topic | null>}
+	 */
+	async adjustCount(topicId, delta) {
+		const topic = await this.get(topicId);
+		if (!topic || !Number.isInteger(delta)) return topic ?? null;
+		topic.entryCount = Math.max(0, topic.entryCount + delta);
 		await this.#store.set(`topic:${topicId}`, topic);
 		return topic;
 	}
