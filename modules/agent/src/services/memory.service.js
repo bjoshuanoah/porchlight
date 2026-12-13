@@ -203,14 +203,23 @@ export class MemberMemoryService {
       return fail("E_VALIDATION", "Pick one of the conversation's topics to manage — a memory choice names a real topic.");
     }
     const name = topic.trim();
-    await entity.topics.ensure(name);
+    // PORCH-183 (Dec 13, 2026 ruling): topic drift is LLM-determined only —
+    // no member-initiated topic-creation path exists on any member surface.
+    // A curation write is a choice over a REAL topic of record; an unknown
+    // topic name refuses instead of silently creating one (the API vertical
+    // is a reachable member path, so the fail-closed guard lives here — the
+    // runtime's manual-new-topic trigger stays internal machinery).
+    const known = await entity.topics.byName(name);
+    if (!known) {
+      return fail("E_VALIDATION", "That topic is not on your agent's record — memory choices manage the conversation's topics; new topics gather by drift, never by member ask.");
+    }
     await entity.memberCurate({ action, topic: name });
     // PORCH-176: the topic's curation state changed — the topic event rides
     // the member-scoped fan-out so the member's other devices re-read the
     // topics of record live (the one store; nothing invented client-side).
     this.conversations.emitTopic(did, { topic: name });
     const record = (await entity.memory.curationState()).get(name) ?? null;
-    const row = (await entity.topics.byName(name)) ?? { name, entryCount: 0 };
+    const row = await entity.topics.byName(name);
     return { agent: agentProjection(await this.agents.forMember(did)), topic: topicProjection(row, record) };
   }
 

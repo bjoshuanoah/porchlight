@@ -226,6 +226,20 @@ test("ac-3 over the REST vertical: GET /me/memory and POST /me/memory/topics rid
     const token = hub.sign(MEMBER);
     assert.deepEqual((await call("/me/memory/topics", { method: "POST", token, body: { topic: "weekend", action: "dust" } })).status, 400);
 
+    // PORCH-183 (the Dec 13, 2026 ruling): topic drift is LLM-determined
+    // only — the API carries NO member topic-creation path. A memory choice
+    // over an unknown topic name refuses fail closed instead of silently
+    // creating a topic row; the runtime's manual trigger stays internal.
+    const unknown = await call("/me/memory/topics", { method: "POST", token, body: { topic: "never-on-the-stream", action: "remember" } });
+    assert.equal(unknown.status, 400);
+    assert.equal(unknown.body.code, "E_VALIDATION");
+    assert.ok(unknown.body.error.length > 0 && !JSON.stringify(unknown.body).includes("keepInMemory"), "the refusal renders plain language");
+    const topicsBefore = await call("/me/topics", { token });
+    assert.equal(topicsBefore.body.topics.some((t) => t.topic === "never-on-the-stream"), false, "the refused choice created no topic");
+
+    // The topic of record exists on the stream (the drift model's own
+    // machinery created it); the member's memory choice rides.
+    await seedTopic(mod.conversationService.backend, MEMBER, "weekend", [["user", "the porch light flickers again"]]);
     const remembered = await call("/me/memory/topics", { method: "POST", token, body: { topic: "weekend", action: "remember" } });
     assert.equal(remembered.status, 200);
     assert.deepEqual([remembered.body.topic.state, remembered.body.topic.setBy], ["remember", "member"]);
@@ -286,6 +300,7 @@ test("ac-4: agent curation against a member-protected topic refuses, audits, and
   assert.deepEqual([weekend.setBy, weekend.state], ["member", "remember"]);
 
   // The protection holds in the other direction too (set-down is law).
+  await seedTopic(mod.conversationService.backend, MEMBER, "general", [["user", "the boiler is knocking"]]);
   await mod.memberMemoryService.setDown(MEMBER, "general");
   const refusedSetDownSide = await mod.memberMemoryService.agentCuratedTopic({ did: MEMBER, topic: "general" });
   assert.deepEqual(refusedSetDownSide, { refused: true });

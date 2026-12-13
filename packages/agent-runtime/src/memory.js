@@ -10,8 +10,9 @@
 // appended without an explicit session tag belong to it. Reads coalesce —
 // an entry with no stored tag reads as the default session — so the
 // pre-existing single-pane history renders under the same one store, nothing
-// migrated, nothing rewritten. Forks append copies carrying parent
-// provenance (`origin`); they never rewrite or delete any existing entry.
+// migrated, nothing rewritten. The drift pipeline's relocation (PORCH-183)
+// is the engine's owned write: relocate() moves exactly the bleed-over rows
+// the scan-back decision re-homed, rewriting their topic field only.
 
 /**
  * The member's default (standing) conversation id of record — the single
@@ -243,6 +244,38 @@ export class MemoryStream {
 	 */
 	static async topicIsMemberProtected(stream, topic) {
 		return (await stream.curationRecords()).some((r) => r.actor === "member" && r.topic === topic);
+	}
+
+	/**
+	 * The drift pipeline's boundary relocation (PORCH-183): the bleed-over
+	 * rows the scan-back decision moved out of the prior topic join the new
+	 * topic — the rows' subject of record IS the topic they now belong to
+	 * (the fork decision), and the topic counts stay honest both sides.
+	 * Rewrites the relocated rows' topic field only; role, text, id, time,
+	 * and session never move.
+	 * @param {{ ids: string[], from: string, to: string }} input
+	 * @returns {Promise<number>} how many rows relocated
+	 */
+	async relocate({ ids, from, to }) {
+		if (!Array.isArray(ids) || ids.length === 0) return 0;
+		if (typeof from !== "string" || typeof to !== "string" || from === to) {
+			throw new TypeError("MemoryStream.relocate: from and to topic names are required and distinct");
+		}
+		const fromTopic = await this.#topics.byName(from);
+		const toTopic = await this.#topics.ensure(to);
+		if (!fromTopic) throw new TypeError(`MemoryStream.relocate: no topic record for ${JSON.stringify(from)}`);
+		let moved = 0;
+		for (const id of ids) {
+			const entry = await this.#store.get(`entry:${id}`);
+			if (!entry || entry.role === "curation") continue;
+			await this.#store.set(`entry:${id}`, { ...entry, topic: to });
+			moved += 1;
+		}
+		if (moved > 0) {
+			await this.#topics.adjustCount(fromTopic.id, -moved);
+			await this.#topics.adjustCount(toTopic.id, moved);
+		}
+		return moved;
 	}
 }
 

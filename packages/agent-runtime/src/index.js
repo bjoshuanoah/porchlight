@@ -17,6 +17,29 @@ export { SessionsStore } from "./sessions.js";
 export { KeysetStore } from "./keyset.js";
 export { MemberStore, MapBackend, createMemberStores, STORE_SCOPES } from "./store.js";
 export { MemoryEngine, ENGINE_DEFAULTS } from "./engine.js";
+export {
+	// PORCH-183: the four-way drift verdict pipeline's public constants —
+	// the verdict family (fork | tangent | continue | regenerate_label),
+	// the distinct failure verdict, the windowed cadence, the
+	// no-LLM boundary caps, and the shared parser.
+	DRIFT_VERDICTS,
+	DRIFT_EVAL_FAILURE_VERDICT,
+	DRIFT_BATCH_SIZE,
+	DRIFT_EVAL_WINDOW,
+	DRIFT_EVAL_MAX_ATTEMPTS,
+	DRIFT_SCAN_BACK_CAP,
+	DRIFT_FORCE_FORK_CEILING,
+	CHECKPOINT_FIRST_MESSAGES,
+	CHECKPOINT_INTERVAL_MESSAGES,
+	parseDriftVerdict,
+	assembleDriftBatch,
+	buildDriftPrompt,
+	computeRelocation,
+	snapRelocationToTurnBoundary,
+	detectBoundary,
+	nextCheckpointMilestone,
+	isCheckpointDue,
+} from "./drift.js";
 export { MEMORY_TOOLS, memoryToolDescriptors, MEMORY_TOOL_NAMES } from "./memory-tools.js";
 export { renderSoulInjection, normalizeSoul, DEFAULT_SOUL } from "./soul.js";
 export { McpClient, StdioTransport, MCP_PROTOCOL_VERSION } from "./mcp/client.js";
