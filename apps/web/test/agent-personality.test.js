@@ -1,9 +1,11 @@
-// PORCH-174: agent personality, member-shaped — the member surface half:
-// the guided flow's entry and confirmable draft card in the conversation
-// pane (markers render nowhere), the plain editor in Settings → AI →
-// Personality (plain language in, plain language out, one write path), and
-// the copy discipline (the internal word of record renders nowhere — DOM
-// and source pins, extending the copy-discipline family).
+// PORCH-174 → PORCH-182: agent personality, member-shaped. The conversation
+// surface carries conversation controls only (the rebuild ruling): the
+// guided flow runs AS conversation (the member's plain-language ask; the
+// hub's intent detection carries the guided law onto the exchange), the
+// internal draft markers render nowhere on any surface, and the plain
+// editor in Settings → AI → Personality stays the confirm/one-write-path
+// home. The copy discipline holds: the internal word of record renders
+// nowhere member-side (DOM + source pins across the member surfaces).
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { readFile, rm, mkdir } from "node:fs/promises";
@@ -17,12 +19,14 @@ const here = dirname(fileURLToPath(import.meta.url));
 const webRoot = fileURLToPath(new URL("../", import.meta.url));
 const src = async (file) => await readFile(join(webRoot, "src", file), "utf8");
 const agentSource = await src("agent.jsx");
+const surfaceSource = await src("agent-chat-surface.jsx");
+const listSource = await src("agent-chat-list.jsx");
 const actionsSource = await src("agent-actions.js");
 const conversationSource = await src("agent-conversation.js");
 const shellSource = await src("settings-shell.jsx");
 const tabsSource = await src("console-tabs.js");
 
-const EXTERNALS = ["react", "react-dom", "@mui/*", "@emotion/*", "@noble/*"];
+const EXTERNALS = ["react", "react-dom", "@mui/*", "@emotion/*", "@noble/*", "@porchlight/*"];
 const tmpRoot = join(here, `.tmp174-${process.pid}`);
 await mkdir(tmpRoot, { recursive: true });
 after(async () => { await rm(tmpRoot, { recursive: true, force: true }); });
@@ -32,7 +36,11 @@ async function personalitySurface() {
   if (Surface) return Surface;
   await build({
     stdin: {
-      contents: 'export { ConversationPane, PersonalityEditor, PersonalityDraftCard } from "./src/agent.jsx";',
+      contents: [
+        'export { MemberAgentEntry } from "./src/agent.jsx";',
+        'export { PersonalityEditor } from "./src/agent.jsx";',
+        'export { AgentChatSurface } from "./src/agent-chat-surface.jsx";',
+      ].join("\n"),
       resolveDir: webRoot, loader: "jsx", sourcefile: "entry.jsx",
     },
     bundle: true, format: "esm", jsx: "automatic", platform: "neutral",
@@ -63,41 +71,37 @@ const DRAFTED_CONVERSATION = {
 
 /* ---- tests ---------------------------------------------------------------- */
 
-test("ac-1: the conversation renders the guided exchange plain and the draft as a confirmable card — the markers render nowhere", async () => {
-  const { ConversationPane } = await personalitySurface();
-  const pane = renderToString(React.createElement(ConversationPane, {
-    agent: AGENT, model: null, conversation: DRAFTED_CONVERSATION, degraded: null, sendBusy: false,
-    onSend: () => {}, personalitySaved: null, onConfirmPersonality: () => {}, personalityConfirmBusy: false,
+test("ac-1: the guided exchange renders plain on the rebuilt surface — the internal markers render nowhere, and no in-pane confirm control renders (conversation controls only)", async () => {
+  const { AgentChatSurface } = await personalitySurface();
+  const pane = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT,
+    memberLabel: "June",
+    conversation: DRAFTED_CONVERSATION,
+    conversations: [],
+    topics: [],
+    degraded: null,
+    onSend: () => {},
   }));
   assert.ok(pane.includes("Define my agent personality for me"), "the member's ask renders verbatim");
-  assert.ok(pane.includes(DRAFT), "the plain-language draft renders as member-readable text");
-  assert.ok(pane.includes("Confirm this"), "the draft carries the member's confirm control");
   for (const marker of [DRAFT_OPEN, DRAFT_CLOSE]) {
     assert.ok(!pane.includes(marker), `the internal draft marker never renders: ${marker}`);
   }
+  // The conversation surface carries conversation controls only: no
+  // in-pane personality confirm button renders (the editor in settings is
+  // the confirm path of record).
+  assert.ok(!pane.includes("Confirm this"), "no in-pane confirm control renders");
+  assert.ok(!/PERSONALITY-DRAFT-BEGINS/.test(pane), "no marker rides the rendered surface");
   for (const never of ["soul", "SOUL"]) {
     assert.ok(!pane.includes(never), `the internal word never renders: ${never}`);
   }
 });
 
-test("ac-1: confirming the draft rides the one write path and the card reads saved", async () => {
-  const { ConversationPane } = await personalitySurface();
-  const confirms = [];
-  const unconfirmed = renderToString(React.createElement(ConversationPane, {
-    agent: AGENT, model: null, conversation: DRAFTED_CONVERSATION, degraded: null, sendBusy: false,
-    onSend: () => {}, personalitySaved: null, onConfirmPersonality: (text) => confirms.push(text), personalityConfirmBusy: false,
-  }));
-  assert.ok(unconfirmed.includes("Confirming applies it live — nothing restarts."));
-
-  const confirmed = renderToString(React.createElement(ConversationPane, {
-    agent: AGENT, model: null, conversation: DRAFTED_CONVERSATION, degraded: null, sendBusy: false,
-    onSend: () => {}, personalitySaved: DRAFT, onConfirmPersonality: (text) => confirms.push(text), personalityConfirmBusy: false,
-  }));
-  assert.ok(confirmed.includes("Saved — live from your next exchange"), "a confirmed draft renders as saved, never a fresh ask");
-
-  // The prose helpers: the draft of record and the marker-free render.
+test("ac-1: the draft machine's prose helpers keep their contract — the draft of record and the marker-free render", () => {
   assert.equal(personalityDraftOf(DRAFTED_CONVERSATION.entries[3].entry.text), DRAFT);
-  assert.ok(!stripPersonalityDrafts(DRAFTED_CONVERSATION.entries[3].entry.text).includes(DRAFT_OPEN));
+  const stripped = stripPersonalityDrafts(DRAFTED_CONVERSATION.entries[3].entry.text);
+  assert.ok(!stripped.includes(DRAFT_OPEN) && !stripped.includes(DRAFT_CLOSE), "no marker survives the strip");
+  // The renderer routes every agent row through the strip:
+  assert.match(listSource, /stripPersonalityDrafts\(content\)/, "the conversation render strips the markers");
 });
 
 test("ac-3: the plain editor renders the current personality in plain language and saves through the one seam", async () => {
@@ -114,7 +118,6 @@ test("ac-3: the plain editor renders the current personality in plain language a
   assert.ok(editor.includes("Agent personality"), "Settings renders the plain editor");
   assert.ok(editor.includes("Easy-going and warm; plain around the family."), "the current instance renders verbatim");
   assert.ok(editor.includes("Keep the porch lights low at night."), "the standing wishes render plain");
-  assert.ok(editor.includes("Agent personality"), "the row is the AI group's personality item");
   assert.ok(!editor.toLowerCase().includes("soul"), "the internal word renders nowhere in the editor");
   assert.ok(!editor.includes(DRAFT_OPEN), "no template syntax renders in the editor");
 
@@ -122,32 +125,30 @@ test("ac-3: the plain editor renders the current personality in plain language a
   assert.ok(actionsSource.includes("agent/me/personality"), "the editor rides the assembled personality routes");
 });
 
-test("ac-3: the editor is the Settings → AI → Personality item of record, reachable and mapped", async () => {
+test("ac-3: the editor is the Settings → AI → Personality item of record, reachable and mapped", () => {
   assert.ok(shellSource.includes("ai/personality"), "the settings shell renders the personality item");
   assert.ok(shellSource.includes("PersonalityEditor"), "the item mounts the plain editor");
   assert.ok(tabsSource.includes("editAgentPersonality: 'ai/personality'"), "the capability map keeps the editor reachable");
-  assert.ok(agentSource.includes("/settings/ai/personality"), "the member surface links the editor (Agent personality)");
 });
 
-test("ac-1: the member surface carries the guided entry — one tap sends the plain-language ask into the conversation", async () => {
-  assert.ok(agentSource.includes("Help me define my agent's personality"), "the entry's copy of record is the plain-language ask");
-  assert.ok(agentSource.includes('sendConversation("Help me define my agent\'s personality", true)'), "the ask rides the one send path with the guided ride onto the socket plane");
-  assert.ok(agentSource.includes("guided: guided === true"), "the tap carries the guided ride to the hub's send seam");
+test("ac-1: the guided flow composes as conversation — the plain-language ask rides the one send path, and the hub's intent detection carries the guided law", async () => {
+  // The conversation carries conversation controls only: no guided button
+  // renders on the rebuilt surface — the member asks in conversation.
+  assert.ok(!agentSource.includes("Help me define my agent's personality"), "no guided entry button renders on the chat surface");
+  assert.match(conversationSource, /PERSONALITY_DRAFT_OPEN/,
+    "the draft markers of record stay in the machine (the marker-free render law rides them)");
+  // The send path stays the one socket-plane send; the member's ask (typed
+  // or spoken in conversation) triggers the hub's guided ride server-side:
+  assert.match(agentSource, /actions\.conversationSend\?\.\(\{ text, session: selectedId/, "the ask rides the one send seam");
 });
 
 test("ac-4 word ban: the internal word renders nowhere member-side — DOM pin and source pins across the personality surfaces", async () => {
-  const { ConversationPane, PersonalityEditor } = await personalitySurface();
-  const pane = renderToString(React.createElement(ConversationPane, {
-    agent: AGENT, model: null, conversation: DRAFTED_CONVERSATION, degraded: null, sendBusy: false,
-    onSend: () => {}, personalitySaved: DRAFT, onConfirmPersonality: () => {}, personalityConfirmBusy: false,
-  }));
+  const { PersonalityEditor } = await personalitySurface();
   const editor = renderToString(React.createElement(PersonalityEditor, { actions: { loadPersonality: async () => ({ agent: AGENT, personality: { description: "warm", guidance: [], version: 1 } }), savePersonality: async () => ({}) }, navigate: () => {}, initial: { agent: AGENT, personality: { description: "warm", guidance: [] } } }));
-  for (const [name, dom] of [["pane", pane], ["editor", editor]]) {
-    assert.ok(!dom.toLowerCase().includes("soul"), `${name} renders the internal word`);
-  }
+  assert.ok(!editor.toLowerCase().includes("soul"), "editor renders the internal word");
   // Source pins across the member surfaces of record (the copy-discipline
   // family's CI-runnable assertion).
-  for (const [name, source] of [["agent.jsx", agentSource], ["agent-actions.js", actionsSource], ["agent-conversation.js", conversationSource], ["settings-shell.jsx", shellSource], ["console-tabs.js", tabsSource]]) {
+  for (const [name, source] of [["agent.jsx", agentSource], ["agent-chat-surface.jsx", surfaceSource], ["agent-chat-list.jsx", listSource], ["agent-actions.js", actionsSource], ["agent-conversation.js", conversationSource], ["settings-shell.jsx", shellSource], ["console-tabs.js", tabsSource]]) {
     assert.ok(!source.toLowerCase().includes("soul"), `${name} carries the internal word`);
   }
 });

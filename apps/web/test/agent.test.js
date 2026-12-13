@@ -477,7 +477,7 @@ test("wiring ac: the agent surfaces register exactly where the ruled IA mounts t
   // state with the real creation path) — never a dead link; the member card
   // and the assignment surfaces ride Settings → AI → Agents, the model
   // profiles ride Settings → AI → LLM Settings.
-  assert.match(mainSource, /else if \(route === "\/agent"\) page = <MemberAgentEntry actions=\{actions\} navigate=\{navigate\} memberLabel=\{identity\?\.name \?\? null\} \/>;/);
+  assert.match(mainSource, /else if \(route === "\/agent"\) page = <MemberAgentEntry actions=\{actions\} navigate=\{navigate\} memberLabel=\{identity\?\.name \?\? null\} onSurfaceMode=\{setAgentChatActive\} \/>;/);
   assert.match(mainSource, /import \{ MemberAgentEntry \} from "\.\/agent\.jsx";/);
   assert.match(mainSource, /import \{ createAgentActions \} from "\.\/agent-actions\.js";/);
   assert.match(mainSource, /\.\.\.createAgentActions\(\{ active, navigate \}\)/);
@@ -592,16 +592,18 @@ test("screen ac: the top-level surface renders the member's chosen agent and no-
   }));
   assert.match(reading, /Reading your agent/);
 
-  // An agent that exists: the member-chosen name IS the top-level heading and
-  // the running model reads underneath it.
+  // An agent that exists: the member-chosen name IS the chat's header (the
+  // surface IS the conversation — the rebuild); the running model renders
+  // under the multiple-options law (ac-7), the earned states render where
+  // they are earned (the send/refusal path).
   const named = renderToString(React.createElement(MemberAgentEntry, {
     initial: { agent: { agentId: "a1", name: "Rosie", createdAt: "now" }, model: memberView },
     actions: { loadMyAgent: async () => ({ agent: { agentId: "a1", name: "Rosie", createdAt: "now" } }), loadMyModel: async () => memberView, createMyAgent: async () => {} },
     navigate: () => {},
   }));
-  assert.match(named, /<h5[^>]*>Rosie<\/h5>/, "the member-chosen name renders at the top level");
-  assert.match(named, /Your agent/);
-  assert.match(named, /Running glm-5\.3/);
+  assert.match(named, /Rosie/, "the member-chosen name renders at the top level");
+  assert.match(named, /conversation-column/, "the chat mounts once the agent exists");
+  assert.match(named, /Message Rosie/);
   assert.ok(!named.includes("household-member"), "the schema string never renders user-facing");
 });
 

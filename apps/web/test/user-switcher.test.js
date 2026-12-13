@@ -60,12 +60,14 @@ test("ac-1: switcher trigger renders for any open session, menu = device faces +
   assert.match(switcher, /if \(!data\?\.identity\?\.id\) return null;/);
 
   // The shell mounts the switcher in the header on every breakpoint, and
-  // only where a session can be open (the AppBar itself is !frontDoor).
+  // only where a session can be open (the AppBar itself is !frontDoor —
+  // joined by PORCH-182's chat-mode gate, which drops the main nav while
+  // the member is in conversation).
   const appbar = slice(mainSource, "<AppBar position=\"sticky\"", "</AppBar>");
   assert.match(appbar, /<UserSwitcher \{\.\.\.props\} \/>/);
-  const appbarGuardStart = mainSource.indexOf("!frontDoor && <AppBar");
+  const appbarGuardStart = mainSource.indexOf("!frontDoor && !chatSurface && <AppBar");
   assert.notEqual(appbarGuardStart, -1, "AppBar is not frontDoor-gated");
-  assert.match(mainSource.slice(appbarGuardStart, mainSource.indexOf("</AppBar>")), /^!frontDoor/);
+  assert.match(mainSource.slice(appbarGuardStart, mainSource.indexOf("</AppBar>")), /^!frontDoor && !chatSurface/);
   // Mobile 56px / desktop 64px toolbar heights ride the same header.
   assert.match(appbar, /minHeight: \{ xs: 56, lg: 64 \}/);
 });

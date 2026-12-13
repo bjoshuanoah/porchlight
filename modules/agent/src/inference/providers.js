@@ -235,12 +235,31 @@ function chatMessages(call, flavor = "openai-spec") {
   let assistantIndex = -1;
   let nextToolCallId = 0;
   let pending = []; // tool result rows awaiting their assistant carrier
+  // The arguments projection of record: OpenAI-spec carries them as the
+  // protocol's JSON-string arguments; the Ollama-class native /api/chat
+  // requires them as a parsed OBJECT (a string arguments field 400s the
+  // endpoint — live-proven on the stage-2 hub, PORCH-182: the tool round
+  // re-entry must ride each provider's own protocol shape).
+  const projectedToolCallArguments = (args) => {
+    if (flavor !== "local-server") return JSON.stringify(args ?? {});
+    if (args && typeof args === "object") return args;
+    if (typeof args === "string" && args) {
+      try { const parsed = JSON.parse(args); return parsed && typeof parsed === "object" ? parsed : {}; }
+      catch { return {}; }
+    }
+    return {};
+  };
   const attach = () => {
     if (pending.length === 0) return;
+    const carriers = pending.map((e) => ({
+      id: e.call.id,
+      type: "function",
+      function: { name: e.call.function.name, arguments: projectedToolCallArguments(e.call.function.args) },
+    }));
     if (assistantIndex >= 0) {
-      out[assistantIndex].tool_calls = [...(out[assistantIndex].tool_calls ?? []), ...pending.map((e) => e.call)];
+      out[assistantIndex].tool_calls = [...(out[assistantIndex].tool_calls ?? []), ...carriers];
     } else {
-      out.push({ role: "assistant", content: "", tool_calls: pending.map((e) => e.call) });
+      out.push({ role: "assistant", content: "", tool_calls: carriers });
       assistantIndex = out.length - 1;
     }
     for (const entry of pending) {
@@ -263,7 +282,7 @@ function chatMessages(call, flavor = "openai-spec") {
           type: "function",
           function: {
             name: String(row?.tool ?? "unknown"),
-            arguments: JSON.stringify(row?.args ?? {}),
+            args: row?.args ?? {},
           },
         },
         content: String(row?.content ?? ""),

@@ -17,7 +17,7 @@ import { Server as SocketIOServer } from "socket.io";
 
 import { openConversationStream, closeConversationStreams } from "../src/agent-chat.js";
 import {
-  CONVERSATION_DEFAULT_ID, applyConversationEvent, conversationFromEntriesPage, dropEcho, echoMessage, emptyConversationState, settleTurn,
+  CONVERSATION_DEFAULT_ID, applyConversationEvent, conversationFromEntriesPage, conversationsFromList, dropEcho, echoMessage, emptyConversationState, settleTurn,
 } from "../src/agent-conversation.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -26,6 +26,7 @@ const src = async (file) => await readFile(join(webRoot, "src", file), "utf8");
 const chatSource = await src("agent-chat.js");
 const mainSource = await src("main.jsx");
 const agentSource = await src("agent.jsx");
+const surfaceSource = await src("agent-chat-surface.jsx");
 const actionsSource = await src("agent-actions.js");
 
 const EXTERNALS = ["react", "react-dom", "@mui/*", "@emotion/*", "@noble/*"];
@@ -38,7 +39,14 @@ async function paneSurface() {
   if (Surface) return Surface;
   await build({
     stdin: {
-      contents: 'export { MemberAgentEntry, ConversationPane, ConversationList, TopicsPanel } from "./src/agent.jsx";',
+      contents: [
+        'export { MemberAgentEntry } from "./src/agent.jsx";',
+        'export { AgentChatSurface, topicRowsFor } from "./src/agent-chat-surface.jsx";',
+        'export { MessageList } from "./src/agent-chat-list.jsx";',
+        'export { ConversationSidebar } from "./src/agent-chat-sidebar.jsx";',
+        'export { ChatComposer } from "./src/agent-chat-composer.jsx";',
+        'export { TopicSelector, TopicMenuBody, curationStateOf, hasRealTitle } from "./src/agent-chat-topics.jsx";',
+      ].join("\n"),
       resolveDir: webRoot, loader: "jsx", sourcefile: "entry.jsx",
     },
     bundle: true, format: "esm", jsx: "automatic", platform: "neutral",
@@ -121,7 +129,7 @@ test("transport ac: the conversation stream rides the realtime law verbatim — 
   assert.match(chatSource, /attempts = 0;/, "a completed subscription resets the spent attempts");
   // The re-arm law's gates are the pane's (the pane source): no error copy
   // while the attempts gate is unspent; the earn bound is the standing one.
-  assert.match(agentSource, /STALE_RECOVERY_MAX_ATTEMPTS/,
+  assert.match(surfaceSource, /STALE_RECOVERY_MAX_ATTEMPTS/,
     "the pane earns its outage render at the standing bound of record");
 });
 
@@ -256,28 +264,37 @@ test("state ac: token deltas stream into one pending bubble keyed by turnId; ent
 /* ---- the pane render contract -------------------------------------------- */
 
 test("pane ac: the history renders chronologically with the agent name as the surface; a tool row is one compact muted line with its text omitted", async () => {
-  const { ConversationPane } = await paneSurface();
-  const html = renderToString(React.createElement(ConversationPane, {
+  const { AgentChatSurface } = await paneSurface();
+  let state = conversationFromEntriesPage(READ_PAGE(), CONVERSATION_DEFAULT_ID);
+  state = settleTurn(state, {
+    turnId: "turn_hist",
+    user: { id: "e1", role: "user", text: "What cameras light up tonight?", topic: "porch", at: "2026-11-28T18:00:00.000Z" },
+    answer: { id: "e3", role: "agent", text: "Two: the front gate floodlight and the side door sensor.", topic: "porch", at: "2026-11-28T18:00:02.000Z" },
+    provenance: POST_SETTLE.provenance,
+    toolsUsed: ["overwatch.query"],
+  });
+  const html = renderToString(React.createElement(AgentChatSurface, {
     agent: AGENT,
-    model: MODEL_VIEW,
-    conversation: conversationFromEntriesPage(READ_PAGE(), CONVERSATION_DEFAULT_ID),
+    conversation: state,
+    conversations: [],
     streamState: { connected: true, established: true, attempts: 0 },
     degraded: null,
+    profilesCount: 2,
     onSend: () => {},
   }));
-  assert.ok(html.includes("Rosie"), "the agent name renders on the pane");
+  assert.ok(html.includes("Rosie"), "the agent name renders on the surface header");
   const userAt = html.indexOf("What cameras light up tonight?");
   const answerAt = html.indexOf("Two: the front gate floodlight");
   assert.ok(userAt >= 0 && answerAt > userAt, "user and agent rows render in the record's order");
-  assert.ok(html.includes("Tool used"), "tool activity is named");
+  assert.ok(html.includes("used a home tool"), "tool activity is named");
   assert.ok(!html.includes("overwatch.query") && !html.includes("private-endpoint"),
     "a tool row's text is omitted — the row is one compact muted line, never narration");
-  assert.ok(html.includes("glm-5.3"), "the provenance line names the model");
-  assert.ok(!html.includes("did:porchlight"), "no DID renders anywhere in the pane");
+  assert.ok(html.includes("glm-5.3"), "the running-model line names the model (multiple options available)");
+  assert.ok(!html.includes("did:porchlight"), "no DID renders anywhere on the surface");
 });
 
-test("pane ac: the entry surface mounts with the creation flow byte-intact and the pane once the agent exists", async () => {
-  const { MemberAgentEntry, ConversationPane } = await paneSurface();
+test("pane ac: the entry surface mounts with the creation flow byte-intact and the chat once the agent exists", async () => {
+  const { MemberAgentEntry, MessageList } = await paneSurface();
   // No agent yet: the naming flow renders exactly as PORCH-162 shipped it
   // (PORCH-166 owns any landing change; none is made here). SSR runs no
   // effects, so the seeded state decides the branch — null = none exists.
@@ -285,8 +302,8 @@ test("pane ac: the entry surface mounts with the creation flow byte-intact and t
     createMyAgent: async () => ({ agent: null }), loadMyModel: async () => MODEL_VIEW,
   } }));
   assert.ok(before.includes("Create your agent"), "the creation flow stays exactly as is");
-  assert.ok(!before.includes("Conversation"), "no conversation pane renders before the agent exists");
-  // With an agent: the pane mounts on the member's own named surface (the
+  assert.ok(!before.includes("conversation-column"), "no conversation renders before the agent exists");
+  // With an agent: the chat mounts on the member's own named surface (the
   // effect-driven subscription rides the app-scope stream; SSR proves the
   // rendered contract, the wiring test proves the subscription seam).
   const initial = renderToString(React.createElement(MemberAgentEntry, { initial: { agent: AGENT, model: MODEL_VIEW }, actions: {
@@ -299,11 +316,11 @@ test("pane ac: the entry surface mounts with the creation flow byte-intact and t
     "a view never opens a socket of its own");
   assert.match(agentSource, /actions\.subscribeConversation/,
     "the pane subscribes through the app's actions seam");
-  assert.ok(!ConversationPane.toString().includes("io("), "the pane renders state; transport is not its business");
+  assert.ok(!MessageList.toString().includes("io("), "the stream renders state; transport is not its business");
 });
 
 test("pane ac: token deltas render live into the pending bubble; the settle replaces it — streamed content renders, envelope internals never do", async () => {
-  const { ConversationPane } = await paneSurface();
+  const { AgentChatSurface } = await paneSurface();
   // A streamed payload carrying internal-looking fields: the renderer reads
   // the content field-by-field, and the sweep proves no internals print.
   const LEAKY_ENV = envelope({
@@ -316,45 +333,44 @@ test("pane ac: token deltas render live into the pending bubble; the settle repl
   let state = emptyConversationState();
   state = applyConversationEvent(state, LEAKY_ENV);
   state = applyConversationEvent(state, token(" the front gate and the side door."));
-  const streaming = renderToString(React.createElement(ConversationPane, {
-    agent: AGENT, model: MODEL_VIEW, conversation: state, degraded: null, onSend: () => {},
+  const streaming = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: state, conversations: [], degraded: null, profilesCount: 2, onSend: () => {},
   }));
   assert.ok(streaming.includes("Two, right now —"), "the streamed content renders live");
   for (const internal of ["192.168.1.24", "sk-live-a1b2c3", "secret-ref:engine-cred", "sk-anything", "did:porchlight:member"]) {
     assert.ok(!streaming.includes(internal), `an envelope internal (${internal}) never renders`);
   }
-  // Settle: the bubble folds into the answer, the provenance line lands.
+  // Settle: the bubble folds into the answer, the model line lands.
   const settled = settleTurn(state, POST_SETTLE);
-  const settledHtml = renderToString(React.createElement(ConversationPane, {
-    agent: AGENT, model: MODEL_VIEW, conversation: settled, degraded: null, onSend: () => {},
+  const settledHtml = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: settled, conversations: [], degraded: null, profilesCount: 2, onSend: () => {},
   }));
   assert.ok(!settledHtml.includes("Two, right now"), "settle replaces the pending bubble with the settled row");
   assert.ok(settledHtml.includes("front gate floodlight"), "the full answer renders at settle");
-  // The provenance line of record: the turn's own provenance (the state
-  // wire / POST settle), not the model view's fallback — SSR interleaves
-  // adjacent text nodes with comments, so the single text child is asserted.
-  assert.ok(settledHtml.includes("glm-5.3 · Ollama-class server (local or Ollama Cloud)"), "the provenance line renders under the answer");
+  // The running-model line of record: the turn's own provenance (the
+  // modelId of the settled row), never the model view's fallback.
+  assert.ok(settledHtml.includes("glm-5.3"), "the model line renders under the answer");
   assert.ok(!settledHtml.includes("Ollama GLM glm-5.3"), "the turn's provenance wins over the model-view fallback");
 });
 
 test("pane ac: the typed degradation renders NAMED from the 503 E_PROVIDER_DEGRADED shape — never silent, never a transient error", async () => {
-  const { ConversationPane } = await paneSurface();
-  const html = renderToString(React.createElement(ConversationPane, {
-    agent: AGENT, model: MODEL_VIEW, conversation: conversationFromEntriesPage(READ_PAGE(), CONVERSATION_DEFAULT_ID),
+  const { AgentChatSurface } = await paneSurface();
+  const html = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: conversationFromEntriesPage(READ_PAGE(), CONVERSATION_DEFAULT_ID), conversations: [],
     degraded: { code: "E_PROVIDER_DEGRADED", message: "The assigned profile could not answer this time — the endpoint refused the ride." },
     onSend: () => {},
   }));
   assert.ok(html.includes("MuiAlert-standardWarning"), "the named state rides the warning tone");
-  assert.ok(html.includes("Degraded —"), "the degradation is named in the pane's Alert");
+  assert.ok(html.includes("Degraded"), "the degradation is named on the surface's Alert");
   assert.ok(html.includes("the endpoint refused the ride"), "the hub's verbatim reason rides the state");
   // The user's text stays in the stream (honest record) beside the state.
   assert.ok(html.includes("What cameras light up tonight?"));
 });
 
 test("pane ac: a transient loss re-arms silently — no error element at any frame until the standing attempts bound is spent (PORCH-102/117)", async () => {
-  const { ConversationPane } = await paneSurface();
-  const render = (streamState) => renderToString(React.createElement(ConversationPane, {
-    agent: AGENT, model: MODEL_VIEW, conversation: conversationFromEntriesPage(READ_PAGE(), CONVERSATION_DEFAULT_ID),
+  const { AgentChatSurface } = await paneSurface();
+  const render = (streamState) => renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: conversationFromEntriesPage(READ_PAGE(), CONVERSATION_DEFAULT_ID), conversations: [],
     streamState, degraded: null, onSend: () => {},
   }));
   for (const attempts of [1, 2, 3 - 1]) {
@@ -367,9 +383,11 @@ test("pane ac: a transient loss re-arms silently — no error element at any fra
   assert.ok(earned.includes("MuiAlert-standardWarning") && earned.includes("unreachable right now"),
     "only the established-then-lost outage past the bound earns the named render");
   // An un-established stream (connect attempts still failing before the
-  // first handshake) renders loading, never the earned state.
+  // first handshake) renders loading, never the earned state — and never a
+  // persistent false "Reconnecting…".
   const establishing = render({ connected: false, established: false, attempts: 4 });
   assert.ok(!establishing.includes("MuiAlert-standardWarning"));
+  assert.ok(!establishing.includes("Reconnecting…"));
 });
 
 /* ---- the app wiring (nav label of record) -------------------------------- */
@@ -387,7 +405,7 @@ test("wiring ac: the nav names the member's own agent once loaded, 'Agent' befor
     "exactly one app-scope conversation stream exists");
   assert.match(mainSource, /subscribeConversation: \(listener\)/,
     "views subscribe through the actions seam");
-  assert.match(mainSource, /else if \(route === "\/agent"\) page = <MemberAgentEntry actions=\{actions\} navigate=\{navigate\} memberLabel=\{identity\?\.name \?\? null\} \/>;/,
+  assert.match(mainSource, /else if \(route === "\/agent"\) page = <MemberAgentEntry actions=\{actions\} navigate=\{navigate\} memberLabel=\{identity\?\.name \?\? null\}( |\s|\/)/,
     "the pane rides the existing top-level agent surface — no new route family");
   // The wire file carries the contract routes exactly.
   assert.match(actionsSource, /"agent\/me\/conversations"/);
@@ -401,7 +419,7 @@ test("wiring ac: the nav names the member's own agent once loaded, 'Agent' befor
     "the pane's send rides the one app-scope stream");
   assert.match(agentSource, /actions\.conversationSend\?\.\(\{ text, session: selectedId/,
     "the send opens (or steers) through the socket plane");
-  assert.match(agentSource, /echoMessage\(state, text\)/,
+  assert.match(agentSource, /echoMessage\(/,
     "the sent message renders immediately — visibility never waits on the agent's response");
 });
 
@@ -500,15 +518,16 @@ test("identity ac (PORCH-167): the agent's name heads the surface with the membe
 });
 
 test("identity ac (PORCH-167): the member card carries the member's label beside the agent name — the same identity law", async () => {
-  const { ConversationPane } = await paneSurface();
-  // The pane's row labels are family language: the member is "You", the
-  // agent its chosen name — a DID never renders as a row label.
-  const pane = renderToString(React.createElement(ConversationPane, {
-    agent: AGENT, model: MODEL_VIEW, conversation: conversationFromEntriesPage(READ_PAGE(), CONVERSATION_DEFAULT_ID),
-    degraded: null, onSend: () => {},
+  const { AgentChatSurface } = await paneSurface();
+  // The stream's rows carry no name labels at all (the bubbles' alignment
+  // carries the roles, per the reference) — and a DID never renders as a
+  // row label anywhere.
+  const pane = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: conversationFromEntriesPage(READ_PAGE(), CONVERSATION_DEFAULT_ID), conversations: [],
+    memberLabel: "June", degraded: null, onSend: () => {},
   }));
-  assert.ok(pane.includes(">You<"), "member rows carry the family self-label");
   assert.ok(!pane.includes(LEAK_DID), "the envelope's did key never renders as a row label");
+  assert.ok(pane.includes("June"), "the member's label renders beside the agent name");
   // The wiring: the label rides the open identity session (identity
   // services), the agent name rides MemberAgentService's read — no third
   // identity path exists on the surface.
@@ -519,7 +538,7 @@ test("identity ac (PORCH-167): the member card carries the member's label beside
 });
 
 test("privacy ac (PORCH-167): the DOM sweep covers the model read, the provenance rows, and the settled history — the leak classes render nowhere", async () => {
-  const { ConversationPane } = await paneSurface();
+  const { AgentChatSurface } = await paneSurface();
   // The model read with non-contract fields riding it (what a leak would
   // look like), the settled rows with internal extras, and a provenance
   // line carrying more than its contract: the field-by-field readers render
@@ -540,15 +559,21 @@ test("privacy ac (PORCH-167): the DOM sweep covers the model read, the provenanc
     ...POST_SETTLE,
     provenance: { ...POST_SETTLE.provenance, endpointRef: "engine:ollama-endpoint", token: "sk-settle" },
   });
-  const html = renderToString(React.createElement(ConversationPane, {
-    agent: { ...AGENT, memberId: LEAK_DID }, model: leakyModel, conversation: state,
-    degraded: null, onSend: () => {},
+  // The read itself carries the extra fields: the machine reads entries
+  // field-by-field (its row copy carries only the contract fields), so the
+  // sweep proofs the whole surface render.
+  assert.doesNotMatch(JSON.stringify(state.entries.map((row) => row.entry)), /sk-live-a1b2c3|apiKey"|"endpointRef"/,
+    "the entry reader carries only the contract fields to the renderer");
+  assert.ok(leakyModel.model.modelId, "the sweep still anchors on the model read's contract fields");
+  const html = renderToString(React.createElement(AgentChatSurface, {
+    agent: { ...AGENT, memberId: LEAK_DID }, conversation: state, conversations: [],
+    degraded: null, profilesCount: 2, onSend: () => {},
   }));
   for (const leak of LEAKS) {
     assert.ok(!html.includes(leak), `a leak class of record (${leak}) never renders on the conversation surface`);
   }
   assert.ok(!html.includes("apiKey") && !html.includes("secretRef"), "internal field names never render either");
-  assert.ok(html.includes("glm-5.3"), "the provenance line still renders — the contract fields, nothing more");
+  assert.ok(html.includes("glm-5.3"), "the running-model line still renders — the contract fields, nothing more");
 });
 
 test("single-source ac (PORCH-167): identity and provenance reads resolve the existing services only — no parallel read begins here", () => {
@@ -592,20 +617,20 @@ test("tool ac (PORCH-168): conversation.tool rows land in the state, replay-dedu
 });
 
 test("tool ac (PORCH-168): a refused tool call renders its plain language INLINE in the conversation; a successful one stays the compact muted line — no raw JSON, no fabricated success, no silent drop", async () => {
-  const { ConversationPane } = await paneSurface();
+  const { AgentChatSurface } = await paneSurface();
   let state = emptyConversationState();
   state = applyConversationEvent(state, TOOL_EVENT);
   state = applyConversationEvent(state, REFUSAL_EVENT);
   state = applyConversationEvent(state, answerEntryEvent);
-  const html = renderToString(React.createElement(ConversationPane, {
-    agent: AGENT, model: MODEL_VIEW, conversation: state, degraded: null, onSend: () => {},
+  const html = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: state, conversations: [], degraded: null, onSend: () => {},
   }));
   assert.ok(html.includes("The agent can&#x27;t act in that home — no access for this member is on record there."),
     "the hub's plain-language refusal renders inline");
-  assert.ok(html.includes("Tool used"), "successful tool activity stays the compact muted line");
+  assert.ok(html.includes("used a home tool"), "successful tool activity stays the compact muted line");
   assert.ok(!html.includes("home_list_devices") && !html.includes("Porch light&#x27;"),
     "tool results are never narrated — the record stays in the stream");
-  assert.ok(!html.includes('{"ok"'), "no raw JSON renders in the pane");
+  assert.ok(!html.includes('{"ok"'), "no raw JSON renders on the surface");
   // The refusal renders between the agent's own rows — inline in the
   // conversation, not a banner: it sits in the entries flow (the user's
   // question row precedes it).
@@ -689,21 +714,22 @@ test("retention (PORCH-176): a historical branched conversation renders its prov
   assert.deepEqual(rows[0]?.origin, { session: "default", entry: "e000000002" });
 });
 
-test("retention (PORCH-176): the conversation list renders a branded historical row's family word — the pane carries no branch control", async () => {
+test("retention (PORCH-176): the conversation list renders a branded historical row's family word — the sidebar carries no branch control", async () => {
   const { conversationsFromList } = await import("../src/agent-conversation.js");
-  const { ConversationList, ConversationPane } = await paneSurface();
-  const list = renderToString(React.createElement(ConversationList, {
+  const { ConversationSidebar } = await paneSurface();
+  const list = renderToString(React.createElement(ConversationSidebar, {
     conversations: conversationsFromList(LIST_READ), selectedId: "default",
-    onSelect: () => {}, onStart: () => {},
+    onOpen: () => {}, onStart: () => {},
   }));
   assert.ok(list.includes("Porch lights"), "a named conversation renders its label of record");
   assert.ok(list.includes("Branched conversation"), "a historical provenance row renders in place (nothing rewritten)");
-  assert.ok(list.includes("New conversation"), "the fresh-conversation control renders with the list");
-  const pane = renderToString(React.createElement(ConversationPane, {
-    agent: AGENT, model: MODEL_VIEW, conversation: conversationFromEntriesPage({ ...READ_PAGE(), hasMore: true }, CONVERSATION_DEFAULT_ID),
-    degraded: null, onSend: () => {}, onLoadEarlier: () => {}, onRename: async () => {},
+  assert.ok(list.includes("New Conversation"), "the fresh-conversation control renders with the list");
+  const { MessageList } = await paneSurface();
+  const pane = renderToString(React.createElement(MessageList, {
+    agent: AGENT, conversation: conversationFromEntriesPage({ ...READ_PAGE(), hasMore: true }, CONVERSATION_DEFAULT_ID),
+    onLoadEarlier: () => {},
   }));
-  assert.ok(pane.includes("Load earlier messages"), "the page boundary renders its own family control");
+  assert.ok(pane.includes("Load earlier"), "the page boundary renders its own family control");
 });
 
 test("fork retirement (PORCH-176 ac-3): no fork affordance, fork control, or fork call renders anywhere member-side — source pins in CI", async () => {
@@ -714,42 +740,62 @@ test("fork retirement (PORCH-176 ac-3): no fork affordance, fork control, or for
   assert.doesNotMatch(agentSource, /actions\.forkConversation/, "no fork call rides the surface seam");
   assert.doesNotMatch(actionsSource, /forkConversation|conversations\/[^"]*\/fork/, "no fork action rides the wire seam");
   // The pane and list render nothing fork-shaped:
-  const { ConversationPane } = await paneSurface();
-  const pane = renderToString(React.createElement(ConversationPane, {
-    agent: AGENT, model: MODEL_VIEW, conversation: conversationFromEntriesPage(READ_PAGE(), CONVERSATION_DEFAULT_ID),
-    degraded: null, onSend: () => {}, onLoadEarlier: () => {}, onRename: async () => {},
+  const { AgentChatSurface } = await paneSurface();
+  const pane = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: conversationFromEntriesPage(READ_PAGE(), CONVERSATION_DEFAULT_ID),
+    conversations: [], degraded: null, onSend: () => {}, onLoadEarlier: () => {}, onRename: async () => {},
   }));
   assert.ok(!pane.includes("Branch here"), "the branch control renders nowhere on the pane");
   // The rename and fresh-conversation seams stay wired (ac-5 retention):
-  assert.match(agentSource, /actions\.renameConversation\(selectedId, label\)/, "the rename rides the rename seam");
+  assert.match(agentSource, /actions\.renameConversation\(conversationId, label\)/, "the rename rides the rename seam");
   assert.match(agentSource, /actions\.startConversation\(\)/, "a fresh conversation rides the create seam");
   assert.match(agentSource, /actions\.loadConversationEntries\(selectedId, \{ before: oldest \}\)/, "the load-earlier boundary pages the stream");
   assert.match(agentSource, /actions\.loadConversations\(\)/, "the list reads the conversations vertical");
 });
 
-test("topics ac (PORCH-176 ac-1): the runtime's topics render named on the member's surface with the pair-7 remember/set-down controls", async () => {
-  const { TopicsPanel } = await paneSurface();
+test("topics ac (PORCH-176 ac-1 + the Dec 13 icon ruling): the topics of record render named on the member's surface with the tri-state curation icon cycle", async () => {
+  const { TopicSelector, TopicMenuBody, curationStateOf } = await paneSurface();
   const TOPICS = [
-    { topic: "porch", entries: 3, remembered: true, state: "remember", setBy: "member", at: "2026-11-29T13:00:00.000Z" },
-    { topic: "weekend", entries: 2, remembered: false, state: null, setBy: null, at: null },
-    { topic: "heater", entries: 1, remembered: true, state: "remember", setBy: "agent", at: "2026-11-29T14:00:00.000Z" },
+    { topic: "porch", title: "Porch lights", summary: "Three floods and a sensor.", entries: 3, remembered: true, deprecated: false, setBy: "member", at: "2026-11-29T13:00:00.000Z" },
+    { topic: "weekend", title: null, summary: null, entries: 2, remembered: false, deprecated: false, setBy: null, at: null },
+    { topic: "heater", title: "The heater thread", summary: "Winter schedule.", entries: 1, remembered: true, deprecated: false, setBy: "agent", at: "2026-11-29T14:00:00.000Z" },
+    { topic: "old-plan", title: "The old plan", summary: "Retired.", entries: 4, remembered: true, deprecated: true, setBy: "member", at: null },
   ];
-  const panel = renderToString(React.createElement(TopicsPanel, {
-    agent: AGENT, topics: TOPICS, busy: false, onRemember: () => {}, onSetDown: () => {},
+  const panel = renderToString(React.createElement(TopicMenuBody, {
+    topics: TOPICS, busy: false, onPick: () => {}, onCurate: () => {},
   }));
-  assert.ok(panel.includes("Conversation topics"), "the topics layer heads the chat surface");
-  assert.ok(panel.includes("porch") && panel.includes("weekend") && panel.includes("heater"), "every topic renders named from the one store");
-  assert.ok(panel.includes("3 entries") && panel.includes("1 entry"), "entry counts render plainly");
-  assert.ok(panel.includes("Marked by you"), "member attribution renders as family words");
-  assert.ok(panel.includes("Carried by Rosie"), "agent-attributed curation names the agent");
-  assert.ok(panel.includes("Remember") && panel.includes("Set down"), "the pair-7 controls ride the rows");
+  const trigger = renderToString(React.createElement(TopicSelector, { topics: TOPICS }));
+  assert.ok(trigger.includes("The old plan"), "the active (last) topic's real title is the selector's label");
+  assert.ok(panel.includes("Porch lights") && panel.includes("The heater thread") && panel.includes("The old plan"),
+    "every titled topic renders named from the one store");
+  assert.ok(panel.includes("Three floods and a sensor."), "the topics' summaries render with their rows");
+  // The tri-state icons carry the ruled color-state map: remembered teal,
+  // not-remembered gray, retired red — and the un-titled row renders by its
+  // subject line, never a placeholder.
+  assert.ok(panel.includes("weekend") && !panel.includes("new topic") && !panel.includes("untitled"),
+    "placeholder titles never render as topic labels");
+  for (const token of ["data-topic-state=\"remembered\"", "data-topic-state=\"not-remembered\"", "data-topic-state=\"retired\""]) {
+    assert.ok(panel.includes(token), `the tri-state icon renders its state (${token})`);
+  }
+  assert.equal(curationStateOf({ deprecated: true, remembered: true }), "retired", "deprecated wins whenever both are ever set");
+  assert.equal(curationStateOf({ remembered: true }), "remembered");
+  assert.equal(curationStateOf({}), "not-remembered");
+  // The tooltips are the copy of record verbatim:
+  assert.ok(panel.includes("Keep in agent&#x27;s memory"));
+  assert.ok(panel.includes("Deprecated — click to reset"));
+  // NO New Topic affordance renders anywhere member-side (the Dec 13
+  // ruling — topic drift is LLM-determined; topics creation is not a
+  // member affordance in the reference carried forward).
+  const allSources = [agentSource, surfaceSource, await src("agent-chat-topics.jsx")];
+  for (const source of allSources) {
+    assert.doesNotMatch(source, />(New|new) [Tt]opic<|"New Topic"|'New Topic'/, "no member-side new-topic affordance");
+  }
   // The read of record is the topics vertical (GET /agent/me/topics), and a
   // topic arrival re-reads it — the hub's store, never a client invention:
   assert.match(agentSource, /actions\.loadTopics\(\)/, "the topics of record read the topics vertical");
   assert.match(agentSource, /conversation\.topic/, "a topic arriving or changing re-reads the topics of record");
-  assert.match(agentSource, /<TopicsPanel/, "the topics layer mounts on the member's agent surface");
-  const empty = renderToString(React.createElement(TopicsPanel, { agent: AGENT, topics: [] }));
-  assert.ok(empty.includes("Topics appear as conversations happen."), "an empty stream names its state plainly");
+  const empty = renderToString(React.createElement(TopicMenuBody, { topics: [] }));
+  assert.ok(empty.includes("Topics gather as the conversation moves on."), "an empty stream names its state plainly");
 });
 
 test("sessions ac (PORCH-172 ac-4): the long history serves windowed — the page folds in front, deduped, chronological, hasMore honest", async () => {
@@ -778,7 +824,7 @@ test("sessions ac (PORCH-172 ac-1): the surface mounts the conversations list on
     },
   }));
   assert.ok(entry.includes("Rosie"), "the agent's name stays the surface identity");
-  assert.ok(entry.includes("New conversation"), "the member starts a fresh conversation from the surface");
+  assert.ok(entry.includes("New Conversation"), "the member starts a fresh conversation from the surface");
   assert.ok(entry.includes("Message Rosie"), "the composer rides the selected conversation");
   // The one-store pins: conversations are the runtime session index — no
   // parallel conversation collection begins anywhere in the web bundle.
@@ -891,4 +937,225 @@ test("porch-181 ac: the transport handle carries the socket plane — send (stee
   assert.deepEqual(stopAck, { ok: true });
   assert.deepEqual(stops[0], { token: "t_send" }, "the stop carries the current credential");
   handle.close();
+});
+
+/* ---- PORCH-182: the rebuilt surface's own contracts ----------------------- */
+
+test("porch-182 ac (composer): Enter-to-send, the Send-to-Stop morph at the live turn, the Add Context lane, and the activity indicator", async () => {
+  const { ChatComposer } = await paneSurface();
+  const resting = renderToString(React.createElement(ChatComposer, { agent: AGENT, responding: false, sendBusy: false }));
+  assert.ok(resting.includes("send-button"), "the resting send is the send control");
+  assert.ok(resting.includes('aria-label="Message Rosie"'), "Enter composes into the member's agent");
+  const responding = renderToString(React.createElement(ChatComposer, { agent: AGENT, responding: true, pendingSteers: [] }));
+  assert.ok(responding.includes("stop-button"), "the live turn morphs send into the Stop control (the abort seam)");
+  assert.ok(responding.includes("steer-send-button"), "the live turn offers the Add Context lane");
+  assert.ok(responding.includes("composer-activity"), "the working turn renders its activity indicator");
+  const queued = renderToString(React.createElement(ChatComposer, { agent: AGENT, responding: true, pendingSteers: [{ id: "s1", text: "and the garage" }] }));
+  assert.ok(queued.includes("add-context-pending") && queued.includes("and the garage"),
+    "a queued steer renders as pending context until its entry confirms");
+  // The abort + steering seams ride the surface wiring:
+  assert.match(agentSource, /actions\.conversationStop\?\.\(\)/, "the Stop control rides the live-loop's abort seam");
+  assert.match(agentSource, /ack\?\.steered/, "the steer fact queues the member's context row");
+});
+
+test("porch-182 ac (steer reconcile): a steering ack's queued context row clears when its words land — the arrival is the confirmation", async () => {
+  const { MemberAgentEntry } = await paneSurface();
+  // The surface wiring: the queued clears on the words of its member's note LANDING (the steered entry riding the envelope, or the leftover note landing as its own turn — either arrival means the member's note is in the record, no duplication).
+  assert.match(agentSource, /setPendingSteers\(\(rows\) => rows\.filter\(\(row\) => row\.text !== envelope\.entry\.text\)\)/,
+    "the queued steer clears when its words land (no duplication, no ghost row)");
+  assert.match(agentSource, /envelope\?\.entry\?\.role === "user"/,
+    "the cleared arrival is the member's own entry of record");
+  void MemberAgentEntry;
+});
+
+test("porch-182 ac (layout): the two-pane anatomy renders — collapsible sidebar beside the conversation column, sticky header, pinned composer; the mobile floor keeps its hamburger drawer", async () => {
+  const { AgentChatSurface, ChatComposer } = await paneSurface();
+  const html = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: conversationFromEntriesPage(READ_PAGE(), CONVERSATION_DEFAULT_ID),
+    conversations: conversationsFromList(LIST_READ), degraded: null, onSend: () => {},
+  }));
+  assert.ok(html.includes("conversation-sidebar-expanded"), "the collapsed-capable sidebar rides the two-pane anatomy");
+  assert.ok(html.includes("conversation-column"), "the conversation column is the second pane");
+  assert.ok(html.includes("chat-conversation-header"), "the header row is the pinned control row");
+  assert.ok(html.includes("chat-exit"), "the top icon is the way out of chat");
+  assert.ok(html.includes("message-list-scroll"), "the stream scrolls inside the column");
+  assert.ok(html.includes("chat-composer"), "the composer is pinned (the column's last flex child)");
+  // Collapse affordance + the floating mobile gate live in the sidebar:
+  assert.ok(html.includes("conversation-sidebar-collapse"), "the sidebar carries its collapse control");
+  // The composer's pin rides flex, never fixed positioning:
+  const composer = renderToString(React.createElement(ChatComposer, { agent: AGENT }));
+  assert.ok(!composer.includes("position: fixed"), "the composer pins through the flex column, never a fixed overlay");
+  // The mobile drawer + desktop collapse gate on their own breakpoints:
+  const { ConversationSidebar } = await paneSurface();
+  assert.match(String(ConversationSidebar), /mobileOpen/, "the hamburger drawer is the controlled mobile floor");
+  assert.match(agentSource, /onSurfaceMode/, "the surface reports chat mode (the main-nav-drop gate rides the shell)");
+});
+
+test("porch-182 ac (unread + background turns): the sidebar carries the unread dot and the other conversation's responding spinner", async () => {
+  const { ConversationSidebar } = await paneSurface();
+  const html = renderToString(React.createElement(ConversationSidebar, {
+    conversations: conversationsFromList(LIST_READ), selectedId: "default",
+    unreadIds: new Set(["s000042-abc", "s000047-def"]),
+    respondingIds: new Set(["s000042-abc"]),
+    onOpen: () => {}, onStart: () => {},
+  }));
+  assert.equal((html.match(/conversation-unread-indicator/g) ?? []).length >= 2, true,
+    "each unread conversation carries its dot; it clears on open");
+  assert.ok(html.includes("conversation-responding-indicator"),
+    "the background turn renders its spinner on the OTHER conversation's row");
+  // The derivation rides the member-scoped fan-out (an agent answer in
+  // another conversation raises the dot; opening clears it):
+  assert.match(agentSource, /new Set\(\[\.\.\.set, sid\]\)/, "the unread derivation rides the live envelopes");
+  assert.match(agentSource, /\[\.\.\.set\]\.filter\(\(id\) => id !== conversationId\)/, "open clears the dot");
+});
+
+test("porch-182 ac (in-scroll topics): topic headers carry real titles, placeholders suppress, and navigation targets the group — no New Topic affordance", async () => {
+  const { MessageList, hasRealTitle } = await paneSurface();
+  const state = conversationFromEntriesPage({
+    entries: [
+      { id: "e1", role: "user", text: "porch question", topic: "porch", at: "2026-11-28T18:00:00.000Z", session: "default" },
+      { id: "e2", role: "agent", text: "the porch answer", topic: "porch", at: "2026-11-28T18:00:02.000Z", session: "default" },
+      { id: "e3", role: "user", text: "heater question", topic: "new topic", at: "2026-11-28T18:00:03.000Z", session: "default" },
+      { id: "e4", role: "agent", text: "the heater answer", topic: "heater", at: "2026-11-28T18:00:04.000Z", session: "default" },
+    ],
+    hasMore: false, session: { id: "default", label: null },
+  }, "default");
+  const html = renderToString(React.createElement(MessageList, {
+    agent: AGENT, conversation: state,
+    topics: [
+      { topic: "porch", title: "Porch lights", remembered: true, deprecated: false },
+      { topic: "heater", title: "The heater thread", remembered: false, deprecated: false },
+      { topic: "new topic", title: "new topic", remembered: false, deprecated: false },
+    ],
+    scrollToTopicId: null,
+  }));
+  assert.ok(html.includes("topic-header"), "topic headers render in the conversation scroll");
+  const indexOfHeader = html.indexOf("Porch lights");
+  assert.ok(indexOfHeader > -1 && indexOfHeader < html.indexOf("porch question"),
+    "the topic's header renders above its messages");
+  assert.equal((html.match(/data-testid="topic-header"/g) ?? []).length, 2,
+    "only real titles render headers — the placeholder stage suppresses (2 of 3 groups)");
+  assert.ok(!html.match(/>new topic</), "the placeholder title text never renders as a header");
+  assert.equal(hasRealTitle("untitled"), false, "the runtime's placeholder stages never render as headers");
+  assert.ok(!html.includes("New Topic"), "no member-side New Topic affordance renders anywhere on the stream");
+  // Topic data comes from the one store only:
+  assert.match(agentSource, /const read = await actions\.loadTopics\(\)/, "the header titles ride the topics vertical");
+});
+
+test("porch-182 ac (model line): exactly one available option renders nothing; multiple options render the line", async () => {
+  const { MessageList, ChatComposer, AgentChatSurface } = await paneSurface();
+  const settled = conversationFromEntriesPage(READ_PAGE(), CONVERSATION_DEFAULT_ID);
+  const withProvenance = settleTurn(settled, {
+    turnId: "turn_hist", user: { id: "e1", role: "user", text: "What cameras light up tonight?", topic: "porch", at: "2026-11-28T18:00:00.000Z" },
+    answer: { id: "e3", role: "agent", text: "Two: the front gate floodlight and the side door sensor.", topic: "porch", at: "2026-11-28T18:00:02.000Z" },
+    provenance: POST_SETTLE.provenance,
+  });
+  const single = renderToString(React.createElement(MessageList, {
+    agent: AGENT, conversation: withProvenance, showModelLine: false,
+  }));
+  assert.ok(!single.includes("model-attribution"), "a single available option renders no running-model line");
+  const multiple = renderToString(React.createElement(MessageList, {
+    agent: AGENT, conversation: withProvenance, showModelLine: true,
+  }));
+  assert.ok(multiple.includes("model-attribution") && multiple.includes("glm-5.3"),
+    "multiple options render the line per the reference's provenance family");
+  // The gate source is the member's selectable profiles seam:
+  assert.match(agentSource, /loadSelectableProfiles/, "the count reads the availability projection (withheld never leak)");
+  void ChatComposer; void AgentChatSurface;
+});
+
+test("porch-182 ac (quote): the quoted reply rides the composer chip and the sent row's echo", () => {
+  let state = emptyConversationState();
+  state = echoMessage(state, "here is the detail", null, { snippet: "the quoted answer text" });
+  assert.equal(state.entries[0].entry.quote.snippet, "the quoted answer text",
+    "the echo carries the quoted snippet for the reply rendering");
+  // The reconcile keeps the quote with the settled row's render path; the
+  // wire carries no reply field today (the association is presentational —
+  // a named future ruling, flagged on the task trail).
+  state = applyConversationEvent(state, {
+    type: "conversation.entry",
+    entry: { id: "e200", role: "user", text: "here is the detail", topic: "general", session: "default" },
+  });
+  assert.equal(state.entries.length, 1, "the quoted echo reconciles like any echo");
+});
+
+test("porch-182 ac (curation): the icon cycle advances one state — remember, retire, and the member-only un-retire ride the one runtime path", () => {
+  // The affordance-action map of record (gray → teal → red → gray):
+  const actionFor = (row) => (row.deprecated ? "un-retire" : row.remembered ? "retire" : "remember");
+  assert.equal(actionFor({ deprecated: false, remembered: false }), "remember", "gray advances to teal");
+  assert.equal(actionFor({ deprecated: false, remembered: true }), "retire", "teal advances to red");
+  assert.equal(actionFor({ deprecated: true, remembered: true }), "un-retire", "red resets — member-only");
+  assert.equal(actionFor({ deprecated: true, remembered: false }), "un-retire", "a retired topic resets, never re-carries silently");
+  // The one wire path (manual-set guards live hub-side; the member's
+  // choices are protected from agent curation):
+  assert.match(actionsSource, /curateTopic: \(topic, action\) => request\(connection\(\), "agent\/me\/memory\/topics"/,
+    "the tri-state writes through the runtime's curation path");
+  assert.match(agentSource, /actions\.curateTopic\(row\.topic, action\)/, "the icon's click curates the topic");
+  assert.match(agentSource, /refreshTopics\(\)/, "the write re-reads the topics of record from the one store");
+});
+
+test("porch-182 ac (previews + sidebar rows): the conversations projection carries the last-message preview for the sidebar rows", async () => {
+  const { conversationsFromList, upstream } = await import("../src/agent-conversation.js");
+  void upstream;
+  const rows = conversationsFromList({
+    conversations: [
+      { id: "default", label: null, createdAt: null, updatedAt: "2026-11-29T11:00:00.000Z", preview: "turn on the porch light" },
+    ],
+  });
+  assert.equal(rows[0]?.preview, "turn on the porch light", "the preview rides the row for the sidebar's last-message line");
+  assert.equal(rows[0]?.label, null);
+});
+
+test("porch-182 ac (earned stop): a REFUSED turn settles for the member's surface — the hub folds it with the settled+empty turn_end, so no Stop control or Thinking row sticks", () => {
+  let state = emptyConversationState();
+  state = applyConversationEvent(state, { type: "conversation.thinking", turnId: "turn_fail", did: "x", session: "default" });
+  assert.equal(state.thinking.turn_fail, true, "the composing state rode the live envelope");
+  state = applyConversationEvent(state, { type: "conversation.token", turnId: "turn_fail", delta: "Two, r", did: "x", session: "default" });
+  state = applyConversationEvent(state, { type: "conversation.turn_end", turnId: "turn_fail", reason: "settled", empty: true, did: "x", session: "default" });
+  assert.equal(state.pending.turn_fail, undefined, "the streamed bubble folded — nothing further rides this turn");
+  assert.equal(state.thinking.turn_fail, undefined, "the composing state folded");
+  assert.deepEqual(state.retries, {}, "the retry count folded with the turn");
+  // A replay (the same fold again) is a no-op, and a settled-with-content
+  // turn_end (the normal family) still changes nothing it did not fold.
+  const folded = state;
+  assert.equal(applyConversationEvent(state, { type: "conversation.turn_end", turnId: "turn_fail", reason: "settled", empty: true, did: "x", session: "default" }), folded, "a replayed fold is idempotent");
+  let normal = emptyConversationState();
+  normal = applyConversationEvent(normal, { type: "conversation.token", turnId: "turn_ok", delta: "Hi", did: "x", session: "default" });
+  const beforeSettled = normal;
+  assert.equal(applyConversationEvent(normal, { type: "conversation.turn_end", turnId: "turn_ok", reason: "settled", empty: false, did: "x", session: "default" }), beforeSettled, "a settled turn with stored content folds nothing here (its entry is the render of record)");
+});
+
+test("porch-182 ac (state-after-entry): the provenance backfills the turn's settled row when the state wire lands after the entry", () => {
+  // The fan-out emits the agent entry before the state event — the model
+  // line reads the row, so the association backfills in place.
+  let state = emptyConversationState();
+  state = applyConversationEvent(state, token("Hi", "turn_1"));
+  state = applyConversationEvent(state, { type: "conversation.entry", entry: { id: "e9", role: "agent", text: "Hello", session: "default" }, session: "default" });
+  assert.equal(state.entries[0].provenance, null, "the entry settled before its state wire");
+  const withState = applyConversationEvent(state, stateEvent());
+  assert.deepEqual(withState.entries[0].provenance, stateEvent().provenance, "the association backfilled the settled row");
+  assert.equal(withState.entries.length, state.entries.length, "no row was appended — the association is in-place");
+  // Idempotent replay: the same state event changes nothing further.
+  assert.equal(applyConversationEvent(withState, stateEvent()), withState);
+});
+
+test("porch-182 ac (steer envelope): the steered factor rides the ENVELOPE — the row carries the added-context rendering and the queued row clears", () => {
+  let state = emptyConversationState();
+  state = echoMessage(state, "extra context note");
+  // The echo went out as a plain user send (the steer ack queued the note);
+  // the arriving steered factor rides the envelope beside the entry.
+  state = applyConversationEvent(state, {
+    type: "conversation.entry",
+    steered: true,
+    entry: { id: "e_s", role: "user", text: "extra context note", topic: "general", session: "default" },
+  });
+  assert.equal(state.entries.length, 1, "the steered arrival reconciled its echo in place");
+  assert.equal(state.entries[0].entry.steered, true, "the steered flag rides the row (the added-context rendering)");
+  // A replay of the same entry backfills the flag idempotently:
+  const replayed = applyConversationEvent(state, {
+    type: "conversation.entry",
+    steered: true,
+    entry: { id: "e_s", role: "user", text: "extra context note", topic: "general", session: "default" },
+  });
+  assert.equal(replayed.entries[0].entry.steered, true);
 });

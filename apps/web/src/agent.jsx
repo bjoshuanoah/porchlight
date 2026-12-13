@@ -38,11 +38,12 @@ import { AddUserPicker } from "./picker.jsx";
 // reads ride the same pure module — no parallel state, no second store.
 import {
   applyConversationEvent, conversationFromEntriesPage, conversationRowsAfterActivity,
-  conversationRowsAfterLabel, conversationsFromList, echoMessage, dropEcho, emptyConversationState, prependConversationPage,
-  toolRefusalCopy, upsertConversationRow,
-  personalityDraftOf, stripPersonalityDrafts,
+  conversationRowsAfterLabel, conversationsFromList, echoMessage, dropEcho, emptyConversationState, isProviderDegraded, prependConversationPage,
+  upsertConversationRow,
 } from "./agent-conversation.js";
-import { STALE_RECOVERY_MAX_ATTEMPTS } from "./stale-recovery.js";
+// PORCH-182: the rebuilt member agent chat surface — the driftless parity
+// surface and its sidebar/streams/composer/topics components.
+import { AgentChatSurface } from "./agent-chat-surface.jsx";
 import { viewerRole } from "./member-directory.js";
 import {
   MEMBER_AGENT_TYPE_LABEL, PROVIDER_CLASSES, advancedFormReady, agentTypeLabel,
@@ -822,412 +823,32 @@ export function AssignForm({ profiles, busy, error, onAssign, loadCandidates = n
  * mounts `scope` parts — "agents" (member card + assignments) and "llm"
  * (the model profiles). The top-level nav item does NOT render this tab — it
  * renders MemberAgentEntry, the member's own named agent surface. */
-/** PORCH-172: the member's conversations of record — the list (a
- * projection over the runtime session index, recent-first), switching, and
- * starting a fresh conversation. Pure surface. */
-export function ConversationList({ conversations, selectedId = null, onSelect, onStart }) {
-  const rows = Array.isArray(conversations) ? conversations : [];
-  return (
-    <Box sx={{ mt: 2 }}>
-      <Stack direction="row" spacing={0.5} sx={{ alignItems: "center", flexWrap: "wrap", rowGap: 0.5 }}>
-        {rows.map((row) => (
-          <Button key={row.id} size="small" variant={row.id === selectedId ? "contained" : "outlined"}
-            onClick={() => onSelect?.(row.id)} sx={{ textTransform: "none" }}>
-            {row.label ?? (row.origin ? "Branched conversation" : "Conversation")}
-          </Button>
-        ))}
-        {onStart && (
-          <Button size="small" startIcon={<AddOutlined />} onClick={onStart} sx={{ textTransform: "none" }}>
-            New conversation
-          </Button>
-        )}
-      </Stack>
-    </Box>
-  );
-}
-
-/**
- * PORCH-174: the guided flow's confirmable draft card — the plain-language
- * personality the agent composed in conversation, rendered as a card the
- * member reads and confirms. Confirmation rides the ONE personality write
- * path (PUT /agent/me/personality); the card never renders template syntax
- * and never carries anything but the member's own words back.
- */
-export function PersonalityDraftCard({ draft, saved = false, busy = false, agentName = "Your agent", onConfirm }) {
-  return (
-    <Paper elevation={0} sx={{ p: 1.5, mt: 0.5, borderRadius: 3, bgcolor: "var(--porch-surface)", border: "1px solid", borderColor: "var(--porch-border)" }}>
-      <Typography variant="body2" sx={{ fontWeight: 600 }}>Here&apos;s the personality {agentName} heard from you</Typography>
-      <Typography variant="body2" sx={{ whiteSpace: "pre-wrap", mt: 0.5 }}>{draft}</Typography>
-      {saved ? (
-        <Typography variant="caption" sx={{ color: "text.muted", display: "block", mt: 1 }}>
-          Saved — live from your next exchange, everywhere your agent talks.
-        </Typography>
-      ) : (
-        <Stack direction="row" spacing={1} sx={{ alignItems: "center", mt: 1 }}>
-          <Button size="small" variant="contained" disabled={busy} onClick={onConfirm}>Confirm this</Button>
-          <Typography variant="caption" sx={{ color: "text.muted" }}>Confirming applies it live — nothing restarts.</Typography>
-        </Stack>
-      )}
-    </Paper>
-  );
-}
-
-/** PORCH-165: the member agent's conversation pane — the member's runtime
- * memory stream rendered. PORCH-167 (identity + privacy posture): the pane
- * renders the agent's name and member labels — names, never DIDs. History
- * rows render chronologically (user +
- * agent); a successful tool row is one compact muted line with its text
- * omitted (tool activity is named, never narrated), while a REFUSED tool
- * call (PORCH-168) renders its plain-language refusal inline in the
- * conversation — never a silent drop. The live turn streams into a pending
- * bubble keyed by its turnId and folds into the settled answer at settle —
- * idempotent (agent-chat.js owns the state machine). The typed degradation
- * (E_PROVIDER_DEGRADED) renders NAMED via the memberStateCopy law; the
- * socket's re-arm (realtime.js discipline) re-renders no error while the
- * attempts gate is unspent — only an established-then-lost outage past the
- * bound earns the warning, and a mid-flap renders the muted reconnecting
- * status. Nothing renders a DID, endpoint address, token, key, or
- * secret-ref — the state machine reads the envelope field-by-field, so the
- * renderer has no internals to print. Pure surface: state in props, actions
- * via callbacks; the app-scope stream (main.jsx) feeds the events. */
-export function ConversationPane({ agent, model, conversation, streamState, degraded, sendBusy = false, onSend, onLoadEarlier, onRename, topicRemembered = null, onRemember = null, onSetDown = null, memoryBusy = false, personalitySaved = null, onConfirmPersonality = null, personalityConfirmBusy = false }) {
-  const [draft, setDraft] = useState("");
-  const [renaming, setRenaming] = useState(false);
-  const [labelDraft, setLabelDraft] = useState("");
-  const [renameBusy, setRenameBusy] = useState(false);
-  const rows = conversation?.entries ?? [];
-  const pendings = (conversation?.pendingOrder ?? [])
-    .filter((turnId) => typeof conversation?.pending?.[turnId] === "string" && conversation.pending[turnId] !== "")
-    .map((turnId) => ({ turnId, text: conversation.pending[turnId] }));
-  // PORCH-181: the activity family — the composing state and the provider
-  // retry count of the open turn.
-  const thinkingOf = (turnId) => Boolean(conversation?.thinking?.[turnId]);
-  const retriesOf = (turnId) => Number(conversation?.retries?.[turnId] ?? 0);
-  // The earn bound is the standing bounded backoff of record (PORCH-102/117):
-  // attempts spent ⇒ the named outage render; before that, loading copy.
-  const outaged = Boolean(streamState?.established === true && streamState?.connected === false
-    && Number(streamState?.attempts ?? 0) >= STALE_RECOVERY_MAX_ATTEMPTS);
-  const rearming = Boolean(streamState?.connected === false && !outaged);
-  const degradedCopy = degraded
-    ? memberStateCopy({ state: "degraded", reason: degraded.message || "Your agent's provider could not answer this time." })
-    : null;
-  // The provenance line of record: per-row when settled with provenance
-  // (chat.state / the POST settle), else the running model's view.
-  const provenanceOf = (row) => {
-    if (row?.provenance?.modelId) return `${row.provenance.modelId} · ${providerClassLabel(row.provenance.providerClass)}`;
-    const modelView = model?.model;
-    if (!modelView) return null;
-    return `${[modelView.name, modelView.modelId].filter(Boolean).join(" ")} · ${providerClassLabel(modelView.providerClass)}`;
-  };
-  const submit = (event) => {
-    event.preventDefault();
-    const text = draft.trim();
-    if (!text) return;
-    onSend?.(text);
-    setDraft("");
-  };
-  const startRename = () => {
-    setLabelDraft(conversation?.label ?? "");
-    setRenaming(true);
-  };
-  const saveRename = async () => {
-    if (!labelDraft.trim()) return;
-    setRenameBusy(true);
-    try {
-      await onRename?.(labelDraft.trim());
-      setRenaming(false);
-    } finally {
-      setRenameBusy(false);
-    }
-  };
-  // PORCH-174: the guided flow's plain-language draft of record — the last
-  // agent row that carries one. The card renders it (saved state included);
-  // the markers themselves render nowhere (the renderers strip them).
-  const draftRow = [...rows].reverse().find((row) => row.entry.role === "agent" && personalityDraftOf(row.entry.text)) ?? null;
-  const openDraft = draftRow ? draftRow.entry.text : null;
-  const openDraftText = openDraft ? personalityDraftOf(openDraft) : null;
-  return (
-    <Box sx={{ mt: 2 }}>
-      {/* PORCH-172: the conversation of record heads the pane — the agent
-          named it from the first exchange; the member may rename it inline. */}
-      <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
-        <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>{conversation?.label ?? "Conversation"}</Typography>
-        {renaming ? (
-          <>
-            <TextField size="small" label="Name this conversation" value={labelDraft} autoFocus
-              onChange={(event) => setLabelDraft(event.target.value)} sx={{ minWidth: 220 }} />
-            <Button size="small" variant="outlined" onClick={() => void saveRename()} disabled={renameBusy || !labelDraft.trim()}>Save name</Button>
-            <Button size="small" onClick={() => setRenaming(false)} disabled={renameBusy}>Cancel</Button>
-          </>
-        ) : (
-          <Button size="small" onClick={startRename} sx={{ minWidth: 0 }}>Rename</Button>
-        )}
-        {/* PORCH-173: the member's own "agent remembers this topic" — the
-            topic of record of this conversation, remembered or set down by
-            the member; the choice of record is protected from agent
-            curation hub-side. */}
-        {(() => {
-          const turns = conversation?.entries ?? [];
-          const topic = turns.length ? (turns[turns.length - 1]?.entry?.topic ?? "general") : null;
-          if (!topic || !onRemember) return null;
-          if (topicRemembered && !onSetDown) return null;
-          return (
-            <Button size="small" sx={{ minWidth: 0 }} disabled={memoryBusy}
-              onClick={() => (topicRemembered ? onSetDown?.(topic) : onRemember?.(topic))}>
-              {topicRemembered ? `Set “${topic}” down` : `Remember “${topic}”`}
-            </Button>
-          );
-        })()}
-      </Stack>
-      {rearming && (
-        <Typography variant="body2" sx={{ color: "text.muted", mt: 0.5 }}>Reconnecting…</Typography>
-      )}
-      {outaged && (
-        <Alert severity="warning" sx={{ mt: 0.5 }}>
-          <Typography variant="body2" sx={{ fontWeight: 600 }}>The conversation stream is unreachable right now</Typography>
-          <Typography variant="body2">The hub cannot be re-reached from this device yet — the stream re-arms on its own; sending still works and lands in the record.</Typography>
-        </Alert>
-      )}
-      {degradedCopy && (
-        <Alert severity={degradedCopy.tone} sx={{ mt: 0.5 }}>
-          <Typography variant="body2" sx={{ fontWeight: 600 }}>{degradedCopy.line}</Typography>
-          {degradedCopy.reason && <Typography variant="body2">{degradedCopy.reason}</Typography>}
-        </Alert>
-      )}
-      <Stack spacing={1} sx={{ mt: 1 }}>
-        {conversation?.hasMore && (
-          <Button size="small" onClick={() => void onLoadEarlier?.()} sx={{ alignSelf: "center" }}>
-            Load earlier messages
-          </Button>
-        )}
-        {rows.map((row) => (row.entry.role === "tool" ? (() => {
-          // PORCH-168: a refused tool call renders the hub's plain-language
-          // refusal INLINE in the conversation — never a silent drop, never
-          // a fabricated success. A successful call stays the compact muted
-          // line of record (tool activity is named, never narrated).
-          const refusal = toolRefusalCopy(row.entry);
-          return refusal ? (
-            <Box key={row.entry.id} sx={{ alignSelf: "flex-start" }}>
-              <Typography variant="caption" sx={{ color: "text.muted" }}>{agent?.name ?? "Your agent"}</Typography>
-              <Typography variant="body2" sx={{ whiteSpace: "pre-wrap", color: "text.secondary" }}>{refusal}</Typography>
-            </Box>
-          ) : (
-            <Typography key={row.entry.id} variant="caption" sx={{ color: "text.muted" }}>Tool used</Typography>
-          );
-        })() : (
-          <Box key={row.entry.id} sx={{ maxWidth: "85%", alignSelf: row.entry.role === "user" ? "flex-end" : "flex-start" }}>
-            <Typography variant="caption" sx={{ color: "text.muted" }}>{row.entry.role === "user" ? "You" : (agent?.name ?? "Your agent")}</Typography>
-            <Typography variant="body2" sx={{ whiteSpace: "pre-wrap" }}>{row.entry.role === "agent" ? stripPersonalityDrafts(row.entry.text) : row.entry.text}</Typography>
-            {row.entry.role === "agent" && provenanceOf(row) && (
-              <Typography variant="caption" sx={{ color: "text.muted" }}>via {provenanceOf(row)}</Typography>
-            )}
-            {row.entry.id === draftRow?.entry?.id && openDraftText && (
-              <PersonalityDraftCard
-                draft={openDraftText}
-                saved={personalitySaved === openDraftText}
-                busy={personalityConfirmBusy}
-                agentName={agent?.name ?? "Your agent"}
-                onConfirm={() => onConfirmPersonality?.(openDraftText)}
-              />
-            )}
-          </Box>
-        )))}
-        {pendings.map((turn) => (
-          <Box key={turn.turnId} role="status" sx={{ maxWidth: "85%", alignSelf: "flex-start" }}>
-            <Typography variant="caption" sx={{ color: "text.muted" }}>{agent?.name ?? "Your agent"}</Typography>
-            {/* PORCH-181: the activity family renders as it happens — the composing state before any token, the provider's retry count; the tool rows ride their own entries. */}
-            {thinkingOf(turn.turnId) && !turn.text && retriesOf(turn.turnId) === 0 && (
-              <Typography variant="body2" sx={{ color: "text.muted" }}>Thinking…</Typography>
-            )}
-            {turn.text && (
-              <Typography variant="body2" sx={{ whiteSpace: "pre-wrap" }}>{stripPersonalityDrafts(turn.text)}</Typography>
-            )}
-            {retriesOf(turn.turnId) > 0 && (
-              <Typography variant="caption" sx={{ color: "text.muted" }}>The provider hiccupped — retrying ({retriesOf(turn.turnId)}).</Typography>
-            )}
-          </Box>
-        ))}
-        {!rows.length && !pendings.length && (
-          <Typography variant="body2" sx={{ color: "text.muted" }}>
-            Your conversation with {agent?.name ?? "your agent"} opens here — the history is your agent's own memory of record.
-          </Typography>
-        )}
-      </Stack>
-      <Box component="form" onSubmit={submit} sx={{ mt: 1.5 }}>
-        <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
-          <TextField size="small" fullWidth label={`Message ${agent?.name ?? "your agent"}`} value={draft}
-            onChange={(event) => setDraft(event.target.value)} />
-          <Button type="submit" variant="contained" disabled={sendBusy || !draft.trim()}>Send</Button>
-        </Stack>
-      </Box>
-    </Box>
-  );
-}
-
-/**
- * PORCH-173: the member memory surface — "one honest view" of what the
- * member's agent carries. The three phases of record in family words: the
- * full history (everything ever said, kept full-fidelity, read-only in V1
- * — management is topic-level, nothing is ever deleted), the remembered
- * topics (each row carries its attribution: marked by the member or the
- * agent's own curation) with the remember/set-down controls, and the
- * essentials (the standing facts the agent always carries, plain language).
- * Nothing the agent carries is hidden; nothing renders a DID, an endpoint,
- * a token, or system internals.
- */
-export function MemoryPanel({ agent, memory, busy = false, error = "", onLoadEarlier = null, onRemember = null, onSetDown = null }) {
-  const rows = memory?.history?.entries ?? [];
-  const topics = memory?.topics ?? [];
-  const essentials = memory?.essentials ?? null;
-  const rememberedRowCopy = (row) => {
-    if (row.setBy === "member") return "Marked by you";
-    if (row.setBy === "agent") return `Carried by ${agent?.name ?? "your agent"}`;
-    return "Not carried";
-  };
-  return (
-    <Box sx={{ mt: 2 }}>
-      <Typography variant="body2" sx={{ color: "text.secondary" }}>
-        Everything you and {agent?.name ?? "your agent"} have ever said stays here in full — nothing is summarized, nothing is removed. Remembering a topic carries it into every conversation; setting one down stops the carrying (the words stay).
-      </Typography>
-      {error && <Alert severity="warning" sx={{ mt: 1 }}>{error}</Alert>}
-      <SectionHeader title="Always carried" />
-      <Paper elevation={0} sx={{ p: 1.5, borderRadius: 3, bgcolor: "var(--porch-surface)", border: "1px solid", borderColor: "var(--porch-border)" }}>
-        {essentials?.identity ? (
-          <>
-            <Typography variant="body2">{essentials.identity}</Typography>
-            {essentials.voice && <Typography variant="body2" sx={{ mt: 1, color: "text.secondary" }}>{essentials.voice}</Typography>}
-            {Array.isArray(essentials.law) && essentials.law.length > 0 && (
-              <Stack spacing={0.5} sx={{ mt: 1 }}>
-                {essentials.law.map((line, index) => (
-                  <Typography key={index} variant="body2" sx={{ color: "text.secondary" }}>{line}</Typography>
-                ))}
-              </Stack>
-            )}
-          </>
-        ) : (
-          <Typography variant="body2" sx={{ color: "text.muted" }}>
-            The standing facts {agent?.name ?? "your agent"} always carries will appear here as you shape your agent.
-          </Typography>
-        )}
-      </Paper>
-      <SectionHeader title="Remembered topics" />
-      <Stack spacing={1}>
-        {topics.map((row) => (
-          <Paper key={row.topic} elevation={0} sx={{ p: 1.5, borderRadius: 3, bgcolor: "var(--porch-surface)", border: "1px solid", borderColor: "var(--porch-border)" }}>
-            <Stack direction="row" spacing={1} sx={{ alignItems: "baseline", justifyContent: "space-between" }}>
-              <Box>
-                <Typography variant="body2" sx={{ fontWeight: 600 }}>{row.topic}</Typography>
-                <Typography variant="caption" sx={{ color: "text.muted" }}>
-                  {rememberedRowCopy(row)} · {row.entries} {row.entries === 1 ? "entry" : "entries"}
-                </Typography>
-              </Box>
-              {row.remembered ? (
-                <Button size="small" onClick={() => void onSetDown?.(row.topic)} disabled={busy}>Set down</Button>
-              ) : (
-                <Button size="small" variant="outlined" onClick={() => void onRemember?.(row.topic)} disabled={busy}>Remember</Button>
-              )}
-            </Stack>
-          </Paper>
-        ))}
-        {!topics.length && (
-          <Typography variant="body2" sx={{ color: "text.muted" }}>Topics appear as conversations happen.</Typography>
-        )}
-      </Stack>
-      <SectionHeader title="Full history" />
-      <Stack spacing={1}>
-        {memory?.history?.hasMore && (
-          <Button size="small" sx={{ alignSelf: "center" }} onClick={() => void onLoadEarlier?.()}>Load earlier</Button>
-        )}
-        {rows.map((row) => (
-          <Box key={row.id}>
-            <Typography variant="caption" sx={{ color: "text.muted" }}>
-              {row.role === "user" ? "You" : row.role === "tool" ? "Home tool" : row.role === "curation" ? "Memory" : (agent?.name ?? "Your agent")}
-              {row.action ? ` · ${row.actor === "member" ? "you" : "your agent"} ${row.action === "remember" ? "remembered" : "set down"}` : ""}
-            </Typography>
-            <Typography variant="body2" sx={{ whiteSpace: "pre-wrap" }}>{row.text}</Typography>
-          </Box>
-        ))}
-        {!rows.length && (
-          <Typography variant="body2" sx={{ color: "text.muted" }}>The conversation record opens here — everything kept, in order.</Typography>
-        )}
-      </Stack>
-    </Box>
-  );
-}
-
-/**
- * PORCH-176: the member-visible topics of record — the runtime library's
- * topic model rendered named on the member's agent surface, read from the
- * ONE store (the member's memory stream; no topic collection is invented
- * client-side — a topic arriving or changing re-reads the topics vertical
- * live). Each row carries its remembered state and attribution through the
- * pair-7 curation records; per-topic remember/set-down rides the same
- * protected-curation controls the memory surface carries (the member's
- * choice of record is protected from agent curation hub-side).
- */
-export function TopicsPanel({ agent, topics, busy = false, onRemember = null, onSetDown = null }) {
-  const rows = Array.isArray(topics) ? topics : [];
-  const rememberedRowCopy = (row) => {
-    if (row.setBy === "member") return "Marked by you";
-    if (row.setBy === "agent") return `Carried by ${agent?.name ?? "your agent"}`;
-    return "Not carried";
-  };
-  return (
-    <Box sx={{ mt: 1.5 }}>
-      <SectionHeader title="Conversation topics" />
-      <Stack spacing={1}>
-        {rows.map((row) => (
-          <Paper key={row.topic} elevation={0} sx={{ p: 1.5, borderRadius: 3, bgcolor: "var(--porch-surface)", border: "1px solid", borderColor: "var(--porch-border)" }}>
-            <Stack direction="row" spacing={1} sx={{ alignItems: "baseline", justifyContent: "space-between" }}>
-              <Box>
-                <Typography variant="body2" sx={{ fontWeight: 600 }}>{row.topic}</Typography>
-                <Typography variant="caption" sx={{ color: "text.muted" }}>
-                  {`${rememberedRowCopy(row)} · ${row.entries} ${row.entries === 1 ? "entry" : "entries"}`}
-                </Typography>
-              </Box>
-              {row.remembered ? (
-                <Button size="small" onClick={() => void onSetDown?.(row.topic)} disabled={busy}>Set down</Button>
-              ) : (
-                <Button size="small" variant="outlined" onClick={() => void onRemember?.(row.topic)} disabled={busy}>Remember</Button>
-              )}
-            </Stack>
-          </Paper>
-        ))}
-        {!rows.length && (
-          <Typography variant="body2" sx={{ color: "text.muted" }}>Topics appear as conversations happen.</Typography>
-        )}
-      </Stack>
-    </Box>
-  );
-}
-
-/** The top-level member-agent surface (PORCH-162, the IA pair + naming law):
- * the member's OWN agent entity is the surface's subject. With an agent, the
- * member-chosen name renders at the top level with the member's own label
- * beside it (PORCH-167 identity: names never DIDs — the label rides the open
- * identity session, never a parallel member read) next to the agent's
- * running
- * model state; the conversation pane (PORCH-165) renders once the agent
- * exists — the member's runtime memory stream, streamed live. Without one, the surface explains the state and
- * offers the REAL creation path — naming the agent here; it persists, is
- * audited hub-side, and appears on every assignment and member surface.
- * Running-model and provenance copy never render for an agent that does not
- * exist. `initial` seeds the entity/model the surface renders at first paint
- * (the mount read then refreshes both). */
-export function MemberAgentEntry({ actions, navigate, memberLabel = null, initial = null }) {
+/** The top-level member-agent surface (PORCH-182, the driftless parity
+ * rebuild): the member's agent is the chat. With an agent, the surface IS
+ * the member agent chat (AgentChatSurface — the two-pane driftless anatomy,
+ * family-worded); without one, the real creation path renders — naming the
+ * agent here, the POST's returned entity deciding the branch in the SAME
+ * interaction so the conversation is the next surface (the ruled landing).
+ * No dashboard detour, no settings tour; the conversation surface carries
+ * conversation controls only (name, personality, and model settings home
+ * in user settings per the settings ruling). Running-model and provenance
+ * copy never render for an agent that does not exist. `initial` seeds the
+ * entity/model the surface renders at first paint (the mount read then
+ * refreshes both). */
+export function MemberAgentEntry({ actions, navigate, memberLabel = null, initial = null, onSurfaceMode = null }) {
   const [agent, setAgent] = useState(initial ? initial.agent : undefined); // undefined = still reading; null = none exists yet
   const [model, setModel] = useState(initial ? initial.model : null);
+  // ac-7's gate source: the member's selectable profiles (the availability
+  // projection — withheld profiles never leak). Exactly one option renders
+  // nothing; multiple render the running-model line.
+  const [profilesCount, setProfilesCount] = useState(null);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [readError, setReadError] = useState("");
-  // PORCH-165: the conversation pane's state — the runtime memory stream's
-  // rows, the app-scope socket's stream fact, the typed degradation, and the
-  // pane's own read refusal (named inline, never silent).
-  // PORCH-172: the full conversation model rides the same state family —
-  // the conversations list (recent-first), the selected conversation's
-  // page-bounded history, forks, and the member rename. No parallel store:
-  // every read and event is the member's one runtime memory stream.
+  // The conversation state machine (PORCH-165/172/181 — unchanged): the
+  // one runtime memory stream's rows, the stream fact, the typed
+  // degradation, the page-bounded history, and the echo of record.
   const [conversation, setConversation] = useState(() => emptyConversationState());
   const [conversations, setConversations] = useState(null); // null = still reading; [] = none yet
   const [selectedId, setSelectedId] = useState(null);
@@ -1237,25 +858,43 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
   const [degraded, setDegraded] = useState(null);
   const [sendBusy, setSendBusy] = useState(false);
   const [paneError, setPaneError] = useState("");
-  // PORCH-173: the honest view of the member's memory — the memory panel's
-  // read of record (no parallel store; GET /me/memory is the runtime
-  // stream's own projection), the view toggle, and the member's protected
-  // remember/set-down writes.
-  const [memoryView, setMemoryView] = useState(null); // null = not read yet
-  const [showMemory, setShowMemory] = useState(false);
-  const [memoryError, setMemoryError] = useState("");
-  const [memoryBusy, setMemoryBusy] = useState(false);
-  // PORCH-174: the guided personality flow — the draft the member confirmed
-  // (the pane's saved state), the confirm write (the ONE seam), and the
-  // not-yet-shaped hint's read.
-  const [savedPersonality, setSavedPersonality] = useState(null);
-  const [personalityConfirmBusy, setPersonalityConfirmBusy] = useState(false);
+  // The topics layer of record (PORCH-176, unchanged): the runtime's
+  // topics re-read from the one store on arrival; the surface derives each
+  // conversation's topic rows from the stream's boundaries joined with
+  // these records.
+  const [topics, setTopics] = useState([]);
+  const [curateBusy, setCurateBusy] = useState(false);
+  // PORCH-182: the live affordances' cross-conversation state — the
+  // member's unread rows and the other-conversation background turns. Live
+  // state riding the same member-scoped fan-out (never a store, never a
+  // parallel read: a device switch starts fresh and the store's own truth
+  // re-reads on open).
+  const [unreadIds, setUnreadIds] = useState(() => new Set());
+  const [respondingIds, setRespondingIds] = useState(() => new Set());
+  // The steered context rows pending their live confirmation (the steer
+  // ack queued them; the steered entry clears them).
+  const [pendingSteers, setPendingSteers] = useState([]);
+  const steerSeq = useRef(0);
+
+  const refreshTopics = async () => {
+    try {
+      const read = await actions.loadTopics();
+      setTopics(Array.isArray(read?.topics) ? read.topics : []);
+    } catch {
+      // The live refresh re-arms — nothing renders as an error.
+    }
+  };
 
   const reload = async () => {
     try {
-      const [agentRead, modelRead] = await Promise.all([actions.loadMyAgent(), actions.loadMyModel()]);
+      const [agentRead, modelRead, profilesRead] = await Promise.all([
+        actions.loadMyAgent(),
+        actions.loadMyModel(),
+        typeof actions?.loadSelectableProfiles === "function" ? actions.loadSelectableProfiles() : Promise.resolve(null),
+      ]);
       setAgent(agentRead?.agent ?? null);
       setModel(modelRead);
+      setProfilesCount(Array.isArray(profilesRead?.profiles) ? profilesRead.profiles.length : null);
       setReadError("");
       // The member-chosen name is the nav label of record (the app's state
       // pattern; no new socket, no parallel read).
@@ -1270,11 +909,19 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
     else setAgent(null); // eslint-disable-line react-hooks/exhaustive-deps
   }, [actions?.loadMyAgent]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Chat mode reporting: with an agent, this device is IN the member
+  // agent chat — the main nav drops (the main-nav-drop ruling); leaving
+  // the surface restores it. The create branch and the reading state stay
+  // app-nav'd.
+  useEffect(() => {
+    onSurfaceMode?.(Boolean(agent));
+    return () => onSurfaceMode?.(false);
+  }, [agent?.agentId, typeof onSurfaceMode]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // The history read rides the conversation surfaces of record: the
   // conversations list (GET /agent/me/conversations, recent-first) and the
-  // selected conversation's page-bounded history (GET entries — the member's
-  // one runtime memory stream, served windowed; PORCH-172). Selection picks
-  // the most recent conversation the stream carries.
+  // selected conversation's page-bounded history (GET entries — the
+  // member's one runtime memory stream).
   const reloadConversations = async () => {
     const read = await actions.loadConversations();
     const rows = conversationsFromList(read);
@@ -1287,76 +934,10 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
     setConversation(conversationFromEntriesPage(page, conversationId));
   };
 
-  // The honest memory read (PORCH-173): panel refresh on open and after
-  // the member's own writes (earlier pages ride loadMemoryEarlier).
-  const reloadMemory = async () => {
-    const view = await actions.loadMemory();
-    setMemoryView(view);
-    setMemoryError("");
-    return view;
-  };
-
-  useEffect(() => {
-    if (!agent || typeof actions?.loadMemory !== "function") return undefined;
-    void reloadMemory().catch((failure) => setMemoryError(messageOf(failure)));
-    return undefined;
-  }, [agent?.agentId]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // The conversation's topic curation state of record (the pane's own
-  // remember/set-down control reads this; null until the honest view loads).
-  const turns = conversation?.entries ?? [];
-  const conversationTopic = turns.length ? (turns[turns.length - 1]?.entry?.topic ?? "general") : null;
-  const topicState = memoryView?.topics?.find((t) => t.topic === conversationTopic) ?? null;
-
-  const writeMemoryTopic = async (topic, action) => {
-    setMemoryBusy(true);
-    try {
-      const result = action === "remember" ? await actions.rememberTopic(topic) : await actions.setDownTopic(topic);
-      if (result?.topic) {
-        setMemoryView((current) => current ? {
-          ...current,
-          topics: current.topics.map((row) => (row.topic === result.topic.topic ? result.topic : row)),
-        } : current);
-      }
-      setMemoryError("");
-    } catch (failure) {
-      setMemoryError(messageOf(failure));
-    } finally {
-      setMemoryBusy(false);
-    }
-  };
-
-  const loadMemoryEarlier = async () => {
-    const oldest = memoryView?.history?.entries?.[0]?.id ?? null;
-    if (!oldest) return;
-    try {
-      const page = await actions.loadMemory({ before: oldest });
-      setMemoryView((current) => current ? {
-        ...page,
-        history: { ...page.history, entries: [...current.history.entries, ...page.history.entries] },
-      } : page);
-    } catch (failure) {
-      setMemoryError(messageOf(failure));
-    }
-  };
-
-  // PORCH-176: the member-visible topics of record re-read from the one
-  // store (the light topics vertical) — a topic arriving or changing
-  // refreshes the layer live; the rows are the store's own projection, never
-  // invented client-side. A transient keeps the honest rows on screen (the
-  // re-arm family: the next arrival re-reads; no error copy for a refresh).
-  const refreshTopics = async () => {
-    try {
-      const read = await actions.loadTopics();
-      setMemoryView((current) => (current ? { ...current, topics: read?.topics ?? [] } : current));
-    } catch {
-      // The live refresh re-arms — nothing renders as an error.
-    }
-  };
-
   useEffect(() => {
     if (!agent || typeof actions?.loadConversations !== "function") return undefined;
     void reloadConversations().catch((failure) => setPaneError(messageOf(failure)));
+    void refreshTopics();
     return undefined;
   }, [agent?.agentId]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -1369,27 +950,29 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
   }, [selectedId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The app-scope conversation stream (main.jsx opens it once): the pane
-  // subscribes here, it never opens a socket. Transient losses re-arm via
-  // the stream's own discipline; events ride the agent-chat state machine.
-  // PORCH-172: every envelope names its conversation — the open pane applies
-  // only its own (the state machine's routing law), and the member's OTHER
-  // conversations stamp the list live (labels rename rows, activity keeps
-  // the recent-first order honest). The fan-out is member-scoped: the member
-  // receives everything the hub emits for their did, each conversation
-  // renders only its own.
+  // subscribes here, it never opens a socket. The open conversation
+  // applies its envelopes through the state machine; the member's OTHER
+  // conversations ride the same fan-out as live affordances (a label
+  // renames the list row, activity stamps the recent-first order, a final
+  // agent answer raises the unread dot and the background turn lands its
+  // responding spinner — cleared the instant the member opens it).
   useEffect(() => {
     if (!agent || typeof actions?.subscribeConversation !== "function") return undefined;
     return actions.subscribeConversation({
       onEvent: (envelope) => {
-        // PORCH-176: a topic appearing or changing arrives live — the
-        // member's topics of record re-read from the one store (session
-        // identity rides the envelope when a turn carries the topic;
-        // curation changes ride a topic event with no session).
         if (envelope?.type === "conversation.topic") {
           void refreshTopics();
           return;
         }
         setConversation((state) => applyConversationEvent(state, envelope));
+        // The steering seam's arrival confirmation: a queued context row
+        // clears the moment its words LAND (the steered entry riding the
+        // envelope, or the leftover note landing as its own turn — either
+        // arrival means the member's note is in the record; no
+        // duplication).
+        if (envelope?.type === "conversation.entry" && envelope?.entry?.role === "user") {
+          setPendingSteers((rows) => rows.filter((row) => row.text !== envelope.entry.text));
+        }
         const sid = typeof envelope?.session === "string" && envelope.session
           ? envelope.session
           : envelope?.entry?.session ?? null;
@@ -1398,9 +981,31 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
           setConversations((rows) => conversationRowsAfterLabel(rows ?? [], sid, envelope.label));
           return;
         }
-        if (sid !== selectedIdRef.current) {
-          setConversations((rows) => conversationRowsAfterActivity(rows ?? [], sid,
-            envelope?.entry?.at ?? new Date().toISOString()));
+        setConversations((rows) => conversationRowsAfterActivity(rows ?? [], sid,
+          envelope?.entry?.at ?? new Date().toISOString()));
+        if (sid === selectedIdRef.current) {
+          // The open conversation's settle ends its own turn's indicators
+          // (the machine folded them); nothing crosses to unread here —
+          // the member is on this surface and reads its arrivals live.
+          // A live agent arrival is the conversation's recovery of record:
+          // a stale earned error (the typed degradation, the pane's read
+          // refusal) clears the moment the conversation answers again.
+          if (envelope?.type === "conversation.entry" && envelope.entry?.role === "agent") {
+            setRespondingIds((set) => (set.has(sid) ? new Set([...set].filter((id) => id !== sid)) : set));
+            setDegraded(null);
+            setPaneError("");
+          }
+          return;
+        }
+        const live = envelope?.type === "conversation.thinking"
+          || envelope?.type === "conversation.token"
+          || envelope?.type === "conversation.tool"
+          || (envelope?.type === "conversation.entry" && envelope.entry?.role === "agent");
+        if (live) setRespondingIds((set) => (set.has(sid) ? set : new Set([...set, sid])));
+        if ((envelope?.type === "conversation.entry" && envelope.entry?.role === "agent")
+          || (envelope?.type === "conversation.turn_end")) {
+          setRespondingIds((set) => new Set([...set].filter((id) => id !== sid)));
+          setUnreadIds((set) => (set.has(sid) ? set : new Set([...set, sid])));
         }
       },
       onState: (state) => setStreamState(state),
@@ -1428,30 +1033,26 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
     }
   };
 
-  // The socket-plane send of record (PORCH-181): the echo lands FIRST (the
-  // member's words render at send, never waiting on the agent's response, a
-  // store emission, or a socket arrival), then the send rides the one
-  // app-scope stream; the ack settles the busy state and either confirms
-  // (or names the send as a pending-steer for the live turn) or refuses —
-  // a refused send drops its echo (the member's words never hang as a
-  // ghost row). The turn's content arrives on the live envelopes only.
-  const sendConversation = async (text, guided = false) => {
+  // The socket-plane send of record (PORCH-181, unchanged): the echo lands
+  // FIRST (the member's words render at send, never waiting on the
+  // agent's response, a store emission, or a socket arrival), then the
+  // send rides the one app-scope stream; the ack settles the busy state
+  // and either confirms (or names the send as a pending-steer for the
+  // live turn) or refuses — a refused send drops its echo (the member's
+  // words never hang as a ghost row). The quoted reply rides the echo row
+  // for its rendering; the wire's reply field is a named future ruling.
+  const sendConversation = async (text, quote = null) => {
     setSendBusy(true);
-    setConversation((state) => (state.sessionId === null || state.sessionId === selectedId ? echoMessage(state, text) : state));
+    setConversation((state) => (state.sessionId === null || state.sessionId === selectedId ? echoMessage(state, text, null, quote) : state));
     try {
-      const ack = await actions.conversationSend?.({ text, session: selectedId ?? null, guided: guided === true });
+      const ack = await actions.conversationSend?.({ text, session: selectedId ?? null });
       if (ack && ack.ok === false) {
-        // A named refusal acks the send: the typed degradation renders
-        // NAMED (the never-silent law), other refusals render their plain
-        // message, and the refused echo drops (the member's words never
-        // hang as a ghost row).
         setDegraded(isProviderDegraded(ack) ? { code: ack.code, message: ack.message } : null);
         setPaneError(isProviderDegraded(ack) ? "" : (ack.message || "The hub refused to open the turn."));
         setConversation((state) => dropEcho(state, text));
       } else if (ack?.steered) {
-        // The turn was live: the message queued as pending-steer and will
-        // drain at the loop's boundary (its entry confirms live); nothing
-        // else to fold here.
+        steerSeq.current += 1;
+        setPendingSteers((rows) => (rows.some((row) => row.text === text) ? rows : [...rows, { id: `steer-${steerSeq.current}`, text }]));
       }
       void reloadConversations().catch(() => {});
     } catch (failure) {
@@ -1466,38 +1067,17 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
     }
   };
 
-  // PORCH-174: the member reads the conversation's plain-language draft and
-  // confirms it — the ONE write path (PUT /me/personality), live from the
-  // next exchange; the honest view re-reads so the always-carried tier
-  // stays in step.
-  const confirmPersonality = async (draftText) => {
-    setPersonalityConfirmBusy(true);
-    try {
-      await actions.savePersonality({ description: draftText });
-      setSavedPersonality(draftText);
-      setPaneError("");
-      if (typeof actions?.loadMemory === "function") {
-        setMemoryBusy(true);
-        void reloadMemory().finally(() => setMemoryBusy(false));
-      }
-    } catch (failure) {
-      setPaneError(messageOf(failure));
-    } finally {
-      setPersonalityConfirmBusy(false);
-    }
+  // The stop control (PORCH-181's abort seam): a real stop — the loop
+  // aborts, the partial content is preserved and rendered honestly, and
+  // the stop's turn_end (reason "member") folds the still-empty bubble.
+  const stopConversation = () => {
+    void actions.conversationStop?.();
   };
 
-  // The entry of record (ac-1): one tap sends the plain-language ask into
-  // the open conversation — the guided exchange runs on the pair-1 surface.
-  const definePersonality = async () => {
-    setShowMemory(false);
-    await sendConversation("Help me define my agent's personality", true);
-  };
-
-  // The member renames the conversation of record (PORCH-172): the label is
-  // the member's choice; the list re-renders from the returned record.
-  const renameSelected = async (label) => {
-    const result = await actions.renameConversation(selectedId, label);
+  // The member renames the conversation of record (PORCH-172): the label
+  // is the member's choice; the list re-renders from the returned record.
+  const renameSelected = async (conversationId, label) => {
+    const result = await actions.renameConversation(conversationId, label);
     const renamed = result?.conversation;
     setConversations((rows) => upsertConversationRow(rows ?? [], renamed));
     if (renamed?.label !== undefined) {
@@ -1511,15 +1091,27 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
     try {
       const result = await actions.startConversation();
       setConversations((rows) => upsertConversationRow(rows ?? [], result?.conversation));
-      if (result?.conversation?.id) setSelectedId(result.conversation.id);
+      if (result?.conversation?.id) {
+        setUnreadIds((set) => new Set([...set].filter((id) => id !== result.conversation.id)));
+        setSelectedId(result.conversation.id);
+      }
       setPaneError("");
     } catch (failure) {
       setPaneError(messageOf(failure));
     }
   };
 
+  // The sidebar's open clears the conversation's unread row (the dot is
+  // the unread gate of the open device; the store still re-reads on open).
+  const selectConversation = (conversationId) => {
+    if (!conversationId) return;
+    setUnreadIds((set) => new Set([...set].filter((id) => id !== conversationId)));
+    if (conversationId !== selectedIdRef.current) setRespondingIds((set) => new Set([...set].filter((id) => id !== conversationId)));
+    setSelectedId(conversationId);
+  };
+
   // The load-earlier boundary: the page of record before the oldest row
-  // shown (the full-fidelity stream, served windowed — PORCH-172).
+  // shown (the stream, served windowed — PORCH-172).
   const loadEarlier = async () => {
     const oldest = conversation?.entries?.[0]?.entry?.id ?? null;
     if (!oldest || !selectedId) return;
@@ -1528,6 +1120,26 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
       setConversation((state) => prependConversationPage(state, page, selectedId));
     } catch (failure) {
       setPaneError(messageOf(failure));
+    }
+  };
+
+  // The tri-state curation cycle of record (one click advances one
+  // state): not remembered → remembered (remember), remembered → retired
+  // (retire), retired → not remembered (un-retire — member-only; a topic
+  // that lands still-remembered after the reset takes its set-down in the
+  // same interaction). Every write rides the one runtime curation path
+  // with its manual-set guards.
+  const manageTopic = async (row) => {
+    if (!row?.topic) return;
+    const action = row.deprecated ? "un-retire" : row.remembered ? "retire" : "remember";
+    setCurateBusy(true);
+    try {
+      await actions.curateTopic(row.topic, action);
+      await refreshTopics();
+    } catch (failure) {
+      setPaneError(messageOf(failure));
+    } finally {
+      setCurateBusy(false);
     }
   };
 
@@ -1541,133 +1153,52 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
       <Alert severity="warning">{readError}</Alert>
     </Paper>;
   }
-  const copy = memberStateCopy(model);
-  return (
+  return agent ? (
+    <AgentChatSurface
+      agent={agent}
+      memberLabel={memberLabel}
+      conversation={conversation}
+      conversations={conversations ?? []}
+      topics={topics}
+      streamState={streamState}
+      degraded={degraded}
+      paneError={paneError}
+      profilesCount={profilesCount}
+      sendBusy={sendBusy}
+      pendingSteers={pendingSteers}
+      unreadIds={unreadIds}
+      respondingIds={respondingIds}
+      curateBusy={curateBusy}
+      onSelect={selectConversation}
+      onStart={() => void startConversation()}
+      onRename={(conversationId, label) => renameSelected(conversationId, label)}
+      onSend={(text, quote) => void sendConversation(text, quote)}
+      onStop={stopConversation}
+      onLoadEarlier={() => void loadEarlier()}
+      onManageTopic={(row) => void manageTopic(row)}
+      onExit={() => navigate?.("/timeline")}
+    />
+  ) : (
     <Paper elevation={0} sx={surface}>
-      {agent ? (
-        <>
-          {/* PORCH-167 identity of record: the agent's name with the
-              member's own label beside it — names, never DIDs. */}
-          <Stack direction="row" spacing={1} sx={{ alignItems: "baseline" }}>
-            <Typography variant="h5" sx={{ fontWeight: 600 }}>{agent.name}</Typography>
-            <Typography variant="body2" sx={{ color: "text.secondary" }}>· {memberLabel || "You"}</Typography>
-          </Stack>
-          <Typography variant="body2" sx={{ color: "text.secondary", mb: 1 }}>Your agent</Typography>
-          <Alert severity={copy.tone}>
-            <Typography variant="body2" sx={{ fontWeight: 600 }}>{copy.line}</Typography>
-            {copy.reason && <Typography variant="body2">{copy.reason}</Typography>}
-          </Alert>
-          <Stack direction="row" spacing={1} sx={{ mt: 1.5 }}>
-            {navigate && (
-              <Button size="small" variant="outlined" onClick={() => navigate("/settings/ai/personality")}>Agent personality</Button>
-            )}
-            {navigate && (
-              <Button size="small" variant="outlined" onClick={() => navigate("/settings/ai/agents")}>Model settings</Button>
-            )}
-            {navigate && (
-              <Button size="small" variant="outlined" onClick={() => navigate("/settings/ai/llm-settings")}>LLM Settings</Button>
-            )}
-          </Stack>
-          {/* PORCH-173: the honest view toggle — the conversation pane and
-              the memory view are two renderings of the same one store. */}
-          <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
-            <Button size="small" variant={showMemory ? "outlined" : "contained"}
-              onClick={() => setShowMemory(false)}>Conversations</Button>
-            <Button size="small" variant={showMemory ? "contained" : "outlined"}
-              onClick={() => {
-                setShowMemory(true);
-                if (typeof actions?.loadMemory === "function") {
-                  setMemoryBusy(true);
-                  void reloadMemory().finally(() => setMemoryBusy(false));
-                }
-              }}>
-              What your agent remembers
-            </Button>
-          </Stack>
-          {showMemory ? (
-            <MemoryPanel
-              agent={agent}
-              memory={memoryView}
-              busy={memoryBusy}
-              error={memoryError}
-              onLoadEarlier={() => void loadMemoryEarlier()}
-              onRemember={(topic) => void writeMemoryTopic(topic, "remember")}
-              onSetDown={(topic) => void writeMemoryTopic(topic, "set-down")}
-            />
-          ) : (
-            <>
-              {/* PORCH-172: the member's conversations — switch, restart
-                  fresh, rename inline. PORCH-176: the fork left the surface;
-                  the topics layer below is the conversation organization of
-                  record. */}
-              <ConversationList
-                conversations={conversations}
-                selectedId={selectedId}
-                onSelect={(conversationId) => setSelectedId(conversationId)}
-                onStart={() => void startConversation()}
-              />
-              <ConversationPane
-                agent={agent}
-                model={model}
-                conversation={conversation}
-                streamState={streamState}
-                degraded={degraded}
-                sendBusy={sendBusy}
-                onSend={sendConversation}
-                onLoadEarlier={() => void loadEarlier()}
-                onRename={renameSelected}
-                topicRemembered={topicState?.remembered ?? null}
-                onRemember={(topic) => void writeMemoryTopic(topic, "remember")}
-                onSetDown={(topic) => void writeMemoryTopic(topic, "set-down")}
-                memoryBusy={memoryBusy}
-                personalitySaved={savedPersonality}
-                onConfirmPersonality={(draftText) => void confirmPersonality(draftText)}
-                personalityConfirmBusy={personalityConfirmBusy}
-              />
-              {/* PORCH-176: the runtime's topics render named and live on the
-                  member's surface — the conversation partitions of record,
-                  read from the one store; per-topic remember/set-down rides
-                  the pair-7 protected-curation controls. */}
-              {memoryView && (
-                <TopicsPanel
-                  agent={agent}
-                  topics={memoryView.topics ?? []}
-                  busy={memoryBusy}
-                  onRemember={(topic) => void writeMemoryTopic(topic, "remember")}
-                  onSetDown={(topic) => void writeMemoryTopic(topic, "set-down")}
-                />
-              )}
-              {/* PORCH-174: the entry of record — one tap sends the ask into
-                  the open conversation; the guided exchange runs in the pane. */}
-              <Button size="small" onClick={() => void definePersonality()} disabled={sendBusy} sx={{ mt: 1, textTransform: "none" }}>
-                Help me define my agent&apos;s personality
-              </Button>
-              {paneError && <Alert severity="warning" sx={{ mt: 1 }}>{paneError}</Alert>}
-            </>
-          )}
-        </>
-      ) : (
-        <>
-          <Typography variant="h5" sx={{ fontWeight: 600 }}>Create your agent</Typography>
-          <Typography variant="body2" sx={{ color: "text.secondary", mb: 1 }}>
-            The hub has no agent of yours yet — name it here and it becomes the agent everywhere the hub shows agents.
-          </Typography>
-          <Box component="form" onSubmit={create}>
-            <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} sx={{ alignItems: { sm: "center" } }}>
-              <TextField size="small" label="Your agent's name" value={name}
-                onChange={(event) => setName(event.target.value)} />
-              <Button type="submit" variant="contained" disabled={busy || !name.trim()}>Create agent</Button>
-            </Stack>
-            {error && <Alert severity="warning" sx={{ mt: 1.5 }}>{error}</Alert>}
-          </Box>
-          <Typography variant="body2" sx={{ color: "text.muted", mt: 1.5 }}>
-            The running model, profile assignments, and provenance appear once the agent exists — never before.
-          </Typography>
-        </>
-      )}
+      <Typography variant="h5" sx={{ fontWeight: 600 }}>Create your agent</Typography>
+      <Typography variant="body2" sx={{ color: "text.secondary", mb: 1 }}>
+        The hub has no agent of yours yet — name it here and it becomes the agent everywhere the hub shows agents.
+      </Typography>
+      <Box component="form" onSubmit={create}>
+        <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} sx={{ alignItems: { sm: "center" } }}>
+          <TextField size="small" label="Your agent's name" value={name}
+            onChange={(event) => setName(event.target.value)} autoFocus />
+          <Button type="submit" variant="contained" disabled={busy || !name.trim()}>Create agent</Button>
+        </Stack>
+        {error && <Alert severity="warning" sx={{ mt: 1.5 }}>{error}</Alert>}
+      </Box>
+      <Typography variant="body2" sx={{ color: "text.muted", mt: 1.5 }}>
+        The running model, profile assignments, and provenance appear once the agent exists — never before.
+      </Typography>
     </Paper>
   );
 }
+
 
 /**
  * PORCH-174: the plain editor of record — Settings shows the member's

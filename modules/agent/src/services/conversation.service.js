@@ -128,8 +128,11 @@ export const CONVERSATION_PAGE_MAX = 200;
 export const NAMING_LAW =
   "When asked to name a conversation, reply with a short plain-language name (two to six everyday words) that captures its opening exchange. Reply with the name only — no quotes, no punctuation around it, no explanation.";
 
-/** The session projection of record: family-facing fields, nothing internal. */
-export function sessionProjection(row) {
+/** The session projection of record: family-facing fields, nothing internal.
+ * `preview` (PORCH-182) is the conversation's last message line for the
+ * sidebar's row — the caller's projection over the one store, never a
+ * second read. */
+export function sessionProjection(row, preview = null) {
   return row
     ? {
         id: row.id,
@@ -137,6 +140,7 @@ export function sessionProjection(row) {
         createdAt: row.createdAt ?? null,
         updatedAt: row.updatedAt ?? null,
         ...(row.origin ? { origin: { session: row.origin.session, entry: row.origin.entry } } : {}),
+        ...(preview ? { preview } : {}),
       }
     : null;
 }
@@ -387,8 +391,21 @@ export class ConversationService {
       return fail("E_AGENT_REQUIRED", "Name your agent first — the conversations open once it exists.");
     }
     await this.#ensureDefault(did);
-    const rows = await this.#runtime.agentFor(did).sessions.list();
-    return { agent: agentProjection(agent), conversations: rows.map(sessionProjection) };
+    const entity = this.#runtime.agentFor(did);
+    const [rows, stream] = await Promise.all([
+      entity.sessions.list(),
+      entity.memory.all(),
+    ]);
+    // The sidebar's last-message previews (PORCH-182): one pass over the
+    // member's own stream — the last non-curation entry per session is
+    // that conversation's preview line. No parallel store, no second read.
+    const previews = new Map();
+    for (const entry of stream) {
+      if (!entry || typeof entry.text !== "string" || !entry.text.trim()) continue;
+      if (entry.role === "curation") continue;
+      previews.set(entry.session ?? "default", entry.text.trim().slice(0, 240));
+    }
+    return { agent: agentProjection(agent), conversations: rows.map((row) => sessionProjection(row, previews.get(row.id) ?? null)) };
   }
 
   /**
@@ -543,6 +560,16 @@ export class ConversationService {
         // (the option may resolve live); null rides the loop's default 50.
         ...(this.#loopCap !== null ? { maxToolTurns: await this.#loopCap(did) } : this.#loopCapNumber !== null ? { maxToolTurns: this.#loopCapNumber } : {}),
       });
+    } catch (failure) {
+      // A failed turn (the provider's refusal at resolution, an inference
+      // failure) still settles honestly for the member's surface: the
+      // activity family's turn_end rides the existing settled+empty shape,
+      // so the pane folds its composing state and streaming bubble — a
+      // refused turn never leaves a stuck Stop control or a lingering
+      // Thinking row. The typed degradation rides the send ack; the
+      // member-facing refusal render is the ack's, never invented here.
+      sink({ type: "conversation.turn_end", did, session, turnId, reason: "settled", empty: true });
+      throw failure;
     } finally {
       this.#active.delete(did);
     }
@@ -591,6 +618,22 @@ export class ConversationService {
       if (label) {
         const named = await entity.sessions.rename(record.id, label);
         this.#emit(did, session, { type: "conversation.label", did, session: record.id, label: named.label, namedBy: "agent" });
+      }
+    }
+    // PORCH-182: the steering queue's leftovers of record — a send whose
+    // ack named it steered may outlive the turn's boundaries (a turn that
+    // settles before its next iteration boundary has no drain point). The
+    // member's words were QUEUED, never lost: each leftover note opens its
+    // own turn (the same send path, chained on the settle order) and lands
+    // in the record with its answer.
+    const leftoverSteerKey = `${did}:${session}`;
+    const leftovers = this.#steering.get(leftoverSteerKey);
+    if (Array.isArray(leftovers) && leftovers.length > 0) {
+      this.#steering.delete(leftoverSteerKey);
+      for (const note of leftovers) {
+        const noteText = typeof note === "string" ? note : (note?.text ?? "");
+        if (typeof noteText !== "string" || noteText.trim().length === 0) continue;
+        this.send({ did, text: noteText, session, onEvent, guided }).catch(() => {});
       }
     }
     return settled;

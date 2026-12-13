@@ -1,0 +1,444 @@
+// PORCH-182: the member agent chat's message stream — the driftless
+// reference's MessageList rendered family-worded on the hub. The scroll
+// container keeps the composer pinned through flex (minHeight: 0); the
+// conversation follows to the very bottom as turns land; member scrolling
+// up suspends the follow and the "New response" pill re-enters it without
+// yanking the scroll. Conversation history renders grouped by its topics
+// (in-scroll headers carry the real titles the runtime generated; the
+// untitled placeholder stages render no header at all), messages carry a
+// timestamp line on both actors, agent answers render markdown with the
+// running-model line gated by the multiple-options law, and the turn's
+// tool activity renders as compact activity rows. "Load earlier" pages the
+// bounded history window back through the one store.
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Box, Button, Chip, Stack, Typography } from "@mui/material";
+import BuildOutlined from "@mui/icons-material/BuildOutlined";
+import PsychologyOutlined from "@mui/icons-material/PsychologyOutlined";
+import SplitscreenOutlined from "@mui/icons-material/SplitscreenOutlined";
+import StopCircleOutlined from "@mui/icons-material/StopCircleOutlined";
+// PORCH-111: the repo's constrained markdown parser — structured blocks and
+// runs, pure data, no HTML anywhere. Agent answers render through this
+// shared path (the same law the release-notes card rides): no renderer in
+// the SPA executes or injects raw HTML.
+import { parseMarkdownBlocks } from "@porchlight/shared/markdown";
+import { formatMessageTimestamp, todayStart } from "./agent-chat-time.js";
+import { hasRealTitle } from "./agent-chat-topics.jsx";
+import { stripPersonalityDrafts, toolRefusalCopy } from "./agent-conversation.js";
+
+const FOLLOW_THRESHOLD = 48; // px from the bottom edge that still counts as following
+
+/** One markdown RUN: text data with its own emphasis flags, mapped to
+ * styled spans — the link opens in a new tab with noopener, the agent's
+ * own words never navigate this device away without the member's tap. */
+function Run({ run, bubbleUser }) {
+  const style = run.code
+    ? { fontFamily: "monospace", fontSize: "0.8125rem", bgcolor: bubbleUser ? "action.selected" : "action.hover", px: "4px", py: "1px", borderRadius: "4px" }
+    : undefined;
+  if (run.href) {
+    return (
+      <Box component="a" href={run.href} target="_blank" rel="noopener noreferrer" sx={{ color: bubbleUser ? "inherit" : "primary.main", textDecoration: "none", "&:hover": { textDecoration: "underline" } }}>
+        {run.text}
+      </Box>
+    );
+  }
+  if (run.bold) {
+    return <Box component="strong" sx={{ fontWeight: 600, ...style }}>{run.text}</Box>;
+  }
+  if (run.italic) {
+    return <Box component="em" sx={style}>{run.text}</Box>;
+  }
+  if (run.code) {
+    return <Box component="code" sx={style}>{run.text}</Box>;
+  }
+  return <>{run.text}</>;
+}
+
+function Runs({ runs, bubbleUser }) {
+  const list = Array.isArray(runs) ? runs : [];
+  return <>{list.map((run, index) => <Run key={index} run={run} bubbleUser={bubbleUser} />)}</>;
+}
+
+/** An agent answer rendered markdown — the structured block renderer over
+ * the shared constrained parser: headings, lists (one nesting level),
+ * paragraphs, code fences, and rules; anything else stays literal text
+ * data (the parser never emits markup). */
+function MessageHtml({ content }) {
+  const blocks = React.useMemo(() => parseMarkdownBlocks(stripPersonalityDrafts(content)), [content]);
+  if (!blocks.length) return null;
+  const rendered = [];
+  blocks.forEach((block, index) => {
+    if (block.kind === "paragraph") {
+      rendered.push(<Typography key={`p-${index}`} component="p" variant="body2" sx={{ margin: 0, "& + p": { marginTop: "4px" } }}>
+        <Runs runs={block.runs} />
+      </Typography>);
+    } else if (block.kind === "heading") {
+      const sizes = { 1: "h6", 2: "subtitle1", 3: "subtitle2" };
+      rendered.push(
+        <Typography key={`h-${index}`} variant={sizes[block.level] ?? "subtitle2"} sx={{ fontWeight: 600, marginTop: index === 0 ? 0 : "4px", marginBottom: "2px" }}>
+          <Runs runs={block.runs} />
+        </Typography>,
+      );
+    } else if (block.kind === "pre") {
+      rendered.push(
+        <Typography key={`pre-${index}`} component="pre" variant="body2" sx={{ fontFamily: "monospace", fontSize: "0.8125rem", bgcolor: "action.hover", p: "8px", borderRadius: "8px", overflowX: "auto", whiteSpace: "pre", margin: "4px 0" }}>
+          {typeof block.text === "string" ? block.text : ""}
+        </Typography>,
+      );
+    } else if (block.kind === "rule") {
+      rendered.push(<Box key={`rule-${index}`} component="hr" sx={{ borderTop: "1px solid", borderColor: "divider", margin: "4px 0", border: 0, borderTopWidth: "1px", borderTopStyle: "solid" }} />);
+    } else if (block.kind === "list") {
+      const items = Array.isArray(block.items) ? block.items : [];
+      rendered.push(
+        <Box key={`list-${index}`} component={block.ordered ? "ol" : "ul"} sx={{ margin: "2px 0", paddingLeft: "20px", "& li": { margin: "1px 0" } }}>
+              {items.map((item, itemIndex) => (
+                <Typography key={itemIndex} component={block.ordered ? "li" : "li"} sx={{ display: "list-item", typography: "body2" }}>
+                  <Runs runs={item.runs} />
+                  {Array.isArray(item.items) && item.items.length > 0 && (
+                    <Box component={block.ordered ? "ol" : "ul"} sx={{ paddingLeft: "16px" }}>
+                      {item.items.map((nested, nestedIndex) => (
+                        <Typography key={nestedIndex} component="li" variant="body2" sx={{ display: "list-item" }}>
+                          <Runs runs={nested.runs} />
+                        </Typography>
+                      ))}
+                    </Box>
+                  )}
+                </Typography>
+              ))}
+            </Box>
+      );
+    }
+  });
+  return (
+    <Box
+      className="chat-markdown"
+      sx={{ fontSize: "0.875rem", lineHeight: 1.43, minWidth: 0 }}
+    >
+      {rendered}
+    </Box>
+  );
+}
+
+/** One message's timestamp line: the small caption above the bubble on
+ * BOTH actors; renders nothing for rows without a carried stamp (a fresh
+ * local echo shows the moment it lands and timestamps at reconcile). */
+function TimestampLine({ at }) {
+  if (!at) return null;
+  const stamp = formatMessageTimestamp(at, todayStart());
+  if (!stamp) return null;
+  return (
+    <Typography variant="caption" color="text.secondary" data-testid="message-timestamp"
+      sx={{ opacity: 0.75, lineHeight: 1, mb: "2px", userSelect: "none", display: "block" }}>
+      {stamp}
+    </Typography>
+  );
+}
+
+/** The turn's activity rows (the persisted events of record): the compact
+ * timeline — composing rounds, tool calls with their durations, provider
+ * retries, the member's stop — riding above the answer they produced. */
+function TurnTimeline({ events }) {
+  const rows = Array.isArray(events) ? events : [];
+  const rendered = [];
+  rows.forEach((event, index) => {
+    if (!event || typeof event !== "object" || typeof event.type !== "string") return;
+    if (event.type === "tool_call_start" || event.type === "tool_call_end") {
+      const text = event.type === "tool_call_end" && event.durationMs != null
+        ? `${event.tool} — done in ${Math.round(event.durationMs / 100) / 10}s`
+        : `${typeof event.tool === "string" ? event.tool : "tool"} — running`;
+      rendered.push(
+        <Stack key={`tool-${index}`} direction="row" spacing={0.5} alignItems="center" sx={{ color: "text.secondary" }}>
+          <BuildOutlined sx={{ fontSize: "0.875rem" }} />
+          <Typography variant="caption">{text}</Typography>
+        </Stack>,
+      );
+    } else if (event.type === "provider_retry") {
+      rendered.push(
+        <Stack key={`retry-${index}`} direction="row" spacing={0.5} alignItems="center" sx={{ color: "warning.main" }}>
+          <PsychologyOutlined sx={{ fontSize: "0.875rem" }} />
+          <Typography variant="caption">Retrying ({typeof event.attempt === "number" ? event.attempt : 1}).</Typography>
+        </Stack>,
+      );
+    } else if (event.type === "thinking" && rendered.length === 0) {
+      rendered.push(
+        <Stack key={`thinking-${index}`} direction="row" spacing={0.5} alignItems="center" sx={{ color: "text.secondary" }}>
+          <SplitscreenOutlined sx={{ fontSize: "0.875rem" }} />
+          <Typography variant="caption">Composing</Typography>
+        </Stack>,
+      );
+    } else if (event.type === "turn_end" && event.reason === "member") {
+      rendered.push(
+        <Stack key={`stop-${index}`} direction="row" spacing={0.5} alignItems="center" sx={{ color: "text.secondary" }}>
+          <StopCircleOutlined sx={{ fontSize: "0.875rem" }} />
+          <Typography variant="caption">Stopped</Typography>
+        </Stack>,
+      );
+    }
+  });
+  if (!rendered.length) return null;
+  return (
+    <Box data-testid="turn-timeline" sx={{ display: "flex", flexDirection: "column", gap: "2px", mb: "4px" }}>
+      {rendered}
+    </Box>
+  );
+}
+
+/** One tool row: a REFUSED call renders the hub's plain-language refusal
+ * inline (never a silent drop, never a fabricated success); a successful
+ * call stays the compact muted line (tool activity is named, never
+ * narrated). */
+function ToolRow({ entry, agentName }) {
+  const refusal = toolRefusalCopy(entry);
+  if (refusal) {
+    return (
+      <Box data-testid="tool-refusal-row" sx={{ maxWidth: "90%", alignSelf: "flex-start", display: "flex", gap: "4px", alignItems: "flex-start" }}>
+        <GavelGlyph />
+        <Typography variant="body2" sx={{ whiteSpace: "pre-wrap", color: "text.secondary" }}>{refusal}</Typography>
+      </Box>
+    );
+  }
+  return (
+    <Typography data-testid="tool-row" variant="caption" sx={{ color: "text.secondary", display: "inline-flex", alignItems: "center", gap: "4px", maxWidth: "90%" }}>
+      <BuildOutlined sx={{ fontSize: "0.875rem" }} /> {agentName} used a home tool
+    </Typography>
+  );
+}
+
+const GavelGlyph = () => (
+  <Typography component="span" variant="caption" sx={{ color: "text.secondary", lineHeight: 1 }}>§</Typography>
+);
+
+/** A queued steer row: the member's own "Add context" note, dashed and
+ * transparent (the added-context treatment), stamped as context — never
+ * presented as a fresh turn. */
+function SteerRow({ text, at }) {
+  return (
+    <Box data-testid="add-context-row" sx={{ maxWidth: "90%", alignSelf: "flex-end", display: "flex", flexDirection: "column", alignItems: "flex-end" }}>
+      <TimestampLine at={at} />
+      <Box sx={{ border: "1px dashed", borderColor: "primary.main", borderRadius: "8px", px: "10px", py: "4px", bgcolor: "transparent" }}>
+        <Typography variant="caption" color="text.primary">Added context</Typography>
+        <Typography variant="body2" sx={{ whiteSpace: "pre-wrap" }}>{text}</Typography>
+      </Box>
+    </Box>
+  );
+}
+
+/** The quoted reply block: the reference's "Replied to" snippet, clamped. */
+function ReplyQuote({ snippet }) {
+  if (!snippet) return null;
+  return (
+    <Box data-testid="reply-quote-block" sx={{ mb: "4px", opacity: 0.85, minWidth: 0 }}>
+      <Typography variant="caption" sx={{ borderLeft: "2px solid", borderColor: "inherit", pl: "6px", display: "block", minWidth: 0 }}>
+        <Box component="span" sx={{ fontWeight: 600, display: "block" }}>Replied to</Box>
+        <Box component="span" sx={{ display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden", whiteSpace: "pre-wrap" }}>
+          {snippet}
+        </Box>
+      </Typography>
+    </Box>
+  );
+}
+
+/** The in-scroll topic header: the overline rule of the reference — a real
+ * title only, the live (last) group at full opacity. */
+function TopicHeader({ title, active }) {
+  if (!hasRealTitle(title)) return null;
+  return (
+    <Typography data-testid="topic-header" variant="overline" color="text.secondary"
+      sx={{ display: "block", borderBottom: "1px solid", borderColor: "divider", pb: "6px", mb: "10px", opacity: active ? 1 : 0.6,
+        fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace", fontWeight: 700, letterSpacing: "0.08em" }}>
+      {title}
+    </Typography>
+  );
+}
+
+/** One rendered row: user right-aligned in the primary bubble (the
+ * square-corner "tail" toward its own edge), agent left in the card
+ * bubble; the timestamp line on both; the reply quote in the bubble; the
+ * model chip under the answer riding the multiple-options gate. */
+function MessageRow({ row, agent, showModelLine, onReply }) {
+  const entry = row.entry;
+  // Tool rows and steered context rows carry their own anatomy (the
+  // compact muted line / the dashed added-context treatment).
+  if (entry.role === "tool") return <ToolRow entry={entry} agentName={agent?.name ?? "Your agent"} />;
+  if (entry.role === "user" && entry.steered) return <SteerRow text={entry.text} at={entry.at ?? null} />;
+  const isUser = entry.role === "user";
+  return (
+    <Box data-testid={isUser ? "user-message-row" : "agent-message-row"}
+      onDoubleClick={onReply ? () => onReply(row) : undefined}
+      sx={{ maxWidth: { xs: "90%", sm: "80%" }, alignSelf: isUser ? "flex-end" : "flex-start",
+        display: "flex", flexDirection: "column", alignItems: isUser ? "flex-end" : "flex-start", width: "100%", minWidth: 0 }}>
+      <TimestampLine at={entry.at ?? null} />
+      {entry.role === "agent" && Array.isArray(entry.events) && entry.events.length > 0 && <TurnTimeline events={entry.events} />}
+      <Box className={isUser ? "chat-bubble--user" : "chat-bubble--assistant"} sx={{
+        position: "relative", width: "100%", minWidth: 0, px: { xs: "10px", sm: "14px" }, py: "8px",
+        bgcolor: isUser ? "primary.main" : "var(--porch-surface)", color: isUser ? "primary.contrastText" : "text.primary",
+        border: isUser ? "none" : "1px solid", borderColor: "divider",
+        borderRadius: isUser ? "12px 12px 2px 12px" : "2px 12px 12px 12px",
+      }}>
+        {Boolean(entry.quote?.snippet) && <ReplyQuote snippet={entry.quote.snippet} />}
+        {isUser
+          ? <Typography variant="body2" sx={{ whiteSpace: "pre-wrap", overflowWrap: "break-word" }}>{entry.text}</Typography>
+          : <MessageHtml content={entry.text} />}
+        {!isUser && showModelLine && row.provenance?.modelId && (
+          <Chip size="small" variant="outlined" data-testid="model-attribution" label={row.provenance.modelId}
+            sx={{ mt: "4px", height: 18, fontSize: "0.65rem", maxWidth: "90%" }} />
+        )}
+      </Box>
+    </Box>
+  );
+}
+
+function pendingTextLength(pendings) {
+  return pendings.reduce((sum, turn) => sum + turn.text.length, 0);
+}
+
+/** The live streaming bubble: the composing state before any token, the
+ * streamed text while it composes, the provider's retry row beside it
+ * (folded to one replacing notice, the reference's folding law). */
+function PendingBubble({ turn, conversation, agent }) {
+  const thinking = Boolean(conversation?.thinking?.[turn.turnId]);
+  const retries = Number(conversation?.retries?.[turn.turnId] ?? 0);
+  return (
+    <Box role="status" data-testid="pending-bubble"
+      sx={{ maxWidth: { xs: "90%", sm: "80%" }, alignSelf: "flex-start", display: "flex", flexDirection: "column", alignItems: "flex-start", width: "100%", minWidth: 0 }}>
+      <Typography variant="caption" color="text.secondary">{agent?.name ?? "Your agent"}</Typography>
+      {thinking && !turn.text && retries === 0 && <Typography variant="body2" color="text.secondary">Thinking…</Typography>}
+      {turn.text && <MessageHtml content={turn.text} />}
+      {retries > 0 && (
+        <Box data-testid="provider-trouble-notice" role="status" aria-live="polite"
+          sx={{ display: "flex", alignItems: "center", mt: "4px", px: "10px", py: "6px", maxWidth: "90%", borderRadius: "4px",
+            bgcolor: "action.hover", borderLeft: "3px solid", borderLeftColor: "warning.main", color: "text.secondary" }}>
+          <Typography variant="caption" fontStyle="italic">
+            Your agent&apos;s provider is having trouble. We&apos;ll keep trying — the stop button is there if you want to cancel.
+            {` Retrying (attempt ${retries}).`}
+          </Typography>
+        </Box>
+      )}
+    </Box>
+  );
+}
+
+/**
+ * The message stream: grouped by topics, follow-mode bottom, the "New
+ * response" pill for the suspended follow, load-earlier pagination, tool
+ * and steer rows, pending streaming bubbles, timestamps and the gated
+ * model line.
+ */
+export function MessageList({ agent, conversation, topics = null, showModelLine = false, onLoadEarlier = null, onReply = null, scrollToTopicId = null }) {
+  const rows = Array.isArray(conversation?.entries) ? conversation.entries : [];
+  const scrollRef = useRef(null);
+  const followingRef = useRef(true);
+  const [pendingNew, setPendingNew] = useState(false);
+
+  const pendings = (conversation?.pendingOrder ?? [])
+    .filter((turnId) => typeof conversation?.pending?.[turnId] === "string" && conversation.pending[turnId] !== "")
+    .map((turnId) => ({ turnId, text: conversation.pending[turnId] }));
+  const liveThinking = Object.keys(conversation?.thinking ?? {})
+    .some((turnId) => (conversation.pending?.[turnId] ?? "") === "");
+
+  const scrollToBottom = (smooth = false) => {
+    const container = scrollRef.current;
+    if (!container) return;
+    container.scrollTo({ top: container.scrollHeight, behavior: smooth ? "smooth" : "auto" });
+  };
+
+  const onScroll = () => {
+    const container = scrollRef.current;
+    if (!container) return;
+    const distance = container.scrollHeight - container.scrollTop - container.clientHeight;
+    const nowFollowing = distance < FOLLOW_THRESHOLD;
+    if (nowFollowing === followingRef.current) return;
+    followingRef.current = nowFollowing;
+    if (nowFollowing) setPendingNew(false);
+  };
+
+  // The bottom law (Brian, Dec 13): the resting position is the very
+  // bottom — entry opens at the bottom, the stream follows as turns land,
+  // and send scrolls to the echoed member row. A member scrolled up
+  // suspends the follow: the pill queues the re-entry, never yanking.
+  useLayoutEffect(() => {
+    if (followingRef.current) scrollToBottom();
+    else setPendingNew(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rows.length, rows.at(-1)?.entry?.id, (rows.at(-1)?.entry?.text ?? "").length, pendings.map((turn) => turn.text.length).join(","), liveThinking]);
+
+
+  // Topic navigation: the selector's pick scrolls that group's header into
+  // view without disturbing the follow state the member chose.
+  useEffect(() => {
+    if (!scrollToTopicId) return;
+    const container = scrollRef.current;
+    const anchor = container?.querySelector(`[data-topic-anchor="${CSS.escape(scrollToTopicId)}"]`);
+    if (anchor) {
+      anchor.scrollIntoView({ behavior: "smooth", block: "start" });
+      followingRef.current = false;
+    }
+  }, [scrollToTopicId]);
+
+  // The topic groups of record: consecutive rows share a topic; the
+  // boundary moves only when the stream's own topic field moves.
+  const groups = [];
+  rows.forEach((row) => {
+    const topic = row.entry?.topic ?? groups.at(-1)?.topic ?? null;
+    const last = groups.at(-1);
+    if (!last || (topic && topic !== last.topic)) groups.push({ topic, rows: [row] });
+    else last.rows.push(row);
+  });
+
+  const topicTitleFor = (topicName) => {
+    if (!topics) return null;
+    return topics.find((row) => row.topic === topicName)?.title ?? null;
+  };
+
+  return (
+    <Box data-testid="message-list-scroll" ref={scrollRef} onScroll={onScroll}
+      sx={{ flex: 1, minHeight: 0, minWidth: 0, overflowY: "auto", px: { xs: "8px", sm: "12px" }, py: "8px", position: "relative" }}>
+      {conversation?.hasMore && (
+        <Box sx={{ display: "flex", justifyContent: "center", pb: "8px" }}>
+          <Button size="small" data-testid="load-earlier" onClick={onLoadEarlier} sx={{ textTransform: "none" }}>
+            Load earlier
+          </Button>
+        </Box>
+      )}
+      {!rows.length && !pendings.length ? (
+        <Box sx={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: "4px", px: "12px", py: "40px" }}>
+          <Typography variant="h6" data-testid="chat-empty-state" sx={{ fontWeight: 600, textAlign: "center", color: "text.primary" }}>
+            {`Message ${agent?.name ?? "your agent"} — your conversation opens here.`}
+          </Typography>
+        </Box>
+      ) : (
+        <Box data-testid="message-list-content">
+          {groups.map((group, groupIndex) => {
+            const title = topicTitleFor(group.topic);
+            const groupGap = groupIndex === groups.length - 1 ? "8px" : "16px";
+            return (
+              <Box key={group.topic || `group-${groupIndex}`} data-topic-anchor={group.topic || undefined} sx={{ mb: groupGap }}>
+                <TopicHeader title={title} active={groupIndex === groups.length - 1} />
+                {group.rows.map((row) => (
+                  <MessageRow key={row.entry.id} row={row} agent={agent} showModelLine={showModelLine} onReply={onReply} />
+                ))}
+              </Box>
+            );
+          })}
+          {pendings.map((turn) => <PendingBubble key={turn.turnId} turn={turn} conversation={conversation} agent={agent} />)}
+          {liveThinking && !pendings.length && (
+            <Box role="status" data-testid="thinking-row" sx={{ maxWidth: "90%", display: "flex", flexDirection: "column", alignItems: "flex-start" }}>
+              <Typography variant="caption" color="text.secondary">{agent?.name ?? "Your agent"}</Typography>
+              <Typography variant="body2" color="text.secondary">Thinking…</Typography>
+            </Box>
+          )}
+        </Box>
+      )}
+      {pendingNew && (
+        <Box sx={{ position: "sticky", bottom: "8px", display: "flex", justifyContent: "center", pointerEvents: "none" }}>
+          <Button data-testid="new-response-indicator" variant="contained" size="small"
+            onClick={() => { setPendingNew(false); followingRef.current = true; scrollToBottom(true); }}
+            sx={{ pointerEvents: "auto", textTransform: "none" }}>
+            New response
+          </Button>
+        </Box>
+      )}
+    </Box>
+  );
+}
+
+export default MessageList;

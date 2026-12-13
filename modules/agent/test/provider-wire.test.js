@@ -98,7 +98,10 @@ test("the tool round re-enters the provider's context in the provider's exact sh
   const assistant = projected.find((m) => m.role === "assistant");
   assert.ok(Array.isArray(assistant.tool_calls) && assistant.tool_calls.length === 1, "the assistant row carried the round's call");
   assert.equal(assistant.tool_calls[0].function.name, "home_device_command");
-  assert.equal(assistant.tool_calls[0].function.arguments, JSON.stringify({ deviceId: "dev-1", command: "off" }));
+  // The Ollama-class carrier carries the round's arguments as the native
+  // protocol's PARSED OBJECT (a string arguments field 400s the endpoint —
+  // the live-proved defect the projection of record retires, PORCH-182).
+  assert.deepEqual(assistant.tool_calls[0].function.arguments, { deviceId: "dev-1", command: "off" });
   const toolMessage = projected.find((m) => m.role === "tool");
   assert.equal(toolMessage.tool_name, "home_device_command", "the ollama-class tool message names its tool");
   assert.equal(typeof toolMessage.tool_call_id, "string");

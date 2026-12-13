@@ -1,9 +1,11 @@
-// PORCH-173: member memory management — the honest view renders the three
-// phases of record (full history read-only, remembered topics with
-// attribution, essentials) with the member's remember/set-down controls;
-// nothing the agent carries is hidden, and nothing that must never render
-// member-side does (DIDs, endpoint addresses, tokens, secret refs, the
-// internal word of record, session internals).
+// PORCH-173 → PORCH-182: member memory management is curation on the
+// topics themselves (the runtime's tri-state, rendered by the brain icon's
+// color states in the topics menu). The honest-view memory panel retired
+// with the surface rebuild (the Dec 13 reference ruling: no memory panel
+// renders in the reference at all — curation is icon-driven on the topic
+// row), so this suite pins the rebuilt surface's curation contract: the
+// tri-state icon cycle, the verbatim tooltips, the one runtime write path,
+// and the sweep of what must never render member-side.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { readFile, rm, mkdir } from "node:fs/promises";
@@ -17,6 +19,9 @@ const here = dirname(fileURLToPath(import.meta.url));
 const webRoot = fileURLToPath(new URL("../", import.meta.url));
 const src = async (file) => await readFile(join(webRoot, "src", file), "utf8");
 const agentSource = await src("agent.jsx");
+const surfaceSource = await src("agent-chat-surface.jsx");
+const topicsSource = await src("agent-chat-topics.jsx");
+const curationSource = await src("agent-chat-curation.js");
 const actionsSource = await src("agent-actions.js");
 
 const EXTERNALS = ["react", "react-dom", "@mui/*", "@emotion/*", "@noble/*"];
@@ -25,11 +30,14 @@ await mkdir(tmpRoot, { recursive: true });
 after(async () => { await rm(tmpRoot, { recursive: true, force: true }); });
 
 let Surface = null;
-async function memorySurface() {
+async function curationSurface() {
   if (Surface) return Surface;
   await build({
     stdin: {
-      contents: 'export { MemoryPanel, ConversationPane } from "./src/agent.jsx";',
+      contents: [
+        'export { TopicSelector, TopicMenuBody, curationStateOf } from "./src/agent-chat-topics.jsx";',
+        'export { AgentChatSurface, topicRowsFor } from "./src/agent-chat-surface.jsx";',
+      ].join("\n"),
       resolveDir: webRoot, loader: "jsx", sourcefile: "entry.jsx",
     },
     bundle: true, format: "esm", jsx: "automatic", platform: "neutral",
@@ -44,120 +52,99 @@ async function memorySurface() {
 
 const AGENT = { agentId: "member-agent_1", name: "Rosie", createdAt: "2026-11-28T10:00:00.000Z" };
 
-// The honest view of record (GET /agent/me/memory): the three phases. The
-// leaky fields a fixture can carry prove the field-by-field renderers:
-// members carry DID/endpoints/tokens/secret refs only where they never print.
-const MEMBERSHIP_VIEW = {
-  agent: AGENT,
-  essentials: {
-    identity: "You are Rosie, the family's own agent.",
-    voice: "Warm, plain, a little funny.",
-    law: ["Never wake the house at night."],
-    // internals that must never render:
-    docRef: "member:did:porchlight:member:injection",
-  },
-  topics: [
-    { topic: "porch", entries: 3, remembered: true, state: "remember", setBy: "member", at: "2026-11-28T18:00:00.000Z" },
-    { topic: "weekend", entries: 2, remembered: true, state: "remember", setBy: "agent", at: "2026-11-28T19:00:00.000Z" },
-    { topic: "groceries", entries: 1, remembered: false, state: null, setBy: null, at: null, did: "did:porchlight:member" },
-  ],
-  history: {
-    entries: [
-      { id: "e0", role: "user", text: "What cameras light up tonight?", topic: "porch", at: "2026-11-28T18:00:00.000Z", session: "default", endpoint: "http://192.168.1.24:11434" },
-      { id: "e1", role: "tool", text: "overwatch.query", topic: "porch", at: "2026-11-28T18:00:01.000Z", session: "default", tool: "overwatch.query", token: "sk-live-a1b2c3" },
-      { id: "e2", role: "agent", text: "Two.", topic: "porch", at: "2026-11-28T18:00:02.000Z", session: "default", credentialRef: "secret-ref:engine-cred" },
-      { id: "e3", role: "curation", action: "remember", topic: "porch", actor: "member", text: "The member remembered the topic “porch”.", at: "2026-11-28T18:05:00.000Z" },
-    ],
-    hasMore: true,
-    cursor: "mem-cursor-9f2e",
-  },
-};
-
-const CONVERSATION_STATE = {
-  sessionId: "default", label: "Porch", pending: {}, pendingOrder: [],
-  hasMore: false, entries: [
-    { entry: { id: "e1", role: "user", text: "What cameras light up tonight?", topic: "porch", at: "2026-11-28T18:00:00.000Z" } },
-    { entry: { id: "e2", role: "agent", text: "Two.", topic: "porch", at: "2026-11-28T18:00:02.000Z" } },
-  ],
-};
+// The topic rows of record (GET /me/topics) as the member surface renders
+// them: title, summary, and the curation state, WITH every leak class a
+// fixture can carry — the row reader is field-by-field and never prints
+// internals.
+const TOPICS = [
+  { topic: "porch", title: "Porch lights", summary: "Three floods and a sensor.", entries: 3, remembered: true, deprecated: false, setBy: "member", at: "2026-11-29T13:00:00.000Z" },
+  { topic: "weekend", title: "Weekend plans", summary: "Saturday errands.", entries: 2, remembered: true, deprecated: false, setBy: "agent", at: "2026-11-28T19:00:00.000Z" },
+  { topic: "groceries", title: "Groceries", summary: null, entries: 1, remembered: false, deprecated: false, state: null, setBy: null, at: null, did: "did:porchlight:member", endpoint: "http://192.168.1.24:11434", token: "sk-live-a1b2c3", credentialRef: "secret-ref:engine-cred" },
+  { topic: "old-plan", title: "The old plan", summary: "Retired.", entries: 4, remembered: true, deprecated: true, deprecatedManuallySet: true, setBy: "member", at: null },
+];
 
 /* ---- tests ---------------------------------------------------------------- */
 
-test("the honest view renders the three phases with attribution and the member controls", async () => {
-  const { MemoryPanel } = await memorySurface();
-  const memory = renderToString(React.createElement(MemoryPanel, {
-    agent: AGENT, memory: MEMBERSHIP_VIEW, busy: false, error: "",
-    onRemember: () => {}, onSetDown: () => {}, onLoadEarlier: () => {},
-  }));
-
-  // The three phases, family words, one honest view.
-  assert.ok(memory.includes("Always carried"), "the essentials tier renders");
-  assert.ok(memory.includes("Remembered topics"), "the remembered set renders");
-  assert.ok(memory.includes("Full history"), "the full history renders");
-  assert.ok(memory.includes("Rosie, the family&#x27;s own agent."), "the essentials' plain content renders verbatim");
-  assert.ok(memory.includes("What cameras light up tonight?"), "the full history keeps every word, in order");
-  assert.ok(memory.includes("The member remembered the topic"), "a curation record is honest history, attributed");
-
-  // Attribution: member-set vs agent-curated, plainly.
-  assert.ok(memory.includes("Marked by you"));
-  assert.ok(memory.includes(`Carried by Rosie`), "the agent's own curation carries agent attribution");
-
-  // The controls: a remembered topic offers set-down; a set (or not yet
-  // remembered) topic offers remember.
-  assert.ok(/Set down/.test(memory));
-  assert.ok(/Remember/.test(memory));
-
-  // Page bounded: an older page rides the cursor button.
-  assert.ok(memory.includes("Load earlier"));
+test("the topics of record render named with the tri-state curation icons carried by color", async () => {
+  const { TopicMenuBody, curationStateOf } = await curationSurface();
+  const body = renderToString(React.createElement(TopicMenuBody, { topics: TOPICS, onPick: () => {}, onCurate: () => {} }));
+  for (const probe of ["Porch lights", "Weekend plans", "Groceries", "The old plan", "Three floods and a sensor."]) {
+    assert.ok(body.includes(probe), `the topic row renders its row of record: ${probe}`);
+  }
+  // The color IS the state: gray = not remembered, teal = remembered, red
+  // = retired (deprecated wins whenever both are ever set). The tooltip is
+  // the copy of record verbatim.
+  assert.equal(curationStateOf({ deprecated: true, remembered: true }), "retired");
+  assert.equal(curationStateOf({ remembered: true }), "remembered");
+  assert.equal(curationStateOf({}), "not-remembered");
+  for (const state of ["remembered", "not-remembered", "retired"]) {
+    assert.ok(body.includes(`data-topic-state="${state}"`), `the tri-state icon renders the ${state} state`);
+  }
+  assert.ok(body.includes("Keep in agent&#x27;s memory"), "the action tooltip of record renders");
+  assert.ok(body.includes("Deprecated — click to reset"), "the retired tooltip of record renders");
+  // The ruled color-to-state map is contract data pinned verbatim:
+  assert.match(curationSource, /#9e9e9e/);
+  assert.match(curationSource, /#06b6d4/);
+  assert.match(curationSource, /#ef4444/);
 });
 
-test("the honest view never renders what must never render member-side", async () => {
-  const { MemoryPanel } = await memorySurface();
-  const memory = renderToString(React.createElement(MemoryPanel, {
-    agent: AGENT, memory: MEMBERSHIP_VIEW, busy: false, error: "",
-    onRemember: () => {}, onSetDown: () => {}, onLoadEarlier: () => {},
+test("the curation cycle writes through the one runtime path and re-reads the store — the member's choices are protected", async () => {
+  await curationSurface();
+  // The affordance-action cycle: one click advances one state; a retired
+  // topic resets member-only.
+  assert.match(agentSource, /row\.deprecated \? "un-retire" : row\.remembered \? "retire" : "remember"/,
+    "gray → teal (remember), teal → red (retire), red → member-only reset (un-retire)");
+  // The one write path rides the runtime's curation route; no parallel
+  // curation store or second path exists.
+  assert.match(actionsSource, /agent\/me\/memory\/topics/,
+    "the tri-state writes through the runtime's curation path");
+  assert.ok(!actionsSource.includes("agent/memory/admin"), "no admin memory path exists anywhere on the wire");
+  // The write re-reads the topics of record (one store, no invented state):
+  assert.match(agentSource, /actions\.curateTopic\(row\.topic, action\)/, "the icon's click curates the topic");
+  assert.match(agentSource, /await refreshTopics\(\)/, "the write re-reads the topics of record from the one store");
+  // Curation never navigates the row (stopPropagation) and the cycle's
+  // busy state rides the icon rather than the whole menu:
+  assert.match(topicsSource, /event\.stopPropagation\(\)/, "a curation click never navigates the topic");
+});
+
+test("curation renders nowhere a memory panel does — the panel died with the rebuild", async () => {
+  await curationSurface();
+  // The reference carries NO memory panel: the honest view, its toggle,
+  // and the dead vocabulary family ("Set down", "Always carried",
+  // "essentials") left the surface with the rebuild.
+  const surfaces = [agentSource, surfaceSource, topicsSource, actionsSource];
+  for (const source of surfaces) {
+    assert.ok(!source.includes("MemoryPanel"), "the memory panel no longer exists");
+    assert.ok(!source.includes("What your agent remembers"), "the retired view toggle no longer exists");
+    assert.ok(!source.includes("Always carried"), "the retired essentials tier no longer exists");
+    if (source !== actionsSource) assert.ok(!source.includes('"set-down"'), "the retired vocabulary leaves the surfaces (the action name rides the wire contract only)");
+    assert.ok(!source.includes("essentials"), "the retired essentials vocabulary renders nowhere");
+  }
+  // The internal word of record renders nowhere on the member surfaces:
+  for (const source of [agentSource, surfaceSource, topicsSource]) {
+    assert.ok(!source.toLowerCase().includes("soul"), "the member agent surface never carries the internal word");
+  }
+});
+
+test("the topics layer is wired on the member agent surface through the one actions seam", async () => {
+  const { AgentChatSurface } = await curationSurface();
+  // The member agent surface carries the chat; the topics selector rides
+  // the sticky header.
+  assert.ok(surfaceSource.includes("<TopicSelector"), "the topics selector mounts on the chat header");
+  assert.match(agentSource, /actions\.loadTopics\(\)/, "the topics of record read the topics vertical (GET /me/topics)");
+  // The sweep: the topic row reader is field-by-field — the leak classes
+  // the fixture can carry never print.
+  const body = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, memberLabel: "June",
+    conversation: { sessionId: "default", label: null, hasMore: false, entries: [
+      { entry: { id: "e1", role: "user", text: "What cameras light up tonight?", topic: "porch", at: "2026-11-28T18:00:00.000Z" } },
+    ], pending: {}, pendingOrder: [], provenanceByTurn: {}, thinking: {}, retries: {} },
+    conversations: [], topics: TOPICS, degraded: null, onSend: () => {},
   }));
   for (const never of [
     "192.168.1.24", "sk-live-a1b2c3", "secret-ref:engine-cred", "did:porchlight:member",
-    "docRef", "endpoint", "token", "credentialRef", "mem-cursor-9f2e",
+    "credentialRef", "deprecatedManuallySet", "setBy",
   ]) {
-    assert.ok(!memory.includes(never), `must never render member-side: ${never}`);
+    assert.ok(!body.includes(never), `must never render member-side: ${never}`);
   }
-  // The internal word of record (pair 8's copy law, extended to this
-  // surface by source pin) renders nowhere — source pin on the rendered
-  // DOM and on the component source.
-  assert.ok(!memory.toLowerCase().includes("soul"));
-  assert.ok(!agentSource.toLowerCase().includes("soul"), "the member agent surface never carries the internal word");
-});
-
-test("the member's remember/set-down control rides the conversation pane's topic of record", async () => {
-  const { ConversationPane } = await memorySurface();
-  const notYet = renderToString(React.createElement(ConversationPane, {
-    agent: AGENT, model: null, conversation: CONVERSATION_STATE, degraded: null, sendBusy: false, onSend: () => {},
-    topicRemembered: false, onRemember: () => {}, onSetDown: () => {},
-  }));
-  assert.ok(notYet.includes("Remember “porch”"), "the pane offers the member's own remember for the conversation's topic");
-  const carried = renderToString(React.createElement(ConversationPane, {
-    agent: AGENT, model: null, conversation: CONVERSATION_STATE, degraded: null, sendBusy: false, onSend: () => {},
-    topicRemembered: true, onRemember: () => {}, onSetDown: () => {},
-  }));
-  assert.ok(carried.includes("Set “porch” down"), "a remembered topic offers the member's set-down");
-  const empty = renderToString(React.createElement(ConversationPane, {
-    agent: AGENT, model: null, conversation: { ...CONVERSATION_STATE, entries: [] }, degraded: null, sendBusy: false, onSend: () => {},
-    topicRemembered: false, onRemember: () => {}, onSetDown: () => {},
-  }));
-  assert.ok(!/Remember “/.test(empty), "no topic of record → no memory control");
-});
-
-test("the honest view is wired on the member agent surface through the one actions seam", async () => {
-  await memorySurface();
-  // The surface carries the toggle; the panel is a pure renderer.
-  assert.ok(agentSource.includes("What your agent remembers"), "the toggle of record renders on the member agent surface");
-  assert.ok(agentSource.includes("<MemoryPanel"), "the honest view mounts on the agent surface");
-  // The wire rides GET /me/memory + the member's curate write — nothing
-  // else; no admin path exists (administration never reads a member's
-  // memory).
-  assert.match(actionsSource, /agent\/me\/memory/, "the honest view read rides the member scope");
-  assert.match(actionsSource, /agent\/me\/memory\/topics/, "the member's remember/set-down rides the member scope");
-  assert.ok(!actionsSource.includes("agent/memory/admin"), "no admin memory path exists anywhere on the wire");
 });

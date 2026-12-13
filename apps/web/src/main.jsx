@@ -271,6 +271,10 @@ function App() {
   // The nav label's name of record: the member agent's own name once read
   // (the pane reports creations live), the plain "Agent" fallback before.
   const [agentNavName, setAgentNavName] = useState(null);
+  // PORCH-182: chat mode — the member agent surface itself reports when the
+  // member is in conversation; the main navigation drops while it holds
+  // (the main-nav-drop ruling) and the chat's own controls are the nav.
+  const [agentChatActive, setAgentChatActive] = useState(false);
   const identityEndedRef = useRef(false);
   const [notice, setNotice] = useState("");
   const [composeOpen, setComposeOpen] = useState(false);
@@ -2195,7 +2199,7 @@ function App() {
   // PORCH-166: creation lands in conversation — after naming (either path)
   // the conversation with the named agent is the next surface, and the
   // interstitial of record retires with it (source pins hold in CI).
-  else if (route === "/agent") page = <MemberAgentEntry actions={actions} navigate={navigate} memberLabel={identity?.name ?? null} />;
+  else if (route === "/agent") page = <MemberAgentEntry actions={actions} navigate={navigate} memberLabel={identity?.name ?? null} onSurfaceMode={setAgentChatActive} />;
   else if (!connections.length) page = <Join {...props} />;
   else page = <Timeline {...props} />;
   // PORCH-051: which install surface this device earns — capability checks
@@ -2247,6 +2251,10 @@ function App() {
     });
   };
 
+  // The member agent chat's own full-viewport mode: with the member in
+  // conversation, the app chrome drops (the main-nav-drop ruling).
+  const chatSurface = route === "/agent" && agentChatActive;
+
   return <ThemeProvider theme={muiTheme}><CssBaseline />
         {/* PORCH-095: the boot surface — the app's first paint, before route
             resolution. Readiness ends it: the first surface's commit is the
@@ -2262,7 +2270,10 @@ function App() {
         timer-driven apply); the tap applies the waiting worker and reloads
         once into the fresh shell. */}
     {updatePending && <UpdateBanner onRefresh={applyUpdateNow} />}
-    {!frontDoor && <AppBar position="sticky" color="inherit" elevation={0} sx={{ borderBottom: "1px solid", borderColor: "divider", backdropFilter: "blur(12px)", background: `var(--porch-appbar-bg)` }}>
+    {/* PORCH-182: chat mode drops the main navigation — the chat's own
+        controls are the nav in conversation, and the surface's exit icon
+        is the way out. */}
+    {!frontDoor && !chatSurface && <AppBar position="sticky" color="inherit" elevation={0} sx={{ borderBottom: "1px solid", borderColor: "divider", backdropFilter: "blur(12px)", background: `var(--porch-appbar-bg)` }}>
       <Toolbar sx={{ minHeight: { xs: 56, lg: 64 }, maxWidth: 1180, width: "100%", mx: "auto", px: { xs: 2, lg: 4 }, pt: "env(safe-area-inset-top)" }}>
         {/* Brand lockup (PORCH-032): the new lamp mark plus the navy wordmark. */}
         <Lockup onClick={() => navigate("/timeline")} size={30} sx={{ cursor: "pointer", flex: { xs: 1, lg: 0 }, minWidth: { lg: 180 } }} />
@@ -2278,7 +2289,7 @@ function App() {
         <UserSwitcher {...props} />
       </Toolbar>
     </AppBar>}
-    <Container maxWidth={false} sx={{ maxWidth: 1180, px: { xs: 2, lg: 4 }, pt: 4, pb: frontDoor ? 4 : { xs: 13, lg: 6 } }}>
+    <Container maxWidth={false} sx={{ maxWidth: 1180, px: chatSurface ? 0 : { xs: 2, lg: 4 }, pt: chatSurface ? 0 : 4, pb: chatSurface ? 0 : (frontDoor ? 4 : { xs: 13, lg: 6 }) }}>
       {offline && <Alert severity="warning" sx={{ mb: 2 }}>A family server is unreachable. Saved moments may be out of date.</Alert>}
       {!offline && membershipEnded && <Alert severity="warning" sx={{ mb: 2 }} action={<Button color="inherit" size="small" onClick={() => navigate("/settings/me")}>Open Settings</Button>}>
         This device's connection ended. Saved moments remain on this device. Ask your family's owner for a device link — opening it here reconnects this device.
@@ -2290,7 +2301,7 @@ function App() {
       {!frontDoor && <NotificationsBanner {...props} />}
       {page}
     </Container>
-    {!frontDoor && <Paper elevation={0} sx={{ display: { xs: "block", lg: "none" }, position: "fixed", left: 0, bottom: 0, right: 0, zIndex: 10, borderTop: "1px solid", borderColor: "divider", pb: "env(safe-area-inset-bottom)" }}>
+    {!frontDoor && !chatSurface && <Paper elevation={0} sx={{ display: { xs: "block", lg: "none" }, position: "fixed", left: 0, bottom: 0, right: 0, zIndex: 10, borderTop: "1px solid", borderColor: "divider", pb: "env(safe-area-inset-bottom)" }}>
       <BottomNavigation showLabels value={primary.findIndex((path) => route.startsWith(path))} onChange={(_event, value) => value === COMPOSE_INDEX ? openCompose() : navigate(primary[value])} sx={{ minHeight: 68 }}>
         {primary.map((path, index) => <BottomNavigationAction key={path} label={navLabels[index]} icon={icons[index]}
           sx={{ ...(index === COMPOSE_INDEX
