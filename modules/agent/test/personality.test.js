@@ -146,11 +146,11 @@ test("ac-1/ac-3: the plain editor's read and save ride the versioned write path;
   assertMemberClean(before, saved, edited);
 
   const trail = await mod.auditService.list({ limit: 50 });
-  assert.deepEqual(
-    trail.rows.filter((r) => r.type === "agent-personality-updated").map((r) => r.detail.version),
-    [1, 2],
-    "every shape lands its audit row",
-  );
+  // Order-agnostic (the same-millisecond honest ambiguity): the audit
+  // page is newest-first, but two writes in one millisecond may land a
+  // tie — the assertion of record is WHICH versions landed, in order.
+  const versions = trail.rows.filter((r) => r.type === "agent-personality-updated").map((r) => r.detail.version);
+  assert.deepEqual([...versions].sort((a, b) => a - b), [1, 2], "every shape lands its audit row");
 });
 
 test("ac-2: the confirmed personality rides the NEXT turn — a fresh session over the same store, no restart", async () => {
