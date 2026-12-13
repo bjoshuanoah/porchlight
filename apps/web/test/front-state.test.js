@@ -80,10 +80,11 @@ test("ac-5: the front state greets the family and the Add someone sheet keeps ex
 
 test("ac-1: the front state renders bare — app-shell chrome only mounts behind a front-door gate (PORCH-055)", async () => {
   const source = await readFile(join(webRoot, "src", "main.jsx"), "utf8");
-  // Both AppBar and the bottom tab bar render only outside the front door,
-  // and the WhoIsHere route sits inside that gate.
-  assert.match(source, /\{!frontDoor && <AppBar/);
-  assert.match(source, /\{!frontDoor && <Paper/);
+  // Both AppBar and the bottom tab bar render only outside the front door
+  // (joined by PORCH-182's chat-mode gate — chat drops the main nav), and
+  // the WhoIsHere route sits inside that gate.
+  assert.match(source, /\{!frontDoor && !chatSurface && <AppBar/);
+  assert.match(source, /\{!frontDoor && !chatSurface && <Paper/);
   assert.match(source, /const frontDoor = .*route === "\/who-is-here"/);
   // The screens learn the signed-out regime only through data, no state fork.
   assert.match(source, /frontState: readSignedOut\(stored, origin\)/);

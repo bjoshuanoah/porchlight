@@ -231,10 +231,48 @@ test("ac-3: a degraded provider names the state (E_PROVIDER_DEGRADED), the user 
   // The view never leaks: the degradation reason is family-facing copy.
   assertMemberVisible(surface, events);
 
-  // The emitted stream: the thinking event opened the round, and only the
-  // user entry rode out besides it (no answer, no fake settle state).
-  assert.deepEqual(events.map((row) => row.event.type), ["conversation.thinking", "conversation.entry"]);
+  // The emitted stream: the thinking event opened the round, the user's
+  // entry rode out beside it, and the failed turn settles with the
+  // settled+empty turn_end (PORCH-182) — the member's surface folds its
+  // composing state and streaming bubble (no stuck Stop control, no
+  // lingering Thinking row). No answer, no provenance, no fake settled
+  // turn: the fold carries the honest empty end.
+  assert.deepEqual(events.map((row) => row.event.type), ["conversation.thinking", "conversation.entry", "conversation.turn_end"]);
   assert.equal(events[1].event.entry.role, "user");
+  assert.equal(events[2].event.reason, "settled");
+  assert.equal(events[2].event.empty, true);
+});
+
+test("ac-9 (PORCH-182): a leftover steer lands as its own turn when the live turn settles before the next boundary — the member's queued words are never lost", async () => {
+  const events = [];
+  const held = {
+    name: "held", providerClass: "local-server",
+    complete: async () => { await new Promise((resolve) => setTimeout(resolve, 400)); return { text: "held answer", modelId: "glm-5.3" }; },
+  };
+  const hub = makeAgentHub({
+    admins: [ADMIN],
+    memberBackend: new MapBackend(),
+    conversationEmit: (did, event) => events.push({ did, event }),
+    inferenceProviders: { "local-server": held },
+  });
+  const { mod } = hub;
+  const profile = await mod.profileService.define({ actorDid: ADMIN, isAdmin: true, name: "Stub GLM", providerClass: "local-server", modelId: "glm-5.3", endpointRef: "endpoint_secret_ref" });
+  await mod.assignmentService.assign({ actorDid: ADMIN, isAdmin: true, target: { agentType: "household-member" }, profileId: profile._id });
+  await mod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
+  const live = mod.conversationService.converse({ did: MEMBER, text: "the live turn", session: "default" });
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  const steerAck = await mod.conversationService.converse({ did: MEMBER, text: "the leftover steer note", session: "default" });
+  assert.equal(steerAck.steered, true, "the ack names the send steered while the turn is live");
+  await live;
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  // The queued note is never lost: it lands as its own turn (its entry in
+  // the record and its live envelopes riding the fan-out — the member's
+  // surface reconciles its queued row on the arrival).
+  const surface = await mod.conversationService.conversationEntries(MEMBER, "default", { limit: 50 });
+  const texts = (surface.entries ?? []).map((entry) => entry.text);
+  assert.ok(texts.some((text) => text.includes("the leftover steer note")), "the queued note landed in the record");
+  assert.ok(events.some(({ event }) => event.type === "conversation.entry" && event.entry?.text?.includes("the leftover steer note")),
+    "the note's entry rode the fan-out live");
 });
 
 test("ac-3: the member-visible sweep covers surface, send responses, and every emitted envelope — no endpoint, token, or secret strings", async () => {

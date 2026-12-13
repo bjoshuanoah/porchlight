@@ -70,17 +70,14 @@ export function createAgentActions({ active } = {}) {
       method: "PUT", body: JSON.stringify({ description: String(description ?? ""), ...(Array.isArray(guidance) ? { guidance: guidance.map(String) } : {}) }),
     }),
 
-    // PORCH-173: member memory management — the honest view (full history,
-    // remembered topics with attribution, essentials) and the member's own
-    // remember/set-down writes ("agent remembers this topic"). The member's
-    // choices of record are protected from agent curation hub-side.
-    loadMemory: ({ before } = {}) =>
-      request(connection(), `agent/me/memory${before ? `?before=${enc(before)}` : ""}`),
-    rememberTopic: (topic) => request(connection(), "agent/me/memory/topics", {
-      method: "POST", body: JSON.stringify({ topic: String(topic ?? ""), action: "remember" }),
-    }),
-    setDownTopic: (topic) => request(connection(), "agent/me/memory/topics", {
-      method: "POST", body: JSON.stringify({ topic: String(topic ?? ""), action: "set-down" }),
+    // PORCH-182: the topic tri-state curation of record — remember (promote
+    // to carry-forward), set-down (stop the carry), retire (deprecate), and
+    // the member-only un-retire. Each write rides the one runtime curation
+    // path with its manual-set guards; the member's choices are protected
+    // hub-side. The retired member memory view (PORCH-173's honest panel)
+    // died with the surface rebuild — one store, no parallel surface.
+    curateTopic: (topic, action) => request(connection(), "agent/me/memory/topics", {
+      method: "POST", body: JSON.stringify({ topic: String(topic ?? ""), action: String(action ?? "") }),
     }),
 
     // PORCH-162: the discovery-led create-profile flow — every scan rides

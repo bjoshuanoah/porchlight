@@ -8,3 +8,6 @@ coverage/
 .DS_Store
 npm-debug.log*
 .turbo/
+
+apps/web/test/.tmp*
+apps/web/test/.tmp-*/

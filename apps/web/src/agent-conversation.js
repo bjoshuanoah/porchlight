@@ -83,6 +83,9 @@ export function conversationsFromList(read) {
       createdAt: row.createdAt ?? null,
       updatedAt: row.updatedAt ?? null,
       origin: row.origin && typeof row.origin.session === "string" ? { session: row.origin.session, entry: row.origin.entry ?? null } : null,
+      // PORCH-182: the sidebar's last-message preview (the server's own
+      // projection over the one store; no parallel read, nothing invented).
+      preview: typeof row.preview === "string" ? row.preview : null,
     })));
 }
 
@@ -100,6 +103,7 @@ export function upsertConversationRow(conversations, conversation) {
     createdAt: conversation.createdAt ?? null,
     updatedAt: conversation.updatedAt ?? null,
     origin: conversation.origin && typeof conversation.origin.session === "string" ? { session: conversation.origin.session, entry: conversation.origin.entry ?? null } : null,
+    preview: typeof conversation.preview === "string" ? conversation.preview : null,
   };
   return sortConversations([...conversations.filter((c) => c.id !== row.id), row]);
 }
@@ -157,13 +161,17 @@ export function emptyConversationState() {
  * sent message renders IMMEDIATELY as a local echo row — never waiting on
  * the agent's response, a store emission, or a socket arrival. The live
  * user entry reconciles it in place (same text, same role), without
- * duplication.
+ * duplication. `quote` (when quoted) rides the echo row for the reply
+ * rendering — the association is presentational; the wire's reply field
+ * is a named future ruling.
  */
-export function echoMessage(state, text, at = null) {
+export function echoMessage(state, text, at = null, quote = null) {
   if (typeof text !== "string" || text.trim().length === 0) return state;
+  const carried = quote && typeof quote === "object" && typeof quote.snippet === "string" && quote.snippet
+    ? { snippet: quote.snippet } : null;
   return {
     ...state,
-    entries: [...state.entries, { entry: { id: echoId(), role: "user", text, at, echo: true }, provenance: null }],
+    entries: [...state.entries, { entry: { id: echoId(), role: "user", text, at, echo: true, ...(carried ? { quote: carried } : {}) }, provenance: null }],
   };
 }
 
@@ -218,15 +226,25 @@ export function prependConversationPage(state, page, sessionId) {
   };
 }
 
-function rowEntry(entry) {
+function rowEntry(entry, extras = null) {
   return {
     id: entry.id, role: entry.role, text: typeof entry.text === "string" ? entry.text : "",
     topic: entry.topic ?? null, at: entry.at ?? null,
+    // The steered flag (the steering seam's arrival confirmation, riding
+    // the envelope) and the reply quote ride the row for presentational
+    // rendering only.
+    ...(extras && extras.steered === true ? { steered: true } : {}),
+    ...(entry.steered === true ? { steered: true } : {}),
+    ...(entry.quote && typeof entry.quote === "object" ? { quote: entry.quote } : {}),
   };
 }
 
-function rowOf(entry, provenance, streamId = null) {
-  return { entry: rowEntry(entry), provenance: provenance ?? null, ...(streamId ? { streamId } : {}) };
+function rowOf(entry, provenance, streamId = null, turnId = null, extras = null) {
+  return {
+    entry: rowEntry(entry, extras), provenance: provenance ?? null,
+    ...(streamId ? { streamId } : {}),
+    ...(turnId ? { turnId } : {}),
+  };
 }
 
 /** The conversation this envelope belongs to (routing only; never state). */
@@ -281,6 +299,10 @@ export function applyConversationEvent(state, envelope) {
   if (envelope.type === "conversation.entry") {
     const entry = envelope.entry;
     if (!entry?.id) return state;
+    // The steering seam's arrival confirmation rides the ENVELOPE (the
+    // fan-out emits the steered fact beside the entry) — the row carries
+    // it for the added-context rendering.
+    const carried = envelope.steered === true || entry.steered === true ? { steered: true } : {};
     // The echo of record reconciles: the sent message already rendered
     // locally, so the live user entry replaces its echo row IN PLACE —
     // the member's words never sit twice on the pane.
@@ -288,19 +310,39 @@ export function applyConversationEvent(state, envelope) {
       ? state.entries.findIndex((row) => row.entry?.echo === true && row.entry.text === entry.text)
       : -1;
     if (entry.role === "user" && echoIndex !== -1) {
-      return { ...state, entries: state.entries.map((row, at) => (at === echoIndex ? rowOf(entry, null, target) : row)) };
+      return { ...state, entries: state.entries.map((row, at) => (at === echoIndex ? rowOf(entry, null, target, null, carried) : row)) };
     }
-    if (state.entries.some((row) => row.entry.id === entry.id)) return state; // replay: idempotent
+    if (state.entries.some((row) => row.entry.id === entry.id)) {
+      // Replay: a row already carries this id — the steered fact backfills
+      // for the added-context rendering, nothing else changes.
+      const needsSteered = Object.keys(carried).length > 0;
+      if (!needsSteered) return state;
+      return { ...state, entries: state.entries.map((row) => (row.entry.id === entry.id ? rowOf(entry, null, target, row.turnId ?? null, carried) : row)) };
+    }
     // A settled agent entry folds the turn it resolves — its provenance
     // (already arrived on the state wire) rides the row under the answer.
     const turnId = entry.role === "agent" ? lastPendingTurn(state) : null;
-    return settleEntry(state, entry, turnId ? state.provenanceByTurn[turnId] ?? null : null, turnId, target);
+    return settleEntry(state, entry, turnId ? state.provenanceByTurn[turnId] ?? null : null, turnId, target, carried);
   }
   if (envelope.type === "conversation.state") {
     const { turnId, provenance } = envelope;
     if (typeof turnId !== "string" || !provenance) return state;
-    if (state.provenanceByTurn[turnId] === provenance) return state;
-    return { ...state, provenanceByTurn: { ...state.provenanceByTurn, [turnId]: provenance } };
+    // PORCH-182: the state wire may land after the entry it settles (the
+    // fan-out emits the agent entry first) — the association backfills the
+    // turn's settled row in place (idempotent, the row already carrying
+    // the association unchanged). The surface's model line reads the row.
+    // The carried provenance compares BY VALUE (an equal replay is the
+    // same state, never a mutation).
+    const carried = state.provenanceByTurn[turnId];
+    const sameAs = carried ? JSON.stringify(carried) === JSON.stringify(provenance) : carried === provenance;
+    const needsBackfill = !sameAs
+      || state.entries.some((row) => row.turnId === turnId && !row.provenance);
+    if (!needsBackfill) return state;
+    return {
+      ...state,
+      provenanceByTurn: { ...state.provenanceByTurn, [turnId]: provenance },
+      entries: state.entries.map((row) => (row.turnId === turnId && !row.provenance ? { ...row, provenance } : row)),
+    };
   }
   // PORCH-181: the activity family. Thinking marks the turn's round so the
   // pane renders "the agent is composing" before any token; the streamed
@@ -329,8 +371,14 @@ export function applyConversationEvent(state, envelope) {
     if (envelope.type === "conversation.turn_end") {
       const turnId = typeof envelope.turnId === "string" ? envelope.turnId : null;
       if (!turnId) return state;
-      if (envelope.reason !== "member" && envelope.reason !== "cap") return state;
-      if (envelope.reason === "member" && state.pending[turnId] === undefined && !state.thinking[turnId]) return state;
+      if (envelope.reason !== "member" && envelope.reason !== "cap") {
+        // PORCH-182: the failed turn's settle — the hub folds a refused
+        // turn with the settled+empty shape (nothing further rides that
+        // turnId), so its composing state and streaming bubble settle too.
+        if (envelope.reason !== "settled" || envelope.empty !== true) return state;
+        if (state.thinking[turnId] !== true && state.pending[turnId] === undefined
+          && !state.pendingOrder.includes(turnId)) return state;
+      } else if (envelope.reason === "member" && state.pending[turnId] === undefined && !state.thinking[turnId]) return state;
       const pending = { ...state.pending };
       let pendingOrder = state.pendingOrder;
       if (pending[turnId] !== undefined) {
@@ -355,7 +403,7 @@ function clearThinking(state, turnId) {
   return { thinking };
 }
 
-function settleEntry(state, entry, provenance, turnId = null, streamId = null) {
+function settleEntry(state, entry, provenance, turnId = null, streamId = null, extras = null) {
   const pending = { ...state.pending };
   let pendingOrder = state.pendingOrder;
   if (turnId && pending[turnId] !== undefined) {
@@ -368,7 +416,7 @@ function settleEntry(state, entry, provenance, turnId = null, streamId = null) {
   if (turnId) delete retries[turnId];
   return {
     ...state,
-    entries: [...state.entries, rowOf(entry, provenance, streamId)],
+    entries: [...state.entries, rowOf(entry, provenance, streamId, turnId ?? null, extras)],
     pending,
     pendingOrder,
     thinking,

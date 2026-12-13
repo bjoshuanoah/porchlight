@@ -159,6 +159,23 @@ test("ac-1: the list is the runtime session index recent-first — activity reor
   assertMemberVisible(rows);
 });
 
+test("ac-1 (PORCH-182): the list carries each conversation's last-message preview — one pass over the member's stream, no parallel read", async () => {
+  const { mod } = await setupHub();
+  const service = mod.conversationService;
+  await service.send({ did: MEMBER, text: "wake the thermostat thread", session: "default" });
+  await service.send({ did: MEMBER, text: "another exchange", session: "default" });
+  const rows = await conversations(mod);
+  const standing = rows.find((row) => row.id === "default");
+  // The preview is the conversation's last non-curation entry line (the
+  // sidebar's last-message rendering rides the one store).
+  assert.equal(standing.preview, "Hello from your agent", "the newest entry's line rides the row");
+  // The empty conversation carries no preview field (nothing invented):
+  const fresh = (await service.createConversation(MEMBER, {})).conversation;
+  const rowsAfter = await conversations(mod);
+  assert.equal(rowsAfter.find((row) => row.id === fresh.id)?.preview, undefined, "an empty conversation carries no preview");
+  for (const row of rowsAfter) assertMemberVisible([row]);
+});
+
 test("ac-4 (PORCH-176): the fork is retired — the service carries no fork path, and historical origin rows render in place never rewritten", async () => {
   const { mod } = await setupHub();
   const service = mod.conversationService;

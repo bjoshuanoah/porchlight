@@ -224,7 +224,10 @@ test("PORCH-042: no screen file carries a literal color or a mode branch", async
   // styling: the file consumes no ink of its own, and the no-branch rule
   // carries there unchanged. Its hex surface is asserted below to stay
   // inside the palette, so the exception cannot widen silently.
-  const paletteData = new Set(["group-settings.js"]);
+  // PORCH-182: agent-chat-curation.js carries the ruled tri-state curation
+  // icon colors the same way — contract data pinned to the ruled set in
+  // agent-chat.test.js (the curation icon's color-to-state map of record).
+  const paletteData = new Set(["group-settings.js", "agent-chat-curation.js"]);
   const { GROUP_COLOR_ROWS } = await import("../src/group-settings.js");
   const palette = new Set(GROUP_COLOR_ROWS.map((row) => row.value));
   for (const name of await readdir(srcDir)) {
