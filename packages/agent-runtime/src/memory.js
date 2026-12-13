@@ -53,8 +53,15 @@ const ALLOWED_ROLES = new Set(["user", "agent", "tool"]);
  * topic into every later conversation's context, `set-down` stops the
  * carry — the full history keeps every word either way, so management
  * never deletes history.
+ *
+ * PORCH-178 rides the runtime's tri-state (MC-I-064): the topic record's
+ * curation fields (topics.js) are the state of record; these records are
+ * the attribution trail of every state write. `retire` lands a manual
+ * deprecation (member confirmation is inherent — the member's own write);
+ * `un-retire` returns it, and is member-only by design: no agent path
+ * appends it, ever.
  */
-const CURATION_ACTIONS = new Set(["remember", "set-down"]);
+const CURATION_ACTIONS = new Set(["remember", "set-down", "retire", "un-retire"]);
 const CURATION_ACTORS = new Set(["member", "agent"]);
 
 export class MemoryStream {
@@ -183,7 +190,7 @@ export class MemoryStream {
 	 * actor, never a history edit. The record is stream content: it rides
 	 * `all()` (the honest view renders it with its attribution) and is
 	 * excluded from conversation reads (it is not a turn).
-	 * @param {{ action: "remember"|"set-down", topic: string, actor: "member"|"agent", at?: string }} input
+	 * @param {{ action: "remember"|"set-down"|"retire"|"un-retire", topic: string, actor: "member"|"agent", at?: string }} input
 	 * @returns {Promise<MemoryEntry>}
 	 */
 	async curate({ action, topic, actor, at }) {
@@ -197,7 +204,11 @@ export class MemoryStream {
 			throw new TypeError("MemoryStream.curate: topic string required");
 		}
 		const who = actor === "member" ? "The member" : "Your agent";
-		const did = action === "remember" ? "remembered the topic" : "set the topic down";
+		const did =
+			action === "remember" ? "remembered the topic"
+			: action === "set-down" ? "set the topic down"
+			: action === "retire" ? "retired the topic"
+			: "returned the retired topic";
 		const entry = {
 			id: `e${String(await this.#nextSeq()).padStart(9, "0")}`,
 			role: "curation",

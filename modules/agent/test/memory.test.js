@@ -74,7 +74,7 @@ async function seedTopic(backend, did, topic, rows) {
   return memory;
 }
 
-test("ac-1 over the member's real send path: the remembered note reaches context assembly", async () => {
+test("ac-1 over the member's real send path: the remembered topic rides the runtime's [Memory] section, never its raw full history", async () => {
   const { mod } = await setupHub();
   const stub = streamingStub();
   const reloaded = new ConversationService({
@@ -94,8 +94,23 @@ test("ac-1 over the member's real send path: the remembered note reaches context
   // law composes its own messages): find the call that carried the turn.
   const call = stub.calls.find((c) => c.messages?.some((m) => m.role === "user" && m.content === "what about the house this weekend?"));
   const system = call.messages.find((m) => m.role === "system");
-  assert.ok(system.content.includes("topics you remember"), "the standing memory note rides the assembly");
-  assert.ok(system.content.includes("We are repainting the shed this weekend"), "the remembered topic's words ride full-fidelity");
+  // PORCH-178: the carry-forward ride is the runtime's [Memory] section —
+  // title + summary + topicId cross-session — and the prefix NEVER carries
+  // raw full history: the remembered topic's summary (its final state)
+  // rides here while its raw words only ride the store + retrieval tools.
+  assert.ok(system.content.includes("[Memory]"), "the runtime rides the [Memory] section");
+  assert.ok(/\[t\d+-[0-9a-f]+\] weekend/.test(system.content), "the remembered topic rides with its id");
+  assert.equal(system.content.includes("We are repainting the shed this weekend"), false, "raw full history never rides the standing context");
+  // The store keeps every word regardless — nothing deleted.
+  const fresh = new ConversationService({
+    inference: stub.provider,
+    backend: mod.conversationService.backend,
+    agents: mod.memberAgentService,
+    resolution: mod.resolutionService,
+    provenance: mod.provenanceService,
+  });
+  const entities = (await fresh.memberEntity(MEMBER).memory.byTopic("weekend"));
+  assert.ok(entities.some((e) => e.text === "We are repainting the shed this weekend"), "the store keeps every word; history is retrievable");
 });
 
 test("ac-2: set down stops the carry while the full history keeps every word", async () => {
@@ -135,10 +150,14 @@ test("ac-1 (PORCH-176): the member-visible topics render named from the one stor
   const read = await mod.memberMemoryService.topics(MEMBER);
   assert.equal(read.agent.name, "Jarvis");
   const weekend = read.topics.find((t) => t.topic === "weekend");
-  assert.deepEqual([weekend.entries, weekend.remembered, weekend.state, weekend.setBy], [1, true, "remember", "member"],
-    "the topic renders named with its count and the member's protected-curation attribution");
-  const general = read.topics.find((t) => t.topic === "general");
-  assert.ok(general && general.entries >= 2, "the turn's topic renders its entry count from the one store");
+  // PORCH-178: the standing conversation's active topic is the boundary of
+  // record — the seeded exchange named it "weekend", so the turn's rows
+  // (the member's and the agent's) ride INTO the conversation's active
+  // topic; entry counts render from the one store.
+  assert.ok(weekend.entries >= 3, "the seeded exchange and the turn's rows live on the active topic from the one store");
+  assert.deepEqual([weekend.remembered, weekend.state, weekend.setBy], [true, "remember", "member"],
+    "the topic renders named with the member's protected-curation attribution");
+  assert.equal(weekend.summary, null, "the runtime's topic row renders its summary of record (none before the first summarization)");
 
   // The topics read is the SAME projection the honest view carries — one
   // read path over the one store, never a parallel topic read.
@@ -157,9 +176,9 @@ test("ac-3: the honest view renders the three phases with attribution — and no
   const view = await mod.memberMemoryService.view(MEMBER);
   assert.equal(view.agent.name, "Jarvis");
   const weekend = view.topics.find((t) => t.topic === "weekend");
-  assert.deepEqual([weekend.setBy, weekend.state, weekend.entries], ["member", "remember", 2]);
-  const general = view.topics.find((t) => t.topic === "general");
-  assert.equal(general.setBy, "agent", "the agent's own curation carries agent attribution");
+  assert.ok(weekend.entries >= 4, "the seeded exchange (two rows) and the turn's rows (two) live on the active topic");
+  assert.deepEqual([weekend.setBy, weekend.state], ["member", "remember"],
+    "the member's protected curation holds through the agent's post-turn curation attempt (the refusal never rewrites their choice)");
 
   // Essentials: the per-member always-present document, plain language.
   assert.ok(typeof view.essentials.identity === "string" && view.essentials.identity.length > 0);

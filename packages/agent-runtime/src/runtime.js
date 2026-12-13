@@ -35,6 +35,7 @@ export class AgentRuntime {
 	 *   authority?: (memberId: string) => Promise<MemberAuthority>,
 	 *   onRefusal?: (entry: object) => void,
 	 *   sessionId?: string,
+	 *   engine?: object,
 	 * }} opts
 	 */
 	constructor(opts) {
@@ -53,6 +54,13 @@ export class AgentRuntime {
 		this.authority = typeof opts.authority === "function" ? opts.authority : null;
 		this.onRefusal = typeof opts.onRefusal === "function" ? opts.onRefusal : null;
 		this.sessionId = opts.sessionId ?? randomUUID();
+		// PORCH-178: the memory engine's configuration — timings, window and
+		// floor sizes, the carry cache's orgId identity segment. The hub may
+		// inject its own; the engine merges over ENGINE_DEFAULTS.
+		this.engineConfig = {
+			orgId: opts.engine?.orgId ?? "porchlight",
+			...(typeof opts.engine === "object" && opts.engine !== null ? opts.engine : {}),
+		};
 	}
 
 	#validateInference(inference) {

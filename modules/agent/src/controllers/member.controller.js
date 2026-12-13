@@ -210,18 +210,18 @@ export class MemberController {
     });
   };
 
-  /** POST /me/memory/topics {topic, action} (PORCH-173) — the member marks a topic remembered ("agent remembers this topic") or sets it down. Remember carries the topic into later conversations; set-down stops the carry while the full history keeps every word. The member's choice of record is protected from agent curation. */
+  /** POST /me/memory/topics {topic, action} (PORCH-173/178) — the member curates a topic through the runtime's tri-state: remember (promote), set-down (not remembered), retire (deprecate — the member's own action IS the confirmation the runtime's ask-first rule requires), un-retire (member-only; no agent path exists). Remember carries the topic into later conversations; set-down stops the carry; retired topics render marked while the full history keeps every word. The member's choice of record is protected from agent curation. */
   memoryCurate = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
       const body = typeof req.body === "object" && req.body !== null ? req.body : {};
-      const action = body.action === "set-down" ? "set-down" : body.action === "remember" ? "remember" : null;
+      const action = body.action === "set-down" ? "set-down" : body.action === "remember" ? "remember" : body.action === "retire" ? "retire" : body.action === "un-retire" ? "un-retire" : null;
       if (!action) {
-        const refusal = new Error("A memory choice either remembers a topic or sets it down.");
+        const refusal = new Error("A memory choice remembers a topic, sets it down, retires it, or returns a retired one.");
         refusal.code = "E_VALIDATION";
         throw refusal;
       }
-      return action === "remember" ? this.memory.remember(did, body.topic) : this.memory.setDown(did, body.topic);
+      return this.memory.memberCurate(did, body.topic, action);
     });
   };
 }

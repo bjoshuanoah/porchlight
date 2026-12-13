@@ -164,10 +164,11 @@ export function createHubInferenceProviders({ endpoints, secrets = null, fetchIm
  * the OpenAI/Ollama common shape {type: "function", function: {name,
  * description, parameters}} and BOTH protocols refuse anything else
  * (Ollama: HTTP 500 "Unsupported tool type" — the Nov 30 member-agent
- * "Degraded — provider could not answer" wave). Descriptors carry no
- * argument schema of record, so every projected function declares the
- * empty-object schema; the runtime's settled-answer law (arguments parse
- * or the turn refuses) already guards interpretation.
+ * "Degraded — provider could not answer" wave). A descriptor carries its
+ * own parameter schema of record when it declares one (PORCH-178's memory
+ * family does — executability at declaration time); descriptors without a
+ * schema project the empty-object schema, and the runtime's settled-answer
+ * law (arguments parse or the turn refuses) already guards interpretation.
  */
 function wireTools(tools) {
 	return tools
@@ -177,7 +178,13 @@ function wireTools(tools) {
 			function: {
 				name: tool.name,
 				description: typeof tool.description === "string" ? tool.description : "",
-				parameters: { type: "object", properties: {}, required: [] },
+				// A descriptor's own parameter schema of record rides verbatim
+				// (PORCH-178's memory family carries real parameter schemas —
+				// executability at declaration time); the empty-object schema
+				// stays the fallback for descriptors that declare none.
+				parameters: tool.parameters && typeof tool.parameters === "object"
+					? tool.parameters
+					: { type: "object", properties: {}, required: [] },
 			},
 		}));
 }

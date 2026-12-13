@@ -514,15 +514,27 @@ test("ac-3 (PORCH-168): an unconnected home gets honest capability answers from 
 
   // The honest-capability law of record rides EVERY turn's context; the
   // registry's real tools ride the turn with no static capability verdicts
-  // and no system internals in the descriptors.
+  // and no system internals in the descriptors. PORCH-178: the memory
+  // family rides with real parameter schemas (executability at declaration
+  // time, every advertised tool) while no system internals render on any
+  // descriptor.
   const { CAPABILITY_LAW } = await import("../src/services/conversation.service.js");
   for (const call of calls) {
     assert.ok(call.messages[0].content.includes(CAPABILITY_LAW), "the capability law rides the system message");
     for (const tool of call.tools ?? []) {
-      assert.deepEqual(Object.keys(tool).sort(), ["description", "name"], "descriptors carry names and descriptions only");
+      assert.ok(Object.keys(tool).includes("name") && Object.keys(tool).includes("description"), "every descriptor carries a name and description");
+      if (["get_topic_messages", "search_session_messages", "get_session_messages", "manage_topic_memory", "notes", "important_info"].includes(tool.name)) {
+        assert.deepEqual(Object.keys(tool).sort(), ["description", "name", "parameters"], "the memory family carries real parameter schemas");
+        assert.equal(tool.parameters.properties != null && typeof tool.parameters.properties === "object", true, `${tool.name} declares real properties`);
+      } else {
+        assert.deepEqual(Object.keys(tool).sort(), ["description", "name"], "registry-only descriptors carry names and descriptions");
+      }
     }
   }
   assert.ok(calls.some((call) => (call.tools ?? []).some((tool) => tool.name === "home_status")), "the real registry tools ride the turn");
+  assert.ok(calls.some((call) => (call.tools ?? []).some((tool) => tool.name === "get_topic_messages")), "the memory family rides beside the home family");
+  const descriptorBlob = JSON.stringify(calls.flatMap((c) => c.tools ?? []));
+  assert.equal(descriptorBlob.includes("endpoint"), false, "no endpoint strings on any descriptor");
   assertMemberVisible(settled, sessions.flatMap((s) => s.map((r) => r.event)));
 });
 test("single-source (PORCH-167): surface() resolves identity and provenance from the injected services only — one projection, no parallel identity path", async () => {

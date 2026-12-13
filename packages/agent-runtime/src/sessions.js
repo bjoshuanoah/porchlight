@@ -27,7 +27,11 @@ import { randomUUID } from "node:crypto";
  *   list sort of record).
  * @property {{ session: string, entry: string } | null} [origin]
  *   fork provenance: the parent session and the entry the branch runs
- *   through. Absent on a started conversation.
+ *   through. Absent on a started conversation. (PORCH-172)
+ * @property {string} [activeTopic]
+ *   the runtime's topic boundary of record (PORCH-178): the topic new
+ *   conversation entries append to until a boundary (the member's explicit
+ *   new topic or a drift fork) moves it. Absent until first resolved.
  */
 
 export class SessionsStore {
@@ -112,6 +116,22 @@ export class SessionsStore {
 		record.updatedAt = new Date().toISOString();
 		await this.#store.set(`session:${id}`, record);
 		return record;
+	}
+
+	/**
+	 * The session's active topic pointer (PORCH-178): the runtime's topic
+	 * boundary of record — conversation entries append to the named topic
+	 * until a topic boundary moves it (the member's explicit new topic, the
+	 * drift detector's silent fork). The pointer is the runtime's own
+	 * machinery; entries are never rewritten when it moves.
+	 * @returns {Promise<Session | null>}
+	 */
+	async setActiveTopic(id, topic) {
+		const session = await this.get(id);
+		if (!session) return null;
+		session.activeTopic = String(topic);
+		await this.#store.set(`session:${id}`, session);
+		return session;
 	}
 }
 

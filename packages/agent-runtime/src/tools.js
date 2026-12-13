@@ -52,10 +52,14 @@ export class ToolRegistry {
 		return this.#tools.has(name);
 	}
 
-	/** @returns {{ name: string, description?: string }[]} descriptors for the inference seam */
+	/** @returns {{ name: string, description?: string, parameters?: object }[]} descriptors for the inference seam */
 	list() {
 		return [...this.#tools.values()]
-			.map(({ name, description }) => ({ name, ...(description ? { description } : {}) }))
+			.map(({ name, description, parameters }) => ({
+				name,
+				...(description ? { description } : {}),
+				...(parameters && typeof parameters === "object" ? { parameters } : {}),
+			}))
 			.sort((a, b) => a.name.localeCompare(b.name));
 	}
 

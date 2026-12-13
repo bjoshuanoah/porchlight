@@ -10,7 +10,7 @@
 
 import { AgentIsolationError } from "./errors.js";
 
-export const STORE_SCOPES = ["memory", "topics", "keyset", "soul", "sessions"];
+export const STORE_SCOPES = ["memory", "topics", "keyset", "soul", "sessions", "notes", "facts"];
 
 /**
  * Reject a key that attempts to escape (or forge) a member namespace.
@@ -132,9 +132,9 @@ export class MapBackend {
 }
 
 /**
- * Open the four member-scoped stores (memory, topics, keyset, soul) for one
- * member over one shared backend — the per-member seam the agent entity
- * consumes.
+ * Open the member-scoped stores (memory, topics, keyset, soul, sessions,
+ * notes, facts — PORCH-178 adds notes and facts) for one member over one
+ * shared backend — the per-member seam the agent entity consumes.
  *
  * @param {{
  *   memberId: string,
