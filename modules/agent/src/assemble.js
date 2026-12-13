@@ -91,6 +91,10 @@ import { ToolDelegationService } from "./tools/delegation.service.js";
  *   log?: (memberId: string, line: string) => void | null,
  *     The member-tagged log sink the profile router rides. Zero telemetry
  *     default (null).
+ *   agentLoopCap?: number | ((memberId: string) => Promise<number> | number) | null,
+ *     PORCH-181: the member agent loop's tool-call cap (default 50 at the
+ *     runtime loop); a per-member resolver or fixed number rides this when
+ *     the hub sets one [assumed: admin-set].
  *   now?: () => string,
  * }} [options]
  */
@@ -214,6 +218,10 @@ export function assembleAgentModule(store, options = {}) {
     authority: authorityResolver,
     emit: options.conversationEmit ?? null,
     curate: (input) => (memberMemory ? memberMemory.agentCuratedTopic(input) : Promise.resolve({})),
+    // PORCH-181 ac-4: the tool-call cap of record — default 50 at the
+    // loop; the hub may set a member resolver or a fixed cap here
+    // [assumed per directive: admin-set]. null rides the default.
+    loopCap: options.agentLoopCap ?? null,
   });
 
   // PORCH-173: member memory management — the honest view (full history,

@@ -33,6 +33,16 @@ export interface AgentChatGatewayOptions {
   subscribe(token: string | null): Promise<{ did: string } | null>;
   unsubscribe(channelId: string): void;
   registry: MemberChannelRegistry;
+  /**
+   * PORCH-181: the member turn's socket plane. `send` opens the turn (or
+   * queues a pending-steer when a turn runs) — it NEVER returns a settled
+   * turn: the send-transport of record carries the turn on the live
+   * envelopes, and the ack carries only acceptance (or the steer fact).
+   * `stop` aborts the member's live turn through the conversation's abort
+   * seam. Both verify the SAME device-bound identity token.
+   */
+  send?: (input: { did: string; text: string; session?: string | null; guided?: boolean }) => Promise<unknown>;
+  stop?: (did: string) => Promise<unknown> | unknown;
 }
 
 export interface RealtimeGatewayOptions {
@@ -135,6 +145,70 @@ export function attachRealtimeGateway(httpServer: HttpServer, deps: RealtimeGate
       }
     });
     socket.on("conversation:unsubscribe", () => deps.agentChat?.unsubscribe(socket.id));
+    // PORCH-181: the member turn's send — the socket plane of record (the
+    // REST message-send route carries no member sends and returns no
+    // settled turn). The handler verifies the SAME device-bound token per
+    // send, opens the turn through the send seam, and acks only
+    // acceptance (or the steer fact when a turn already runs) — never a
+    // settled turn body.
+    socket.on("conversation:send", async (message: { token?: unknown; text?: unknown; session?: unknown; guided?: unknown } = {}, ack?: (result: Record<string, unknown>) => void) => {
+      if (!deps.agentChat?.send) {
+        ack?.({ ok: false, code: "E_AGENT_CHAT_UNAVAILABLE", message: "The agent conversation is not available on this hub." });
+        return;
+      }
+      const token = typeof message?.token === "string" ? message.token : null;
+      let view: { did: string } | null = null;
+      try {
+        view = await deps.agentChat.subscribe(token);
+      } catch (error) {
+        view = null;
+        if (deps.log) deps.log(`agent conversation send refused (identity: ${String((error as { code?: string }).code ?? "E_NOT_PERMITTED")})`);
+      }
+      if (!view?.did) {
+        ack?.({ ok: false, code: "E_MUST_SIGN_IN", message: "Sign in to send your agent a message." });
+        return;
+      }
+      try {
+        const accepted = await deps.agentChat.send({
+          did: view.did,
+          text: typeof message?.text === "string" ? message.text : "",
+          session: typeof message?.session === "string" && message.session.trim().length > 0 ? message.session : null,
+          guided: message?.guided === true,
+        });
+        // The seam's own ack (acceptance, the steer fact, or the named
+        // refusal) rides; anything else is plain acceptance — never a
+        // settled turn body, never the turn's answer.
+        ack?.(
+          accepted && typeof accepted === "object"
+            ? (Object.fromEntries(Object.entries(accepted as Record<string, unknown>)) as Record<string, unknown>)
+            : { ok: true },
+        );
+      } catch (error) {
+        const code = (error as { code?: string }).code ?? "E_NOT_PERMITTED";
+        ack?.({ ok: false, code, message: (error as Error).message });
+      }
+    });
+    // PORCH-181: the member's stop — the abort seam's socket entry; the
+    // stop is real (the turn actually stops) and the ack says only that.
+    socket.on("conversation:stop", async (message: { token?: unknown } = {}, ack?: (result: Record<string, unknown>) => void) => {
+      if (!deps.agentChat?.stop) {
+        ack?.({ ok: false, code: "E_AGENT_CHAT_UNAVAILABLE", message: "The agent conversation is not available on this hub." });
+        return;
+      }
+      const token = typeof message?.token === "string" ? message.token : null;
+      let view: { did: string } | null = null;
+      try {
+        view = await deps.agentChat.subscribe(token);
+      } catch {
+        view = null;
+      }
+      if (!view?.did) {
+        ack?.({ ok: false, code: "E_MUST_SIGN_IN", message: "Sign in to stop your agent's turn." });
+        return;
+      }
+      await deps.agentChat.stop(view.did);
+      ack?.({ ok: true });
+    });
     socket.on("disconnect", () => {
       deps.realtime?.unsubscribe(socket.id);
       deps.agentChat?.unsubscribe(socket.id);

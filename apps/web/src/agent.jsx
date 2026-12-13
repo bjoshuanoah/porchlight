@@ -38,8 +38,8 @@ import { AddUserPicker } from "./picker.jsx";
 // reads ride the same pure module — no parallel state, no second store.
 import {
   applyConversationEvent, conversationFromEntriesPage, conversationRowsAfterActivity,
-  conversationRowsAfterLabel, conversationsFromList, emptyConversationState, prependConversationPage,
-  settleTurn, toolRefusalCopy, upsertConversationRow,
+  conversationRowsAfterLabel, conversationsFromList, echoMessage, dropEcho, emptyConversationState, prependConversationPage,
+  toolRefusalCopy, upsertConversationRow,
   personalityDraftOf, stripPersonalityDrafts,
 } from "./agent-conversation.js";
 import { STALE_RECOVERY_MAX_ATTEMPTS } from "./stale-recovery.js";
@@ -899,6 +899,10 @@ export function ConversationPane({ agent, model, conversation, streamState, degr
   const pendings = (conversation?.pendingOrder ?? [])
     .filter((turnId) => typeof conversation?.pending?.[turnId] === "string" && conversation.pending[turnId] !== "")
     .map((turnId) => ({ turnId, text: conversation.pending[turnId] }));
+  // PORCH-181: the activity family — the composing state and the provider
+  // retry count of the open turn.
+  const thinkingOf = (turnId) => Boolean(conversation?.thinking?.[turnId]);
+  const retriesOf = (turnId) => Number(conversation?.retries?.[turnId] ?? 0);
   // The earn bound is the standing bounded backoff of record (PORCH-102/117):
   // attempts spent ⇒ the named outage render; before that, loading copy.
   const outaged = Boolean(streamState?.established === true && streamState?.connected === false
@@ -1031,7 +1035,16 @@ export function ConversationPane({ agent, model, conversation, streamState, degr
         {pendings.map((turn) => (
           <Box key={turn.turnId} role="status" sx={{ maxWidth: "85%", alignSelf: "flex-start" }}>
             <Typography variant="caption" sx={{ color: "text.muted" }}>{agent?.name ?? "Your agent"}</Typography>
-            <Typography variant="body2" sx={{ whiteSpace: "pre-wrap" }}>{stripPersonalityDrafts(turn.text)}</Typography>
+            {/* PORCH-181: the activity family renders as it happens — the composing state before any token, the provider's retry count; the tool rows ride their own entries. */}
+            {thinkingOf(turn.turnId) && !turn.text && retriesOf(turn.turnId) === 0 && (
+              <Typography variant="body2" sx={{ color: "text.muted" }}>Thinking…</Typography>
+            )}
+            {turn.text && (
+              <Typography variant="body2" sx={{ whiteSpace: "pre-wrap" }}>{stripPersonalityDrafts(turn.text)}</Typography>
+            )}
+            {retriesOf(turn.turnId) > 0 && (
+              <Typography variant="caption" sx={{ color: "text.muted" }}>The provider hiccupped — retrying ({retriesOf(turn.turnId)}).</Typography>
+            )}
           </Box>
         ))}
         {!rows.length && !pendings.length && (
@@ -1415,21 +1428,35 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
     }
   };
 
-  // One send per turn: the settled POST response folds the streamed bubble
-  // and the honest record (it names the conversation it rode — a settle for
-  // another conversation never touches this pane); a typed degradation
-  // renders NAMED (never silent, never a transient transport error) and the
-  // pane re-reads the conversation's window from the stream of record.
+  // The socket-plane send of record (PORCH-181): the echo lands FIRST (the
+  // member's words render at send, never waiting on the agent's response, a
+  // store emission, or a socket arrival), then the send rides the one
+  // app-scope stream; the ack settles the busy state and either confirms
+  // (or names the send as a pending-steer for the live turn) or refuses —
+  // a refused send drops its echo (the member's words never hang as a
+  // ghost row). The turn's content arrives on the live envelopes only.
   const sendConversation = async (text, guided = false) => {
     setSendBusy(true);
+    setConversation((state) => (state.sessionId === null || state.sessionId === selectedId ? echoMessage(state, text) : state));
     try {
-      const result = await actions.sendMessage(text, selectedId, guided);
-      setConversation((state) => settleTurn(state, result));
-      setConversations((rows) => conversationRowsAfterActivity(rows ?? [], result?.session ?? selectedId, new Date().toISOString()));
-      setDegraded(null);
-      setPaneError("");
+      const ack = await actions.conversationSend?.({ text, session: selectedId ?? null, guided: guided === true });
+      if (ack && ack.ok === false) {
+        // A named refusal acks the send: the typed degradation renders
+        // NAMED (the never-silent law), other refusals render their plain
+        // message, and the refused echo drops (the member's words never
+        // hang as a ghost row).
+        setDegraded(isProviderDegraded(ack) ? { code: ack.code, message: ack.message } : null);
+        setPaneError(isProviderDegraded(ack) ? "" : (ack.message || "The hub refused to open the turn."));
+        setConversation((state) => dropEcho(state, text));
+      } else if (ack?.steered) {
+        // The turn was live: the message queued as pending-steer and will
+        // drain at the loop's boundary (its entry confirms live); nothing
+        // else to fold here.
+      }
+      void reloadConversations().catch(() => {});
     } catch (failure) {
-      setDegraded(failure);
+      setDegraded(failure?.code ? failure : { code: failure?.code, message: messageOf(failure) });
+      setConversation((state) => dropEcho(state, text));
       if (selectedId) {
         void reloadEntries(selectedId).catch(() => {});
         void reloadConversations().catch(() => {});

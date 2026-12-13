@@ -17,7 +17,7 @@ import { Server as SocketIOServer } from "socket.io";
 
 import { openConversationStream, closeConversationStreams } from "../src/agent-chat.js";
 import {
-  CONVERSATION_DEFAULT_ID, applyConversationEvent, conversationFromEntriesPage, emptyConversationState, settleTurn,
+  CONVERSATION_DEFAULT_ID, applyConversationEvent, conversationFromEntriesPage, dropEcho, echoMessage, emptyConversationState, settleTurn,
 } from "../src/agent-conversation.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -94,7 +94,7 @@ const POST_SETTLE = {
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const waitUntil = async (probe, timeoutMs = 15000, label = "condition") => {
   const start = Date.now();
-  while (!probe()) {
+  while (!(await probe())) {
     if (Date.now() - start > timeoutMs) throw new Error(`timed out waiting for ${label}`);
     await sleep(25);
   }
@@ -106,9 +106,15 @@ test("transport ac: the conversation stream rides the realtime law verbatim — 
   assert.match(chatSource, /import \{ RECONNECT_CONFIG \} from "\.\/realtime\.js";/,
     "the reconnection config is realtime.js's OWN object, never a fork");
   assert.match(chatSource, /transports:\s*\[\s*"websocket"\s*\]/, "websocket only — no polling form ever");
-  assert.match(chatSource, /auth: \(done\) => done\(readAuth\(\)\)/,
-    "the credential is read fresh at every handshake");
+  // PORCH-181 (ac-2): the conversation credential rides the SUBSCRIBE, not
+  // the handshake — the gateway's social-plane middleware no longer claims
+  // a member conversation socket from its handshake auth (a refusal there
+  // dead-ended the whole conversation socket: the never-holding transport).
+  assert.match(chatSource, /auth: \(done\) => done\(\{\}\)/,
+    "the handshake carries no token — the subscribe re-reads the CURRENT credential");
   assert.match(chatSource, /conversation:subscribe/, "the hub's subscribe wire");
+  assert.doesNotMatch(chatSource, /done\(readAuth\(\)\)/,
+    "the handshake never carries the token");
   assert.match(chatSource, /reason === "io server disconnect"/,
     "the ONE scheduled re-open rides the hub-restart parity");
   assert.match(chatSource, /attempts \+= 1;/, "a failed attempt is one spent attempt of record");
@@ -125,10 +131,6 @@ async function spawnConversationHub({ validTokens = ["t1"] } = {}) {
   const io = new SocketIOServer(http, { serveClient: false });
   const subscribes = [];
   const socketsByToken = new Map();
-  io.use((socket, next) => {
-    if (!socket.handshake.auth?.token) return next(new Error("Sign in to your membership."));
-    return next();
-  });
   io.on("connection", (socket) => {
     socket.on("conversation:subscribe", (payload, ack) => {
       subscribes.push(payload);
@@ -390,9 +392,17 @@ test("wiring ac: the nav names the member's own agent once loaded, 'Agent' befor
   // The wire file carries the contract routes exactly.
   assert.match(actionsSource, /"agent\/me\/conversations"/);
   assert.match(actionsSource, /`agent\/me\/conversations\/\$\{enc\(conversationId\)\}\/entries/);
-  assert.match(actionsSource, /"agent\/me\/conversation\/messages"/);
-  assert.match(actionsSource, /JSON\.stringify\(\{ text: String\(text \?\? ""\), \.\.\.\(sessionId \? \{ session: String\(sessionId\) \} : \{\}\), \.\.\.\(guided \? \{ guided: true \} : \{\}\) \}\)/,
-    "the send names the conversation it rides (and the guided personality ride, PORCH-174) — the settled turn is the member's own record");
+  // PORCH-181: the send travels the socket plane — the REST message-send
+  // route carries no member sends, no settled turn rides an HTTP body,
+  // and the sent message renders immediately (the echo of record).
+  assert.doesNotMatch(actionsSource, /agent\/me\/conversation\/messages/,
+    "the retired REST send route rides no web call");
+  assert.match(mainSource, /conversationSend: \(message = \{\}\) => conversationStreamRef/,
+    "the pane's send rides the one app-scope stream");
+  assert.match(agentSource, /actions\.conversationSend\?\.\(\{ text, session: selectedId/,
+    "the send opens (or steers) through the socket plane");
+  assert.match(agentSource, /echoMessage\(state, text\)/,
+    "the sent message renders immediately — visibility never waits on the agent's response");
 });
 
 /* ---- the landing (PORCH-166: creation lands in conversation; the interstitial retires) ---- */
@@ -774,4 +784,111 @@ test("sessions ac (PORCH-172 ac-1): the surface mounts the conversations list on
   // parallel conversation collection begins anywhere in the web bundle.
   assert.doesNotMatch(agentSource, /conversationsRef|localStorage|sessionStorage/,
     "no parallel conversation store on the surface");
+});
+
+/* ---- PORCH-181: the socket-plane send, the echo of record, the activity family ---- */
+
+test("porch-181 ac: the sent message echoes immediately — visibility never waits on the agent, a store emission, or a socket arrival; the live arrival reconciles without duplication", () => {
+  let state = emptyConversationState();
+  state = echoMessage(state, "turn on the porch light");
+  assert.equal(state.entries.length, 1, "the echo renders at send");
+  assert.equal(state.entries[0].entry.role, "user");
+  assert.equal(state.entries[0].entry.text, "turn on the porch light");
+  assert.equal(state.entries[0].entry.echo, true, "the row is the local echo of record");
+
+  // The live user entry reconciles the echo row IN PLACE — the member's
+  // words never sit twice on the pane.
+  state = applyConversationEvent(state, {
+    type: "conversation.entry",
+    entry: { id: "e100", role: "user", text: "turn on the porch light", topic: "general", session: "default" },
+  });
+  assert.equal(state.entries.length, 1, "reconciliation replaced the echo — no duplication");
+  assert.equal(state.entries[0].entry.id, "e100", "the one-store row of record rides the pane");
+  assert.equal(state.entries[0].entry.echo, undefined, "the reconciled row is not an echo");
+
+  // An unrelated entry appends normally; a replay stays idempotent.
+  state = applyConversationEvent(state, { type: "conversation.entry", entry: { id: "e101", role: "agent", text: "On it.", session: "default" } });
+  assert.equal(state.entries.length, 2);
+  const replay = applyConversationEvent(state, { type: "conversation.entry", entry: { id: "e101", role: "agent", text: "On it.", session: "default" } });
+  assert.equal(replay, state, "a replay changes nothing");
+});
+
+test("porch-181 ac: a refused send drops its echo — the member's words never hang as a ghost row", () => {
+  let state = emptyConversationState();
+  state = echoMessage(state, "do the thing");
+  state = dropEcho(state, "do the thing");
+  assert.deepEqual(state.entries, [], "the refused echo is gone");
+  assert.equal(dropEcho(state, "unrelated"), state, "copy-on-write: an unrelated drop changes nothing");
+});
+
+test("porch-181 ac: the activity family rides the wire — thinking before tokens, the retry count, the stop's turn_end folding the empty bubble", () => {
+  let state = emptyConversationState();
+  // Thinking (composing) marks the open turn.
+  state = applyConversationEvent(state, { type: "conversation.thinking", turnId: "turn_1", did: "x", session: "default" });
+  assert.equal(state.thinking.turn_1, true, "the composing state is on the state — the pane renders it while no token streamed");
+  // The tool_call family leaves the state unchanged (the tool rows ride
+  // their entries); the state machine never guesses at them.
+  const beforeToolFamily = state;
+  state = applyConversationEvent(state, { type: "conversation.tool_call_start", turnId: "turn_1", tool: "home_list_devices", did: "x", session: "default" });
+  assert.equal(state, beforeToolFamily, "tool_call_start carries no state change — the entry row is the render of record");
+  state = applyConversationEvent(state, { type: "conversation.tool_call_end", turnId: "turn_1", tool: "home_list_devices", durationMs: 12, ok: true, entryId: "e9", did: "x", session: "default" });
+  assert.equal(state, beforeToolFamily, "tool_call_end carries no state change either");
+  // A provider retry counts per turn; the pane renders it live.
+  state = applyConversationEvent(state, { type: "conversation.provider_retry", turnId: "turn_1", attempt: 1, delayMs: 400, reason: "HTTP 503", did: "x", session: "default" });
+  assert.deepEqual(state.retries.turn_1, 1);
+  // Tokens supersede the composing state and the bubble streams.
+  state = applyConversationEvent(state, { type: "conversation.token", turnId: "turn_1", delta: "He", did: "x", session: "default" });
+  assert.equal(state.thinking.turn_1, undefined, "the streamed bubble supersedes the composing state");
+  assert.equal(state.pending.turn_1, "He");
+  // A member stop with nothing settled folds the empty bubble honestly.
+  state = applyConversationEvent(state, { type: "conversation.turn_end", turnId: "turn_1", reason: "member", did: "x", session: "default" });
+  assert.equal(state.pending.turn_1, undefined, "the stopped turn's empty bubble folded");
+  assert.deepEqual(state.retries, {}, "the retry count cleared with the turn");
+});
+
+test("porch-181 ac: the settle still folds the streamed answer idempotently beside the activity family", () => {
+  let state = emptyConversationState();
+  state = applyConversationEvent(state, { type: "conversation.thinking", turnId: "t1", did: "x", session: "default" });
+  state = applyConversationEvent(state, { type: "conversation.token", turnId: "t1", delta: "Hi", did: "x", session: "default" });
+  state = applyConversationEvent(state, { type: "conversation.entry", entry: { id: "e2", role: "agent", text: "Hi there", session: "default" }, provenance: null });
+  // The agent entry folds the last pending turn even when the state wire
+  // has not arrived yet (the provenance lands with the state event).
+  assert.equal(state.pending.t1, undefined);
+  assert.equal(state.entries.length, 1);
+  assert.equal(state.thinking.t1, undefined, "the settled turn clears its composing state");
+});
+
+test("porch-181 ac: the transport handle carries the socket plane — send (steer-aware) and stop, the current credential on every send", async (t) => {
+  t.after(() => closeConversationStreams());
+  const sends = [];
+  const stops = [];
+  const http = createServer();
+  const io = new SocketIOServer(http, { serveClient: false });
+  io.on("connection", (socket) => {
+    socket.on("conversation:send", (payload, ack) => {
+      sends.push(payload);
+      if (payload?.text === "turn on the fan") ack({ ok: true });
+      else ack({ steered: true, turnId: "turn_live", session: "default" });
+    });
+    socket.on("conversation:stop", (payload, ack) => {
+      stops.push(payload);
+      ack({ ok: true });
+    });
+  });
+  await new Promise((resolve) => http.listen(0, "127.0.0.1", resolve));
+  t.after(() => { io.close(); http.closeAllConnections?.(); http.close(); });
+  closeConversationStreams();
+  const tokens = { value: "t_send" };
+  const handle = openConversationStream({
+    url: `http://127.0.0.1:${http.address().port}`,
+    getAuth: () => ({ token: tokens.value }),
+  });
+  await waitUntil(async () => await handle.sendConversation({ text: "turn on the fan", session: "default" }).then((ack) => ack?.ok === true), 15000, "plain send acks");
+  assert.deepEqual(sends[0], { token: "t_send", text: "turn on the fan", session: "default" }, "the send carries the current credential and its conversation");
+  const steerAck = await handle.sendConversation({ text: "and the lights", session: "default" });
+  assert.equal(steerAck.steered, true, "the steer fact rides the send ack (the hub's steer-aware seam)");
+  const stopAck = await handle.stopTurn();
+  assert.deepEqual(stopAck, { ok: true });
+  assert.deepEqual(stops[0], { token: "t_send" }, "the stop carries the current credential");
+  handle.close();
 });

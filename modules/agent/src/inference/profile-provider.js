@@ -101,8 +101,31 @@ export function createProfileInferenceProvider({ resolve, providers, provenance,
           // provider MAY stream deltas; provenance still records once per ride
           // on the settled response.
           ...(typeof request.onToken === "function" ? { onToken: request.onToken } : {}),
+          // PORCH-181: the turn's abort signal and the provider-retry
+          // reporter ride every inference call — the abort seam carries
+          // through the router to the wire, and a retry reports into the
+          // turn's activity family, never silently.
+          ...(request.signal ? { signal: request.signal } : {}),
+          ...(typeof request.onRetry === "function" ? { onRetry: request.onRetry } : {}),
         };
+        // The never-silent carry: an aborted call stops here (the abort is
+        // the member's stop, not a degradation) — no provenance row for a
+        // ride that never composed, never an E_PROVIDER_DEGRADED standing
+        // where the member stopped their own agent's turn.
         const response = await provider.complete(call);
+        if (response?.aborted && request.signal?.aborted) {
+          // The never-silent carry: an aborted call stops here (the abort is
+          // the member's stop, not a degradation) — no provenance row for a
+          // ride that never composed, never an E_PROVIDER_DEGRADED standing
+          // where the member stopped their own agent's turn.
+          return {
+            text: typeof response.text === "string" ? response.text : "",
+            modelId: response?.modelId ?? profile.modelId ?? null,
+            providerClass: profile.providerClass,
+            profileId: profile._id,
+            aborted: true,
+          };
+        }
         const modelId = response?.modelId ?? profile.modelId ?? null;
         const at = now();
         await provenance.record({

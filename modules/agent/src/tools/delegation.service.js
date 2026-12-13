@@ -54,9 +54,33 @@ export class ToolDelegationService {
 			this.#registry.register({
 				name: tool.name,
 				description: tool.description,
+				// PORCH-181 ac-6: the real parameter schema of record rides the
+				// registration — the wire projects it verbatim and refuses an
+				// inert descriptor.
+				parameters: tool.parameters,
 				run: (args, authority) => this.#runTool(tool, args, authority),
+				// PORCH-181 ac-5, allowed-only declaration at the seam: the
+				// acting member's live home-access verdicts gate the list —
+				// a tool the member reaches nothing with is never declared,
+				// never advertised. Per-call refusal stays the backstop for
+				// races and revocations.
+				allowed: async (context) => {
+					const blocks = await this.#allowedHomes(context?.memberId);
+					return CONTROL_TOOLS.has(tool.name) ? blocks.some(canControl) : blocks.length > 0;
+				},
 			});
 		}
+	}
+
+	/**
+	 * The home access blocks one member's declaration verdict resolves from.
+	 * @returns {Promise<Array<{ homeId: string, accessClass: string, scopes?: object[] | null }>>}
+	 */
+	async #allowedHomes(memberId) {
+		if (typeof memberId !== "string" || memberId.length === 0) {
+			throw new TypeError("allowed: the acting member's id is required — tools declare against a member, never against nobody");
+		}
+		return this.#surface.homes({ did: memberId });
 	}
 
 	/** @type {import("@porchlight/agent-runtime").ToolRegistry} */
@@ -153,6 +177,22 @@ function homeScopeOf(tool, args) {
 	if (tool.homeScope === false) return null; // the home resolves inside the service (scene run)
 	if (args.homeId != null && args.homeId !== "") return `home:${args.homeId}:`;
 	return null;
+}
+
+/**
+ * The tools whose call carries the control verb (commands and scene runs)
+ * — declaration-time verdict class at the seam (PORCH-181 ac-5).
+ */
+const CONTROL_TOOLS = new Set(["home_device_command", "home_run_scene"]);
+
+/**
+ * Does one home access block reach the control verb — the home's owner
+ * (full access) or any grant whose scopes carry a control verb (the same
+ * resource-level slice the device/scene services enforce per call).
+ */
+function canControl(block) {
+	if (block?.accessClass === "owner-membership") return true;
+	return (block?.scopes ?? []).some((scope) => Array.isArray(scope?.verbs) && scope.verbs.includes("control"));
 }
 
 /** The home tool surface's callable bank of record (the home module's toolSurface). */

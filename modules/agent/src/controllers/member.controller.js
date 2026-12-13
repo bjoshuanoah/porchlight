@@ -115,15 +115,6 @@ export class MemberController {
     });
   };
 
-  /** POST /me/conversation/messages {text, session?, guided?} (PORCH-165/172/174) — one member turn; returns after settle. The typed degradation (E_PROVIDER_DEGRADED et al.) rethrows to the transport map — never a silent fallback. The member's personality ask rides the guided law at the send seam (the tapped entry sets `guided`, the plain-language ask detects itself there). */
-  sendMessage = async (req, res) => {
-    return delegate(res, async () => {
-      const did = await this.#memberDid(req);
-      const body = typeof req.body === "object" && req.body !== null ? req.body : {};
-      return this.conversations.send({ did, text: body.text, session: body.session, guided: body.guided === true });
-    });
-  };
-
   /** GET /me/personality (PORCH-174) — the member's agent personality read of record (the current versioned instance, plain language) the plain editor renders. */
   myPersonality = async (req, res) => {
     return delegate(res, async () => {

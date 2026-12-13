@@ -15,7 +15,10 @@
  * family-facing error — the profile router records the degradation on the
  * provenance trail and rethrows the named E_PROVIDER_DEGRADED state;
  * where an explicitly configured fallback passes the same member gates,
- * the router's own fallback ride takes it. No retry, no swallow.
+ * the router's own fallback ride takes it. A TRANSIENT connect/status
+ * failure retries at most twice, each retry reported through onRetry
+ * (the provider_retry activity family) — never a silent re-ride, never a
+ * retry after any streamed token.
  *
  * Privacy law of record (TS 2): the endpoint store carries a REFERENCE
  * (credentialRef), never credential text. The hub's credential store of
@@ -94,6 +97,50 @@ export function createHubInferenceProviders({ endpoints, secrets = null, fetchIm
     throw new Error(`The model endpoint refused the request (HTTP ${String(response.status)}).`);
   };
 
+  // The bounded transient retry seam (PORCH-181's provider_retry family):
+  // the CALL's connect/status phase retries at most twice on transient
+  // failures (network resets/timeouts, HTTP 429/502/503/504), each retry
+  // reported through the caller's onRetry BEFORE it happens — never
+  // silent. A failure after any streamed token never retries (the deltas
+  // already rode the wire; a retry would duplicate the member's stream).
+  const TRANSIENT_STATUS = new Set([429, 502, 503, 504]);
+  const TRANSIENT_CODES = ["ECONNRESET", "ETIMEDOUT", "ECONNREFUSED", "EAI_AGAIN", "UND_ERR_SOCKET"];
+  const RETRY_DELAYS_MS = [400, 1200];
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const reportRetry = (call, attempt, reason) => {
+    if (typeof call?.onRetry === "function") {
+      call.onRetry({ attempt: attempt + 1, delayMs: RETRY_DELAYS_MS[attempt], reason });
+    }
+  };
+  const postForAnswer = async ({ serviceAddress, path, auth, body, call }) => {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const response = await fetchImpl(new URL(path, serviceAddress), {
+          method: "POST",
+          headers: { ...JSON_HEADERS, ...auth },
+          body: JSON.stringify(body),
+          ...(call?.signal ? { signal: call.signal } : {}),
+        });
+        if (!response.ok && attempt < RETRY_DELAYS_MS.length && TRANSIENT_STATUS.has(response.status) && !call?.signal?.aborted) {
+          reportRetry(call, attempt, `HTTP ${String(response.status)}`);
+          await sleep(RETRY_DELAYS_MS[attempt]);
+          continue;
+        }
+        refuse(response);
+        return response;
+      } catch (error) {
+        if (call?.signal?.aborted) return { aborted: true };
+        const code = error?.cause?.code ?? error?.code;
+        if (attempt < RETRY_DELAYS_MS.length && TRANSIENT_CODES.includes(code)) {
+          reportRetry(call, attempt, code);
+          await sleep(RETRY_DELAYS_MS[attempt]);
+          continue;
+        }
+        throw new Error(`The model endpoint could not be reached (${String(code ?? error?.message ?? "unreachable")}).`);
+      }
+    }
+  };
+
   /** OpenAI-spec class: POST {serviceAddress}/chat/completions. */
   const completeOpenAISpec = async (call) => {
     const row = await resolveServiceAddress(call?.endpointRef);
@@ -101,21 +148,12 @@ export function createHubInferenceProviders({ endpoints, secrets = null, fetchIm
     const streaming = typeof call?.onToken === "function";
     const body = {
       model: call?.modelId,
-      messages: chatMessages(call),
+      messages: chatMessages(call, "openai-spec"),
       stream: streaming,
     };
     if (Array.isArray(call?.tools) && call.tools.length > 0) body.tools = wireTools(call.tools);
-    let response;
-    try {
-      response = await fetchImpl(new URL("/chat/completions", row.serviceAddress), {
-        method: "POST",
-        headers: { ...JSON_HEADERS, ...auth },
-        body: JSON.stringify(body),
-      });
-    } catch (error) {
-      throw new Error(`The model endpoint could not be reached (${String(error?.cause?.code ?? error?.message ?? "unreachable")}).`);
-    }
-    refuse(response);
+    const response = await postForAnswer({ serviceAddress: row.serviceAddress, path: "/chat/completions", auth, body, call });
+    if (response.aborted) return { text: "", modelId: call?.modelId ?? null, aborted: true };
     if (!streaming) {
       const doc = await response.json().catch(() => null);
       return openAIResponse(doc, call);
@@ -130,21 +168,12 @@ export function createHubInferenceProviders({ endpoints, secrets = null, fetchIm
     const streaming = typeof call?.onToken === "function";
     const body = {
       model: call?.modelId,
-      messages: chatMessages(call),
+      messages: chatMessages(call, "local-server"),
       stream: streaming,
     };
     if (Array.isArray(call?.tools) && call.tools.length > 0) body.tools = wireTools(call.tools);
-    let response;
-    try {
-      response = await fetchImpl(new URL("/api/chat", row.serviceAddress), {
-        method: "POST",
-        headers: { ...JSON_HEADERS, ...auth },
-        body: JSON.stringify(body),
-      });
-    } catch (error) {
-      throw new Error(`The model endpoint could not be reached (${String(error?.cause?.code ?? error?.message ?? "unreachable")}).`);
-    }
-    refuse(response);
+    const response = await postForAnswer({ serviceAddress: row.serviceAddress, path: "/api/chat", auth, body, call });
+    if (response.aborted) return { text: "", modelId: call?.modelId ?? null, aborted: true };
     if (!streaming) {
       const doc = await response.json().catch(() => null);
       return localServerResponse(doc, call);
@@ -159,42 +188,98 @@ export function createHubInferenceProviders({ endpoints, secrets = null, fetchIm
 }
 
 /**
- * The registry hands over its own descriptors ({name, description, uiRoute,
- * homeScope?, run}) — never wire-shaped tool declarations. THE WIRE needs
+ * The registry hands over its own descriptors ({name, description,
+ * parameters}) — never wire-shaped tool declarations. THE WIRE needs
  * the OpenAI/Ollama common shape {type: "function", function: {name,
  * description, parameters}} and BOTH protocols refuse anything else
- * (Ollama: HTTP 500 "Unsupported tool type" — the Nov 30 member-agent
- * "Degraded — provider could not answer" wave). A descriptor carries its
- * own parameter schema of record when it declares one (PORCH-178's memory
- * family does — executability at declaration time); descriptors without a
- * schema project the empty-object schema, and the runtime's settled-answer
- * law (arguments parse or the turn refuses) already guards interpretation.
+ * (Ollama: HTTP 500 "Unsupported tool type").
+ *
+ * PORCH-181 (ac-6, the empty-object wire projection retired): every
+ * advertised tool declares a real parameter schema of record derived from
+ * its service vertical. A descriptor without one fails closed — the wire
+ * never projects an inert empty-schema declaration, and no advertised
+ * tool is ever one the model cannot bind arguments to.
  */
 function wireTools(tools) {
 	return tools
 		.filter((tool) => typeof tool?.name === "string" && tool.name.length > 0)
-		.map((tool) => ({
-			type: "function",
-			function: {
-				name: tool.name,
-				description: typeof tool.description === "string" ? tool.description : "",
-				// A descriptor's own parameter schema of record rides verbatim
-				// (PORCH-178's memory family carries real parameter schemas —
-				// executability at declaration time); the empty-object schema
-				// stays the fallback for descriptors that declare none.
-				parameters: tool.parameters && typeof tool.parameters === "object"
-					? tool.parameters
-					: { type: "object", properties: {}, required: [] },
-			},
-		}));
+		.map((tool) => {
+			const parameters = tool.parameters && typeof tool.parameters === "object" ? tool.parameters : null;
+			if (!parameters) {
+				throw new Error(`Tool ${JSON.stringify(tool.name)} was declared without a parameter schema of record — the wire refuses inert declarations (PORCH-181).`);
+			}
+			return {
+				type: "function",
+				function: {
+					name: tool.name,
+					description: typeof tool.description === "string" ? tool.description : "",
+					parameters,
+				},
+			};
+		});
 }
 
-/** The chat message projection both wire protocols share. */
-function chatMessages(call) {
-  return (Array.isArray(call?.messages) ? call.messages : []).map((message) => ({
-    role: String(message?.role ?? "user"),
-    content: String(message?.content ?? ""),
-  }));
+/**
+ * The chat message projection both wire protocols share, with the
+ * tool-round re-entry of record (PORCH-181): a run of tool result rows
+ * attaches to the nearest preceding assistant row as `tool_calls` (the
+ * round's carrier — synthesized, carrying the call's stored argument
+ * payload, when the round stored no narration row) and each tool row
+ * becomes a tool message naming its call (openai-spec: `tool_call_id`;
+ * local-server: `tool_name`). Never a bare role:"tool" string the
+ * provider cannot bind.
+ */
+function chatMessages(call, flavor = "openai-spec") {
+  const rows = Array.isArray(call?.messages) ? call.messages : [];
+  const out = [];
+  let assistantIndex = -1;
+  let nextToolCallId = 0;
+  let pending = []; // tool result rows awaiting their assistant carrier
+  const attach = () => {
+    if (pending.length === 0) return;
+    if (assistantIndex >= 0) {
+      out[assistantIndex].tool_calls = [...(out[assistantIndex].tool_calls ?? []), ...pending.map((e) => e.call)];
+    } else {
+      out.push({ role: "assistant", content: "", tool_calls: pending.map((e) => e.call) });
+      assistantIndex = out.length - 1;
+    }
+    for (const entry of pending) {
+      out.push({
+        role: "tool",
+        tool_call_id: entry.call.id,
+        ...(flavor === "local-server" ? { tool_name: entry.call.function.name } : {}),
+        content: entry.content,
+      });
+    }
+    pending = [];
+  };
+  for (const row of rows) {
+    const role = String(row?.role ?? "user");
+    if (role === "tool") {
+      nextToolCallId += 1;
+      pending.push({
+        call: {
+          id: `call_${String(nextToolCallId).padStart(3, "0")}`,
+          type: "function",
+          function: {
+            name: String(row?.tool ?? "unknown"),
+            arguments: JSON.stringify(row?.args ?? {}),
+          },
+        },
+        content: String(row?.content ?? ""),
+      });
+      continue;
+    }
+    // A non-tool row closes any open tool run: the carrier must precede
+    // its results, so they attach to the last assistant row (synthesized
+    // when none exists), then the row rides itself.
+    attach();
+    const projectedRole = role === "agent" || role === "assistant" ? "assistant" : role === "system" ? "system" : "user";
+    out.push({ role: projectedRole, content: String(row?.content ?? "") });
+    if (projectedRole === "assistant") assistantIndex = out.length - 1;
+  }
+  attach();
+  return out;
 }
 
 /** OpenAI tool call → the runtime's {name, args} shape (arguments parse or the turn refuses — never a silent drop). */
@@ -248,33 +333,45 @@ async function openAIStream(response, call) {
     full += delta;
     onToken(delta);
   };
-  for await (const chunk of response.body) {
-    buffer += typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true });
-    const lines = buffer.split("\n");
-    buffer = lines.pop() ?? "";
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed.startsWith("data:")) continue;
-      const payload = trimmed.slice(5).trim();
-      if (payload === "[DONE]") continue;
-      let doc;
-      try {
-        doc = JSON.parse(payload);
-      } catch {
-        continue; // keep-alive padding, never an answer fragment
-      }
-      if (typeof doc?.model === "string" && doc.model.length > 0) modelId = doc.model;
-      const delta = doc?.choices?.[0]?.delta ?? {};
-      if (typeof delta.content === "string" && delta.content.length > 0) forward(delta.content);
-      const toolDeltas = Array.isArray(delta.tool_calls) ? delta.tool_calls : [];
-      for (const toolDelta of toolDeltas) {
-        const index = typeof toolDelta?.index === "number" ? toolDelta.index : 0;
-        const slot = toolSlots.get(index) ?? { name: "", args: "" };
-        if (typeof toolDelta?.function?.name === "string" && toolDelta.function.name.length > 0) slot.name += toolDelta.function.name;
-        if (typeof toolDelta?.function?.arguments === "string" && toolDelta.function.arguments.length > 0) slot.args += toolDelta.function.arguments;
-        toolSlots.set(index, slot);
+  let aborted = false;
+  try {
+    for await (const chunk of response.body) {
+      buffer += typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith("data:")) continue;
+        const payload = trimmed.slice(5).trim();
+        if (payload === "[DONE]") continue;
+        let doc;
+        try {
+          doc = JSON.parse(payload);
+        } catch {
+          continue; // keep-alive padding, never an answer fragment
+        }
+        if (typeof doc?.model === "string" && doc.model.length > 0) modelId = doc.model;
+        const delta = doc?.choices?.[0]?.delta ?? {};
+        if (typeof delta.content === "string" && delta.content.length > 0) forward(delta.content);
+        const toolDeltas = Array.isArray(delta.tool_calls) ? delta.tool_calls : [];
+        for (const toolDelta of toolDeltas) {
+          const index = typeof toolDelta?.index === "number" ? toolDelta.index : 0;
+          const slot = toolSlots.get(index) ?? { name: "", args: "" };
+          if (typeof toolDelta?.function?.name === "string" && toolDelta.function.name.length > 0) slot.name += toolDelta.function.name;
+          if (typeof toolDelta?.function?.arguments === "string" && toolDelta.function.arguments.length > 0) slot.args += toolDelta.function.arguments;
+          toolSlots.set(index, slot);
+        }
       }
     }
+  } catch {
+    aborted = call?.signal?.aborted ?? false;
+    if (!aborted) throw errorReframed();
+  }
+  if (aborted) {
+    // Mid-stream abort: the partial answer carries as-is — the loop's
+    // abort seam preserves it and stops the turn honestly. A partial
+    // tool-call payload is dropped (a half-call is never parsed).
+    return { text: full, modelId, aborted: true };
   }
   const toolCalls = [...toolSlots.values()];
   if (toolCalls.length > 0) {
@@ -285,6 +382,11 @@ async function openAIStream(response, call) {
     };
   }
   return { text: full, modelId };
+}
+
+/** The stream reader's failure reframed plainly (never an endpoint body). */
+function errorReframed() {
+  return new Error("The model endpoint's answer ended prematurely.");
 }
 
 /** The settled non-stream Ollama-class response of record. */
@@ -301,6 +403,15 @@ function localServerResponse(doc, call) {
 /**
  * The streamed Ollama-class exchange: NDJSON lines, each `{message:
  * {content}}` rides onToken, the final `done: true` line ends.
+ *
+ * PORCH-181 (ac-1, the live provider tool-call shape): the Ollama-class
+ * stream carries the model's tool calls in `message.tool_calls` — one or
+ * more NDJSON chunks before (or beside) `done`. The reader accumulates
+ * them by index (complete objects per chunk; argument fragments merged
+ * when a provider streams the payload in pieces) and the settled response
+ * carries every parsed call — the live path's calls were silently dropped
+ * here before, which is exactly how tool-intent turns settled with empty
+ * compositions and no execution.
  */
 async function localServerStream(response, call) {
   const onToken = call.onToken;
@@ -308,31 +419,78 @@ async function localServerStream(response, call) {
   let buffer = "";
   let full = "";
   let done = false;
+  let nextSlotIndex = 0;
+  const toolSlots = new Map();
   const forward = (delta) => {
     full += delta;
     onToken(delta);
   };
-  for await (const chunk of response.body) {
-    if (done) break;
-    buffer += typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true });
-    const lines = buffer.split("\n");
-    buffer = lines.pop() ?? "";
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      let doc;
-      try {
-        doc = JSON.parse(trimmed);
-      } catch {
-        continue;
+  const collectToolCalls = (doc) => {
+    const message = doc?.message ?? {};
+    const rawCalls = Array.isArray(message.tool_calls) && message.tool_calls.length > 0
+      ? message.tool_calls
+      : Array.isArray(doc?.tool_calls) && doc.tool_calls.length > 0
+        ? doc.tool_calls
+        : null;
+    if (!rawCalls) return;
+    for (const raw of rawCalls) {
+      const index = typeof raw?.index === "number" ? raw.index : nextSlotIndex++;
+      const slot = toolSlots.get(index) ?? { name: "", args: "", rawArgs: undefined };
+      const name = raw?.function?.name ?? raw?.name;
+      if (typeof name === "string" && name.length > 0 && slot.name.length === 0) slot.name = name;
+      const rawArgs = raw?.function?.arguments ?? raw?.arguments;
+      if (rawArgs !== undefined && rawArgs !== null) {
+        if (typeof rawArgs === "string") slot.args += rawArgs;
+        else slot.rawArgs = rawArgs; // a complete argument object
       }
-      if (doc?.done === true) {
-        done = true;
-        break;
-      }
-      const content = doc?.message?.content;
-      if (typeof content === "string" && content.length > 0) forward(content);
+      toolSlots.set(index, slot);
     }
+  };
+  let aborted = false;
+  try {
+    for await (const chunk of response.body) {
+      if (done) break;
+      buffer += typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        let doc;
+        try {
+          doc = JSON.parse(trimmed);
+        } catch {
+          continue;
+        }
+        const content = doc?.message?.content;
+        if (typeof content === "string" && content.length > 0) forward(content);
+        collectToolCalls(doc);
+        if (doc?.done === true) {
+          done = true;
+          break;
+        }
+      }
+    }
+  } catch {
+    aborted = call?.signal?.aborted ?? false;
+    if (!aborted) throw errorReframed();
+  }
+  if (aborted) {
+    // Mid-stream abort: the partial answer carries as-is — the loop's
+    // abort seam preserves it and stops the turn honestly. A partial
+    // tool-call payload is dropped (a half-call is never parsed).
+    return { text: full, modelId: call?.modelId, aborted: true };
+  }
+  const slots = [...toolSlots.values()].filter((slot) => slot.name.length > 0);
+  if (slots.length > 0) {
+    return {
+      text: full,
+      modelId: call?.modelId,
+      toolCalls: slots.map((slot) => ({
+        name: slot.name,
+        args: slot.rawArgs !== undefined ? slot.rawArgs : parseArguments(slot.args.length > 0 ? slot.args : "{}"),
+      })),
+    };
   }
   return { text: full, modelId: call?.modelId };
 }

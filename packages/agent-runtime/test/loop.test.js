@@ -55,22 +55,60 @@ test("a SOUL change applies on the next turn with no restart", async () => {
 	assert.match(second.text, /Sunny, Alice's porch agent/);
 });
 
-test("runTurn guards an un-setting tool loop with an explicit error", async () => {
+// PORCH-181: the tool-call cap of record (Brian, Dec 13 — "at 50 tool
+// calls the turn ends with an honest composed answer, never a throw, never
+// a silent truncation"). At the cap the loop composes one final tool-free
+// answer naming the cap and settles; the shipped 6-iteration throw is
+// retired from the loop.
+test("the loop cap composes an honest answer and settles — never a throw", async () => {
 	let calls = 0;
 	const runtime = new AgentRuntime({
 		inference: {
 			name: "test",
 			providerClass: "openai-spec",
-			complete: async () => {
+			complete: async ({ messages, tools }) => {
 				calls++;
+				if (Array.isArray(tools) && tools.length === 0) {
+					// The capped compose round: the cap law must ride and the
+					// answer must close the turn.
+					assert.match(messages[0].content, /tool-call cap for this turn \(3\)/);
+					return { text: `I hit my tool cap (${calls - 1}) and am stopping there.` };
+				}
 				return { text: `call ${calls}`, toolCalls: [{ name: "always" }] };
 			},
 		},
 		tools: new ToolRegistry().register({ name: "always", run: async () => ({ ok: true }) }),
 		authority: async (memberId) => ({ memberId, scopes: [] }),
 	});
-	await assert.rejects(() => runtime.agentFor("alice").runTurn({ text: "go", maxToolTurns: 2 }), /maxToolTurns \(2\)/);
-	assert.ok(calls > 0);
+	const result = await runtime.agentFor("alice").runTurn({ text: "go", maxToolTurns: 3 });
+	assert.equal(result.capped, true);
+	assert.match(result.text, /tool cap/);
+	const entries = await runtime.agentFor("alice").memory.all();
+	const agentRows = entries.filter((e) => e.role === "agent");
+	assert.ok(agentRows.length >= 1, "the capped compose stores its answer");
+	assert.match(agentRows.at(-1).text, /tool cap/);
+	assert.ok(agentRows.every((row) => row.text.trim().length > 0), "no empty assistant row ever stores");
+	// 3 tool rounds + 1 capped compose = 4 inference calls.
+	assert.equal(calls, 4);
+});
+
+test("the default loop cap is 50 tool-call iterations", async () => {
+	let rounds = 0;
+	const runtime = new AgentRuntime({
+		inference: {
+			name: "test",
+			providerClass: "openai-spec",
+			complete: async () => {
+				rounds++;
+				return { text: "still going", toolCalls: [{ name: "always" }] };
+			},
+		},
+		tools: new ToolRegistry().register({ name: "always", run: async () => ({ ok: true }) }),
+		authority: async (memberId) => ({ memberId, scopes: [] }),
+	});
+	const result = await runtime.agentFor("bob").runTurn({ text: "go" });
+	assert.equal(result.capped, true);
+	assert.equal(rounds, 50 + 1, "50 tool rounds then the tool-free compose round");
 });
 
 test("a tool error lands as the refused tool outcome, and the loop settles", async () => {
@@ -227,4 +265,196 @@ test("runTurn rides the caller's standing laws on the system message — the loo
 	assert.match(seen[0].content, /ONLY claim a reach a tool actually answered\./u, "the note rides AFTER the injection");
 	await runtime.agentFor("alice").runTurn({ text: "again" });
 	assert.doesNotMatch(seen[1].content, /ONLY claim a reach/, "notes are per-turn, never sticky");
+});
+
+// ——— PORCH-181: the live-loop contract of record ———
+
+test("a tool-call turn never stores an empty assistant row", async () => {
+	let round = 0;
+	const registry = new ToolRegistry();
+	registry.register({ name: "list_devices", run: async () => ({ porch: "on" }) });
+	const runtime = new AgentRuntime({
+		inference: {
+			name: "test",
+			providerClass: "openai-spec",
+			complete: async () => {
+				round++;
+				return round === 1
+					? { text: "", toolCalls: [{ name: "list_devices", args: { homeId: "home_1" } }] }
+					: { text: "the porch light is on." };
+			},
+		},
+		tools: registry,
+		authority: async (memberId) => ({ memberId, scopes: ["home:home_1:owner-membership"] }),
+	});
+	const entity = runtime.agentFor("carol");
+	await entity.runTurn({ text: "is the porch light on?" });
+	const entries = await entity.memory.all();
+	assert.deepEqual(entries.map((e) => e.role), ["user", "tool", "agent"], "the silent tool round carries no empty agent row");
+	assert.deepEqual(entries[1].args, { homeId: "home_1" }, "the call's argument payload rides the tool entry");
+});
+
+test("the abort seam stops a running turn and preserves the honest partial", async () => {
+	const registry = new ToolRegistry();
+	registry.register({ name: "slow_tool", run: async () => ({ ok: true }) });
+	const controller = new AbortController();
+	// Round 1: tool call executes, then the caller aborts at the boundary.
+	// Round 2 never runs; the stop carries the recorded partial (none) and
+	// settles stopped — the loop never throws.
+	let rounds = 0;
+	const runtime = new AgentRuntime({
+		inference: {
+			name: "test",
+			providerClass: "openai-spec",
+			complete: async () => {
+				rounds++;
+				if (rounds === 1) return { text: "checking the porch", toolCalls: [{ name: "slow_tool" }] };
+				return { text: "never reached" };
+			},
+		},
+		tools: registry,
+		authority: async (memberId) => ({ memberId, scopes: [] }),
+	});
+	const events = [];
+	const result = await runtime.agentFor("dave").runTurn({
+		text: "turn it off",
+		signal: controller.signal,
+		onEvent: (event) => {
+			events.push(event);
+			if (event.type === "tool_call_end") controller.abort();
+		},
+	});
+	assert.equal(result.stopped, true);
+	assert.equal(result.stopReason, "member");
+	assert.equal(rounds, 1, "the aborted turn never opens another inference round");
+	const entries = await runtime.agentFor("dave").memory.all();
+	assert.ok(!entries.some((e) => e.role === "agent" && e.text === "never reached"), "no post-abort answer rides the stream");
+	assert.ok(events.some((e) => e.type === "turn_end" && e.reason === "member"));
+});
+
+test("a mid-stream abort preserves the partial content and stops honestly", async () => {
+	const controller = new AbortController();
+	const runtime = new AgentRuntime({
+		inference: {
+			name: "test",
+			providerClass: "openai-spec",
+			complete: async ({ signal }) => {
+				// The provider's abort behavior: a mid-stream abort returns
+				// what it streamed so far, shaped like a settled response.
+				if (signal) controller.abort();
+				return { text: "the porch light" };
+			},
+		},
+	});
+	const result = await runtime.agentFor("erin").runTurn({ text: "read me the porch", signal: controller.signal });
+	assert.equal(result.stopped, true);
+	const entries = await runtime.agentFor("erin").memory.all();
+	assert.equal(entries.at(-1).text, "the porch light", "the partial content carries into the stream");
+});
+
+test("pending-steer drains at the iteration boundary into the loop's context", async () => {
+	let round = 0;
+	const seen = [];
+	const registry = new ToolRegistry();
+	registry.register({ name: "noop", run: async () => ({}) });
+	const runtime = new AgentRuntime({
+		inference: {
+			name: "test",
+			providerClass: "openai-spec",
+			complete: async ({ messages }) => {
+				round++;
+				seen.push(messages.map((m) => ({ role: m.role, content: m.content })));
+				if (round === 1) return { text: "calling a tool first", toolCalls: [{ name: "noop" }] };
+				return { text: "answered with the steer in context" };
+			},
+		},
+		tools: registry,
+		authority: async (memberId) => ({ memberId, scopes: [] }),
+	});
+	const drainedEntries = [];
+	let steered = false;
+	const result = await runtime.agentFor("frank").runTurn({
+		text: "start the turn",
+		onSteer: async () => {
+			if (steered) return [];
+			steered = true;
+			return ["actually use the garage scene instead"];
+		},
+		onSteered: (entry) => drainedEntries.push(entry),
+	});
+	assert.equal(result.stopped, undefined);
+	assert.equal(drainedEntries.length, 1, "the drained note observes its appended entry");
+	assert.equal(drainedEntries[0].role, "user");
+	const round2 = seen.at(-1);
+	assert.ok(
+		round2.some((m) => m.content === "actually use the garage scene instead"),
+		"the steered message rides the second round's assembly",
+	);
+	const entries = await runtime.agentFor("frank").memory.all();
+	assert.ok(entries.some((e) => e.role === "user" && e.text === "actually use the garage scene instead"));
+});
+
+test("the activity family emits live and persists on the turn's final agent entry", async () => {
+	const registry = new ToolRegistry();
+	registry.register({ name: "probe", run: async () => ({ fine: true }) });
+	let round = 0;
+	const runtime = new AgentRuntime({
+		inference: {
+			name: "test",
+			providerClass: "openai-spec",
+			complete: async () => {
+				round++;
+				if (round === 1) {
+					// The provider's retry seam: transient refused, then retry
+					// reported; the retry event rides onRetry.
+					return { text: "", toolCalls: [{ name: "probe" }] };
+				}
+				return { text: "done, and honest" };
+			},
+		},
+		tools: registry,
+		authority: async (memberId) => ({ memberId, scopes: [] }),
+	});
+	const events = [];
+	await runtime.agentFor("gina").runTurn({
+		text: "check it",
+		onRetry: null,
+		onEvent: (event) => events.push(event),
+	});
+	const kinds = events.map((e) => e.type);
+	assert.deepEqual(kinds, ["thinking", "tool_call_start", "tool_call_end", "thinking", "turn_end"]);
+	assert.ok(events[2].durationMs >= 0 && events[2].ok === true, "tool_call_end carries duration and status");
+	const entries = await runtime.agentFor("gina").memory.all();
+	const finalRow = entries.filter((e) => e.role === "agent").at(-1);
+	assert.ok(Array.isArray(finalRow.events) && finalRow.events.length >= 4, "the events persist on the assistant message");
+	assert.deepEqual(finalRow.events.map((e) => e.type), kinds);
+});
+
+test("allowed-only declaration: beyond-scope tools never ride the provider payload", async () => {
+	let declared = null;
+	const registry = new ToolRegistry();
+	registry.register({
+		name: "home_device_command",
+		run: async () => ({}),
+		allowed: async (context) => context?.memberId === "admin",
+	});
+	registry.register({ name: "always_allowed", run: async () => ({}) });
+	const runtime = new AgentRuntime({
+		inference: {
+			name: "test",
+			providerClass: "openai-spec",
+			complete: async ({ tools }) => {
+				declared = [...tools];
+				return { text: "honest capability answer" };
+			},
+		},
+		tools: registry,
+		authority: async (memberId) => ({ memberId, scopes: [] }),
+	});
+	await runtime.agentFor("viewer").runTurn({ text: "what can you do?" });
+	assert.ok(declared.every((tool) => tool.name !== "home_device_command"), "the withheld tool is never declared");
+	assert.ok(declared.some((tool) => tool.name === "always_allowed"), "the allowed tool still declares");
+	declared = null;
+	await runtime.agentFor("admin").runTurn({ text: "what can you do?" });
+	assert.ok(declared.some((tool) => tool.name === "home_device_command"), "the allowed member sees the tool");
 });

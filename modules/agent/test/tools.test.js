@@ -70,7 +70,7 @@ test("the five MCP-for-the-home tools register against the runtime library's too
   // Composition seam 2 consumption: the registry IS the runtime library's
   // ToolRegistry, built by the hub-side enforcement layer, never re-implemented.
   assert.ok(delegation.registry instanceof ToolRegistry);
-  const names = delegation.registry.list().map((t) => t.name);
+  const names = (await delegation.registry.list()).map((t) => t.name);
   assert.deepEqual(names.sort(), [
     "home_device_command", "home_list_devices", "home_review_events", "home_run_scene", "home_status",
   ].sort());

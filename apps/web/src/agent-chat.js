@@ -39,20 +39,29 @@ const sockets = new Map();
 export function openConversationStream({ url, identityToken = null, getAuth, onEvent, onState, log = console } = {}) {
   const origin = new URL(url).origin;
   const key = origin;
+  // The current identity credential of this handshake and every send —
+  // live storage first, the opening token as the fallback of record, never
+  // a guess.
+  const readAuth = () => getAuth?.() ?? (identityToken ? { token: identityToken } : null);
   let entry = sockets.get(key);
   if (!entry) {
     const refs = new Set();
     let attempts = 0;
-    // The current identity credential of this handshake — live storage
-    // first, the opening token as the fallback of record, never a guess.
-    const readAuth = () => getAuth?.() ?? (identityToken ? { token: identityToken } : null);
     let subscribedDid = null;
     const socket = io(origin, {
       transports: ["websocket"],
       ...RECONNECT_CONFIG,
       withCredentials: false,
-      // Fresh credential at every handshake, exactly per realtime.js.
-      auth: (done) => done(readAuth()),
+      // PORCH-181 (ac-2 server-plane fix): the conversation stream's token
+      // rides the subscribe, not the handshake. A token in the handshake
+      // auth made the gateway's social-plane middleware claim the socket —
+      // any refusal there (no membership row, an identity-plane hiccup)
+      // dead-ended the WHOLE conversation socket before
+      // conversation:subscribe could ever run: the never-holding
+      // "Reconnecting…" from the first frame. The connection opens and the
+      // subscription carries the credential itself, re-read on every
+      // (re)connect.
+      auth: (done) => done({}),
     });
     const publishState = (state) => {
       for (const ref of refs) ref.onState?.(state);
@@ -114,8 +123,28 @@ export function openConversationStream({ url, identityToken = null, getAuth, onE
   const ref = { onEvent, onState };
   entry.refs.add(ref);
   const state = () => entry.connected;
+  // PORCH-181: the member turn's socket plane — the send (steer-aware: a
+  // send while a turn runs acks the steer fact), and the stop. The token
+  // rides every send/stop (the SAME current-credential read the subscribe
+  // uses), never a closure.
+  const withAck = (event, payload) =>
+    entry.socket?.connected
+      ? new Promise((resolve) => entry.socket.emit(event, payload, (ack) => resolve(ack ?? null)))
+      : Promise.resolve(null);
   return {
     state,
+    /** The socket plane's send of record: { text, session?, guided? }. */
+    sendConversation: (message = {}) => withAck(
+      "conversation:send",
+      {
+        token: readAuth()?.token ?? null,
+        text: typeof message.text === "string" ? message.text : "",
+        ...(message.session ? { session: String(message.session) } : {}),
+        ...(message.guided === true ? { guided: true } : {}),
+      },
+    ),
+    /** The member's stop (the abort seam's socket entry). */
+    stopTurn: () => withAck("conversation:stop", { token: readAuth()?.token ?? null }),
     close() {
       entry.refs.delete(ref);
       if (entry.refs.size === 0) {

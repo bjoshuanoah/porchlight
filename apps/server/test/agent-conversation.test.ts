@@ -76,7 +76,10 @@ interface ConversationHub {
 }
 
 /** A single-hub instance: in-memory store + the REAL socket gateway over the hub's own HTTP server. */
-function conversationHub(hubOptions: { memberKvBackend?: KeyValueBackend | null } = {}): ConversationHub {
+function conversationHub(hubOptions: {
+  memberKvBackend?: KeyValueBackend | null;
+  agentInferenceProviders?: Record<string, { name: string; providerClass: string; complete(request: object): Promise<{ text?: string; modelId?: string }> }>;
+} = {}): ConversationHub {
   const db = createMemoryStore() as StoreLike;
   const config = mutableConfig();
   const bootstrap = new BootstrapService(db, config, "/tmp/porchlight-agent-conversation-test");
@@ -90,7 +93,7 @@ function conversationHub(hubOptions: { memberKvBackend?: KeyValueBackend | null 
     ...(hubOptions.memberKvBackend === undefined ? {} : { memberKvBackend: hubOptions.memberKvBackend }),
     // PORCH-165: the stub provider rides the SAME public assemble options
     // (the hub's inferenceProviders override), never a parallel path.
-    agentInferenceProviders: { "local-server": stubProvider() },
+    ...(hubOptions.agentInferenceProviders ? { agentInferenceProviders: hubOptions.agentInferenceProviders } : { agentInferenceProviders: { "local-server": stubProvider() } }),
   }) as ExpressWithRealtime;
   const httpServer = http.createServer(app);
   const gateway =
@@ -171,17 +174,23 @@ async function memberSession(hub: { db: StoreLike; port: Promise<number> }, devi
 
 type ApiInit = { method?: string; token?: string | null; body?: object };
 
-async function api(hub: { port: Promise<number> }, path: string, init: ApiInit = {}): Promise<{ status: number; body: Json }> {
-  const port = await hub.port;
-  const response = await fetch(`http://127.0.0.1:${port}/api${path}`, {
-    method: init.method ?? "GET",
-    headers: {
-      "content-type": "application/json",
-      ...(init.token ? { authorization: `Bearer ${init.token}` } : {}),
-    },
-    body: init.body ? JSON.stringify(init.body) : undefined,
-  });
-  return { status: response.status, body: (await response.json()) as Json };
+function api(hub: { port: Promise<number> }, path: string, init: ApiInit = {}): Promise<{ status: number; body: Json }> {
+  const requestJson = async (port: number) => {
+    const response = await fetch(`http://127.0.0.1:${port}/api${path}`, {
+      method: init.method ?? "GET",
+      headers: {
+        "content-type": "application/json",
+        ...(init.token ? { authorization: `Bearer ${init.token}` } : {}),
+      },
+      body: init.body ? JSON.stringify(init.body) : undefined,
+    });
+    // A route the hub does not serve answers the SPA fallback / plain 404,
+    // not JSON — the shell (status first) still names it.
+    const body = (await response.json().catch(() => ({}))) as Json;
+    return { status: response.status, body };
+  };
+  const port = hub.port;
+  return port.then(requestJson);
 }
 
 /** One subscribed conversation channel: a socket.io client recording the `conversation` envelopes. */
@@ -190,6 +199,13 @@ interface ConversationChannel {
   envelopes: Json[];
   /** Resolves once `count` envelopes have arrived. */
   received(count: number): Promise<Json[]>;
+}
+
+/** PORCH-181: one turn over the member's socket plane — the send of record. */
+async function sendTurn(channel: ConversationChannel, token: string, text: string, session?: string): Promise<Json> {
+  return await new Promise<Json>((resolve) => {
+    channel.socket.emit("conversation:send", { token, text, ...(session ? { session } : {}) }, (ack: Json) => resolve(ack));
+  });
 }
 
 function openConversationChannel(hub: { port: Promise<number> }, token: string, t: import("node:test").TestContext): Promise<ConversationChannel> {
@@ -226,35 +242,46 @@ function openConversationChannel(hub: { port: Promise<number> }, token: string, 
   })();
 }
 
-test("the conversation rides the identity perimeter: 401 without a session", async (t) => {
+test("the conversation rides the identity perimeter: 401 without a session, and the socket send refuses signed-out", async (t) => {
   const hub = conversationHub({ memberKvBackend: memoryKvBackend() });
   t.after(hub.close);
   const anonymous = await api(hub, "/agent/me/conversation");
   assert.equal(anonymous.status, 401);
+  // PORCH-181: the REST message-send route is retired from the wire — the
+  // send path of record is the socket plane.
   const anonymousSend = await api(hub, "/agent/me/conversation/messages", { method: "POST", body: { text: "hi" } });
-  assert.equal(anonymousSend.status, 401);
+  assert.equal(anonymousSend.status, 404, "the retired REST send route answers nothing");
+
+  const channel = await openConversationChannel(hub, (await identitySession(hub, homePair("perim-dev-1"))).token, t);
+  const refusal = await new Promise<Json>((resolve) => {
+    channel.socket.emit("conversation:send", { token: null, text: "hi" }, (ack: Json) => resolve(ack));
+  });
+  assert.equal(refusal.ok, false);
+  assert.equal(refusal.code, "E_MUST_SIGN_IN");
 });
 
-test("the settled POST round-trip: agent gating, the turn, and the history read — with no endpoint/token strings anywhere member-visible", async (t) => {
+test("the socket round-trip (PORCH-181): agent gating, the turn's envelopes, the steer-aware ack that never returns a settled turn, and the history read — with no endpoint/token strings anywhere member-visible", async (t) => {
   const hub = conversationHub({ memberKvBackend: memoryKvBackend() });
   t.after(hub.close);
   const device = homePair("home-dev-1");
   const owner = await identitySession(hub, device);
+  const channel = await openConversationChannel(hub, owner.token, t);
 
-  // The conversation refuses until the member names their agent (409).
-  const preAgent = await api(hub, "/agent/me/conversation/messages", { method: "POST", token: owner.token, body: { text: "hi" } });
-  assert.equal(preAgent.status, 409);
-  assert.equal(preAgent.body.code, "E_AGENT_REQUIRED");
+  // The conversation refuses until the member names their agent — the ack
+  // names it (the REST route carries no sends anymore).
+  const preAgent = await sendTurn(channel, owner.token, "hi");
+  assert.deepEqual(preAgent, { ok: false, code: "E_AGENT_REQUIRED", message: "Name your agent first — the conversation opens once it exists." });
 
-  // The gate: an unwired storage seam is a named 503 (the hub did not hand
+  // The gate: an unwired storage seam acks named (the hub did not hand
   // over its member store) — never a fake in-memory history.
   const closed = conversationHub({});
   t.after(closed.close);
   const closedOwner = await identitySession(closed, homePair("closed-dev-1"));
+  const closedChannel = await openConversationChannel(closed, closedOwner.token, t);
   await api(closed, "/agent/me/agent", { method: "POST", token: closedOwner.token, body: { name: "Jarvis" } });
-  const closedSend = await api(closed, "/agent/me/conversation/messages", { method: "POST", token: closedOwner.token, body: { text: "hi" } });
-  assert.equal(closedSend.status, 503);
-  assert.equal(closedSend.body.code, "E_STORE_NOT_CONFIGURED");
+  const closedSend = await sendTurn(closedChannel, closedOwner.token, "hi");
+  assert.equal(closedSend.ok, false);
+  assert.equal(closedSend.code, "E_STORE_NOT_CONFIGURED");
 
   // The hub admin is the first account: the profile (a REFERENCE, never an
   // address) and the type assignment ride the admin gate.
@@ -274,22 +301,38 @@ test("the settled POST round-trip: agent gating, the turn, and the history read 
   });
   assert.equal(assignment.status, 200);
 
-  // Validation: an empty text refuses plainly (400) before any gating.
-  const empty = await api(hub, "/agent/me/conversation/messages", { method: "POST", token: owner.token, body: { text: "   " } });
-  assert.equal(empty.status, 400);
+  // Validation: an empty text refuses plainly (the ack) before any gating.
+  const empty = await sendTurn(channel, owner.token, "   ");
+  assert.equal(empty.ok, false);
+  assert.equal(empty.code, "E_VALIDATION");
 
-  // The settled round trip.
-  const sent = await api(hub, "/agent/me/conversation/messages", { method: "POST", token: owner.token, body: { text: "hi there" } });
-  assert.equal(sent.status, 200);
-  assert.equal(typeof sent.body.turnId, "string");
-  assert.deepEqual(sent.body.toolsUsed, []);
-  const user = sent.body.user as Json;
-  const answer = sent.body.answer as Json;
-  assert.equal(user.role, "user");
-  assert.equal(user.text, "hi there");
+  // The turn: the send acks acceptance (steer fact at most) — the settled
+  // turn never rides the ack, never an HTTP response body. The turn's
+  // content arrives on the live envelopes only (the socket plane, 100%).
+  const sent = await sendTurn(channel, owner.token, "hi there");
+  assert.deepEqual(sent, { ok: true }, "the send ack carries no settled turn — no user entry, no answer, no provenance, no toolsUsed");
+  const rows = await channel.received(8);
+  const types = rows.map((row) => row.type);
+  assert.deepEqual(types.slice(0, 8), [
+    "conversation.thinking",
+    "conversation.entry",
+    "conversation.token",
+    "conversation.token",
+    "conversation.token",
+    "conversation.turn_end",
+    "conversation.entry",
+    "conversation.state",
+  ]);
+  const userEvent = rows[1];
+  assert.equal(userEvent.did, owner.did, "the did key is the member's own (client routing only)");
+  assert.equal((userEvent.entry as Json).role, "user");
+  assert.equal((userEvent.entry as Json).text, "hi there");
+  const tokenRows = rows.slice(2, 5);
+  assert.deepEqual(tokenRows.map((row) => row.delta), ["Hello", " from ", "your agent"]);
+  const answer = rows[6].entry as Json;
   assert.equal(answer.role, "agent");
   assert.equal(answer.text, "Hello from your agent");
-  const provenance = sent.body.provenance as Json;
+  const provenance = rows[7].provenance as Json;
   assert.equal(provenance.providerClass, "local-server");
   assert.equal(provenance.modelId, "glm-5.3");
 
@@ -309,7 +352,7 @@ test("the settled POST round-trip: agent gating, the turn, and the history read 
   );
 
   // The privacy sweep over every member-visible surface of this test.
-  const sweep = JSON.stringify([sent.body, conversation.body]);
+  const sweep = JSON.stringify([sent, conversation.body, rows]);
   assert.ok(!sweep.includes(SECRET_REF), `member-visible data carried the endpoint reference: ${sweep}`);
   assert.ok(!sweep.includes(CREDENTIAL_TEXT), "member-visible data carried credential text");
   assert.ok(!sweep.includes("credentialRef") && !sweep.includes("endpointRef") && !sweep.includes("serviceAddress"), "member-visible data carried a secret-ref field name");
@@ -351,10 +394,14 @@ test("admin-create lands the member in conversation (PORCH-166): the hub admin's
   const surface = await api(hub, "/agent/me/conversation", { token: member.token });
   assert.equal(surface.status, 200);
   assert.equal((surface.body.agent as Json).name, "Percy");
-  const sent = await api(hub, "/agent/me/conversation/messages", { method: "POST", token: member.token, body: { text: "hi there" } });
-  assert.equal(sent.status, 200);
-  assert.equal((sent.body.answer as Json).text, "Hello from your agent");
-  assert.equal((sent.body.provenance as Json).providerClass, "local-server");
+  const memberChannel = await openConversationChannel(hub, member.token, t);
+  const sentAck = await sendTurn(memberChannel, member.token, "hi there");
+  assert.deepEqual(sentAck, { ok: true }, "the socket-plane send acks, never a settled turn");
+  const envelopes = await memberChannel.received(8);
+  const answerEnvelope = envelopes.map((row) => row.entry ?? null).filter((entry) => entry && (entry as Json).role === "agent").at(-1) as Json | null;
+  assert.equal(answerEnvelope?.text, "Hello from your agent");
+  const provenanceEnvelope = envelopes.find((row) => row.type === "conversation.state") as Json;
+  assert.equal((provenanceEnvelope.provenance as Json).providerClass, "local-server");
   const history = await api(hub, "/agent/me/conversation", { token: member.token });
   assert.deepEqual((history.body.entries as Json[]).map((row) => row.role), ["user", "agent"]);
 
@@ -370,7 +417,7 @@ test("admin-create lands the member in conversation (PORCH-166): the hub admin's
 
   // The member-visible sweep: every payload above carries no endpoint or
   // credential string.
-  const sweep = JSON.stringify([created.body, agentRead.body, surface.body, sent.body, history.body]);
+  const sweep = JSON.stringify([created.body, agentRead.body, surface.body, sentAck, envelopes, history.body]);
   assert.ok(!sweep.includes(SECRET_REF) && !sweep.includes(CREDENTIAL_TEXT), "member-visible data carried an endpoint/token string");
 });
 
@@ -416,29 +463,31 @@ test("socket conversation:subscribe rides the device-bound identity plane: envel
   hub.app.agentChat!.registry.subscribe({ did: "did:porch:other-member", id: "other-channel-1", emit: (envelope) => otherMemberEnvelopes.push(envelope as Json) });
   assert.equal(hub.app.agentChat!.registry.count("did:porch:other-member"), 1);
 
-  // The turn goes out over REST.
-  const sent = await api(hub, "/agent/me/conversation/messages", { method: "POST", token: owner.token, body: { text: "hi again" } });
-  assert.equal(sent.status, 200);
+  // The turn goes out over the socket plane (PORCH-181).
+  const sentAck = await sendTurn(secondSession, owner.token, "hi again");
+  assert.deepEqual(sentAck, { ok: true });
 
-  // The second session receives the exact fan-out: user entry → token
-  // deltas → agent entry → provenance state.
-  const rows = await secondSession.received(6);
+  // The second session receives the exact fan-out: thinking → user entry →
+  // token deltas → turn_end → agent entry → provenance state.
+  const rows = await secondSession.received(8);
   const types = rows.map((row) => row.type);
-  assert.deepEqual(types.slice(0, 6), [
+  assert.deepEqual(types.slice(0, 8), [
+    "conversation.thinking",
     "conversation.entry",
     "conversation.token",
     "conversation.token",
     "conversation.token",
+    "conversation.turn_end",
     "conversation.entry",
     "conversation.state",
   ]);
-  const userEvent = rows[0] as Json;
+  const userEvent = rows[1] as Json;
   assert.equal(userEvent.did, owner.did, "the did key is the member's own (client routing only)");
   assert.equal((userEvent.entry as Json).role, "user");
-  const tokenRows = rows.slice(1, 4) as Json[];
+  const tokenRows = rows.slice(2, 5) as Json[];
   assert.deepEqual(tokenRows.map((row) => row.delta), ["Hello", " from ", "your agent"]);
-  const stateEvent = rows[5] as Json;
-  assert.deepEqual(stateEvent.provenance, sent.body.provenance);
+  const stateEvent = rows[7] as Json;
+  assert.ok(stateEvent.provenance && (stateEvent.provenance as Json).providerClass === "local-server", "the provenance state rode the settle");
 
   // The fan-out carried nothing member-visible beyond the member's own did key.
   const sweep = JSON.stringify(rows.map((row) => ({ ...row, did: "<own-key>" })));
@@ -493,17 +542,17 @@ test("the conversations vertical rides the REST surface (PORCH-172): a fresh con
   assert.equal(list.status, 200);
   assert.deepEqual((list.body.conversations as Json[]).map((row) => row.id), ["default"]);
 
-  // A fresh conversation; a turn rides each conversation's own session.
+  // A fresh conversation; a turn rides each conversation's own session —
+  // sends travel the socket plane (PORCH-181), the ack never settles.
   const created = await api(hub, "/agent/me/conversations", { method: "POST", token: owner.token, body: {} });
   assert.equal(created.status, 200);
   const fresh = (created.body.conversation as Json).id as string;
   assert.notEqual(fresh, "default");
-  const turnDefault = await api(hub, "/agent/me/conversation/messages", { method: "POST", token: owner.token, body: { text: "standing hi", session: "default" } });
-  const turnFresh = await api(hub, "/agent/me/conversation/messages", { method: "POST", token: owner.token, body: { text: "fresh hi", session: fresh } });
-  assert.equal(turnDefault.status, 200);
-  assert.equal(turnFresh.status, 200);
-  assert.equal(turnDefault.body.session, "default");
-  assert.equal(turnFresh.body.session, fresh);
+  const channel = await openConversationChannel(hub, owner.token, t);
+  const turnDefaultAck = await sendTurn(channel, owner.token, "standing hi", "default");
+  const turnFreshAck = await sendTurn(channel, owner.token, "fresh hi", fresh);
+  assert.deepEqual(turnDefaultAck, { ok: true });
+  assert.deepEqual(turnFreshAck, { ok: true });
 
   // Each conversation renders its own history from the one memory stream.
   const defaultEntries = await api(hub, "/agent/me/conversations/default/entries", { token: owner.token });
@@ -522,7 +571,8 @@ test("the conversations vertical rides the REST surface (PORCH-172): a fresh con
   // Page-bounded serving: the newest window first, hasMore honest, the
   // before cursor pages back — the full-fidelity stream, never compacted.
   for (const text of ["one", "two", "three"]) {
-    await api(hub, "/agent/me/conversation/messages", { method: "POST", token: owner.token, body: { text, session: fresh } });
+    const ack = await sendTurn(channel, owner.token, text, fresh);
+    assert.deepEqual(ack, { ok: true });
   }
   const page = await api(hub, `/agent/me/conversations/${fresh}/entries?limit=2`, { token: owner.token });
   assert.deepEqual((page.body.entries as Json[]).map((row) => row.text), ["three", "Hello from your agent"], "the newest window serves");
@@ -569,7 +619,7 @@ test("the conversations vertical rides the REST surface (PORCH-172): a fresh con
   assert.equal(anonymousTopics.status, 401);
 
   // The member-visible sweep across the whole vertical.
-  const sweep = JSON.stringify([list.body, created.body, turnDefault.body, turnFresh.body, defaultEntries.body, freshEntries.body, page.body, older.body, renamed.body, relisted.body, topicsRead.body, relistedAfterFork.body, fork.body]);
+  const sweep = JSON.stringify([list.body, created.body, turnDefaultAck, turnFreshAck, defaultEntries.body, freshEntries.body, page.body, older.body, renamed.body, relisted.body, topicsRead.body, relistedAfterFork.body, fork.body]);
   assert.ok(!sweep.includes(SECRET_REF) && !sweep.includes(CREDENTIAL_TEXT), "member-visible data carried an endpoint/token string");
 });
 
@@ -593,14 +643,17 @@ test("the live fan-out names its conversation (PORCH-172): both conversations' a
 
   const channel = await openConversationChannel(hub, owner.token, t);
   const fresh = ((await api(hub, "/agent/me/conversations", { method: "POST", token: owner.token, body: {} })).body.conversation as Json).id as string;
-  // One turn per conversation: 8 envelopes — the turn's seven (user entry,
-  // 3 deltas, agent entry, provenance state, the settled turn's topic —
-  // PORCH-176) plus ONE topic envelope riding the agent's own post-turn
-  // curation; the fresh conversation's first exchange then names itself
-  // (the stub's reply is the name of record). 18 for both turns.
-  await api(hub, "/agent/me/conversation/messages", { method: "POST", token: owner.token, body: { text: "standing hi", session: "default" } });
-  await api(hub, "/agent/me/conversation/messages", { method: "POST", token: owner.token, body: { text: "fresh hi", session: fresh } });
-  const rows = await channel.received(18);
+  // One turn per conversation over the socket plane: 11 envelopes — the
+  // turn's ten (thinking, user entry, 3 deltas, turn_end, agent entry,
+  // provenance state, the settled turn's topic — PORCH-176, plus ONE more
+  // topic envelope riding the agent's own post-turn curation) plus ONE
+  // label envelope (the stub's reply names the conversation). 22 for both
+  // turns.
+  const standingAck = await sendTurn(channel, owner.token, "standing hi", "default");
+  const freshAck = await sendTurn(channel, owner.token, "fresh hi", fresh);
+  assert.deepEqual(standingAck, { ok: true });
+  assert.deepEqual(freshAck, { ok: true });
+  const rows = await channel.received(22);
   const sessionsOnWire = new Set(rows.map((row) => row.session as string));
   assert.ok(sessionsOnWire.has("default") && sessionsOnWire.has(fresh), "both conversations' arrivals carry their session tags on one did key");
   const labelRows = rows.filter((row) => row.type === "conversation.label") as Json[];
@@ -622,11 +675,132 @@ test("the live fan-out names its conversation (PORCH-172): both conversations' a
 
   // The member's rename broadcast lands on every subscribed session.
   await api(hub, `/agent/me/conversations/${fresh}`, { method: "PUT", token: owner.token, body: { label: "Weekend plans" } });
-  const renameRows = await channel.received(19);
+  const renameRows = await channel.received(23);
   const renameEvent = renameRows.at(-1) as Json;
   assert.deepEqual(renameEvent, { type: "conversation.label", did: owner.did, session: fresh, label: "Weekend plans", namedBy: "member" });
 
   // The sweep: the fan-out carried nothing member-visible beyond its own did key.
   const sweep = JSON.stringify(rows.map((row) => ({ ...row, did: "<own-key>" })));
   assert.ok(!sweep.includes(SECRET_REF) && !sweep.includes(CREDENTIAL_TEXT), "an envelope carried an endpoint/token string");
+});
+
+/* ---- PORCH-181: the live loop on the real gateway — steering and the stop ---- */
+
+test("socket steering (PORCH-181): a send during a live turn acks as a steer, drains at the boundary, and its entry confirms live", async (t) => {
+  // The first inference round holds until the test steered it.
+  const steerHappened = Promise.withResolvers<void>();
+  const roundContexts: string[] = [];
+  const provider = {
+    name: "stub-local",
+    providerClass: "local-server",
+    complete: async (request: { messages: Array<{ role?: string; content?: string }>; onToken?: (delta: string) => void }) => {
+      roundContexts.push(request.messages.map((m) => `${m.role}:${m.content ?? ""}`).join("\n"));
+      if (roundContexts.length === 1) {
+        if (typeof request.onToken === "function") request.onToken("starting");
+        await steerHappened.promise;
+        // The first round calls a tool (none is registered on this hub —
+        // the refusal backstop still continues the loop), so the NEXT
+        // iteration boundary exists for the drain.
+        return { text: "", toolCalls: [{ name: "hold_the_gate" }], modelId: "glm-5.3" };
+      }
+      if (typeof request.onToken === "function") request.onToken("done");
+      return { text: "settled after the steer", modelId: "glm-5.3" };
+    },
+  };
+  const hub = conversationHub({ memberKvBackend: memoryKvBackend(), agentInferenceProviders: { "local-server": provider } });
+  t.after(hub.close);
+  const device = homePair("home-dev-181s");
+  const owner = await identitySession(hub, device);
+  await api(hub, "/agent/me/agent", { method: "POST", token: owner.token, body: { name: "Jarvis" } });
+  const profile = await api(hub, "/agent/profiles", {
+    method: "POST",
+    token: owner.token,
+    body: { name: "Family GLM", providerClass: "local-server", modelId: "glm-5.3", endpointRef: SECRET_REF },
+  });
+  await api(hub, "/agent/assignments", {
+    method: "POST",
+    token: owner.token,
+    body: { target: { agentType: "household-member" }, profileId: ((profile.body.profile ?? profile.body) as Json)._id },
+  });
+  const channel = await openConversationChannel(hub, owner.token, t);
+
+  // The turn opens and holds inside its first inference round.
+  const turnAckPromise = sendTurn(channel, owner.token, "start the turn");
+  for (let waited = 0; waited < 100; waited++) {
+    if (roundContexts.length > 0) break;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.ok(roundContexts.length === 1, "the turn is live in its held round");
+
+  // The send-during-turn acks the steer — never a settled turn, never a
+  // parallel turn.
+  const steerAck = await sendTurn(channel, owner.token, "actually park the car first");
+  assert.equal(steerAck.steered, true, "the steer fact acked the send during the live turn");
+  assert.equal(typeof steerAck.turnId, "string");
+  steerHappened.resolve();
+  const turnAck = await turnAckPromise;
+  assert.deepEqual(turnAck, { ok: true });
+
+  // The steered message drained at the boundary: the second round's
+  // assembly carried it, and its entry confirmed live on the fan-out.
+  for (let waited = 0; waited < 200; waited++) {
+    if (roundContexts.length >= 2) break;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.ok(
+    JSON.stringify(roundContexts[1]).includes("actually park the car first"),
+    "the drained steer rode the loop's context",
+  );
+  const rows = await channel.received(12);
+  const steeredEntry = rows.find((row) => row.steered === true && (row.entry as Json | undefined)?.role === "user");
+  assert.ok(steeredEntry && (steeredEntry.entry as Json).text === "actually park the car first", "the steered entry confirmed live");
+});
+
+test("socket stop (PORCH-181): the member's stop is real — the live turn aborts, the partial carries, and the honest stop rides the wire", async (t) => {
+  const stopHappened = Promise.withResolvers<void>();
+  const provider = {
+    name: "stub-local",
+    providerClass: "local-server",
+    complete: async (request: { onToken?: (delta: string) => void; signal?: AbortSignal }) => {
+      if (typeof request.onToken === "function") request.onToken("partial before the stop");
+      await stopHappened.promise;
+      return { text: "partial before the stop", modelId: "glm-5.3" };
+    },
+  };
+  const hub = conversationHub({ memberKvBackend: memoryKvBackend(), agentInferenceProviders: { "local-server": provider } });
+  t.after(hub.close);
+  const device = homePair("home-dev-181t");
+  const owner = await identitySession(hub, device);
+  await api(hub, "/agent/me/agent", { method: "POST", token: owner.token, body: { name: "Jarvis" } });
+  const profile = await api(hub, "/agent/profiles", {
+    method: "POST",
+    token: owner.token,
+    body: { name: "Family GLM", providerClass: "local-server", modelId: "glm-5.3", endpointRef: SECRET_REF },
+  });
+  await api(hub, "/agent/assignments", {
+    method: "POST",
+    token: owner.token,
+    body: { target: { agentType: "household-member" }, profileId: ((profile.body.profile ?? profile.body) as Json)._id },
+  });
+  const channel = await openConversationChannel(hub, owner.token, t);
+
+  const turnAckPromise = sendTurn(channel, owner.token, "start this turn");
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  const stopAck = await new Promise<Json>((resolve) => {
+    channel.socket.emit("conversation:stop", { token: owner.token }, (ack: Json) => resolve(ack));
+  });
+  assert.deepEqual(stopAck, { ok: true }, "the stop acked through the real gateway");
+  stopHappened.resolve();
+  const turnAck = await turnAckPromise;
+  assert.deepEqual(turnAck, { ok: true });
+
+  // The honest stop: the turn_end names the member stop, the partial
+  // content carried into the stream, and the settle never errored.
+  const rows = await channel.received(7);
+  const turnEnd = rows.find((row) => row.type === "conversation.turn_end");
+  assert.ok(turnEnd && turnEnd.reason === "member", "the turn_end envelope names the member stop");
+  const partialEntry = rows.filter((row) => row.type === "conversation.entry" && (row.entry as Json).role === "agent").at(-1) as Json;
+  assert.equal((partialEntry.entry as Json).text, "partial before the stop", "the partial content preserved and rendered honestly");
+  const entries = await api(hub, "/agent/me/conversation", { token: owner.token });
+  assert.deepEqual((entries.body.entries as Json[]).map((row) => row.role), ["user", "agent"], "the one store carried the partial as the honest record");
 });

@@ -6,9 +6,12 @@
 //
 // The closed envelope vocabulary (the hub's assemble contract):
 // conversation.token {did, turnId, delta}, conversation.entry {did, entry},
-// conversation.state {did, turnId, provenance}. Envelope internals are read
-// field-by-field only — the state carries no did, endpoint, token, key, or
-// secret-ref, so its renderer has nothing to leak.
+// conversation.state {did, turnId, provenance}, and — PORCH-181 — the
+// activity family of record: conversation.thinking, conversation.
+// tool_call_start/end (durations + status), conversation.provider_retry,
+// conversation.turn_end. Envelope internals are read field-by-field only —
+// the state carries no did, endpoint, token, key, or secret-ref, so its
+// renderer has nothing to leak.
 // The closed envelope vocabulary of record (the hub's assemble contract).
 export const CONVERSATION_EVENT_TYPES = [
   "conversation.token",
@@ -16,7 +19,21 @@ export const CONVERSATION_EVENT_TYPES = [
   "conversation.tool",
   "conversation.state",
   "conversation.label",
+  "conversation.thinking",
+  "conversation.tool_call_start",
+  "conversation.tool_call_end",
+  "conversation.provider_retry",
+  "conversation.turn_end",
 ];
+
+/** The closed family of activity events the hub relays live (PORCH-181). */
+export const CONVERSATION_ACTIVITY_TYPES = new Set([
+  "conversation.thinking",
+  "conversation.tool_call_start",
+  "conversation.tool_call_end",
+  "conversation.provider_retry",
+  "conversation.turn_end",
+]);
 
 /** The member's standing conversation of record (the pre-172 single pane):
  * the hub's session coalescing id — untagged pre-session history reads here. */
@@ -122,8 +139,38 @@ export function conversationRowsAfterActivity(conversations, sessionId, at) {
  * are read field-by-field only — the state never carries `did`, endpoint,
  * token, or other envelope fields, so its renderer has nothing to leak.
  */
+// The member's echo rows of record: the sent message renders immediately
+// (the echo of record); the live user entry reconciles them by text+role.
+let echoCounter = 0;
+function echoId() {
+  echoCounter += 1;
+  return `echo-${echoCounter}`;
+}
+
 export function emptyConversationState() {
-  return { sessionId: null, label: null, hasMore: false, entries: [], pending: {}, pendingOrder: [], provenanceByTurn: {} };
+  return { sessionId: null, label: null, hasMore: false, entries: [], pending: {}, pendingOrder: [], provenanceByTurn: {}, thinking: {}, retries: {} };
+}
+
+/**
+ * The echo of record (Brian, Dec 13, 2026 — "show user's message on send.
+ * don't wait for response from agent to show the sent message."): the
+ * sent message renders IMMEDIATELY as a local echo row — never waiting on
+ * the agent's response, a store emission, or a socket arrival. The live
+ * user entry reconciles it in place (same text, same role), without
+ * duplication.
+ */
+export function echoMessage(state, text, at = null) {
+  if (typeof text !== "string" || text.trim().length === 0) return state;
+  return {
+    ...state,
+    entries: [...state.entries, { entry: { id: echoId(), role: "user", text, at, echo: true }, provenance: null }],
+  };
+}
+
+/** Drop an unresolved echo row — a refused send never shows the member's words. */
+export function dropEcho(state, text) {
+  const index = state.entries.findIndex((row) => row.entry?.echo === true && row.entry.role === "user" && row.entry.text === text);
+  return index === -1 ? state : { ...state, entries: state.entries.filter((_, at) => at !== index) };
 }
 
 /** The history read (GET /agent/me/conversation) as application state:
@@ -218,14 +265,12 @@ export function applyConversationEvent(state, envelope) {
   if (envelope.type === "conversation.token") {
     const { turnId, delta } = envelope;
     if (typeof turnId !== "string" || typeof delta !== "string" || !delta) return state;
-    if (state.pending[turnId] === undefined) {
-      return {
-        ...state,
-        pending: { ...state.pending, [turnId]: delta },
-        pendingOrder: [...state.pendingOrder, turnId],
-      };
-    }
-    return { ...state, pending: { ...state.pending, [turnId]: state.pending[turnId] + delta } };
+    return {
+      ...state,
+      pending: { ...state.pending, [turnId]: (state.pending[turnId] ?? "") + delta },
+      pendingOrder: state.pending[turnId] !== undefined ? state.pendingOrder : [...state.pendingOrder, turnId],
+      ...clearThinking(state, turnId),
+    };
   }
   if (envelope.type === "conversation.tool") {
     const entry = envelope.entry;
@@ -236,6 +281,15 @@ export function applyConversationEvent(state, envelope) {
   if (envelope.type === "conversation.entry") {
     const entry = envelope.entry;
     if (!entry?.id) return state;
+    // The echo of record reconciles: the sent message already rendered
+    // locally, so the live user entry replaces its echo row IN PLACE —
+    // the member's words never sit twice on the pane.
+    const echoIndex = entry.role === "user"
+      ? state.entries.findIndex((row) => row.entry?.echo === true && row.entry.text === entry.text)
+      : -1;
+    if (entry.role === "user" && echoIndex !== -1) {
+      return { ...state, entries: state.entries.map((row, at) => (at === echoIndex ? rowOf(entry, null, target) : row)) };
+    }
     if (state.entries.some((row) => row.entry.id === entry.id)) return state; // replay: idempotent
     // A settled agent entry folds the turn it resolves — its provenance
     // (already arrived on the state wire) rides the row under the answer.
@@ -248,7 +302,57 @@ export function applyConversationEvent(state, envelope) {
     if (state.provenanceByTurn[turnId] === provenance) return state;
     return { ...state, provenanceByTurn: { ...state.provenanceByTurn, [turnId]: provenance } };
   }
+  // PORCH-181: the activity family. Thinking marks the turn's round so the
+  // pane renders "the agent is composing" before any token; the streamed
+  // tokens supersede it. A provider retry renders its count per turn. The
+  // turn_end folds a stopped turn's still-empty pending bubble (its
+  // partial content, when there was any, arrived as the agent entry).
+  if (CONVERSATION_ACTIVITY_TYPES.has(envelope.type)) {
+    if (envelope.type === "conversation.thinking") {
+      const turnId = envelope.turnId;
+      if (typeof turnId !== "string") return state;
+      if (state.thinking[turnId] === true) return state;
+      return { ...state, thinking: { ...state.thinking, [turnId]: true } };
+    }
+    if (envelope.type === "conversation.tool_call_start" || envelope.type === "conversation.tool_call_end") {
+      // The tool activity renders from its stream entry (conversation.tool)
+      // — the start/end family carries durations and status for the
+      // surface that rides them; the state changes nothing it already holds.
+      return state;
+    }
+    if (envelope.type === "conversation.provider_retry") {
+      const turnId = typeof envelope.turnId === "string" ? envelope.turnId : null;
+      if (!turnId) return state;
+      const count = (state.retries[turnId] ?? 0) + 1;
+      return { ...state, retries: { ...state.retries, [turnId]: count } };
+    }
+    if (envelope.type === "conversation.turn_end") {
+      const turnId = typeof envelope.turnId === "string" ? envelope.turnId : null;
+      if (!turnId) return state;
+      if (envelope.reason !== "member" && envelope.reason !== "cap") return state;
+      if (envelope.reason === "member" && state.pending[turnId] === undefined && !state.thinking[turnId]) return state;
+      const pending = { ...state.pending };
+      let pendingOrder = state.pendingOrder;
+      if (pending[turnId] !== undefined) {
+        delete pending[turnId];
+        pendingOrder = pendingOrder.filter((id) => id !== turnId);
+      }
+      const thinking = { ...state.thinking };
+      delete thinking[turnId];
+      const retries = { ...state.retries };
+      delete retries[turnId];
+      return { ...state, pending, pendingOrder, thinking, retries };
+    }
+    return state;
+  }
   return state;
+}
+
+function clearThinking(state, turnId) {
+  if (!state.thinking?.[turnId]) return {};
+  const thinking = { ...state.thinking };
+  delete thinking[turnId];
+  return { thinking };
 }
 
 function settleEntry(state, entry, provenance, turnId = null, streamId = null) {
@@ -258,11 +362,17 @@ function settleEntry(state, entry, provenance, turnId = null, streamId = null) {
     delete pending[turnId];
     pendingOrder = pendingOrder.filter((id) => id !== turnId);
   }
+  const thinking = { ...state.thinking };
+  if (turnId) delete thinking[turnId];
+  const retries = { ...state.retries };
+  if (turnId) delete retries[turnId];
   return {
     ...state,
     entries: [...state.entries, rowOf(entry, provenance, streamId)],
     pending,
     pendingOrder,
+    thinking,
+    retries,
   };
 }
 

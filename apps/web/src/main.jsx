@@ -898,13 +898,19 @@ function App() {
   // credential at every (re)handshake; transients re-arm silently and no
   // error copy renders while the attempts gate is unspent).
   const conversationOrigin = active?.url ? new URL(active.url).origin : origin;
+  // PORCH-181: the conversation stream's handle lives app-scope — the pane
+  // sends through it (the socket plane carries the member turn 100%: the
+  // send, the live envelopes, and the settle on one live channel), never
+  // through a socket of its own and never through the retired REST send.
+  const conversationStreamRef = useRef(null);
   useEffect(() => {
     const registry = conversationRegistryRef.current;
     if (!identity?.id || membershipEnded || signedOut.current) {
       registry.state = null;
+      conversationStreamRef.current = null;
       return undefined;
     }
-    return openConversationStream({
+    const stream = openConversationStream({
       url: conversationOrigin,
       identityToken: active?.identityToken ?? null,
       // The credential is read at every (re)handshake and (re)subscription,
@@ -924,6 +930,11 @@ function App() {
         for (const listener of registry.listeners) listener.onState?.(state);
       },
     });
+    conversationStreamRef.current = stream;
+    return () => {
+      stream.close();
+      if (conversationStreamRef.current === stream) conversationStreamRef.current = null;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the stream rides the open identity's hub, not the snapshot objects
   }, [identity?.id, membershipEnded, conversationOrigin]);
   // Media transport (PORCH-044): the rendition worker registers once at
@@ -1976,6 +1987,12 @@ function App() {
       if (registry.state) listener.onState?.(registry.state);
       return () => registry.listeners.delete(listener);
     },
+    // PORCH-181: the member turn's socket plane — the send (steer-aware:
+    // a send while a turn runs acks the steer fact) and the stop, riding
+    // the ONE app-scope stream. The REST message-send route carries no
+    // member sends: this is the send transport of record.
+    conversationSend: (message = {}) => conversationStreamRef.current?.sendConversation(message) ?? Promise.resolve(null),
+    conversationStop: () => conversationStreamRef.current?.stopTurn() ?? Promise.resolve(null),
     // The member-chosen name is the nav label of record (the pane's write
     // path reports it; the standing read below covers the app boot).
     onAgentNamed: (agentName) => setAgentNavName(String(agentName ?? "").trim() || null),

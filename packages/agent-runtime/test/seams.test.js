@@ -94,12 +94,12 @@ test("the tool-execution seam hands tools exactly member-derived authority", asy
 	assert.ok(Object.isFrozen(seen[0].authority.scopes));
 });
 
-test("duplicate tool registration refuses", () => {
+test("duplicate tool registration refuses", async () => {
 	const registry = new ToolRegistry();
 	registry.register({ name: "a", run: async () => ({}) });
 	assert.throws(() => registry.register({ name: "a", run: async () => ({}) }), /already registered/);
 	assert.ok(registry.has("a"));
-	assert.deepEqual(registry.list(), [{ name: "a" }]);
+	assert.deepEqual(await registry.list(), [{ name: "a" }]);
 });
 
 test("the loop executes registry tools under the resolved member authority", async () => {
