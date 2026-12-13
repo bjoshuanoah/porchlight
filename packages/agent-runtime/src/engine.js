@@ -216,7 +216,21 @@ export class MemoryEngine {
 		}
 
 		const system = [soul, ...blocks].join("\n\n");
-		return { system, window: window.map((e) => ({ role: e.role === "agent" ? "assistant" : e.role, content: e.text })), dropped };
+		return {
+			system,
+			// PORCH-181: a tool entry's name and argument payload ride the
+			// window row, so the inference seam's wire projection can
+			// re-enter tool results in the provider's exact call/result
+			// shape (assistant tool_calls + tool messages) — never a
+			// malformed bare string the provider refuses.
+			window: window.map((e) => ({
+				role: e.role === "agent" ? "assistant" : e.role,
+				content: e.text,
+				...(e.tool ? { tool: e.tool } : {}),
+				...(e.args !== undefined ? { args: e.args } : {}),
+			})),
+			dropped,
+		};
 	}
 
 	/**

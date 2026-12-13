@@ -794,11 +794,19 @@ declare module "@porchlight/agent" {
     auditService: unknown;
     /** PORCH-162: the per-member agent-entity service (the naming/creation flow). */
     memberAgentService: { create(input: { actorDid: string; name: string }): Promise<unknown> };
-    /** PORCH-165: the member conversation service (surface read + send path). */
+    /** PORCH-165/181: the member conversation service (surface read; the socket-plane send/stop seams). */
     conversationService: {
       surface(did: string): Promise<{ agent: { agentId: string; name: string; createdAt: string } | null; model: object; entries: Array<object> }>;
-      /** PORCH-168: the settle returns the turn's toolEntries beside toolsUsed. */
-      send(input: { did: string; text: string; onEvent?: (event: object) => void }): Promise<{ turnId: string; user: object; answer: object; provenance: { provider: string; providerClass: string; modelId: string | null; at: string }; toolsUsed: string[]; toolEntries: Array<{ id?: string; text?: string; tool?: string }> }>;
+      send(input: { did: string; text: string; onEvent?: (event: object) => void }): Promise<{ turnId: string; user: object; answer: object | null; provenance: { provider: string; providerClass: string; modelId: string | null; at: string }; toolsUsed: string[]; toolEntries: Array<{ id?: string; text?: string; tool?: string }>; stopped?: boolean; stopReason?: string; capped?: boolean; session?: string }>;
+      /**
+       * PORCH-181: the steer-aware send seam the socket plane rides — a
+       * send during an active turn queues as pending-steer and acks only
+       * the steer fact; a send with no active turn opens the turn. The
+       * settled turn never returns through this ack path.
+       */
+      converse(input: { did: string; text: string; session?: string | null; guided?: boolean }): Promise<{ steered?: boolean; turnId?: string; session?: string; code?: string; message?: string }>;
+      /** PORCH-181: the member's stop through the abort seam. */
+      stopTurn(did: string): { stopped: boolean; turnId?: string; session?: string };
     };
     /** The profile-routed inference seam consumer (composition seam 1). */
     createProfileInference(input: { providers?: Record<string, { name: string; providerClass: string; complete(r: object): Promise<object> }>; log?: (memberId: string, line: string) => void }): unknown;
@@ -822,8 +830,14 @@ declare module "@porchlight/agent" {
       tools?: import("@porchlight/agent-runtime").ToolRegistry | null;
       authority?: ((memberId: string) => Promise<{ memberId: string; scopes: string[] }> | { memberId: string; scopes: string[] }) | null;
       emit?: ((memberId: string, event: object) => void) | null;
+      /** PORCH-181: the tool-call cap of record (default 50 at the runtime loop). */
+      loopCap?: number | ((memberId: string) => Promise<number> | number) | null;
     });
     surface(did: string): Promise<{ agent: { agentId: string; name: string; createdAt: string } | null; model: object; entries: Array<object> }>;
-    send(input: { did: string; text: string; onEvent?: (event: object) => void }): Promise<{ turnId: string; user: object; answer: object | null; provenance: { provider: string; providerClass: string; modelId: string | null; at: string }; toolsUsed: string[]; toolEntries: Array<{ id?: string; text?: string; tool?: string }> }>;
+    send(input: { did: string; text: string; onEvent?: (event: object) => void }): Promise<{ turnId: string; user: object; answer: object | null; provenance: { provider: string; providerClass: string; modelId: string | null; at: string }; toolsUsed: string[]; toolEntries: Array<{ id?: string; text?: string; tool?: string }>; stopped?: boolean; stopReason?: string; capped?: boolean; session?: string }>;
+    /** PORCH-181: the steer-aware send seam the socket plane rides. */
+    converse(input: { did: string; text: string; session?: string | null; guided?: boolean }): Promise<{ steered?: boolean; turnId?: string; session?: string; code?: string; message?: string }>;
+    /** PORCH-181: the member's stop through the abort seam. */
+    stopTurn(did: string): { stopped: boolean; turnId?: string; session?: string };
   }
 }

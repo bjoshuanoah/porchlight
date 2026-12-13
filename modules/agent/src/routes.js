@@ -74,10 +74,13 @@ export function createAgentRouter({ governance, member }) {
   router.post("/me/model", member.myModelSet);
 
   // PORCH-165: the member conversation — the surface read (agent entity +
-  // running model + the history off the runtime memory stream) and the one
-  // send-a-message path of record (returns after settle).
+  // running model + the history off the runtime memory stream). The send
+  // path of record is the SOCKET plane (PORCH-181, Brian Dec 13: "the REST
+  // send was NEVER the design. it was supposed to be socket driven from day
+  // one." / "this should be 100% sockets."): the REST message-send route
+  // carries no member sends from the pane and returns no settled turn; the
+  // synchronous REST turn path is retired from the wire.
   router.get("/me/conversation", member.conversation);
-  router.post("/me/conversation/messages", member.sendMessage);
 
   // PORCH-172: the full conversation model — the list (a projection over
   // the runtime session index), one conversation's page-bounded history, a

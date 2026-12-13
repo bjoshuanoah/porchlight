@@ -148,28 +148,32 @@ test("ac-2: token deltas, entry order user → agent, multi-session fan-out of t
   assert.deepEqual(firstSession, otherSession, "every subscribed session of the member receives the identical event sequence");
 
   const types = firstSession.map((row) => row.event.type);
-  assert.equal(types[0], "conversation.entry", "the user entry leads the stream");
-  assert.deepEqual(types.slice(1, 4), ["conversation.token", "conversation.token", "conversation.token"]);
-  assert.equal(types[4], "conversation.entry", "the agent entry settles the stream");
-  assert.equal(types[5], "conversation.state");
+  // PORCH-181: the activity family rides the same fan-out and the closed
+  // vocabulary — thinking opens the round, turn_end closes the loop's
+  // emission, and the user entry lands as the loop's first inference call
+  // opens.
+  assert.equal(types[0], "conversation.thinking", "the thinking event opens the turn's live stream");
+  assert.deepEqual(types.slice(1, 5), ["conversation.entry", "conversation.token", "conversation.token", "conversation.token"]);
+  assert.equal(types[5], "conversation.turn_end", "the settled turn's turn_end closes the loop's emission");
+  assert.equal(types[6], "conversation.entry", "the agent entry settles the stream");
+  assert.equal(types[7], "conversation.state");
   // PORCH-176: the vocabulary grew by ONE type — the settled turn's topic
   // rides the fan-out, then the agent's own post-turn curation rides a
-  // topic-only confirmation. Nothing else is emitted — the vocabulary is
-  // closed, now including `conversation.topic`.
-  assert.deepEqual(types.slice(6, 8), ["conversation.topic", "conversation.topic"], "the turn's topic and the curation confirmation ride the topic wire");
-  assert.deepEqual(types.slice(8), [], "nothing else is emitted — the vocabulary is closed");
-  assert.ok(firstSession.slice(6).every((row) => row.event.topic === "general"), "each topic event names the turn's topic");
+  // topic-only confirmation.
+  assert.deepEqual(types.slice(8, 10), ["conversation.topic", "conversation.topic"], "the turn's topic and the curation confirmation ride the topic wire");
+  assert.deepEqual(types.slice(10), [], "nothing else is emitted — the vocabulary is closed");
+  assert.ok(firstSession.slice(8).every((row) => row.event.topic === "general"), "each topic event names the turn's topic");
 
-  const userEvent = firstSession[0];
+  const userEvent = firstSession[1];
   assert.equal(userEvent.did, MEMBER, "the envelope's did key is the member's own (routing key only)");
   assert.equal(userEvent.event.entry.role, "user");
   const tokens = firstSession.filter((row) => row.event.type === "conversation.token");
   assert.deepEqual(tokens.map((row) => row.event.delta), ["Hello", " from ", "your agent"]);
   for (const row of tokens) assert.equal(row.event.turnId, result.turnId);
-  const agentEvent = firstSession[4].event;
+  const agentEvent = firstSession[6].event;
   assert.equal(agentEvent.entry.role, "agent");
   assert.equal(agentEvent.entry.text, "Hello from your agent");
-  const stateEvent = firstSession[5].event;
+  const stateEvent = firstSession[7].event;
   assert.equal(stateEvent.turnId, result.turnId);
   assert.deepEqual(stateEvent.provenance, result.provenance);
 
@@ -227,9 +231,10 @@ test("ac-3: a degraded provider names the state (E_PROVIDER_DEGRADED), the user 
   // The view never leaks: the degradation reason is family-facing copy.
   assertMemberVisible(surface, events);
 
-  // The emitted stream: only the user entry rode out (no answer, no fake settle state).
-  assert.deepEqual(events.map((row) => row.event.type), ["conversation.entry"]);
-  assert.equal(events[0].event.entry.role, "user");
+  // The emitted stream: the thinking event opened the round, and only the
+  // user entry rode out besides it (no answer, no fake settle state).
+  assert.deepEqual(events.map((row) => row.event.type), ["conversation.thinking", "conversation.entry"]);
+  assert.equal(events[1].event.entry.role, "user");
 });
 
 test("ac-3: the member-visible sweep covers surface, send responses, and every emitted envelope — no endpoint, token, or secret strings", async () => {
@@ -390,9 +395,12 @@ test("ac-1 (PORCH-168): home questions through chat ride the registry — real s
 
   // The registry executed the home module's OWN seams — the actor the tool
   // acted for is the member themself, resolved live per call (authority
-  // re-resolves before EVERY tool execution).
+  // re-resolves before EVERY tool execution). PORCH-181: the
+  // declaration-time verdicts resolve the SAME live surface too (one read
+  // per advertised tool per loop round, never cached — allowed-only
+  // declaration frontdoors the delegation law).
   const homesCalls = surfaceCalls.filter(([seam]) => seam === "homes");
-  assert.equal(homesCalls.length, 5, "authority re-resolves live from the surface before EVERY one of the five tool calls");
+  assert.ok(homesCalls.length >= 5, `authority and the declaration verdicts resolve live from the surface (saw ${homesCalls.length})`);
   assert.ok(homesCalls.every(([, args]) => args.did === MEMBER), "the actor of record is the member themself, every call");
   assert.deepEqual(surfaceCalls.find(([seam]) => seam === "listDevices")[1], { did: MEMBER, homeId: "home_1" });
   assert.deepEqual(
@@ -512,26 +520,27 @@ test("ac-3 (PORCH-168): an unconnected home gets honest capability answers from 
   assert.match(refusal.error, /can't act in that home/);
   assert.match(settled.answer.text, /can't reach any home/);
 
-  // The honest-capability law of record rides EVERY turn's context; the
-  // registry's real tools ride the turn with no static capability verdicts
-  // and no system internals in the descriptors. PORCH-178: the memory
-  // family rides with real parameter schemas (executability at declaration
-  // time, every advertised tool) while no system internals render on any
+  // The honest-capability law of record rides EVERY turn's context;
+  // with NO home access, the home tools are never DECLARED anymore
+  // (PORCH-181 ac-5, allowed-only declaration — the turn's backstop
+  // refusal is execution-time only) and every descriptor that does ride
+  // carries a real parameter schema from its service vertical — the
+  // empty-object wire projection is retired. PORCH-178: the memory family
+  // rides with real parameter schemas; no system internals render on any
   // descriptor.
   const { CAPABILITY_LAW } = await import("../src/services/conversation.service.js");
   for (const call of calls) {
     assert.ok(call.messages[0].content.includes(CAPABILITY_LAW), "the capability law rides the system message");
     for (const tool of call.tools ?? []) {
       assert.ok(Object.keys(tool).includes("name") && Object.keys(tool).includes("description"), "every descriptor carries a name and description");
-      if (["get_topic_messages", "search_session_messages", "get_session_messages", "manage_topic_memory", "notes", "important_info"].includes(tool.name)) {
-        assert.deepEqual(Object.keys(tool).sort(), ["description", "name", "parameters"], "the memory family carries real parameter schemas");
-        assert.equal(tool.parameters.properties != null && typeof tool.parameters.properties === "object", true, `${tool.name} declares real properties`);
-      } else {
-        assert.deepEqual(Object.keys(tool).sort(), ["description", "name"], "registry-only descriptors carry names and descriptions");
-      }
+      assert.ok(!String(tool.name).startsWith("home_"), "a withheld-scope member's turn never declares a home tool");
+      assert.deepEqual(Object.keys(tool).sort(), ["description", "name", "parameters"], "every advertised tool carries a real parameter schema");
+      assert.equal(tool.parameters.properties != null && typeof tool.parameters.properties === "object", true, `${tool.name} declares real properties`);
     }
   }
-  assert.ok(calls.some((call) => (call.tools ?? []).some((tool) => tool.name === "home_status")), "the real registry tools ride the turn");
+  // The withheld home family is absent from the declared set entirely
+  // (ac-5); the agent's own memory family rides beside it.
+  assert.ok(calls.every((call) => (call.tools ?? []).every((tool) => !String(tool.name).startsWith("home_"))), "no home tool ever declares for a member with no home access");
   assert.ok(calls.some((call) => (call.tools ?? []).some((tool) => tool.name === "get_topic_messages")), "the memory family rides beside the home family");
   const descriptorBlob = JSON.stringify(calls.flatMap((c) => c.tools ?? []));
   assert.equal(descriptorBlob.includes("endpoint"), false, "no endpoint strings on any descriptor");
@@ -574,4 +583,164 @@ test("single-source (PORCH-167): surface() resolves identity and provenance from
     /resolution service is required/,
     "no resolution source → no service",
   );
+});
+
+/* ---- PORCH-181: the server live-loop contract — steer, stop, cap, wire shapes ---- */
+
+/** A gate the test controls; whatever waits holds until released. */
+function deferred() {
+  let release;
+  const promise = new Promise((resolve) => { release = resolve; });
+  return { promise, release };
+}
+
+test("ac-9: a send during an active turn queues as pending-steer, drains at the boundary, and enters the loop's context", async () => {
+  const gate = deferred();
+  const toolStarted = deferred();
+  const rounds = [];
+  const provider = {
+    name: "scripted",
+    providerClass: "local-server",
+    complete: async (call) => {
+      rounds.push(call.messages.map((m) => m.content));
+      if (rounds.length === 1) {
+        return { text: "checking the home first", toolCalls: [{ name: "home_status", args: { homeId: "home_1" } }, { name: "hold_the_gate" }] };
+      }
+      return { text: `steer seen: ${rounds.at(-1).some((content) => content === "actually run the movie scene too") ? "yes" : "no"}` };
+    },
+  };
+  const { surface } = homeSurfaceDouble({
+    homes: [{ homeId: "home_1", name: "Fieldstone", accessClass: "owner-membership" }],
+  });
+  const events = [];
+  const hub = makeAgentHub({
+    admins: [ADMIN],
+    memberBackend: new MapBackend(),
+    conversationEmit: (did, event) => events.push({ did, event }),
+    inferenceProviders: { "local-server": provider },
+    homeSurface: surface,
+  });
+  const { mod } = hub;
+  await assignProfile(mod);
+  await mod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
+  // The gate tool: the turn holds while the member steers it.
+  mod.delegationService.registry.register({
+    name: "hold_the_gate",
+    description: "holds the turn open",
+    parameters: { type: "object", properties: {}, required: [] },
+    run: async () => {
+      toolStarted.release();
+      return await gate.promise;
+    },
+  });
+
+  const turnPromise = mod.conversationService.send({ did: MEMBER, text: "how does the round go?" });
+  // The turn rides: the model's first round calls home_status, then the
+  // loop reaches the gate tool — the test steers while that call runs.
+  await toolStarted.promise;
+  const live = await mod.conversationService.converse({ did: MEMBER, text: "actually run the movie scene too" });
+  assert.equal(live.steered, true, "the send-during-turn ack names the steer");
+  gate.release();
+  const settled = await turnPromise;
+
+  assert.ok(rounds.at(-1).some((content) => content === "actually run the movie scene too"), "the drained steer rode the next round's assembly");
+  assert.ok(settled.answer.text.includes("yes"), "the answer reflects the steered context");
+  const steeredWire = events.find((row) => row.event.type === "conversation.entry" && row.event.steered === true);
+  assert.ok(steeredWire, "the steered entry confirmed live on the fan-out");
+});
+
+test("ac-7: the member's stop aborts the live turn through the seam — partial preserved, honest settle, live turn_end", async () => {
+  const gate = deferred();
+  const entered = deferred();
+  const events = [];
+  const hub = makeAgentHub({
+    admins: [ADMIN],
+    memberBackend: new MapBackend(),
+    conversationEmit: (did, event) => events.push({ did, event }),
+    inferenceProviders: { "local-server": {
+      name: "holding",
+      providerClass: "local-server",
+      complete: async () => {
+        entered.release();
+        await gate.promise;
+        return { text: "the partial answer before the stop" };
+      },
+    } },
+  });
+  const { mod } = hub;
+  await assignProfile(mod);
+  await mod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
+
+  const turnPromise = mod.conversationService.send({ did: MEMBER, text: "hold this turn open" });
+  await entered.promise;
+  const stopped = mod.conversationService.stopTurn(MEMBER);
+  assert.equal(stopped.stopped, true, "the stop named the live turn");
+  gate.release();
+  const settled = await turnPromise;
+
+  assert.equal(settled.stopped, true, "the turn settles honestly stopped");
+  assert.equal(settled.stopReason, "member");
+  assert.ok(!events.some((row) => row.event.type === "conversation.entry" && row.event.entry.text === "never reached"), "no post-stop answer exists");
+  const turnEnd = events.find((row) => row.event.type === "conversation.turn_end");
+  assert.ok(turnEnd && turnEnd.event.turnId === settled.turnId, "the turn_end event rode the fan-out and named the turn");
+  const agentRow = (await mod.conversationService.surface(MEMBER)).entries.filter((e) => e.role === "agent");
+  assert.equal(agentRow.at(-1)?.text, "the partial answer before the stop", "the partial content carried into the stream");
+});
+
+test("ac-4: the cap of record ends a runaway turn honestly — configurable per member through the hub's option", async () => {
+  let _rounds = 0;
+  const events = [];
+  const hub = makeAgentHub({
+    admins: [ADMIN],
+    memberBackend: new MapBackend(),
+    conversationEmit: (did, event) => events.push({ did, event }),
+    // The cap of record, per member: the hub's option (assumed admin-set).
+    agentLoopCap: 2,
+    inferenceProviders: { "local-server": {
+      name: "scripted",
+      providerClass: "local-server",
+      complete: async ({ tools }) => {
+        _rounds++;
+        if (Array.isArray(tools) && tools.length === 0) return { text: "I hit my tool cap and stopped." };
+        return { text: "calling again", toolCalls: [{ name: "home_status", args: { homeId: "home_1" } }] };
+      },
+    } },
+    homeSurface: homeSurfaceDouble({
+      homes: [{ homeId: "home_1", name: "Fieldstone", accessClass: "owner-membership" }],
+    }).surface,
+  });
+  const { mod } = hub;
+  await assignProfile(mod);
+  await mod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
+
+  const settled = await mod.conversationService.send({ did: MEMBER, text: "keep going" });
+  assert.equal(settled.capped, true, "the turn ends at the cap, never a throw");
+  assert.equal(_rounds, 3, "two tool rounds plus the capped compose round");
+  assert.ok(settled.answer.text.includes("tool cap"), "the honest answer names the cap");
+});
+
+test("ac-1: a tool-call turn persists the call's argument payload on the tool entry — the wire projection re-enters it exactly", async () => {
+  const { provider } = toolScript([
+    { text: "", toolCalls: [{ name: "home_list_devices", args: { homeId: "home_1" } }] },
+    { text: "two devices on the porch: the porch light and the camera." },
+  ]);
+  const hub = makeAgentHub({
+    admins: [ADMIN],
+    memberBackend: new MapBackend(),
+    conversationEmit: multiSessionEmit(),
+    homeSurface: homeSurfaceDouble({
+      homes: [{ homeId: "home_1", name: "Fieldstone", accessClass: "owner-membership" }],
+    }).surface,
+    inferenceProviders: { "local-server": provider },
+  });
+  const { mod } = hub;
+  await assignProfile(mod);
+  await mod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
+
+  const settled = await mod.conversationService.send({ did: MEMBER, text: "what devices?" });
+  const toolEntry = settled.toolEntries[0];
+  assert.deepEqual(toolEntry.args, { homeId: "home_1" }, "the call's argument payload rides the tool entry of record");
+  const stream = await mod.conversationService.surface(MEMBER);
+  const stored = stream.entries.find((entry) => entry.id === toolEntry.id);
+  assert.deepEqual(stored.args, { homeId: "home_1" }, "the one-store row carries the argument payload too");
 });

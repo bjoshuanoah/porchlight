@@ -671,6 +671,10 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
     // clean up channels in it, and the verify rides the SAME device-bound
     // identity verifier the REST agent surface uses.
     const agentChannels = createMemberChannelRegistry();
+    // PORCH-181: the send/stop seams reference the conversation service the
+    // assemble below builds — a late-bound holder (the gateway options are
+    // built before the module's services exist).
+    const conversationSeam: { converse?: (input: { did: string; text: string; session?: string | null; guided?: boolean }) => Promise<object>; stopTurn?: (did: string) => object } = {};
     agentChat = {
       subscribe: async (token: string | null) => {
         const session = await identityAuth!.verifyAccessTokenWithDevice(token ?? "");
@@ -678,6 +682,32 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       },
       unsubscribe: (channelId: string) => agentChannels.unsubscribe(channelId),
       registry: agentChannels,
+      // The socket plane of record (PORCH-181): the send opens the turn
+      // (or queues a pending-steer when a turn runs); the ack carries only
+      // acceptance or the steer fact — the settled turn NEVER rides the
+      // ack, never an HTTP response body.
+      send: async ({ did, text, session, guided }: { did: string; text: string; session?: string | null; guided?: boolean }) => {
+        if (typeof conversationSeam.converse !== "function") {
+          return { ok: false, code: "E_AGENT_CHAT_UNAVAILABLE", message: "The agent conversation is not available on this hub." };
+        }
+        const result = await conversationSeam.converse({ did, text, session, guided });
+        // A service fail object (E_VALIDATION, E_AGENT_REQUIRED, the named
+        // degradation) acks as the named refusal — the transport maps it,
+        // never a silent drop.
+        if (result && typeof result === "object" && "code" in result && typeof result.code === "string") {
+          return { ok: false, code: result.code, message: "message" in result && typeof result.message === "string" ? result.message : "Refused." };
+        }
+        // The steer fact rides the ack; a settled turn NEVER does.
+        if (result && typeof result === "object" && "steered" in result && result.steered === true) {
+          return { steered: true, turnId: "turnId" in result ? result.turnId : null, session: "session" in result ? result.session : null };
+        }
+        return { ok: true };
+      },
+      // The member's stop through the conversation abort seam (PORCH-181).
+      stop: (did: string) => {
+        if (typeof conversationSeam.stopTurn !== "function") return { stopped: false };
+        return conversationSeam.stopTurn(did);
+      },
     };
     const agentModule = assembleAgentModule(options.store, {
       verifySession: (token: string | null) => identityAuth!.verifyAccessTokenWithDevice(token ?? ""),
@@ -710,6 +740,11 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       conversationEmit: (did: string, envelope: unknown) => agentChannels.fanout(did, envelope),
       ...(options.agentInferenceProviders ? { inferenceProviders: options.agentInferenceProviders } : {}),
     });
+    // PORCH-181: the conversation service of record binds into the
+    // gateway's send/stop seams (built above, before this assemble ran).
+    conversationSeam.converse = (input: { did: string; text: string; session?: string | null; guided?: boolean }) =>
+      agentModule.conversationService.converse(input);
+    conversationSeam.stopTurn = (did: string) => agentModule.conversationService.stopTurn(did);
     router.use("/agent", agentModule.api);
     // PORCH-140: the overwatch REST plane mounts under the hub's JSON /api
     // prefix riding the SAME identity+home perimeter — the bearer token

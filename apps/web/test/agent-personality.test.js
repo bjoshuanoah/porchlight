@@ -131,8 +131,8 @@ test("ac-3: the editor is the Settings → AI → Personality item of record, re
 
 test("ac-1: the member surface carries the guided entry — one tap sends the plain-language ask into the conversation", async () => {
   assert.ok(agentSource.includes("Help me define my agent's personality"), "the entry's copy of record is the plain-language ask");
-  assert.ok(agentSource.includes("sendMessage(text, selectedId, guided)"), "the ask rides the one send path with the guided ride");
-  assert.ok(actionsSource.includes("guided: true"), "the tap sends the guided ride to the hub's send seam");
+  assert.ok(agentSource.includes('sendConversation("Help me define my agent\'s personality", true)'), "the ask rides the one send path with the guided ride onto the socket plane");
+  assert.ok(agentSource.includes("guided: guided === true"), "the tap carries the guided ride to the hub's send seam");
 });
 
 test("ac-4 word ban: the internal word renders nowhere member-side — DOM pin and source pins across the personality surfaces", async () => {

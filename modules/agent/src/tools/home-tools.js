@@ -12,32 +12,77 @@
  * composition seam 2, resource verdicts from the home module.
  */
 
-/** The five home tools' static descriptors (names/descriptions of record). */
+/**
+ * The five home tools' static descriptors of record. PORCH-181 (ac-6):
+ * every descriptor carries a REAL parameter schema derived from its
+ * service vertical — the exact argument shapes each tool's run validates
+ * and the home service vertical accepts — and the empty-object wire
+ * projection is retired (the wire refuses an inert declaration).
+ */
 export const HOME_TOOLS = Object.freeze({
 	deviceList: {
 		name: "home_list_devices",
 		description: "List the devices of one home exactly as the member sees them on the home's dashboard.",
 		uiRoute: "GET /homes/:homeId/devices",
+		parameters: {
+			type: "object",
+			properties: {
+				homeId: { type: "string", description: "The id of the home whose devices to list." },
+			},
+			required: ["homeId"],
+		},
 	},
 	deviceCommand: {
 		name: "home_device_command",
 		description: "Send one command to one device, exactly as the member's dashboard control would.",
 		uiRoute: "POST /devices/:deviceId/command",
+		parameters: {
+			type: "object",
+			properties: {
+				deviceId: { type: "string", description: "The id of the device to command." },
+				command: { type: "string", description: "The command to send — the device's own command verb (for example \"off\")." },
+				homeId: { type: "string", description: "The device's home, when known. The home resolves inside the service when omitted." },
+			},
+			required: ["deviceId", "command"],
+		},
 	},
 	sceneRun: {
 		name: "home_run_scene",
 		description: "Run one saved scene of a home, exactly as the member's scene runner would.",
 		uiRoute: "POST /scenes/:sceneId/run",
+		parameters: {
+			type: "object",
+			properties: {
+				sceneId: { type: "string", description: "The id of the scene to run." },
+			},
+			required: ["sceneId"],
+		},
 	},
 	homeStatus: {
 		name: "home_status",
 		description: "Read one home's current surfaces — areas, devices, scenes, automations — exactly as the home's app screen serves them.",
 		uiRoute: "GET /homes/:homeId",
+		parameters: {
+			type: "object",
+			properties: {
+				homeId: { type: "string", description: "The id of the home to describe." },
+			},
+			required: ["homeId"],
+		},
 	},
 	eventReview: {
 		name: "home_review_events",
 		description: "Review a bounded page of a home's recent detection events, exactly as the home's alert surface serves them.",
 		uiRoute: "GET /homes/:homeId/events",
+		parameters: {
+			type: "object",
+			properties: {
+				homeId: { type: "string", description: "The id of the home whose events to review." },
+				limit: { type: "integer", description: "Optional page bound (a whole number)." },
+				offset: { type: "integer", description: "Optional page offset (a whole number)." },
+			},
+			required: ["homeId"],
+		},
 	},
 });
 

@@ -92,7 +92,7 @@ export class MemoryStream {
 	 * topic count (a fork copy rides its parent's already-counted topic).
 	 * @returns {Promise<MemoryEntry>}
 	 */
-	async append({ role, text, topic = "general", at, tool, session, origin, count = true }) {
+	async append({ role, text, topic = "general", at, tool, args, events, session, origin, count = true }) {
 		if (!ALLOWED_ROLES.has(role)) {
 			throw new TypeError(`MemoryStream.append: role ${JSON.stringify(role)} not in ${[...ALLOWED_ROLES].join(", ")}`);
 		}
@@ -109,7 +109,18 @@ export class MemoryStream {
 			at: (at ? new Date(at) : new Date()).toISOString(),
 			session: sid,
 			...(isOrigin(origin) ? { origin } : {}),
-			...(role === "tool" ? { tool: String(tool ?? "unknown") } : {}),
+			// PORCH-181: the tool entry carries the call's argument payload
+			// beside its outcome, so the wire projection re-enters a tool
+			// result into the provider's context exactly as it was called.
+			...(role === "tool"
+				? { tool: String(tool ?? "unknown"), ...(args !== undefined && args !== null ? { args } : {}) }
+				: {}),
+			// PORCH-181: the activity family of record persists on the
+			// turn's final agent entry — thinking, tool_call_start/end,
+			// provider_retry, turn_end — durable, never only live.
+			...(role === "agent" && Array.isArray(events) && events.length > 0
+				? { events: events.map((row) => ({ ...row })) }
+				: {}),
 		};
 		await this.#store.set(`entry:${entry.id}`, entry);
 		if (count !== false) {

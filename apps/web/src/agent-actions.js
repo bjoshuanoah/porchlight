@@ -56,9 +56,10 @@ export function createAgentActions({ active } = {}) {
       method: "PUT", body: JSON.stringify({ label: String(label ?? "") }),
     }),
     loadTopics: () => request(connection(), "agent/me/topics"),
-    sendMessage: (text, sessionId, guided = false) => request(connection(), "agent/me/conversation/messages", {
-      method: "POST", body: JSON.stringify({ text: String(text ?? ""), ...(sessionId ? { session: String(sessionId) } : {}), ...(guided ? { guided: true } : {}) }),
-    }),
+    // PORCH-181: the REST message-send action retired from the wire — the
+    // pane's sends ride the socket plane (the conversationSend /
+    // conversationStop seam the app-scope stream exposes), never an HTTP
+    // response body.
 
     // PORCH-174: agent personality, member-shaped — the plain editor's read
     // and the ONE write path (the guided flow's confirm and this editor's

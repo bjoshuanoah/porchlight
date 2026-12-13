@@ -22,6 +22,17 @@ import { memoryToolDescriptors, MEMORY_TOOL_NAMES } from "./memory-tools.js";
 
 /** @typedef {import("./runtime.js").AgentRuntime} AgentRuntime */
 
+/**
+ * The loop cap of record (PORCH-181, Brian Dec 13): 50 tool-call
+ * iterations by default, configurable per caller (`maxToolTurns`); at the
+ * cap the turn composes an honest answer and settles — never the shipped
+ * 6-iteration throw, never a silent truncation.
+ */
+export const DEFAULT_MAX_TOOL_TURNS = 50;
+
+/** The cap's compose law: the final tool-free round is told to close the turn honestly. */
+const CAP_LAW = (cap) => `The tool-call cap for this turn (${cap}) is reached. Stop using tools now: compose your answer in plain words, and tell the member plainly that you reached your tool-use limit for this turn and stopped there.`;
+
 export class AgentEntity {
 	#runtime;
 	#stores;
@@ -106,9 +117,27 @@ export class AgentEntity {
 		return renderSoulInjection(doc);
 	}
 
-	#toolDescriptors() {
-		const registered = this.#runtime.tools ? this.#runtime.tools.list() : [];
+	/**
+	 * The turn's declared tool surface (PORCH-181): the registry's
+	 * descriptors ride the acting member's identity — allowed-only
+	 * declaration resolved live at this seam (beyond-scope tools are never
+	 * advertised) — plus the agent's own memory family (its own stream
+	 * operations, always allowed).
+	 */
+	async #toolDescriptors() {
+		const registered = this.#runtime.tools ? await this.#runtime.tools.list({ memberId: this.member.id }) : [];
 		return [...registered, ...memoryToolDescriptors()];
+	}
+
+	/** The provenance line of record on one inference response. */
+	#noteProvenance(response) {
+		const routed = Array.isArray(this.#runtime.inference.providerClasses);
+		this.lastProvenance = {
+			provider: this.#runtime.inference.name,
+			providerClass: routed ? (response?.providerClass ?? null) : this.#runtime.inference.providerClass,
+			modelId: response?.modelId ?? null,
+			at: new Date().toISOString(),
+		};
 	}
 
 	// ——— PORCH-173/178: member memory management — the curation seams of record ———
@@ -265,6 +294,35 @@ export class AgentEntity {
 	 * Memory tools report the same way: they are the agent's own stream
 	 * operations (PORCH-178), never registry/delegation/audit traffic.
 	 *
+	 * PORCH-181 — the loop contract of record:
+	 *  - The cap is 50 tool-call iterations (DEFAULT_MAX_TOOL_TURNS), never
+	 *    the shipped 6-iteration throw. At the cap the turn composes an
+	 *    honest answer naming the cap — one final tool-free inference
+	 *    round; a deterministic fallback line when that cannot answer —
+	 *    and settles. Never a thrown error, never a silent truncation.
+	 *  - An optional `signal` (an AbortSignal) is the abort seam: checked
+	 *    at every iteration boundary, after every tool call, and carried on
+	 *    the inference request (a mid-stream abort returns the provider's
+	 *    partial answer). An aborted turn preserves its partial content in
+	 *    the stream and settles `stopped: true` — an honest stop, never an
+	 *    error, never a silent drop.
+	 *  - An optional `onSteer()` drains the caller's pending-steer queue at
+	 *    each iteration boundary: drained member messages enter the stream
+	 *    (role "user") and ride the next assembly; `onSteered(entry)`
+	 *    observes each appended one.
+	 *  - An optional `onEvent(event)` reports the activity family as it
+	 *    happens: thinking (each inference round's start), tool_call_start
+	 *    and tool_call_end (with durations and status), provider_retry
+	 *    (relayed from the inference seam), and turn_end (every exit path:
+	 *    settled, capped, member-stopped). The events also persist on the
+	 *    turn's final agent entry (`events`) — the durable half of the
+	 *    family, never only live.
+	 *  - Empty assistant rows never store: a tool-call round whose answer
+	 *    text is empty records no agent entry (the tool rows carry the
+	 *    round); each tool entry persists the call's argument payload
+	 *    (`args`) so tool results re-enter the provider's context exactly
+	 *    as they were called.
+	 *
 	 * An optional `notes: string[]` still rides the system message (the
 	 * caller's standing family laws — the loop invents none); the memory
 	 * ride itself is the engine's.
@@ -276,10 +334,10 @@ export class AgentEntity {
 	 * active pointer, and after every settled turn the always-on drift
 	 * cycle runs (debounced, never erroring the turn).
 	 *
-	 * @param {{ text: string, topic?: string, session?: string, maxToolTurns?: number, onToken?: (delta: string) => void, onTool?: (event: { tool: string, ok: boolean, error: string | null, entry: object }) => void, notes?: string[] }} input
-	 * @returns {Promise<{ text: string, provenance: object, toolsUsed: string[] }>}
+	 * @param {{ text: string, topic?: string, session?: string, maxToolTurns?: number, onToken?: (delta: string) => void, onTool?: (event: { tool: string, ok: boolean, error: string | null, entry: object }) => void, onSteer?: () => Promise<Array<string | { text: string }>>, onSteered?: (entry: object) => void, onEvent?: (event: object) => void, signal?: AbortSignal, notes?: string[] }} input
+	 * @returns {Promise<{ text: string, provenance: object, toolsUsed: string[], stopped?: boolean, stopReason?: string, capped?: boolean }>}
 	 */
-	async runTurn({ text, topic = null, session, maxToolTurns = 6, onToken, onTool, notes }) {
+	async runTurn({ text, topic = null, session, maxToolTurns = DEFAULT_MAX_TOOL_TURNS, onToken, onTool, onSteer, onSteered, onEvent, signal, notes }) {
 		if (typeof text !== "string" || text.length === 0) {
 			throw new TypeError("AgentEntity.runTurn: text required");
 		}
@@ -299,10 +357,85 @@ export class AgentEntity {
 		await this.topics.ensure(activeTopic);
 		await this.memory.append({ role: "user", text, topic: activeTopic, session: sid });
 		const toolsUsed = [];
+		// The activity family of record: every event collected across the
+		// turn, emitted live through `onEvent` as it lands and persisted on
+		// the turn's final agent entry.
+		const events = [];
+		const emit = (event) => {
+			const row = { ...event, at: event.at ?? new Date().toISOString() };
+			events.push(row);
+			if (typeof onEvent === "function") onEvent(row);
+			return row;
+		};
+		// The honest stop path: the partial content carries into the stream
+		// (an empty partial stores no row), the turn settles stopped —
+		// never an error, never a silent drop.
+		const stop = async (partial = "") => {
+			const carried = typeof partial === "string" && partial.trim().length > 0 ? partial : "";
+			emit({ type: "turn_end", reason: "member" });
+			if (carried) {
+				await this.memory.append({ role: "agent", text: carried, topic: activeTopic, session: sid, events: [...events] });
+			}
+			this.#postTurn(sid);
+			return { text: carried, provenance: this.lastProvenance, toolsUsed, stopped: true, stopReason: "member" };
+		};
 
 		for (let turn = 0; ; turn++) {
+			if (signal?.aborted) {
+				return await stop();
+			}
+			// The pending-steer drain rides the iteration boundary: the
+			// caller's queue empties into the stream (role "user"), so the
+			// drained messages enter THIS assembly — mid-turn context,
+			// exactly once, nothing guessed.
+			if (typeof onSteer === "function") {
+				const drained = await onSteer();
+				for (const item of Array.isArray(drained) ? drained : []) {
+					const noteText = typeof item === "string" ? item : item?.text;
+					if (typeof noteText !== "string" || noteText.trim().length === 0) continue;
+					const entry = await this.memory.append({ role: "user", text: noteText, topic: activeTopic, session: sid });
+					if (typeof onSteered === "function") onSteered(entry);
+				}
+			}
 			if (turn >= maxToolTurns) {
-				throw new Error(`agent loop exceeded maxToolTurns (${maxToolTurns}) without a settled answer — never silent`);
+				// The cap of record: the turn ends with an honest composed
+				// answer naming the cap — one final tool-free round; when
+				// that cannot answer, the deterministic line stands. Never
+				// a throw, never a silent truncation.
+				emit({ type: "thinking", round: turn + 1, capped: true });
+				const assembly = await this.engine.assemble({ session: sid, notes });
+				const messages = [
+					{ role: "system", content: `${assembly.system}\n\n${CAP_LAW(maxToolTurns)}` },
+					...assembly.window,
+				];
+				let answer = "";
+				try {
+					const response = await this.#runtime.inference.complete({
+						memberId: this.member.id,
+						sessionId: this.#runtime.sessionId,
+						messages,
+						tools: [],
+						...(typeof onToken === "function" ? { onToken } : {}),
+					});
+					this.#noteProvenance(response);
+					this.#runtime.logLine(
+						this.member.id,
+						`inference: ${this.lastProvenance.provider} (${this.lastProvenance.providerClass}) model ${this.lastProvenance.modelId ?? "unspecified"} composed the capped turn's answer`,
+					);
+					answer = String(response?.text ?? "").trim();
+				} catch {
+					// The capped compose cannot ride (provider down et al.):
+					// the deterministic honest line stands — the cap never
+					// becomes a failure of the turn.
+					answer = "";
+				}
+				const carried = answer.length > 0
+					? answer
+					: `I reached my tool-call cap for this turn (${maxToolTurns}) and stopped using tools rather than guessing — everything above stands as recorded.`;
+				emit({ type: "turn_end", reason: "cap", capped: true, cap: maxToolTurns });
+				await this.memory.append({ role: "agent", text: carried, topic: activeTopic, session: sid, events: [...events] });
+				this.#postTurn(sid);
+				return { text: carried, provenance: this.lastProvenance, toolsUsed: [...toolsUsed], capped: true };
 			}
 			// The context of record (PORCH-178): SOUL + the caller's laws +
 			// the [Memory] section — carried topics (title + summary +
@@ -310,40 +443,57 @@ export class AgentEntity {
 			// conversation's prior topics as summaries — over the bounded
 			// active window in full. The prefix never carries raw full
 			// history; the one store keeps every word retrievable.
+			emit({ type: "thinking", round: turn + 1 });
 			const assembly = await this.engine.assemble({ session: sid, notes });
 			const messages = [{ role: "system", content: assembly.system }, ...assembly.window];
-
 			const response = await this.#runtime.inference.complete({
 				memberId: this.member.id,
 				sessionId: this.#runtime.sessionId,
 				messages,
-				tools: this.#toolDescriptors(),
+				tools: await this.#toolDescriptors(),
 				...(typeof onToken === "function" ? { onToken } : {}),
+				...(signal ? { signal } : {}),
+				...(typeof onEvent === "function" ? { onRetry: (retry) => emit({ type: "provider_retry", ...retry }) } : {}),
 			});
-			const routed = Array.isArray(this.#runtime.inference.providerClasses);
-			this.lastProvenance = {
-				provider: this.#runtime.inference.name,
-				providerClass: routed ? (response?.providerClass ?? null) : this.#runtime.inference.providerClass,
-				modelId: response?.modelId ?? null,
-				at: new Date().toISOString(),
-			};
+			this.#noteProvenance(response);
 			this.#runtime.logLine(
 				this.member.id,
 				`inference: ${this.lastProvenance.provider} (${this.lastProvenance.providerClass}) model ${this.lastProvenance.modelId ?? "unspecified"} answered`,
 			);
-
+			if (signal?.aborted) {
+				// A mid-stream abort: the provider returned what it had —
+				// the partial carries into the stream and the turn stops.
+				return await stop(String(response?.text ?? ""));
+			}
 			const calls = Array.isArray(response?.toolCalls) ? response.toolCalls : [];
 			if (calls.length === 0) {
-				await this.memory.append({ role: "agent", text: String(response?.text ?? ""), topic: activeTopic, session: sid });
+				const answerText = String(response?.text ?? "");
+				if (answerText.trim().length > 0) {
+					emit({ type: "turn_end", reason: "settled" });
+					await this.memory.append({ role: "agent", text: answerText, topic: activeTopic, session: sid, events: [...events] });
+				} else {
+					// An empty final composition stores no assistant row —
+					// the member's stream never carries an empty agent row.
+					emit({ type: "turn_end", reason: "settled", empty: true });
+				}
 				this.#postTurn(sid);
-				return { text: String(response?.text ?? ""), provenance: this.lastProvenance, toolsUsed };
+				return { text: answerText, provenance: this.lastProvenance, toolsUsed };
 			}
-
-			await this.memory.append({ role: "agent", text: String(response?.text ?? ""), topic: activeTopic, session: sid });
+			// A tool-call round's narration stores only when it says
+			// something — the empty agent rows the live defect stored are
+			// retired with the fixed round.
+			if (String(response?.text ?? "").trim().length > 0) {
+				await this.memory.append({ role: "agent", text: String(response.text), topic: activeTopic, session: sid });
+			}
 			for (const call of calls) {
+				if (signal?.aborted) {
+					return await stop();
+				}
 				if (!call || typeof call.name !== "string" || !call.name) {
 					throw new Error("inference returned a tool call without a name — refusing the turn");
 				}
+				emit({ type: "tool_call_start", tool: call.name });
+				const startedAt = Date.now();
 				let outcome;
 				if (MEMORY_TOOL_NAMES.includes(call.name)) {
 					// The agent's own stream operation (PORCH-178): no
@@ -370,8 +520,18 @@ export class AgentEntity {
 				}
 				// The record first, the report second (PORCH-168): the entry is
 				// the stream of record; onTool observes it — refusals included,
-				// so the conversation surface can render them inline.
-				const entry = await this.memory.append({ role: "tool", text: JSON.stringify(outcome), topic: activeTopic, session: sid, tool: call.name });
+				// so the conversation surface can render them inline. The
+				// call's argument payload rides the entry (PORCH-181) so the
+				// wire projection re-enters it exactly as it was called.
+				const entry = await this.memory.append({ role: "tool", text: JSON.stringify(outcome), topic: activeTopic, session: sid, tool: call.name, args: call.args ?? {} });
+				emit({
+					type: "tool_call_end",
+					tool: call.name,
+					durationMs: Date.now() - startedAt,
+					ok: Boolean(outcome.ok),
+					error: outcome.ok ? null : outcome.error ?? null,
+					entryId: entry.id,
+				});
 				if (typeof onTool === "function") {
 					onTool({ tool: entry.tool, ok: outcome.ok, error: outcome.ok ? null : outcome.error ?? null, entry });
 				}

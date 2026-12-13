@@ -166,7 +166,7 @@ export class ConversationService {
    *   now?: () => string,
    * }} deps
    */
-  constructor({ inference, backend, agents, resolution, provenance, tools = null, authority = null, emit = null, curate = null }) {
+  constructor({ inference, backend, agents, resolution, provenance, tools = null, authority = null, emit = null, curate = null, loopCap = null }) {
     if (!agents || typeof agents.forMember !== "function") {
       throw new TypeError("ConversationService: the member agent entity service is required — creation gates the conversation");
     }
@@ -190,6 +190,15 @@ export class ConversationService {
     // member-keyed, so concurrent turns of different members never interleave.
     this.#inference = inference;
     this.#active = new Map();
+    // PORCH-181 ac-4: the tool-call cap of record is configurable per
+    // member — the option may be a number or a (memberId) resolver; null
+    // rides the loop's default of 50.
+    this.#loopCap = typeof loopCap === "function" ? loopCap : null;
+    this.#loopCapNumber = typeof loopCap === "number" && Number.isInteger(loopCap) && loopCap > 0 ? loopCap : null;
+    // PORCH-181 ac-9: the pending-steer queues of record (member:session
+    // keys) — a send-during-turn drains here and enters the loop's context
+    // at the next iteration boundary.
+    this.#steering = new Map();
     this.#runtime = new AgentRuntime({
       inference: {
         name: inference.name,
@@ -221,6 +230,9 @@ export class ConversationService {
   #runtime;
   #pending = new Map();
   #curate;
+  #loopCap;
+  #loopCapNumber;
+  #steering;
   // PORCH-178: the member's last-active conversation of record — when the
   // member's next turn (or open) names a different conversation, the
   // previous one settles its memories (the session-exit summarization
@@ -262,6 +274,46 @@ export class ConversationService {
     // history coalesces there — the same one store, PORCH-172).
     const entries = await this.#runtime.agentFor(did).memory.bySession(SESSION_DEFAULT);
     return { agent: agentProjection(agent), model, entries };
+  }
+
+  /**
+   * The member's one-send seam, steer-aware (PORCH-181). When a turn is
+   * already live for the member, the message joins the pending-steer
+   * queue (ac-9: drained at the loop's next iteration boundary, entering
+   * the turn's context) and the ack names it steered; otherwise the turn
+   * opens (send). The socket plane's send rides this — send-during-turn
+   * is a steer, never a lost message, never a parallel turn.
+   * @returns {Promise<{steered?: boolean, turnId?: string, session?: string} | {turnId: string, user: object, answer: object, provenance: object, toolsUsed: string[], toolEntries: object[], session: string} | {code: string, message: string}>}
+   */
+  async converse({ did, text, session, guided = false, onEvent = null } = {}) {
+    if (typeof did !== "string" || did.length === 0) {
+      return fail("E_VALIDATION", "Every conversation turn names its member.");
+    }
+    if (typeof text !== "string" || text.trim().length === 0) {
+      return fail("E_VALIDATION", "Type a message before sending — an empty turn is not a conversation.");
+    }
+    const active = this.#active.get(did);
+    if (active) {
+      const steerKey = `${did}:${active.session}`;
+      const queue = this.#steering.get(steerKey) ?? [];
+      queue.push(text.trim());
+      this.#steering.set(steerKey, queue);
+      return { steered: true, turnId: active.turnId, session: active.session };
+    }
+    return this.send({ did, text, session, guided, onEvent });
+  }
+
+  /**
+   * The member's stop (PORCH-181 ac-7): aborts the member's active turn
+   * through the abort seam — the loop preserves the partial content,
+   * settles the turn honestly (never an error), and relays the stop live
+   * (the turn_end event names it). True when a turn was running.
+   */
+  stopTurn(did) {
+    const turn = this.#active.get(did);
+    if (!turn) return { stopped: false };
+    turn.controller.abort(new Error("The member stopped this turn."));
+    return { stopped: true, turnId: turn.turnId, session: turn.session };
   }
 
   /**
@@ -438,18 +490,42 @@ export class ConversationService {
     // the stream's, not ours).
     const before = (await entity.memory.bySession(session)).length;
     const sink = (event) => this.#emit(did, session, event, onEvent);
-    const turn = { turnId, sink, userEntryEmitted: false, session };
+    // PORCH-181 ac-7: the turn's abort seam — the stop control aborts the
+    // controller; the loop preserves the partial and settles honestly.
+    const controller = new AbortController();
+    const turn = { turnId, sink, userEntryEmitted: false, session, controller };
     this.#active.set(did, turn);
+    // PORCH-181 ac-8: the activity family rides the live envelope fan-out
+    // as the loop emits it — thinking, tool_call_start/end,
+    // provider_retry, turn_end — each naming its turn.
+    const liveEvent = (event) => {
+      const { type: kind, ...fields } = event ?? {};
+      if (typeof kind !== "string") return;
+      sink({ type: `conversation.${kind}`, did, session, turnId, ...fields });
+    };
+    // PORCH-181 ac-9: the pending-steer drain rides the loop's iteration
+    // boundary — the queue empties into the loop (the runtime appends the
+    // entries and reports each one here).
+    const steerKey = `${did}:${session}`;
+    const drainSteer = async () => {
+      const queued = this.#steering.get(steerKey) ?? [];
+      this.#steering.delete(steerKey);
+      return queued;
+    };
     let result;
     try {
       result = await entity.runTurn({
         text,
         session,
+        signal: controller.signal,
         onToken: (delta) => sink({ type: "conversation.token", did, session, turnId, delta }),
         // PORCH-168: every tool entry reports AS the loop appends it —
         // successes and hub-side refusals alike — so the pane renders the
         // turn's real tool activity live and a refusal never sits silent.
         onTool: ({ entry }) => sink({ type: "conversation.tool", did, session, turnId, entry }),
+        onEvent: liveEvent,
+        onSteer: drainSteer,
+        onSteered: (entry) => sink({ type: "conversation.entry", did, session, entry, steered: true }),
         // PORCH-168: the honest-capability law rides every turn's context —
         // capability questions answer from live registry verdicts.
         // PORCH-173: the remembered topics of record ride every turn's
@@ -463,6 +539,9 @@ export class ConversationService {
         // the member's personality ask rides — one law, one conversation
         // pattern, no separate mechanism.
         notes: [...(guided ? [PERSONALITY_GUIDE_LAW] : []), ...(await this.#turnNotes())],
+        // PORCH-181 ac-4: the cap of record — configurable per member
+        // (the option may resolve live); null rides the loop's default 50.
+        ...(this.#loopCap !== null ? { maxToolTurns: await this.#loopCap(did) } : this.#loopCapNumber !== null ? { maxToolTurns: this.#loopCapNumber } : {}),
       });
     } finally {
       this.#active.delete(did);
@@ -470,7 +549,7 @@ export class ConversationService {
     const fresh = (await entity.memory.bySession(session)).slice(before);
     const answer = [...fresh].reverse().find((entry) => entry.role === "agent") ?? null;
     const user = fresh.find((entry) => entry.role === "user") ?? null;
-    const settled = { turnId, session, user, answer, provenance: { provider: result.provenance.provider, providerClass: result.provenance.providerClass, modelId: result.provenance.modelId, at: result.provenance.at }, toolsUsed: Array.isArray(result.toolsUsed) ? result.toolsUsed : [], toolEntries: fresh.filter((entry) => entry.role === "tool") };
+    const settled = { turnId, session, user, answer, provenance: { provider: result.provenance.provider, providerClass: result.provenance.providerClass, modelId: result.provenance.modelId, at: result.provenance.at }, toolsUsed: Array.isArray(result.toolsUsed) ? result.toolsUsed : [], toolEntries: fresh.filter((entry) => entry.role === "tool"), ...(result.stopped ? { stopped: true, stopReason: result.stopReason ?? "member" } : {}), ...(result.capped ? { capped: true } : {}) };
     // PORCH-174: the guided exchange completes when its draft lands — the
     // law stops riding and the conversation returns to normal.
     if (guided && answer && personalityDraftOf(answer.text) && guidedKey) this.#guidedFlows.delete(guidedKey);
