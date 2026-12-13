@@ -140,6 +140,12 @@ test("ac-1/ac-3: the plain editor's read and save ride the versioned write path;
   assert.equal(saved.agent.name, "Rosie");
   assert.deepEqual(saved.personality.guidance, ["Keep the porch lights low at night.", "Call the kids by their nicknames."]);
 
+  // The same-millisecond repair of record (the PORCH-172/176 premise
+  // repair): the audit trail's ordering assertion rides real stamps — the
+  // clock moves forward before the second save so the two audit rows
+  // cannot land a tie (an honest ordering ambiguity, never re-pinned).
+  await new Promise((resolve) => setTimeout(resolve, 5));
+
   const edited = await mod.memberPersonalityService.save(MEMBER, { description: "A little quieter, same warmth." });
   assert.equal(edited.personality.version, 2, "an edit lands a NEW versioned instance");
   assert.deepEqual(edited.personality.guidance.length, 2, "guidance carries through untouched when the save names none");
