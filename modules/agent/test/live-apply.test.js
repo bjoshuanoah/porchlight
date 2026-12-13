@@ -49,6 +49,11 @@ test("an admin's profile swap applies to the running session on the next inferen
 
   const entity = runtime.agentFor("did:porch:alice"); // one entity per member, created before the swap
   const before = await entity.runTurn({ text: "hello" });
+  // The same-millisecond repair of record (the PORCH-172/176 premise
+  // repair): the provenance trail's ordering assertion rides real stamps —
+  // the clock moves forward before the swap so the two rides cannot land a
+  // tie (an honest ordering ambiguity, never re-pinned).
+  await new Promise((resolve) => setTimeout(resolve, 5));
   assert.equal(before.provenance.providerClass, "native-mlx");
   assert.equal(before.provenance.modelId, "gemma4:e2b-mlx");
   assert.ok(runtime.logsForMember("did:porch:alice").some((l) => l.line.includes(`profile Kids MLX`) && l.line.includes(kids._id)), "the first ride's provenance log names profile identity");

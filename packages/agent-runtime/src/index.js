@@ -16,6 +16,8 @@ export { TopicsStore } from "./topics.js";
 export { SessionsStore } from "./sessions.js";
 export { KeysetStore } from "./keyset.js";
 export { MemberStore, MapBackend, createMemberStores, STORE_SCOPES } from "./store.js";
+export { MemoryEngine, ENGINE_DEFAULTS } from "./engine.js";
+export { MEMORY_TOOLS, memoryToolDescriptors, MEMORY_TOOL_NAMES } from "./memory-tools.js";
 export { renderSoulInjection, normalizeSoul, DEFAULT_SOUL } from "./soul.js";
 export { McpClient, StdioTransport, MCP_PROTOCOL_VERSION } from "./mcp/client.js";
 export { AgentIsolationError } from "./errors.js";

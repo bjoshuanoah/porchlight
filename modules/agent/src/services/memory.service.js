@@ -42,15 +42,27 @@ function essentialsProjection(doc) {
   };
 }
 
-/** One remembered-topic row: state, who set it (attribution), when. */
-function topicProjection(name, count, record) {
+/**
+ * One topic row of the member's memory views: the runtime topic record's
+ * real shape (PORCH-178: title and summary from the JIT summarization, the
+ * tri-state curation fields of record) plus the curation attribution (who
+ * set the remembered state, when). The runtime record is the single store —
+ * this is a projection, never a copy.
+ */
+function topicProjection(topicRow, record) {
   return {
-    topic: name,
-    entries: count,
-    remembered: Boolean(record),
+    topic: topicRow.name,
+    title: topicRow.title ?? topicRow.name,
+    summary: topicRow.summary ?? null,
+    entries: topicRow.entryCount,
+    remembered: Boolean(record), // the topic carries a curation choice of record (remember / set-down / retire)
     state: record ? record.action : null,
     setBy: record ? record.actor : null,
     at: record ? record.at : null,
+    keepInMemoryManuallySet: Boolean(topicRow.keepInMemoryManuallySet),
+    deprecated: Boolean(topicRow.deprecated),
+    deprecatedManuallySet: Boolean(topicRow.deprecatedManuallySet),
+    pendingDeprecation: Boolean(topicRow.pendingDeprecation),
   };
 }
 
@@ -124,7 +136,7 @@ export class MemberMemoryService {
     return {
       agent: agentProjection(agent),
       essentials: essentialsProjection(essentials),
-      topics: topicRows.map((t) => topicProjection(t.name, t.entryCount, curation.get(t.name) ?? null)),
+      topics: topicRows.map((t) => topicProjection(t, curation.get(t.name) ?? null)),
       history: { entries: eligible.slice(windowStart), hasMore: windowStart > 0 },
     };
   }
@@ -150,7 +162,7 @@ export class MemberMemoryService {
     ]);
     return {
       agent: agentProjection(agent),
-      topics: topicRows.map((t) => topicProjection(t.name, t.entryCount, curation.get(t.name) ?? null)),
+      topics: topicRows.map((t) => topicProjection(t, curation.get(t.name) ?? null)),
     };
   }
 
@@ -173,6 +185,17 @@ export class MemberMemoryService {
     return this.#memberCurate(did, topic, "set-down");
   }
 
+  /**
+   * The member's tri-state curation write of record (PORCH-178): remember
+   * / set-down / retire / un-retire — all four ride the runtime's memory
+   * state path (the guards live runtime-side); the runtime's topic record
+   * is the state of record and the stream record is the attribution trail.
+   * @returns {Promise<{agent: object, topic: object}>}
+   */
+  async memberCurate(did, topic, action) {
+    return this.#memberCurate(did, topic, action);
+  }
+
   async #memberCurate(did, topic, action) {
     this.#requireStore();
     const entity = await this.#entity(did);
@@ -187,8 +210,8 @@ export class MemberMemoryService {
     // topics of record live (the one store; nothing invented client-side).
     this.conversations.emitTopic(did, { topic: name });
     const record = (await entity.memory.curationState()).get(name) ?? null;
-    const count = (await entity.topics.list()).find((t) => t.name === name)?.entryCount ?? 0;
-    return { agent: agentProjection(await this.agents.forMember(did)), topic: topicProjection(name, count, record) };
+    const row = (await entity.topics.byName(name)) ?? { name, entryCount: 0 };
+    return { agent: agentProjection(await this.agents.forMember(did)), topic: topicProjection(row, record) };
   }
 
   /**

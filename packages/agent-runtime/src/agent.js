@@ -17,6 +17,8 @@ import { KeysetStore } from "./keyset.js";
 import { createMemberStores } from "./store.js";
 import { AgentCurationError } from "./errors.js";
 import { renderSoulInjection, DEFAULT_SOUL, normalizeSoul } from "./soul.js";
+import { MemoryEngine } from "./engine.js";
+import { memoryToolDescriptors, MEMORY_TOOL_NAMES } from "./memory-tools.js";
 
 /** @typedef {import("./runtime.js").AgentRuntime} AgentRuntime */
 
@@ -44,6 +46,19 @@ export class AgentEntity {
 		this.memory = new MemoryStream({ store: this.#stores.memory, topics: this.topics });
 		this.sessions = new SessionsStore({ store: this.#stores.sessions });
 		this.keyset = new KeysetStore({ store: this.#stores.keyset });
+		// PORCH-178: the memory architecture of record — summarization,
+		// curation guards, context assembly, and the memory tool family all
+		// live on the engine bound to this entity's stores.
+		this.engine = new MemoryEngine({
+			memberId,
+			memory: this.memory,
+			topics: this.topics,
+			sessions: this.sessions,
+			stores: this.#stores,
+			runtime,
+			soul: () => this.soulInjection(),
+			config: runtime.engineConfig,
+		});
 		runtime.logLine(memberId, "agent entity created");
 	}
 
@@ -92,30 +107,54 @@ export class AgentEntity {
 	}
 
 	#toolDescriptors() {
-		return this.#runtime.tools ? this.#runtime.tools.list() : [];
+		const registered = this.#runtime.tools ? this.#runtime.tools.list() : [];
+		return [...registered, ...memoryToolDescriptors()];
 	}
 
-	// ——— PORCH-173: member memory management — the curation seams of record ———
+	// ——— PORCH-173/178: member memory management — the curation seams of record ———
 	//
-	// A curation record is stream content ({MemoryStream.curate}), never a
-	// separate store. Two write paths, one store, one precedence law: the
-	// member's remember/set-down is protected in BOTH directions — an
-	// agent-side write against a member-protected topic refuses fail closed
-	// and lands on the refusal trail (the agent never does more than its
-	// member chose). Full history keeps every word under every curation.
+	// The state of record is the TOPIC RECORD's tri-state fields
+	// {keepInMemory, keepInMemoryManuallySet, deprecated, deprecatedManuallySet}
+	// (MC-I-064 TS 2); the stream curation records are the attribution trail
+	// of every write. Two write paths, one store, one precedence law: the
+	// member's choice is protected in BOTH directions — an agent-side write
+	// against a member-protected topic refuses fail closed and lands on the
+	// refusal trail (the agent never does more than its member chose). Full
+	// history keeps every word under every curation.
 
 	/**
-	 * The member's own memory curation (the "agent remembers this topic"
-	 * member write): always allowed — the member's memory is the member's
-	 * own, and their choice of record is law from the moment it lands.
-	 * @param {{ action: "remember"|"set-down", topic: string, at?: string }} input
-	 * @returns {Promise<object>} the appended curation record
+	 * The member's own memory curation (tri-state, PORCH-178): `remember`
+	 * (promote), `set-down` (not remembered), `retire` (deprecate — the
+	 * member's own action IS the confirmation the ask-first rule requires),
+	 * and `un-retire` (returns a retired topic — member-only by design; no
+	 * agent path exists, ever). Always allowed — the member's memory is the
+	 * member's own, and their choice of record is law from the moment it
+	 * lands.
+	 * @param {{ action: "remember"|"set-down"|"retire"|"un-retire", topic: string, at?: string }} input
+	 * @returns {Promise<object>} the appended attribution record
 	 */
 	async memberCurate({ action, topic, at }) {
-		const actor = "member";
-		const record = await this.memory.curate({ action, topic, actor, at });
+		this.#curateActionGuard(action, ["remember", "set-down", "retire", "un-retire"]);
+		const record = await this.engine.memberCurate({ action, topic, at });
 		this.#runtime.logLine(this.member.id, `member memory: ${action} “${topic}”`);
 		return record;
+	}
+
+	/**
+	 * The member's retirement of a topic (PORCH-178 pair-7 write path) —
+	 * the confirmation-landing seam for `pendingDeprecation` asks.
+	 */
+	async memberRetire({ topic, at } = {}) {
+		return this.memberCurate({ action: "retire", topic, at });
+	}
+
+	/**
+	 * The member's return of a retired topic — the ONLY un-retirement
+	 * write path in the runtime (the agent has none; manage_topic_memory
+	 * refuses it).
+	 */
+	async memberUnRetire({ topic, at } = {}) {
+		return this.memberCurate({ action: "un-retire", topic, at });
 	}
 
 	/**
@@ -134,30 +173,32 @@ export class AgentEntity {
 	}
 
 	/**
-	 * The agent's own curation write ("the agent curates on its own as it
-	 * works"): refuses fail closed when the topic is member-protected —
-	 * the member chose, and a curation refusal audits and trails exactly
-	 * like a delegation refusal. Otherwise the record lands with agent
-	 * attribution (the honest view renders member-set vs agent-curated).
+	 * The agent's own curation write (promote/demote): refuses fail closed
+	 * when the member's choice protects the topic — the tri-state
+	 * manual-set flags or any member curation record — and lands on the
+	 * refusal trail (the agent never does more than its member chose).
+	 * Deprecation is NOT an agent write here: it rides manage_topic_memory's
+	 * ask-first path (agentDeprecate), and un-deprecation has no agent path.
 	 * @param {{ action: "remember"|"set-down", topic: string, at?: string }} input
-	 * @returns {Promise<object>} the appended curation record
+	 * @returns {Promise<object>} the appended attribution record
 	 */
 	async agentCurate({ action, topic, at }) {
-		if (await MemoryStream.topicIsMemberProtected(this.memory, topic)) {
-			const attempt = { memberId: this.member.id, topic, action };
-			this.#runtime.logRefusal({
-				kind: "curation",
-				...attempt,
-				reason: "a member choice of record protects this topic — agent curation never overrides a member remember or set-down",
-			});
-			throw new AgentCurationError(
-				`refused ${action} on topic ${JSON.stringify(topic)} for member ${this.member.id}: the member's own curation of record protects this topic`,
-				attempt,
-			);
+		this.#curateActionGuard(action, ["remember", "set-down"]);
+		try {
+			const record = await this.engine.agentCurate({ action, topic, at });
+			this.#runtime.logLine(this.member.id, `agent memory: ${action} “${topic}”`);
+			return record;
+		} catch (failure) {
+			// The refusal shape the hub's audit seam consumes: an
+			// AgentCurationError carrying the runtime's plain-language reason.
+			throw failure instanceof AgentCurationError ? failure : new AgentCurationError(failure.message, { memberId: this.member.id, topic, action });
 		}
-		const record = await this.memory.curate({ action, topic, actor: "agent", at });
-		this.#runtime.logLine(this.member.id, `agent memory: ${action} “${topic}”`);
-		return record;
+	}
+
+	#curateActionGuard(action, allowed) {
+		if (!allowed.includes(action)) {
+			throw new TypeError(`${action == null ? "a" : JSON.stringify(action)} is not a curation action of record — one of ${allowed.join(", ")}`);
+		}
 	}
 
 	/**
@@ -202,15 +243,13 @@ export class AgentEntity {
 		return authority;
 	}
 
-	#toChatMessage(entry) {
-		const role = entry.role === "agent" ? "assistant" : entry.role;
-		return { role, content: entry.text };
-	}
-
 	/**
-	 * One agent turn: append the member's input, render the SOUL injection,
-	 * resolve the running history, call the inference seam, execute any tool
-	 * calls under member-derived authority, and settle the final answer —
+	 * One agent turn: append the member's input, assemble the turn's
+	 * context through the memory engine (SOUL injection, the [Memory]
+	 * section — carry-forward plus the session's prior topics as summaries
+	 * — and the bounded active window), call the inference seam, execute
+	 * any tool calls — memory tools on the agent's own stream, registry
+	 * tools under member-derived authority — and settle the final answer,
 	 * with the provenance line of record on every inference.
 	 *
 	 * Streaming: an optional `onToken(delta: string)` callback forwards the
@@ -223,43 +262,56 @@ export class AgentEntity {
 	 * `entry` is the settled memory row of record (role "tool"). The loop
 	 * appends first, reports second: the report never rides ahead of the
 	 * record, and the callback is observational only (never a write path).
-	 * An optional `notes: string[]` rides the system message (rendered
-	 * after the SOUL injection); the caller carries standing family laws —
-	 * the loop invents none.
+	 * Memory tools report the same way: they are the agent's own stream
+	 * operations (PORCH-178), never registry/delegation/audit traffic.
+	 *
+	 * An optional `notes: string[]` still rides the system message (the
+	 * caller's standing family laws — the loop invents none); the memory
+	 * ride itself is the engine's.
+	 *
+	 * PORCH-178 topics: an explicit `topic` that differs from the
+	 * conversation's active topic is a manual new topic (the runtime's
+	 * topic-boundary flow; the outgoing topic enters the summarization
+	 * pipeline). Without an explicit topic the conversation rides its
+	 * active pointer, and after every settled turn the always-on drift
+	 * cycle runs (debounced, never erroring the turn).
 	 *
 	 * @param {{ text: string, topic?: string, session?: string, maxToolTurns?: number, onToken?: (delta: string) => void, onTool?: (event: { tool: string, ok: boolean, error: string | null, entry: object }) => void, notes?: string[] }} input
 	 * @returns {Promise<{ text: string, provenance: object, toolsUsed: string[] }>}
 	 */
-	async runTurn({ text, topic = "general", session, maxToolTurns = 6, onToken, onTool, notes }) {
+	async runTurn({ text, topic = null, session, maxToolTurns = 6, onToken, onTool, notes }) {
 		if (typeof text !== "string" || text.length === 0) {
 			throw new TypeError("AgentEntity.runTurn: text required");
+		}
+		if ((topic !== null && topic !== undefined) && (typeof topic !== "string" || topic.trim().length === 0)) {
+			throw new TypeError("AgentEntity.runTurn: topic must be a non-empty string when given");
 		}
 		if (session !== undefined && (typeof session !== "string" || session.trim().length === 0)) {
 			throw new TypeError("AgentEntity.runTurn: session must be a non-empty string");
 		}
 		const sid = session ?? SESSION_DEFAULT;
-		// The conversation's own history is the context of record (PORCH-172):
-		// one session on the member's memory stream, read by session — the
-		// other conversations' entries never ride this turn's assembly, and
-		// the default conversation coalesces the pre-session single-pane
-		// history. Nothing is read from anywhere but the one stream.
-		const chat = async () => (await this.memory.bySession(sid)).map((e) => this.#toChatMessage(e));
-		await this.topics.ensure(topic);
-		await this.memory.append({ role: "user", text, topic, session: sid });
+		// The active topic of record: the conversation's pointer, or a
+		// manual new topic when the caller named one explicitly (the
+		// runtime's boundary move — the outgoing topic enters the
+		// summarization pipeline, nothing rewritten).
+		const resolved = await this.engine.resolveTopic({ session: sid, explicitTopic: topic ?? undefined });
+		const activeTopic = resolved.topic;
+		await this.topics.ensure(activeTopic);
+		await this.memory.append({ role: "user", text, topic: activeTopic, session: sid });
 		const toolsUsed = [];
-		// The caller's standing laws ride the system message after the SOUL
-		// injection — observational context the member-facing surface carries
-		// (PORCH-168's honest-capability law); the loop invents none.
-		const noteRide = Array.isArray(notes) && notes.length > 0 ? `\n\n${notes.join("\n\n")}` : "";
 
 		for (let turn = 0; ; turn++) {
-			const messages = [
-				{ role: "system", content: `${await this.soulInjection()}${noteRide}` },
-				...(await chat()),
-			];
 			if (turn >= maxToolTurns) {
 				throw new Error(`agent loop exceeded maxToolTurns (${maxToolTurns}) without a settled answer — never silent`);
 			}
+			// The context of record (PORCH-178): SOUL + the caller's laws +
+			// the [Memory] section — carried topics (title + summary +
+			// topicId cross-session; [DEPRECATED] title-only) + the
+			// conversation's prior topics as summaries — over the bounded
+			// active window in full. The prefix never carries raw full
+			// history; the one store keeps every word retrievable.
+			const assembly = await this.engine.assemble({ session: sid, notes });
+			const messages = [{ role: "system", content: assembly.system }, ...assembly.window];
 
 			const response = await this.#runtime.inference.complete({
 				memberId: this.member.id,
@@ -282,33 +334,61 @@ export class AgentEntity {
 
 			const calls = Array.isArray(response?.toolCalls) ? response.toolCalls : [];
 			if (calls.length === 0) {
-				await this.memory.append({ role: "agent", text: String(response?.text ?? ""), topic, session: sid });
+				await this.memory.append({ role: "agent", text: String(response?.text ?? ""), topic: activeTopic, session: sid });
+				this.#postTurn(sid);
 				return { text: String(response?.text ?? ""), provenance: this.lastProvenance, toolsUsed };
 			}
 
-			await this.memory.append({ role: "agent", text: String(response?.text ?? ""), topic, session: sid });
+			await this.memory.append({ role: "agent", text: String(response?.text ?? ""), topic: activeTopic, session: sid });
 			for (const call of calls) {
 				if (!call || typeof call.name !== "string" || !call.name) {
 					throw new Error("inference returned a tool call without a name — refusing the turn");
 				}
 				let outcome;
-				try {
-					const authority = await this.#resolveAuthority();
-					const result = await this.#runtime.tools.execute(call.name, call.args ?? {}, authority);
-					outcome = { ok: true, result: result ?? null };
-					toolsUsed.push(call.name);
-				} catch (err) {
-					this.#runtime.logRefusal({ kind: "tool", memberId: this.member.id, tool: call.name, reason: err.message });
-					outcome = { ok: false, error: err.message };
+				if (MEMORY_TOOL_NAMES.includes(call.name)) {
+					// The agent's own stream operation (PORCH-178): no
+					// registry, no authority resolution, no delegation check,
+					// no audit row — the agent's memory is its own.
+					try {
+						const result = await this.engine.executeMemoryTool(call.name, call.args ?? {}, { session: sid });
+						outcome = { ok: true, result: result ?? null };
+						toolsUsed.push(call.name);
+					} catch (err) {
+						this.#runtime.logRefusal({ kind: "memory-tool", memberId: this.member.id, tool: call.name, reason: err.message });
+						outcome = { ok: false, error: err.message };
+					}
+				} else {
+					try {
+						const authority = await this.#resolveAuthority();
+						const result = await this.#runtime.tools.execute(call.name, call.args ?? {}, authority);
+						outcome = { ok: true, result: result ?? null };
+						toolsUsed.push(call.name);
+					} catch (err) {
+						this.#runtime.logRefusal({ kind: "tool", memberId: this.member.id, tool: call.name, reason: err.message });
+						outcome = { ok: false, error: err.message };
+					}
 				}
 				// The record first, the report second (PORCH-168): the entry is
 				// the stream of record; onTool observes it — refusals included,
 				// so the conversation surface can render them inline.
-				const entry = await this.memory.append({ role: "tool", text: JSON.stringify(outcome), topic, session: sid, tool: call.name });
+				const entry = await this.memory.append({ role: "tool", text: JSON.stringify(outcome), topic: activeTopic, session: sid, tool: call.name });
 				if (typeof onTool === "function") {
 					onTool({ tool: entry.tool, ok: outcome.ok, error: outcome.ok ? null : outcome.error ?? null, entry });
 				}
 			}
 		}
+	}
+
+	/**
+	 * The always-on drift cycle fires after every settled turn,
+	 * fire-and-forget: a failure inside the cycle (a provider hiccup, an
+	 * unparseable drift reply) lands on the runtime's own trail and never
+	 * errors the settled turn.
+	 * @returns {void}
+	 */
+	#postTurn(sid) {
+		this.engine
+			.driftCycle({ session: sid })
+			.catch((failure) => this.#runtime.logLine(this.member.id, `drift cycle skipped: ${failure?.message ?? "unknown failure"}`));
 	}
 }

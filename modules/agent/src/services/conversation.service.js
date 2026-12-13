@@ -221,6 +221,11 @@ export class ConversationService {
   #runtime;
   #pending = new Map();
   #curate;
+  // PORCH-178: the member's last-active conversation of record — when the
+  // member's next turn (or open) names a different conversation, the
+  // previous one settles its memories (the session-exit summarization
+  // trigger, fire-and-forget, never erroring the settled turn).
+  #lastSession = new Map();
   // PORCH-174: the guided personality flows of record (member:session keys)
   // — the law rides every turn of an in-flight definition until its draft
   // lands. Service-instance state: the conversation history still carries
@@ -282,6 +287,19 @@ export class ConversationService {
     }
     this.#requireStore();
     const sid = await this.#resolveSession(did, session);
+    // PORCH-178 session-exit: the member left their previous conversation
+    // (they send into, or open, a different one) — the runtime settles
+    // that conversation's touched memories on the summarization pipeline.
+    // Fire-and-forget: a summarization failure is on the runtime's trail,
+    // never an error on this turn.
+    const previous = this.#lastSession.get(did);
+    if (previous && previous !== sid) {
+      this.#runtime
+        .agentFor(did)
+        .engine.exitSession(previous)
+        .catch((failure) => this.#runtime.logLine(did, `session-exit settlement skipped: ${failure?.message ?? "unknown failure"}`));
+    }
+    this.#lastSession.set(did, sid);
     // One turn at a time per member: the turn's emissions stay in order,
     // and the memory stream never races itself.
     // PORCH-174: the member's personality ask rides the guided law — the
@@ -444,7 +462,7 @@ export class ConversationService {
         // PORCH-174: the guided personality-definition law rides the turn
         // the member's personality ask rides — one law, one conversation
         // pattern, no separate mechanism.
-        notes: [...(guided ? [PERSONALITY_GUIDE_LAW] : []), ...(await this.#turnNotes(entity, did, session))],
+        notes: [...(guided ? [PERSONALITY_GUIDE_LAW] : []), ...(await this.#turnNotes())],
       });
     } finally {
       this.#active.delete(did);
@@ -524,33 +542,18 @@ export class ConversationService {
   }
 
   /**
-   * The standing notes of one turn (PORCH-173): the capability law of
-   * record (PORCH-168) plus the remembered topics' full-fidelity content —
-   * the carry-forward ride. Member-remembered and agent-curated topics
-   * ride alike; a set-down's topic is absent while the full history keeps
-   * every word untouched. Empty remembered set → no memory note, nothing
-   * invented.
+   * The standing laws of one turn: the capability law of record (PORCH-168)
+   * and, when the member asked, the guided personality law (PORCH-174).
+   * PORCH-178 moved the memory carry out of the module entirely — the
+   * runtime's memory engine assembles the [Memory] section (remembered
+   * topics ride title + summary + topicId cross-session; retired topics
+   * title-only; demoted ones ride nothing; the bounded active window is
+   * the only full-fidelity context and the prefix never carries raw full
+   * history). The module no longer rides memory content — one assembly,
+   * the runtime's, never a member-side copy.
    */
-  async #turnNotes(entity, did, session) {
-    const remembered = await entity.rememberedTopics();
-    if (remembered.length === 0) return [CAPABILITY_LAW];
-    // The conversation's own rows ride the turn's context by construction —
-    // the memory note carries only what is NOT already riding (a fork's
-    // copies or the standing conversation's own history): one store, no
-    // double-ride, full fidelity either way.
-    const riding = new Set((await entity.memory.bySession(session ?? SESSION_DEFAULT)).map((e) => e.id));
-    const blocks = [];
-    for (const { topic } of remembered) {
-      const rows = (await entity.memory.byTopic(topic)).filter((e) => e.role !== "curation" && !riding.has(e.id));
-      if (rows.length === 0) continue;
-      blocks.push(`Topic “${topic}”: ${rows.map((e) => (e.role === "user" ? `the member said: ${e.text}` : e.role === "tool" ? `a home tool answered: ${e.text}` : `you answered: ${e.text}`)).join(" · ")}`);
-    }
-    if (blocks.length === 0) return [CAPABILITY_LAW];
-    return [
-      CAPABILITY_LAW,
-      "These are the topics you remember — the member's choices and the topics you carry. Their content rides with you into every conversation, including one that never mentions them; carry it naturally into your answers:",
-      ...blocks,
-    ];
+  async #turnNotes() {
+    return [CAPABILITY_LAW];
   }
 
   /** The default (standing) conversation record of record — minted on demand. */
