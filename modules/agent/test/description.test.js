@@ -18,7 +18,7 @@ import express from "express";
 import { MapBackend } from "@porchlight/agent-runtime";
 
 import { makeAgentHub, assertDenied } from "./helpers/fixture.js";
-import { createIdentityTools, DESCRIPTION_TOOL, DESCRIPTION_NOTICE } from "../src/tools/identity-tools.js";
+import { DESCRIPTION_TOOL, DESCRIPTION_NOTICE } from "../src/tools/identity-tools.js";
 import { FIRST_CHAT_LAW } from "../src/services/conversation.service.js";
 import { agentProjection, memberAgentView } from "../src/services/agents.service.js";
 
@@ -70,6 +70,7 @@ const systemOf = (call) => call?.messages?.find((message) => message.role === "s
 
 test("ac-1: every turn's composed context carries the description full-fidelity beside the identity line, and the runtime's durable store stays untouched", async () => {
   const { mod, calls, ready } = makeDescriptionHub();
+  await ready; // the assigned profile the turn rides
   await mod.memberAgentService.create({ actorDid: MEMBER, name: "Luna" });
   await mod.memberAgentService.saveMyDescription({ actorDid: MEMBER, description: DESCRIPTION });
 
@@ -256,6 +257,7 @@ await mod.memberAgentService.create({ actorDid: MEMBER, name: "Luna" });
 
 test("ac-4: a populated description never fires the offer, and a migrated member never fires it (predicate pin)", async () => {
   const { mod, store, calls, ready } = makeDescriptionHub();
+  await ready; // the assigned profile the turn rides
   await mod.memberAgentService.create({ actorDid: MEMBER, name: "Luna" });
   await mod.memberAgentService.saveMyDescription({ actorDid: MEMBER, description: DESCRIPTION });
   await mod.conversationService.send({ did: MEMBER, text: "Hello?" });
