@@ -68,6 +68,13 @@ export class DeviceAdapterManager {
     return Array.isArray(verbs) ? verbs.filter((verb) => typeof verb === "string") : [];
   }
 
+  async supportsCommand(device, command) {
+    const adapter = this.resolve(device);
+    if (!adapter) return false;
+    if ((await this.commandsFor(device)).includes(command)) return true;
+    return adapter.supportsCommand?.({ device, command }) === true;
+  }
+
   /**
    * One bounded send: resolves { state, at } on confirmed read-back, fails
    * typed E_DEVICE_UNREACHABLE with the plain-language reason otherwise.

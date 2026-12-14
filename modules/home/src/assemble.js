@@ -155,6 +155,12 @@ export function assembleHomeModule(store, options = {}) {
     ? (did, deviceId) => options.registeredDeviceKey(did, deviceId)
     : null;
   const adapters = options.adapters ?? new DeviceAdapterManager();
+  if (options.matterAdapter) adapters.register(options.matterAdapter);
+  adapters.onReport(async ({ deviceRef, state, source, at } = {}) => {
+    if (!deviceRef) return;
+    const device = await devices.findOne({ "adapter.binding": String(deviceRef) });
+    if (device) await deviceService.reportState({ deviceId: device._id, state, source, at });
+  });
 
   const homeService = new HomeService(homes, homeMembers, {
     verifySession,
@@ -225,7 +231,7 @@ export function assembleHomeModule(store, options = {}) {
   const discoveries = options.discoveries ?? new DeviceDiscoveries();
   const discoveryService = new DiscoveryService(
     discoveryCandidates, discoveryCredentials, homeService, deviceService,
-    audit, discoveries, { verifySession, registeredDeviceKey }, now,
+    audit, discoveries, { verifySession, registeredDeviceKey }, now, options.matterAdapter ?? null,
   );
 
   // PORCH-160: discovery-first camera onboarding. The camera scan pipeline

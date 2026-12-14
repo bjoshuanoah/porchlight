@@ -40,10 +40,10 @@ export class DiscoveryService {
    *     onboarding path of record (register + read-back, one code path).
    * @param {import("./audit.service.js").HomeAuditService} audit
    * @param {import("./discovery.registry.js").DeviceDiscoveries} discoveries
-   * @param {{ verifySession, registeredDeviceKey }} identity
    * @param {() => string} [now]
+   * @param {import("./matter.adapter.js").MatterAdapter|null} [matterAdapter]
    */
-  constructor(candidates, credentials, homes, devices, audit, discoveries, identity, now = defaultNow) {
+  constructor(candidates, credentials, homes, devices, audit, discoveries, identity, now = defaultNow, matterAdapter = null) {
     this.candidates = candidates;
     this.credentials = credentials;
     this.homes = homes;
@@ -53,6 +53,7 @@ export class DiscoveryService {
     this.verifySession = identity.verifySession;
     this.registeredDeviceKey = identity.registeredDeviceKey ?? null;
     this.now = now;
+    this.matterAdapter = matterAdapter;
   }
 
   /**
@@ -158,15 +159,34 @@ export class DiscoveryService {
         }
       }
     }
+    let commissioned = null;
+    if (candidate.adapterName === "matter") {
+      if (!this.matterAdapter) {
+        return fail("E_MATTER_UNAVAILABLE", "The Matter controller is not ready on this hub. Check the hub setup, then try again.");
+      }
+      const pairingCode = readField(payload?.credentials, "pairingCode");
+      if (!pairingCode) return fail("E_CREDENTIALS_REQUIRED", "Enter this device's 11-digit pairing code to continue.");
+      commissioned = await this.matterAdapter.commission({ address: candidate.address, pairingCode });
+    }
     const regPayload = {
       name: typeof payload?.name === "string" && payload.name.trim() ? payload.name : candidate.name ?? `${candidate.vendor ?? candidate.deviceClass ?? "Discovered device"} ${candidate.address}`,
       areaId: payload?.areaId,
-      // Capability read: the candidate's readable capabilities, otherwise
-      // the owner names them at confirm (register's validator stays exact).
-      capabilities: candidate.capabilities?.length ? candidate.capabilities : (Array.isArray(payload?.capabilities) ? payload.capabilities : []),
-      adapter: { name: candidate.adapterName, binding: candidate.binding ?? candidate.address },
+      capabilities: commissioned?.capabilities ?? (candidate.capabilities?.length ? candidate.capabilities : (Array.isArray(payload?.capabilities) ? payload.capabilities : [])),
+      adapter: {
+        name: candidate.adapterName,
+        binding: commissioned?.binding ?? candidate.binding ?? candidate.address,
+      },
     };
-    const { device } = await this.devices.registerForActor({ did, homeId, payload: regPayload });
+    let device;
+    try {
+      ({ device } = await this.devices.registerForActor({
+        did, homeId, payload: regPayload,
+        ...(commissioned ? { initialState: commissioned.state, stateConfirmedAt: commissioned.at } : {}),
+      }));
+    } catch (cause) {
+      if (commissioned) await this.matterAdapter.rollback(commissioned.binding);
+      throw cause;
+    }
     if (candidate.requiresCredentials && !candidate.credentialTransient
       && (payload?.credentials && typeof payload.credentials === "object")) {
       // Credentials once, at confirm — the hub remembers (its OWN store; no

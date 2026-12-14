@@ -15,7 +15,7 @@ import type { FrontDoorAccountService, FrontDoorDeviceService } from "./routes/f
 import { assembleIdentityModule, treatAvatar } from "@porchlight/identity";
 import { assembleSocialModule } from "@porchlight/social";
 import { assembleAgentModule } from "@porchlight/agent";
-import { assembleHomeModule, createHttpEngineAdapter, createMqttEngineConsumer, createEngineBrowse, ENGINE_DETECTIONS_PREFIX, DeviceDiscoveries, createMdnsDiscoverer, createSsdpDiscoverer, createCameraScanPipeline } from "@porchlight/home";
+import { assembleHomeModule, createHttpEngineAdapter, createMqttEngineConsumer, createEngineBrowse, ENGINE_DETECTIONS_PREFIX, DeviceDiscoveries, createMdnsDiscoverer, createSsdpDiscoverer, createCameraScanPipeline, MatterAdapter, createMatterController } from "@porchlight/home";
 import type { EngineAdapter, EngineSeamConfig, HomeModule } from "@porchlight/home";
 import { TRACKED_CLASSES, extendTrackedVocabulary } from "@porchlight/overwatch";
 import mqtt from "mqtt";
@@ -593,6 +593,12 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
     const discoveries = new DeviceDiscoveries({});
     discoveries.register(createMdnsDiscoverer());
     discoveries.register(createSsdpDiscoverer());
+    // PORCH-185: the Matter controller and its fabric live on the hub. The
+    // adapter owns commissioning and all later LAN exchanges; the app only
+    // submits the owner's one-time code to that operation.
+    const matterAdapter = new MatterAdapter({
+      controller: () => createMatterController({ storagePath: join(options.homeRoot ?? options.bootstrap.configDir, "matter") }),
+    });
     // PORCH-160: camera-class discovery of record — ONVIF device discovery
     // first-class (WS-Discovery probe), the camera-class mDNS/SSDP
     // advertisements, and the RTSP-class probe of the discovered hosts.
@@ -626,6 +632,7 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       onEngineEvent,
       // PORCH-161: the discovery seam implementations.
       discoveries,
+      matterAdapter,
       // PORCH-160: the camera-class scan pipeline.
       cameraDiscoveries,
       log: options.log ?? null,
