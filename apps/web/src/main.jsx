@@ -2156,7 +2156,7 @@ function App() {
   // bare /settings defaults to the first ruled item.
   else if (route === "/settings/me" || route.startsWith("/settings/me/")) {
     const parts = route.split("/").filter(Boolean);
-    page = <UserSettingsShell {...props} mode={mode} form={settingsForm}
+    page = <UserSettingsShell {...props} form={settingsForm}
       group="you" item={parts[2] ?? "agent"} />;
   }
   else if (route === "/settings" || route.startsWith("/settings/")) {
