@@ -173,6 +173,9 @@ export function assembleHomeModule(store, options = {}) {
     registeredDeviceKey,
     orgId: options.orgId ?? null,
     now,
+    // PORCH-195: the homes read vertical's audit family of record — the
+    // registry tool's homes read lands its agent-attributed rows here.
+    audit,
   });
   const areaService = new AreaService(areas, homeService, now, { devices });
   const deviceService = new DeviceService(devices, areas, homeService, audit, adapters, { verifySession, registeredDeviceKey }, now);
@@ -338,7 +341,11 @@ export function assembleHomeModule(store, options = {}) {
   // live). The agent tool registry consumes this through injected callbacks;
   // the agent module imports no home source (CI-enforced boundary).
   const toolSurface = {
-    homes: ({ did }) => homeService.homesForActor({ did }),
+    /** GET /homes: the one homes read of record (list() and this seam are
+      * projections over it); `detail` carries the agent tool attribution,
+      * the seam stamps the agent source (the command seam's pattern). */
+    homes: ({ did, detail = null }) =>
+      homeService.homesForActor({ did, detail: detail ? { source: "agent", ...detail } : null }),
     /** GET /homes/:homeId (the controller surfaces() payload), session-free. */
     status: ({ did, homeId }) => homeService.surfacesForActor({ did, homeId }),
     listDevices: ({ did, homeId }) => deviceService.listForActor({ did, homeId }),

@@ -220,6 +220,7 @@ test("PORCH-149: no-hidden-API — every registered tool resolves to a route the
 		}
 	}
 	for (const [tool, uiRoute] of [
+		[HOME_TOOLS.homesRead, "GET /homes"],
 		[HOME_TOOLS.deviceList, "GET /homes/:homeId/devices"],
 		[HOME_TOOLS.deviceCommand, "POST /devices/:deviceId/command"],
 		[HOME_TOOLS.sceneRun, "POST /scenes/:sceneId/run"],
@@ -276,6 +277,143 @@ test("PORCH-149 delegation e2e: the visiting member's agent produces exactly the
 async function hubRows(world: Awaited<ReturnType<typeof setupWorld>>, name: string): Promise<unknown[]> {
 	return world.hub.db.collection(name).find({});
 }
+
+/* ---- PORCH-195: the homes read ------------------------------------------- */
+
+/** A scripted provider that records each round's payload (tools, messages). */
+function capturingScriptedProvider(script: object[]) {
+	const queue = [...script];
+	const rounds: Array<{ tools?: Array<{ name?: string }>; messages?: Array<Json> }> = [];
+	return {
+		name: "scripted",
+		providerClass: "local-server" as const,
+		complete: async (call: { tools?: Array<{ name?: string }>; messages?: Array<Json> }) => {
+			rounds.push({ tools: call?.tools, messages: call?.messages });
+			return queue.shift() ?? { text: "settled", toolCalls: [] };
+		},
+		rounds,
+	};
+}
+
+function toolResults(rows: Array<Json>): Array<Json> {
+	return rows
+		.filter((row) => row.role === "tool")
+		.map((row) => JSON.parse(String(row.text)) as Json)
+		.map((parsed) => parsed.result as Json);
+}
+
+test("PORCH-195 homes-read ac-1: the homes read executes through the registry over the home module's homes read vertical, resolves exactly the member's reach, and lands agent-attributed audit rows", async (t) => {
+	const world = await setupWorld(t);
+	const runtime = runtimeFor(world, [
+		// The owner's turn: the homes read, answered from the real vertical.
+		{ text: "", toolCalls: [{ name: "home_list_homes", args: {} }] },
+		{ text: "You can reach Fieldstone and Lakeside." },
+	]);
+	const ownerEntity = runtime.agentFor(world.owner.did);
+	const ownerTurn = await ownerEntity.runTurn({ text: "what homes do I have?" });
+	assert.deepEqual(ownerTurn.toolsUsed, ["home_list_homes"]);
+	const ownerListed = toolResults([...(await ownerEntity.memory.all())] as unknown as Array<Json>).find(
+		(value) => Array.isArray(value),
+	) as Json[];
+	assert.deepEqual(ownerListed.map((home) => home.name).sort(), ["Fieldstone", "Lakeside"], "the composed answer names the member's real homes");
+	assert.equal(
+		ownerListed.every((home) => home.accessClass === "owner-membership" && (home.scopes === null || home.scopes === undefined)),
+		true,
+	);
+
+	// The visiting member's read resolves exactly the parent-distributed
+	// family grant: one home, the granted one, never the other home.
+	const visitorRuntime = runtimeFor(world, [
+		{ text: "", toolCalls: [{ name: "home_list_homes", args: {} }] },
+		{ text: "You can reach Fieldstone." },
+	]);
+	const visitorEntity = visitorRuntime.agentFor(world.visitorDid);
+	const visitorTurn = await visitorEntity.runTurn({ text: "what homes can I reach?" });
+	assert.deepEqual(visitorTurn.toolsUsed, ["home_list_homes"]);
+	const visitorListed = toolResults([...(await visitorEntity.memory.all())] as unknown as Array<Json>).find(
+		(value) => Array.isArray(value),
+	) as Json[];
+	assert.deepEqual(
+		visitorListed.map((home) => home.homeId),
+		[world.homeA],
+		"exactly the homes the member's scopes resolve (the family grant), never more",
+	);
+	assert.equal(visitorListed[0].accessClass, "family-grant");
+
+	// The home audit family: one row per resolved home with the agent
+	// attribution (source agent, the tool) — exactly like every agent action.
+	const homeRows = (await hubRows(world, "home_audit")) as Json[];
+	const readRows = homeRows.filter((row) => row.type === "homes-read");
+	assert.equal(readRows.length, 3, "one row per resolved home across both reads (owner read: two homes; visitor read: one)");
+	const ownerRows = readRows.filter((row) => row.actorIdentityRef === world.owner.did);
+	const visitorRows = readRows.filter((row) => row.actorIdentityRef === world.visitorDid);
+	assert.deepEqual(ownerRows.map((row) => row.homeId).sort(), [world.homeA, world.homeB].sort());
+	assert.deepEqual(visitorRows.map((row) => row.homeId), [world.homeA]);
+	assert.equal(readRows.every((row) => (row.detail as Json).source === "agent"), true);
+	assert.equal(readRows.every((row) => (row.detail as Json).agentTool === "home_list_homes"), true);
+	assert.equal(readRows.every((row) => row.outcome === "confirmed"), true);
+});
+
+test("PORCH-195 ac-3 declaration-time filtering: a member with no home reach is never declared a home tool — neither in the registry verdict nor in the provider payload", async (t) => {
+	const world = await setupWorld(t);
+	// A member with no membership, no grant, no family distribution.
+	const strangerDid = `did:porch:${randomBytes(20).toString("hex")}`;
+	const authority = await world.agentModule.authorityResolver!(strangerDid);
+	assert.deepEqual(authority.scopes, [], "the no-reach member's authority carries no scopes");
+
+	// The registry verdict of record — the exact seam the loop resolves.
+	const declared = await world.agentModule.toolRegistry!.list({ memberId: strangerDid });
+	const declaredHomeTools = declared.filter((tool) => typeof tool.name === "string" && tool.name.startsWith("home_"));
+	assert.deepEqual(declaredHomeTools.map((tool) => tool.name), [], "an empty reach declares no home tool: the homes tool never appears");
+
+	// Provider payload inspection: the declared set handed the provider.
+	const provider = capturingScriptedProvider([{ text: "no homes to reach, honestly." }]);
+	const runtime = new AgentRuntime({
+		backend: new MapBackend(),
+		inference: provider,
+		tools: world.agentModule.toolRegistry!,
+		authority: (memberId: string) => world.agentModule.authorityResolver!(memberId),
+	});
+	const entity = runtime.agentFor(strangerDid);
+	const turn = await entity.runTurn({ text: "which homes can I reach?" });
+	assert.deepEqual(turn.toolsUsed, [], "nothing was declared, so nothing ran");
+	const homeTools = (provider.rounds[0]?.tools ?? []).filter((tool) => typeof tool?.name === "string" && tool.name.startsWith("home_"));
+	assert.deepEqual(homeTools, [], "the homes tool never appears in the declared set the provider receives");
+});
+
+test("PORCH-195 ac-4 homes-chain e2e: the homes read feeds the device listing inside the loop — the answer reflects the real data chain", async (t) => {
+	const world = await setupWorld(t);
+	const provider = capturingScriptedProvider([
+		{ text: "", toolCalls: [{ name: "home_list_homes", args: {} }] },
+		{ text: "", toolCalls: [{ name: "home_list_devices", args: { homeId: world.homeA } }] },
+		{ text: "In Fieldstone your devices are the Porch light and the Living lamp." },
+	]);
+	const runtime = new AgentRuntime({
+		backend: new MapBackend(),
+		inference: provider,
+		tools: world.agentModule.toolRegistry!,
+		authority: (memberId: string) => world.agentModule.authorityResolver!(memberId),
+	});
+	const entity = runtime.agentFor(world.owner.did);
+	const turn = await entity.runTurn({ text: "list my homes, then the devices in the first one." });
+	assert.deepEqual(turn.toolsUsed, ["home_list_homes", "home_list_devices"], "both calls of the chain executed");
+	assert.equal(turn.text, "In Fieldstone your devices are the Porch light and the Living lamp.");
+
+	// Feed forward, on the wire: the second round's context carries the
+	// homes read's result rows — the chain, not a fresh guess.
+	const secondRoundMessages = (provider.rounds[1]?.messages ?? []) as Array<Json>;
+	const homesFeed = secondRoundMessages.filter((row) => row.role === "tool" && row.tool === "home_list_homes");
+	assert.ok(homesFeed.length > 0, "the homes read result re-entered the turn's context");
+	assert.match(
+		String(homesFeed[0].content),
+		/"Fieldstone"/,
+		"the fed-forward rows carry the homes the read resolved",
+	);
+	// And the device call rode the real listing (the answer's names are the
+	// store's devices, asserted by the vertical's own contract test above).
+	const devicesFeed = secondRoundMessages.some((row) => row.role === "user");
+	assert.ok(devicesFeed, "the member's message stayed in the chained context");
+});
 
 test("PORCH-149: a member's agent produces the member's own membership verdicts, and a refusal beyond scopes never touches the service", async (t) => {
 	const world = await setupWorld(t);

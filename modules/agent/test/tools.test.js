@@ -65,24 +65,46 @@ test("the registry builds only over the full home tool surface — missing seams
   );
 });
 
-test("the five MCP-for-the-home tools register against the runtime library's tool-execution seam", async () => {
+test("the six MCP-for-the-home tools register against the runtime library's tool-execution seam", async () => {
   const { hub, delegation } = setup();
   // Composition seam 2 consumption: the registry IS the runtime library's
   // ToolRegistry, built by the hub-side enforcement layer, never re-implemented.
   assert.ok(delegation.registry instanceof ToolRegistry);
   const names = (await delegation.registry.list()).map((t) => t.name);
   assert.deepEqual(names.sort(), [
-    "home_device_command", "home_list_devices", "home_review_events", "home_run_scene", "home_status",
+    "home_device_command", "home_list_devices", "home_list_homes", "home_review_events", "home_run_scene", "home_status",
   ].sort());
   // The uiRoute of record is present for every tool (the no-hidden-API
   // contract — every tool resolves to a route the UI can also call).
   const tools = createHomeTools({ surface: surfaceDouble().surface });
-  assert.equal(tools.length, 5);
+  assert.equal(tools.length, 6);
   assert.deepEqual(tools.map((t) => t.uiRoute).sort(), [
-    "GET /homes/:homeId", "GET /homes/:homeId/devices", "GET /homes/:homeId/events",
+    "GET /homes", "GET /homes/:homeId", "GET /homes/:homeId/devices", "GET /homes/:homeId/events",
     "POST /devices/:deviceId/command", "POST /scenes/:sceneId/run",
   ].sort());
+  // The homes read descriptor: no required target parameter (the member's
+  // scopes are the selector), a real schema of record for the wire.
+  const homesRead = tools.find((t) => t.name === "home_list_homes");
+  assert.deepEqual(homesRead.parameters, { type: "object", properties: {}, required: [] });
   assert.ok(hub.mod.auditService);
+});
+
+test("the homes read executes the homes seam with the acting member, agent attribution detail, and the member's exact homes", async () => {
+  const { delegation, calls } = setup();
+  const authority = await delegation.authorityFor("did:porch:member");
+  const homes = await delegation.registry.execute("home_list_homes", {}, authority);
+  assert.deepEqual(homes, HOMES_MEMBER, "exactly the homes the member's scopes resolve, never more");
+  const read = calls.find((c) => c.method === "homes" && c.detail);
+  assert.equal(read.did, "did:porch:member");
+  assert.deepEqual(read.detail, { agentTool: "home_list_homes" }, "the read rides the seam with its agent attribution");
+  // The visiting member's read resolves exactly their grant-derived block.
+  const visitorAuthority = await delegation.authorityFor("did:porch:visitor");
+  const visitorHomes = await delegation.registry.execute("home_list_homes", {}, visitorAuthority);
+  assert.deepEqual(visitorHomes, [HOMES_MEMBER[1]]);
+  assert.deepEqual(
+    calls.filter((c) => c.method === "homes" && c.detail).map((c) => c.did).sort(),
+    ["did:porch:member", "did:porch:visitor"].sort(),
+  );
 });
 
 test("the authority resolver derives member scopes from the home authorization resolution", async () => {

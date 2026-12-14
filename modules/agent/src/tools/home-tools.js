@@ -1,11 +1,12 @@
 /**
- * MCP-for-the-home: the five tool implementations of the agent tool
- * registry (PORCH-149), riding the home module's SERVICE verticals through
- * the injected `surface` (the home module's `toolSurface`) — the exact
- * session-free service paths the home module's UI routes resolve into. No
- * hidden API: every tool carries the REST route the family app UI can call
- * for the same action (`uiRoute`), and every call re-resolves the acting
- * member's authorizeMember verdicts live at the home services.
+ * MCP-for-the-home: the six tool implementations of the agent tool
+ * registry (PORCH-149; PORCH-195 adds the homes read), riding the home
+ * module's SERVICE verticals through the injected `surface` (the home
+ * module's `toolSurface`) — the exact session-free service paths the home
+ * module's UI routes resolve into. No hidden API: every tool carries the
+ * REST route the family app UI can call for the same action (`uiRoute`),
+ * and every call re-resolves the acting member's authorizeMember verdicts
+ * live at the home services.
  *
  * The tools add NO authorization logic of their own — delegation stays
  * one-hub, one code path: identity + authority from the runtime's
@@ -13,13 +14,29 @@
  */
 
 /**
- * The five home tools' static descriptors of record. PORCH-181 (ac-6):
+ * The six home tools' static descriptors of record. PORCH-181 (ac-6):
  * every descriptor carries a REAL parameter schema derived from its
  * service vertical — the exact argument shapes each tool's run validates
  * and the home service vertical accepts — and the empty-object wire
  * projection is retired (the wire refuses an inert declaration).
  */
 export const HOME_TOOLS = Object.freeze({
+	homesRead: {
+		name: "home_list_homes",
+		description:
+			"List the homes this member can reach — every home with a live access record (memberships and grants). This is the addressing read: resolve a home here before listing its devices, reading its status, or acting inside it. Exactly as the member's Home surface lists them.",
+		uiRoute: "GET /homes",
+		// The vertical's selector of record is the acting member's scopes (the
+		// delegation law), so the schema derived from the vertical carries no
+		// model-bound argument and no required target parameter — the real
+		// shape of the read, decided Dec 13, 2026. The registry project's
+		// schema verbatim (never a bare empty object).
+		parameters: {
+			type: "object",
+			properties: {},
+			required: [],
+		},
+	},
 	deviceList: {
 		name: "home_list_devices",
 		description: "List the devices of one home exactly as the member sees them on the home's dashboard.",
@@ -92,7 +109,7 @@ export const HOME_TOOLS = Object.freeze({
  * the member's permission verdicts live — the home module's one
  * authorization path). Injected at assembly; the agent module imports no
  * home source.
- * @property {({ did }) => Promise<Array<{ homeId: string, name?: string, accessClass: string, scopes?: object[] | null }>>} homes
+ * @property {({ did, detail? }) => Promise<Array<{ homeId: string, name?: string, accessClass: string, scopes?: object[] | null }>>} homes
  * @property {({ did, homeId }) => Promise<object>} status
  * @property {({ did, homeId }) => Promise<{ devices: object[] }>} listDevices
  * @property {({ did, deviceId, command, detail? }) => Promise<object>} sendCommand
@@ -101,18 +118,27 @@ export const HOME_TOOLS = Object.freeze({
  */
 
 /**
- * Build the five tool implementations over the injected surface. Each
+ * Build the SIX tool implementations over the injected surface. Each
  * `run(args, authority)` validates its arguments in plain language and
  * calls exactly one surface callable with the acting member and the agent
  * attribution detail (the home service stamps `source: "agent"` and the
  * audit row carries `agentTool`).
  *
  * @param {{ surface: HomeToolSurface }} param
- * @returns {Array<{ name: string, description: string, uiRoute: string, homeScope?: boolean, run: (args: object, authority: { memberId: string, scopes: string[] }) => Promise<unknown> }>}
+ * @returns {Array<{ name: string, description: string, uiRoute: string, parameters?: object, homeScope?: boolean, run: (args: object, authority: { memberId: string, scopes: string[] }) => Promise<unknown> }>}
  */
 export function createHomeTools({ surface }) {
 	const attribution = (tool) => ({ agentTool: tool.name });
 	return [
+		{
+			...HOME_TOOLS.homesRead,
+			/**
+			 * args: none — the acting member's scopes ARE the selector (the
+			 * delegation law); the read lands one audit row per resolved home
+			 * in the home module's audit family with the agent attribution.
+			 */
+			run: async (_args, authority) => surface.homes({ did: authority.memberId, detail: attribution(HOME_TOOLS.homesRead) }),
+		},
 		{
 			...HOME_TOOLS.deviceList,
 			/**
