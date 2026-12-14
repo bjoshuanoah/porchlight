@@ -13,6 +13,7 @@ import { RealtimeService, createMemoryEventPlane } from "./services/realtime.ser
 import { GroupService } from "./services/group.service.js";
 import { RankingService, normalizeRankingConfig } from "./services/ranking.service.js";
 import { FeedService } from "./services/feed.service.js";
+import { createSocialConnectorSurface } from "./services/agent-connector-surface.js";
 import { MediaService } from "./services/media.service.js";
 import { LinkPreviewService } from "./services/link-preview.service.js";
 import { ExportService } from "./services/export.service.js";
@@ -370,6 +371,18 @@ export function assembleSocialModule(store, options = {}) {
     votes,
     previews: linkPreviewService,
   });
+  // PORCH-193: the agent connector surface — the seam the agent module's
+  // social connector tools ride. It resolves the acting member's perimeter
+  // through the membership service and delegates every read to the SAME
+  // FeedService / GroupService verticals the UI routes resolve into; its
+  // audit rows land in this module's audit_events family with the agent
+  // attribution. No publish path, no draft store.
+  const agentConnectorSurface = createSocialConnectorSurface({
+    membership: membershipService,
+    feed: feedService,
+    groups: groupService,
+    audit: auditService,
+  });
   const postService = new PostService({
     posts,
     comments,
@@ -560,6 +573,10 @@ export function assembleSocialModule(store, options = {}) {
     realtimeService,
     rankingService,
     feedService,
+    // PORCH-193: the agent connector surface of record (the seam the agent
+    // module's social connector tools ride; reads ride the module's own
+    // service verticals, audit lands with agent attribution).
+    agentConnectorSurface,
     mediaService,
     mediaVolume: volumeService,
     // PORCH-070: the pipeline's blob store, late-bound by the hub router to

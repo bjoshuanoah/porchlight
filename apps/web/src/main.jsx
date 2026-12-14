@@ -1033,6 +1033,20 @@ function App() {
   // and the boundary stands — no /api request is ever served from or
   // written to a cache on this path.
   const [composeStaging, setComposeStaging] = useState(null);
+  // PORCH-193: the share-card handoff — the agent's social draft opens
+  // THE compose surface pre-populated (the same levers the share-target
+  // launch rides: the group target + the staged text; the group lands
+  // through the composer's own preset-location law, which falls back to
+  // the general timeline when the target is outside the author's reach).
+  // The member's finger does the posting; no publish path, no draft
+  // store — the staged text lives only in this dialog state, the handoff
+  // entry lives only in the conversation.
+  const openDraftHandoffCompose = useCallback((handoff) => {
+    if (!handoff || typeof handoff.text !== "string" || handoff.text.trim().length === 0) return;
+    setComposeTarget(typeof handoff.groupId === "string" ? handoff.groupId : "");
+    setComposeStaging({ type: "text", files: [], text: handoff.text });
+    setComposeOpen(true);
+  }, []);
   useEffect(() => {
     if (!mediaTransport || !identity) return undefined;
     let live = true;
@@ -2238,7 +2252,7 @@ function App() {
   // preserves the panel (the URL is the panel's state of record), and the
   // header's own back button still exits to the main app. Chrome rules
   // ride the chatSurface fact below.
-  else if (route === "/agent" || route.startsWith("/agent/workspace")) page = <MemberAgentEntry actions={actions} navigate={navigate} memberLabel={identity?.name ?? null} workspaceActive={route.startsWith("/agent/workspace")} onSurfaceMode={setAgentChatActive} />;
+  else if (route === "/agent" || route.startsWith("/agent/workspace")) page = <MemberAgentEntry actions={actions} navigate={navigate} memberLabel={identity?.name ?? null} workspaceActive={route.startsWith("/agent/workspace")} onSurfaceMode={setAgentChatActive} onDraftHandoff={openDraftHandoffCompose} />;
   else if (!connections.length) page = <Join {...props} />;
   else page = <Timeline {...props} />;
   // PORCH-051: which install surface this device earns — capability checks

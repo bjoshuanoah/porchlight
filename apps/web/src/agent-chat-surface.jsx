@@ -109,7 +109,7 @@ function SurfaceHeader({ agent, memberLabel, topicRows, busy, onPickTopic, onCur
  * component. The whole height is the real viewport (dvh): the composer is
  * never scrolled out of view.
  */
-export function AgentChatSurface({ agent, memberLabel = null, conversation, conversations, topics = [], streamState, degraded = null, paneError = "", profilesCount = null, sendBusy = false, pendingSteers = [], unreadIds = null, respondingIds = null, curateBusy = false, workspace = null, onSelect, onStart, onRename, onSend, onStop, onLoadEarlier, onManageTopic, onExit }) {
+export function AgentChatSurface({ agent, memberLabel = null, conversation, conversations, topics = [], streamState, degraded = null, paneError = "", profilesCount = null, sendBusy = false, pendingSteers = [], unreadIds = null, respondingIds = null, curateBusy = false, workspace = null, onDraftAction = null, onSelect, onStart, onRename, onSend, onStop, onLoadEarlier, onManageTopic, onExit }) {
   const mobile = useMediaQuery("(max-width:768px)");
   const [replyTo, setReplyTo] = useState(null);
   const [scrollToTopicId, setScrollToTopicId] = useState(null);
@@ -236,7 +236,7 @@ export function AgentChatSurface({ agent, memberLabel = null, conversation, conv
             onPickTopic={pickTopic} onCurate={(row) => onManageTopic?.(row)} onExit={onExit}
             onOpenConversations={() => setDrawerOpen(true)} workspace={workspace} />
           <MessageList agent={agent} conversation={conversation} topics={topics} showModelLine={showModelLine}
-            onLoadEarlier={onLoadEarlier} onReply={onReply} onFileAction={workspace?.onFileAction ?? null} scrollToTopicId={scrollToTopicId} />
+            onLoadEarlier={onLoadEarlier} onReply={onReply} onFileAction={workspace?.onFileAction ?? null} onDraftAction={onDraftAction} scrollToTopicId={scrollToTopicId} />
           <ChatComposer
             agent={agent}
             responding={responding}

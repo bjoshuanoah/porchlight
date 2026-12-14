@@ -52,9 +52,15 @@ export class ToolDelegationService {
 	 *     implementations (pdf_render, image_generate) — registered through
 	 *     registerGatedTool beside the workspace and web families; every
 	 *     artifact lands through the workspace storage seam.
+	 *   social?: Array<{ name: string, run: (args: object, authority: object) => Promise<unknown> }> | null,
+	 *     PORCH-193: the social connector family's implementations
+	 *     (read-within-view + draft-and-handoff, createSocialTools output).
+	 *     Hub-side only — they ride the injected social module's service
+	 *     verticals and never enter the runtime package; the `social`
+	 *     owner gate composes at registration.
 	 * }} opts
 	 */
-	constructor({ surface, audit, registry = null, gates = null, workspace = null, web = null, artifacts = null } = {}) {
+	constructor({ surface, audit, registry = null, gates = null, workspace = null, web = null, artifacts = null, social = null } = {}) {
 		if (!surface || typeof surface !== "object") {
 			throw new TypeError("ToolDelegationService: the home tool surface is required (the MCP-for-the-home seams ride the home module's services)");
 		}
@@ -123,6 +129,21 @@ export class ToolDelegationService {
 			}
 			for (const impl of artifacts) {
 				this.registerGatedTool(impl);
+			}
+		}
+		// PORCH-193: the social connector family — hub-side registry tools
+		// under the `social` owner gate. NOT contract implementations (the
+		// social connectors are deliberately absent from the runtime
+		// package's contracts): they register through the same gate
+		// composition seam, each tool carrying its own gateKey and its own
+		// declaration verdict (a member with no social membership is never
+		// declared the connectors).
+		if (social) {
+			if (!Array.isArray(social) || social.length === 0 || social.some((impl) => !impl || typeof impl.name !== "string" || typeof impl.run !== "function")) {
+				throw new TypeError("ToolDelegationService: social must be the social connector family's implementations (createSocialTools output)");
+			}
+			for (const impl of social) {
+				this.#registry.register(createGatedTool({ tool: impl, gates: this.#gateEnabledSeam(), audit: this.#audit, family: impl.gateKey ?? "social" }));
 			}
 		}
 	}

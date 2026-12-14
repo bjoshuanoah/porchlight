@@ -10,6 +10,20 @@ export const FEED_MESSAGES = {
   E_SEARCH_QUERY_REQUIRED: "Search needs a plain-text query.",
 };
 
+/**
+ * The perimeter the For-reads require: both fields resolved server-side
+ * (never a client input). Shared by the agent connector surface (PORCH-193)
+ * — one guard, one vocabulary.
+ * @param {{ networkId?: unknown, did?: unknown }} perimeter
+ * @returns {{ networkId: string, did: string }}
+ */
+export function requirePerimeter({ networkId, did } = {}) {
+  if (typeof networkId !== "string" || networkId.length === 0 || typeof did !== "string" || did.length === 0) {
+    throw typedError("E_NOT_PERMITTED", FEED_MESSAGES.E_NOT_PERMITTED);
+  }
+  return { networkId, did };
+}
+
 /** Timeline cards carry the four most recent root comments in reading order. */
 export const REPLY_SLICE_LIMIT = 4;
 
@@ -90,7 +104,19 @@ export class FeedService {
    */
   async timeline({ accessToken } = {}) {
     const { networkId, did } = await this.#perimeterOf(accessToken);
-    return { posts: await this.#ordered(await this.#deliverableRows(networkId, did), networkId, did) };
+    return this.timelineFor({ networkId, did });
+  }
+
+  /**
+   * PORCH-193: the perimeter-parameterized shape of the base timeline read
+   * — the SAME assembly the token read rides (#deliverableRows →
+   * #ordered), for a caller that already resolved the acting member's
+   * perimeter server-side (the agent connector surface; never a client
+   * input). No duplicated predicate anywhere: this IS the timeline path.
+   */
+  async timelineFor({ networkId, did } = {}) {
+    const perimeter = requirePerimeter({ networkId, did });
+    return { posts: await this.#ordered(await this.#deliverableRows(perimeter.networkId, perimeter.did), perimeter.networkId, perimeter.did) };
   }
 
   /**
@@ -103,12 +129,23 @@ export class FeedService {
    */
   async groupTimeline({ accessToken, groupId } = {}) {
     const { networkId, did } = await this.#perimeterOf(accessToken);
+    return this.groupTimelineFor({ networkId, did, groupId });
+  }
+
+  /**
+   * PORCH-193: the perimeter-parameterized shape of the group timeline
+   * read — the SAME origin filter and the SAME canSeeGroup gate the token
+   * read applies (a private group a non-member asks for is refused exactly
+   * as unknown, PORCH-068 ac-2), for a server-side resolved perimeter.
+   */
+  async groupTimelineFor({ networkId, did, groupId } = {}) {
+    const perimeter = requirePerimeter({ networkId, did });
     const group = await this.groups.findOne({ _id: groupId });
-    if (!group || group.networkId !== networkId || !canSeeGroup(group, did)) {
+    if (!group || group.networkId !== perimeter.networkId || !canSeeGroup(group, perimeter.did)) {
       throw typedError("E_GROUP_UNKNOWN", FEED_MESSAGES.E_GROUP_UNKNOWN);
     }
-    const rows = await this.posts.find({ originNetworkId: networkId, groupId });
-    return { group: { _id: group._id, name: group.name }, posts: await this.#ordered(rows, networkId, did) };
+    const rows = await this.posts.find({ originNetworkId: perimeter.networkId, groupId });
+    return { group: { _id: group._id, name: group.name }, posts: await this.#ordered(rows, perimeter.networkId, perimeter.did) };
   }
 
   /**
@@ -140,12 +177,23 @@ export class FeedService {
    */
   async search({ accessToken, query } = {}) {
     const { networkId, did } = await this.#perimeterOf(accessToken);
+    return this.searchFor({ networkId, did, query });
+  }
+
+  /**
+   * PORCH-193: the perimeter-parameterized shape of the search read — the
+   * SAME visible-row set and match surface the token read rides
+   * (#visibleRows, the one text field, the manual tags and album names),
+   * for a server-side resolved perimeter.
+   */
+  async searchFor({ networkId, did, query } = {}) {
+    const perimeter = requirePerimeter({ networkId, did });
     const q = typeof query === "string" ? query.trim() : "";
     if (q.length === 0) {
       throw typedError("E_SEARCH_QUERY_REQUIRED", FEED_MESSAGES.E_SEARCH_QUERY_REQUIRED);
     }
     const needle = q.toLowerCase();
-    const rows = await this.#visibleRows(networkId, did);
+    const rows = await this.#visibleRows(perimeter.networkId, perimeter.did);
     const byId = new Map(rows.map((post) => [post._id, post]));
     const matches = new Set();
     // The post's one text field is the search surface (post-text
@@ -158,7 +206,7 @@ export class FeedService {
     }
     // Manual people tags and album names key into posts via the
     // derived-artifact container (deletion-cascade bound to the original).
-    const manual = await this.derivedData.find({ networkId });
+    const manual = await this.derivedData.find({ networkId: perimeter.networkId });
     const tagHits = new Set(
       manual
         .filter(
@@ -174,7 +222,7 @@ export class FeedService {
       matches.add(postId);
     }
     const hits = [...matches].map((_id) => byId.get(_id));
-    return { query: q, posts: await this.#ordered(hits, networkId, did) };
+    return { query: q, posts: await this.#ordered(hits, perimeter.networkId, perimeter.did) };
   }
 
   /**
