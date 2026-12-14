@@ -23,8 +23,13 @@ export class HomeService {
    *   service for its own writes). Membership wins: the resolver is consulted
    *   ONLY when no home membership matches, so exactly one of the three V1
    *   access classes applies. Absent → membership-only (PORCH-137 posture).
+   * @param {import("./audit.service.js").HomeAuditService | null} [deps.audit]
+   *   The home module's audit family of record; PORCH-195: an
+   *   agent-attributed homes read lands one row per resolved home. Absent →
+   *   the session-free read still serves (tests, assembly order); only the
+   *   audited attribution is missing.
    */
-  constructor(homes, homeMembers, { verifySession, registeredDeviceKey, orgId = null, now = defaultNow, grantResolver = null } = {}) {
+  constructor(homes, homeMembers, { verifySession, registeredDeviceKey, orgId = null, now = defaultNow, grantResolver = null, audit = null } = {}) {
     this.homes = homes;
     this.homeMembers = homeMembers;
     this.verifySession = verifySession;
@@ -32,6 +37,7 @@ export class HomeService {
     this.orgId = orgId ?? (() => null);
     this.now = now;
     this.grantResolver = grantResolver;
+    this.audit = audit ?? null;
     /** Session-free surface-list callables (wired by the assembly; see surfacesForActor). */
     this.surfaceLists = null;
   }
@@ -77,21 +83,8 @@ export class HomeService {
    */
   async list({ accessToken } = {}) {
     const { did } = await requireSession({ accessToken, verifySession: this.verifySession });
-    const rows = await this.homeMembers.find({ did });
-    const homes = [];
-    for (const row of rows.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))) {
-      const home = await this.homes.findOne({ _id: row.homeId });
-      if (home) homes.push({ home: this.homeView(home, row.role), access: ownershipAccess(row.role) });
-    }
-    if (this.grantResolver) {
-      const grants = await this.grantResolver({ did });
-      for (const granted of grants ?? []) {
-        if (rows.some((row) => row.homeId === granted.homeId)) continue;
-        const home = await this.homes.findOne({ _id: granted.homeId });
-        if (home) homes.push({ home: this.homeView(home, null), access: grantAccess(granted) });
-      }
-    }
-    return { homes: homes.map((row) => ({ ...row.home, access: row.access })) };
+    const rows = await this.#homeAccessRows(did);
+    return { homes: rows.map(({ home, access }) => ({ ...this.homeView(home, access.role), access })) };
   }
 
   /**
@@ -123,6 +116,36 @@ export class HomeService {
   }
 
   /**
+   * The one homes read of record (PORCH-I-012 pair 4): memberships first —
+   * the resolution winner, oldest membership first — then every live grant
+   * (individual or family-distributed) the resolver answers. Nothing outside
+   * the acting member's scopes resolves, never more, never less. `list()` (the
+   * Home surface's GET /homes) and `homesForActor()` (the session-free actor
+   * seam the agent tool registry rides) are both projections over THIS read —
+   * the UI and the agent tool consume one vertical, never a parallel read.
+   */
+  async #homeAccessRows(did) {
+    const [allHomes, memberships] = await Promise.all([
+      this.homes.find({}),
+      this.homeMembers.find({ did }),
+    ]);
+    const rows = [];
+    for (const membership of memberships.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))) {
+      const home = allHomes.find((h) => h._id === membership.homeId);
+      if (!home) continue;
+      rows.push({ home, membership, access: ownershipAccess(membership.role) });
+    }
+    const granted = this.grantResolver ? await this.grantResolver({ did }) : [];
+    for (const grant of granted ?? []) {
+      if (rows.some((row) => row.home._id === grant.homeId)) continue;
+      const home = allHomes.find((h) => h._id === grant.homeId);
+      if (!home) continue;
+      rows.push({ home, membership: null, access: grantAccess(grant) });
+    }
+    return rows;
+  }
+
+  /**
    * The member's homes with their access blocks of record, session-free
    * (the did already resolved — the PORCH-149 agent tool registry's
    * authority path). The SAME resolution authorizeMember applies:
@@ -130,37 +153,34 @@ export class HomeService {
    * grant homes (individual or family-distributed) resolve through the
    * grant resolver. One access class per home, scopes attached for
    * grantees (null scopes = the home's full member surface).
+   *
+   * PORCH-195: the registry tool's actual homes read — `detail` carrying
+   * `source: "agent"` lands one audit row per resolved home in the home
+   * module's audit family with the agent attribution (agentTool), exactly
+   * like every agent-attributed home action. The authority and
+   * declaration-reads the delegation layer resolves ride the SAME read
+   * with no detail and land no row: scope resolution is not a served read.
    */
-  async homesForActor({ did } = {}) {
+  async homesForActor({ did, detail = null } = {}) {
     if (!did) return fail("E_VALIDATION", "A Porchlight identity is required.");
-    const [allHomes, memberships] = await Promise.all([
-      this.homes.find({}),
-      this.homeMembers.find({ did }),
-    ]);
-    const blocks = [];
-    for (const membership of memberships) {
-      const home = allHomes.find((h) => h._id === membership.homeId);
-      if (!home) continue;
-      blocks.push({
-        homeId: home._id,
-        name: home.name,
-        accessClass: "owner-membership",
-        role: membership.role ?? null,
-        scopes: null,
-      });
-    }
-    const granted = this.grantResolver ? await this.grantResolver({ did }) : [];
-    for (const grant of granted ?? []) {
-      if (blocks.some((b) => b.homeId === grant.homeId)) continue;
-      const home = allHomes.find((h) => h._id === grant.homeId);
-      if (!home) continue;
-      blocks.push({
-        homeId: grant.homeId,
-        name: home.name,
-        accessClass: grant.accessClass,
-        role: null,
-        scopes: grant.scopes ?? [],
-      });
+    const rows = await this.#homeAccessRows(did);
+    const blocks = rows.map(({ home, access }) => ({
+      homeId: home._id,
+      name: home.name,
+      accessClass: access.accessClass,
+      role: access.role ?? null,
+      scopes: access.scopes ?? null,
+    }));
+    if (detail?.source === "agent" && this.audit) {
+      for (const block of blocks) {
+        await this.audit.record({
+          type: "homes-read",
+          homeId: block.homeId,
+          actorIdentityRef: did,
+          detail: { source: "agent", agentTool: detail.agentTool ?? null, accessClass: block.accessClass },
+          outcome: "confirmed",
+        });
+      }
     }
     return blocks;
   }

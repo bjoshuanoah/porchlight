@@ -136,3 +136,41 @@ test("ac-1: unsigned/incorrectly-signed writes are refused at the identity seam"
     (error) => error.code === "E_MUST_SIGN_IN",
   );
 });
+
+test("PORCH-195: the homes read is one vertical — the UI read and the registry's actor seam resolve the same homes; an agent-attributed read lands audit rows, a scope-resolution read and the UI read land none", async () => {
+  const fx = homeFixture();
+  const owner = fx.identity();
+  const homeA = await createHomeFor(fx, owner, "Fieldstone");
+  const { homeService } = fx.mod;
+
+  // The UI session read (GET /homes) and the session-free actor seam resolve
+  // the same member homes from the one read.
+  const listed = (await homeService.list({ accessToken: owner.token })).homes;
+  assert.deepEqual(listed.map((row) => row._id), [homeA._id]);
+  const blocks = await homeService.homesForActor({ did: owner.did, detail: { source: "agent", agentTool: "home_list_homes" } });
+  assert.deepEqual(blocks.map((block) => block.homeId), [homeA._id]);
+  assert.deepEqual(
+    blocks.map((block) => [block.name, block.accessClass, block.scopes]),
+    [["Fieldstone", "owner-membership", null]],
+  );
+
+  // The agent-attributed read lands one row per resolved home in the home
+  // module's audit family, with the agent attribution in detail.
+  let rows = (await fx.collection("home_audit").find({})).filter((row) => row.type === "homes-read");
+  assert.deepEqual(rows.map((row) => row.homeId), [homeA._id]);
+  assert.equal(rows[0].actorIdentityRef, owner.did);
+  assert.equal(rows[0].outcome, "confirmed");
+  assert.deepEqual(rows[0].detail, { source: "agent", agentTool: "home_list_homes", accessClass: "owner-membership" });
+
+  // Authority and declaration reads (the delegation layer's scope
+  // resolution) ride the same read with no detail — no rows, ever.
+  await homeService.homesForActor({ did: owner.did });
+  rows = (await fx.collection("home_audit").find({})).filter((row) => row.type === "homes-read");
+  assert.equal(rows.length, 1, "scope resolution is not a served read — no audit row");
+
+  // The UI read lands no homes-read rows either: the vertical's audit is
+  // the agent attribution.
+  await homeService.list({ accessToken: owner.token });
+  rows = (await fx.collection("home_audit").find({})).filter((row) => row.type === "homes-read");
+  assert.equal(rows.length, 1, "the UI read lands no audit row");
+});
