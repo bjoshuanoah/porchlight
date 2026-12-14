@@ -120,6 +120,12 @@ import { createHomeRouter } from "./routes.js";
  *   },
  *   log?: ((line: string) => void) | null,
  *     Auth-failure capture sink (PORCH-019 shape); defaults to console.
+ *   matterProgress?: ({ homeId, candidate, phase, at }) => void | Promise<void>,
+ *     The Matter commissioning progress publisher (the hub's live event
+ *     channel, wired by apps/server). Each phase of the hub-side
+ *     commissioning operation publishes as it runs; the emitting confirm
+ *     call never waits on it. Absent → phases ride the HTTP confirm
+ *     lifecycle only.
  *   now?: () => string,
  * }} [options]
  */
@@ -231,7 +237,8 @@ export function assembleHomeModule(store, options = {}) {
   const discoveries = options.discoveries ?? new DeviceDiscoveries();
   const discoveryService = new DiscoveryService(
     discoveryCandidates, discoveryCredentials, homeService, deviceService,
-    audit, discoveries, { verifySession, registeredDeviceKey }, now, options.matterAdapter ?? null,
+    audit, discoveries, { verifySession, registeredDeviceKey }, now,
+    options.matterAdapter ?? null, options.matterProgress ?? null,
   );
 
   // PORCH-160: discovery-first camera onboarding. The camera scan pipeline

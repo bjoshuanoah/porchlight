@@ -7,6 +7,8 @@ heading is missing).
 
 ## Unreleased
 
+- **[feature]: Matter add-device runs live in family language, and the fabric gets encrypted custody (PORCH-185).** While the hub commissions a Matter device, each phase (pairing, setting up, confirming) streams to the app over the live event channel and renders in the add-device flow in plain words — the hub performs every exchange on the home network, at home and through the tunnel alike, and typed Matter failures (wrong code, closed window, device stopped answering) now answer with their plain-language classes instead of a generic error. The Matter controller's fabric material gains an encrypted backup/restore workflow in the hub's own environment: a scrypt-keyed AES-256-GCM sealed file the operator holds, restore refusing wrong keys, tampering, and path escapes, with lost-key recovery documented as re-commissioning the fleet. Production commissioning still requires Porchlight's assigned CSA vendor ID (`PORCHLIGHT_MATTER_VENDOR_ID`); see `docs/matter-controller.md`.
+
 - **[fix]: Member memory now exposes topics and history only (PORCH-180).** The member memory response no longer projects the runtime's agent-internal context document; topic curation and full history remain available from the same store, while the agent loop and personality reads are unchanged.
 
 - **[feature]: Home and Security default off for every viewer (PORCH-186).** Owner Settings exposes independent visibility switches under Settings → Home Management → Homes. Disabled surfaces have no primary navigation entry for owners or members; enabling one exposes only that surface to family members. The visibility gate remains separate from access scopes, and agent chat remains independent.

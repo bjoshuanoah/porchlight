@@ -14,6 +14,9 @@ import {
   dnsSdCandidates, mdnsQueryPacket, parseDnsResponse, parseSsdpResponse,
 } from "../src/services/discovery.scanners.js";
 import { DeviceAdapterManager } from "../src/services/adapter.registry.js";
+import { MatterAdapter } from "../src/services/matter.adapter.js";
+import { OnOffClient } from "@matter/main/behaviors/on-off";
+import { LevelControlClient } from "@matter/main/behaviors/level-control";
 
 /* ---- DNS-SD packet contract (the Matter/mDNS scan row) ------------------- */
 
@@ -186,9 +189,9 @@ test("ac-3: adapters with a discover() contribute candidates through the adapter
 
 /* ---- the onboarding service ---------------------------------------------- */
 
-function candidateFixture(rows) {
+function candidateFixture(rows, protocol = "mdns") {
   const registry = new DeviceDiscoveries();
-  registry.register({ name: "test scan", protocol: "mdns", scan: () => rows });
+  registry.register({ name: "test scan", protocol, scan: () => rows });
   return registry;
 }
 
@@ -210,8 +213,8 @@ const CAMERA_CLASS_PLUG = {
   credentialFields: [{ name: "password", label: "Device password" }],
 };
 
-async function onboardFixture({ rows = [PLUG_CANDIDATE] } = {}) {
-  const fx = homeFixture({ discoveries: candidateFixture(rows) });
+async function onboardFixture({ rows = [PLUG_CANDIDATE], protocol = "mdns", matterAdapter = null } = {}) {
+  const fx = homeFixture({ discoveries: candidateFixture(rows, protocol), ...(matterAdapter ? { matterAdapter } : {}) });
   const owner = fx.identity("did:porch:test-owner");
   const home = await createHomeFor(fx, owner, "Fieldstone");
   const { area } = await fx.mod.areaService.create({
@@ -431,3 +434,67 @@ test("ac-2: the confirm write is device-signed — an unsigned body is refused",
     (cause) => cause.code === "E_SIGNATURE_REQUIRED",
   );
 });
+
+/* ---- PORCH-185: the commissioning progress stream ------------------------- */
+
+test("ac-2: the hub's own commissioning phases stream while the hub runs the operation — the app only submits the code and watches", async () => {
+  // The same fake matter.js peer/controller shape the adapter tests use:
+  // commission() hands the pairing code to the (mock) peer and reads back.
+  const peerState = new Map([
+    [OnOffClient, { onOff: false }],
+    [LevelControlClient, { currentLevel: 42 }],
+  ]);
+  const endpoint = {
+    behaviors: { has: (behavior) => peerState.has(behavior) },
+    stateOf: (behavior) => peerState.get(behavior),
+    eventsOf: (_behavior) => ({ onOff$Changed: { on: () => {} }, currentLevel$Changed: { on: () => {} } }),
+    commandsOf: (behavior) => behavior === OnOffClient ? {
+      on: async () => { peerState.get(OnOffClient).onOff = true; },
+      off: async () => { peerState.get(OnOffClient).onOff = false; },
+    } : {
+      moveToLevel: async ({ level }) => { peerState.get(LevelControlClient).currentLevel = level; },
+    },
+  };
+  const peer = {
+    id: "peer-progress-1",
+    lifecycle: { isCommissioned: false, isConnected: true },
+    parts: { values: () => [] },
+    ...endpoint,
+    delete: async () => { peer.deleted = true; },
+    decommission: async () => { peer.decommissioned = true; },
+    start: async () => {},
+    commission: async (options) => { peer.lifecycle.isCommissioned = true; peer.commissionOptions = options; },
+  };
+  const controller = { peers: { forDescriptor: async () => peer, commission: async () => {} }, close: async () => {} };
+
+  const progress = [];
+  const matterAdapter = new MatterAdapter({ controller, now: () => "2026-12-13T12:00:00Z" });
+  const { discovery, owner, home, area, candidatesCollection } = await onboardFixture({
+    protocol: "matter",
+    matterAdapter,
+    rows: [{
+      address: "192.168.1.61:5540", name: "Progress lamp", vendor: "Matter vendor 0x0BCD",
+      deviceClass: "light", adapterName: "matter", capabilities: [], requiresCredentials: true,
+      credentialFields: [{ name: "pairingCode", label: "Matter pairing code" }], credentialTransient: true,
+    }],
+  });
+  // Re-thread the publisher — the assembled DiscoveryService is live.
+  discovery.progress = async (event) => { progress.push(event); };
+
+  await discovery.discover({ accessToken: owner.token, homeId: home._id });
+  const row = (await candidatesCollection.find({}))[0];
+  const result = await discovery.confirm({
+    accessToken: owner.token, homeId: home._id,
+    ...owner.write({ candidateId: row._id, areaId: area._id, capabilities: ["light"], credentials: { pairingCode: "12345678901" } }),
+  });
+  assert.equal(result.read.outcome, "confirmed", "the hub-side read-back confirmed the device");
+  assert.deepEqual(progress.map((event) => event.phase), ["pairing", "setting-up", "confirming", "confirmed"], "one publish per hub-side phase");
+  assert.ok(progress.every((event) => event.homeId === home._id && event.candidate._id === row._id && typeof event.at === "string"),
+    "every phase names its home, candidate, and time");
+  assert.deepEqual(progress[0].candidate.credentialFields, [{ name: "pairingCode", label: "Matter pairing code" }],
+    "progress carries the candidate VIEW — the pairing code itself never rides it");
+  assert.match(String(result.device.adapter.binding), /^matter:/, "the device binds the hub peer");
+  assert.equal(peer.commissionOptions.pairingCode, "12345678901", "the code rode the hub's own pairing operation");
+});
+
+

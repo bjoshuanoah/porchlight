@@ -612,6 +612,30 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
     const matterAdapter = new MatterAdapter({
       controller: () => createMatterController({ storagePath: join(options.homeRoot ?? options.bootstrap.configDir, "matter") }),
     });
+    // PORCH-185 (commissioning progress): each hub-side phase rides the hub's
+    // live event channel as an ephemeral control-plane envelope
+    // (broadcastControl — live only, never the content replay log). The app
+    // renders progress in family language and learns the outcome from the
+    // confirm call itself; it performs no network exchange either way, so a
+    // session arriving through the front tunnel watches the identical hub
+    // operation (the hub is the network actor, enforcement source-blind).
+    const matterProgress = async ({ homeId, candidate, phase, at }: {
+      homeId?: string; candidate?: { _id?: string; name?: string | null; vendor?: string | null }; phase: string; at?: string;
+    }) => {
+      const network = (await socialModule?.networkService.get()) as { _id?: string } | null;
+      if (!network?._id) return;
+      await socialModule!.realtimeService.broadcastControl(String(network._id), {
+        type: "matter.commission.progress",
+        content: {
+          homeId: String(homeId ?? ""),
+          candidateId: String(candidate?._id ?? ""),
+          name: candidate?.name ?? null,
+          vendor: candidate?.vendor ?? null,
+          phase,
+        },
+        createdAt: at ?? new Date().toISOString(),
+      });
+    };
     // PORCH-160: camera-class discovery of record — ONVIF device discovery
     // first-class (WS-Discovery probe), the camera-class mDNS/SSDP
     // advertisements, and the RTSP-class probe of the discovered hosts.
@@ -646,6 +670,9 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       // PORCH-161: the discovery seam implementations.
       discoveries,
       matterAdapter,
+      // PORCH-185: the hub's own commissioning progress publisher (the
+      // live event channel of record).
+      matterProgress,
       // PORCH-160: the camera-class scan pipeline.
       cameraDiscoveries,
       log: options.log ?? null,

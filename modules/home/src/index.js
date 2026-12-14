@@ -11,6 +11,7 @@ export * from "./services/discovery.registry.js";
 export * from "./services/discovery.scanners.js";
 export * from "./services/discovery.service.js";
 export * from "./services/matter.adapter.js";
+export * from "./services/matter.backup.js";
 export * from "./services/camera.service.js";
 export * from "./services/event.service.js";
 export * from "./services/engine-token.js";
