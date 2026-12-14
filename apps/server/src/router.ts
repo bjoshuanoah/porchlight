@@ -721,7 +721,7 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
     // PORCH-181: the send/stop seams reference the conversation service the
     // assemble below builds — a late-bound holder (the gateway options are
     // built before the module's services exist).
-    const conversationSeam: { converse?: (input: { did: string; text: string; session?: string | null; guided?: boolean }) => Promise<object>; stopTurn?: (did: string) => object } = {};
+    const conversationSeam: { converse?: (input: { did: string; text: string; session?: string | null; guided?: boolean; attachment?: { path: string } | null }) => Promise<object>; stopTurn?: (did: string) => object } = {};
     agentChat = {
       subscribe: async (token: string | null) => {
         const session = await identityAuth!.verifyAccessTokenWithDevice(token ?? "");
@@ -733,11 +733,11 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       // (or queues a pending-steer when a turn runs); the ack carries only
       // acceptance or the steer fact — the settled turn NEVER rides the
       // ack, never an HTTP response body.
-      send: async ({ did, text, session, guided }: { did: string; text: string; session?: string | null; guided?: boolean }) => {
+      send: async ({ did, text, session, guided, attachment }: { did: string; text: string; session?: string | null; guided?: boolean; attachment?: { path: string } | null }) => {
         if (typeof conversationSeam.converse !== "function") {
           return { ok: false, code: "E_AGENT_CHAT_UNAVAILABLE", message: "The agent conversation is not available on this hub." };
         }
-        const result = await conversationSeam.converse({ did, text, session, guided });
+        const result = await conversationSeam.converse({ did, text, session, guided, attachment });
         // A service fail object (E_VALIDATION, E_AGENT_REQUIRED, the named
         // degradation) acks as the named refusal — the transport maps it,
         // never a silent drop.
@@ -812,6 +812,10 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       // service's hub-origin guard; the hub never reaches itself or its LAN
       // through the member agent's web tools.
       egressSelfOrigins: hubSelfOrigins(options.config, options.bootstrap.configDir),
+      // PORCH-190: the hub-configurable workspace root of record — the
+      // workspace's OWN storage configuration (its own guard tests ride
+      // the storage-separation law); the hub data directory default.
+      workspaceRoot: options.config.workspace?.root ?? join(options.bootstrap.configDir, "workspace"),
       // PORCH-189: the tool-dependency state provider of record — runtime
       // setup's provisioning manifest, re-probed at read time (the owner
       // gate never claims a tool that cannot run).
@@ -820,7 +824,7 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
     });
     // PORCH-181: the conversation service of record binds into the
     // gateway's send/stop seams (built above, before this assemble ran).
-    conversationSeam.converse = (input: { did: string; text: string; session?: string | null; guided?: boolean }) =>
+    conversationSeam.converse = (input: { did: string; text: string; session?: string | null; guided?: boolean; attachment?: { path: string } | null }) =>
       agentModule.conversationService.converse(input);
     conversationSeam.stopTurn = (did: string) => agentModule.conversationService.stopTurn(did);
     router.use("/agent", agentModule.api);

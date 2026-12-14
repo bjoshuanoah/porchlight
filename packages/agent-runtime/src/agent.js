@@ -256,18 +256,24 @@ export class AgentEntity {
 		return (await this.#stores.soul.get("doc")) ?? DEFAULT_SOUL;
 	}
 
-	async #resolveAuthority() {
+	async #resolveAuthority(sessionId = null) {
 		const resolver = this.#runtime.authority;
 		if (!resolver) {
 			throw new Error(
 				"no authority resolver configured — member-derived authority is required before any tool executes (delegation law seam)",
 			);
 		}
-		const authority = await resolver(this.member.id);
+		// PORCH-190: the acting turn's conversation may ride the resolution
+		// as context (never as reach) — a workspace tool's provenance audit
+		// carries the session id; the resolver may ignore it.
+		const authority = await resolver(this.member.id, sessionId ?? undefined);
 		if (authority?.memberId !== this.member.id) {
 			throw new Error(
 				`resolved authority does not match the acting member: entity is ${this.member.id}, authority names ${String(authority?.memberId ?? "nothing")} — refusing`,
 			);
+		}
+		if (sessionId != null && authority?.sessionId == null) {
+			return { ...authority, sessionId };
 		}
 		return authority;
 	}
@@ -511,7 +517,7 @@ export class AgentEntity {
 					}
 				} else {
 					try {
-						const authority = await this.#resolveAuthority();
+						const authority = await this.#resolveAuthority(sid);
 						const result = await this.#runtime.tools.execute(call.name, call.args ?? {}, authority);
 						outcome = { ok: true, result: result ?? null };
 						toolsUsed.push(call.name);

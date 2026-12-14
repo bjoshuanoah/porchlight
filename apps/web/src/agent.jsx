@@ -41,6 +41,11 @@ import {
   conversationRowsAfterLabel, conversationsFromList, echoMessage, dropEcho, emptyConversationState, isProviderDegraded, prependConversationPage,
   upsertConversationRow,
 } from "./agent-conversation.js";
+// PORCH-190: the workspace's pure half — the mirror projection, the
+// intake attachment of record, and the delivered-file rows' payload ride
+// this module; the surfaces render its projections.
+import { attachmentFromIntake, attachmentPayloadOf, workspaceMirrorFromRead } from "./agent-workspace.js";
+import { AgentWorkspaceGovernance } from "./agent-workspace-governance.jsx";
 // PORCH-182: the rebuilt member agent chat surface — the driftless parity
 // surface and its sidebar/streams/composer/topics components.
 import { AgentChatSurface } from "./agent-chat-surface.jsx";
@@ -836,7 +841,7 @@ export function AssignForm({ profiles, busy, error, onAssign, loadCandidates = n
  * copy never render for an agent that does not exist. `initial` seeds the
  * entity/model the surface renders at first paint (the mount read then
  * refreshes both). */
-export function MemberAgentEntry({ actions, navigate, memberLabel = null, initial = null, onSurfaceMode = null }) {
+export function MemberAgentEntry({ actions, navigate, memberLabel = null, initial = null, workspaceActive = false, onSurfaceMode = null }) {
   const [agent, setAgent] = useState(initial ? initial.agent : undefined); // undefined = still reading; null = none exists yet
   const [model, setModel] = useState(initial ? initial.model : null);
   // ac-7's gate source: the member's selectable profiles (the availability
@@ -876,6 +881,18 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
   // ack queued them; the steered entry clears them).
   const [pendingSteers, setPendingSteers] = useState([]);
   const steerSeq = useRef(0);
+  // PORCH-190: the member workspace — the panel's open fact (the deep link
+  // seeds it: /agent/workspace opens the surface with the panel active and
+  // every refresh keeps it), the session mirror of record, and the intake
+  // state (the pending attachment the NEXT send composes, its upload's
+  // busy fact, and a refusal's plain language near the composer).
+  const [workspaceOpen, setWorkspaceOpen] = useState(Boolean(workspaceActive));
+  const [workspaceMirror, setWorkspaceMirror] = useState(null);
+  const [workspaceLoading, setWorkspaceLoading] = useState(false);
+  const [workspaceError, setWorkspaceError] = useState("");
+  const [workspaceAttachment, setWorkspaceAttachment] = useState(null);
+  const [intakeBusy, setIntakeBusy] = useState(false);
+  const [intakeError, setIntakeError] = useState("");
 
   const refreshTopics = async () => {
     try {
@@ -883,6 +900,88 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
       setTopics(Array.isArray(read?.topics) ? read.topics : []);
     } catch {
       // The live refresh re-arms — nothing renders as an error.
+    }
+  };
+
+  // ─────────────── PORCH-190: the member workspace ───────────────
+
+  // The session mirror of record: the browser re-reads on the surface's
+  // landing (and on the panel's explicit refresh); the pure projection
+  // shapes what the browser renders.
+  const reloadWorkspaceMirror = async () => {
+    if (typeof actions?.loadWorkspaceMirror !== "function") return;
+    setWorkspaceError("");
+    setWorkspaceLoading(true);
+    try {
+      const read = await actions.loadWorkspaceMirror();
+      setWorkspaceMirror(workspaceMirrorFromRead(read));
+    } catch (failure) {
+      setWorkspaceError(messageOf(failure));
+    } finally {
+      setWorkspaceLoading(false);
+    }
+  };
+
+  // The deep link of record: /agent/workspace opens the surface with the
+  // panel active and every refresh preserves it; leaving the deep link
+  // closes the panel. The URL rides the surface's own history.
+  useEffect(() => {
+    setWorkspaceOpen(Boolean(workspaceActive));
+  }, [workspaceActive]);
+
+  const toggleWorkspace = () => {
+    const next = !workspaceOpen;
+    setWorkspaceOpen(next);
+    if (typeof navigate === "function") navigate(next ? "/agent/workspace" : "/agent");
+  };
+
+  // The intake of record: the chosen file POSTs to the intake route (the
+  // CURRENT conversation's session id rides it — the mirror attribution
+  // lands under the right conversation); the answer's landed path becomes
+  // the pending attachment the NEXT send composes. A refusal (any 4xx
+  // envelope) renders its plain language near the composer and sends
+  // nothing.
+  const intakeWorkspaceFile = async (file) => {
+    if (!file) return;
+    setIntakeBusy(true);
+    setIntakeError("");
+    try {
+      const answer = await actions.intakeWorkspaceFile(file, selectedIdRef.current ?? null);
+      const landed = attachmentFromIntake(answer);
+      if (!landed) setIntakeError("The hub accepted the file but could not place it in your workspace — nothing was attached, nothing was sent.");
+      else {
+        setWorkspaceAttachment(landed);
+        void reloadWorkspaceMirror().catch(() => {});
+      }
+    } catch (failure) {
+      setIntakeError(messageOf(failure));
+    } finally {
+      setIntakeBusy(false);
+    }
+  };
+
+  // The view + download of record: both ride the authorized serving route
+  // (the identity bearer — an anchor href cannot carry it), the bytes open
+  // as a blob URL (view opens a tab; download triggers the browser's own
+  // save with the file's name).
+  const workspaceFileAction = async (path, mode, name) => {
+    if (!path) return;
+    try {
+      const blob = await actions.workspaceFileBytes(path, mode === "download" ? "download" : "view");
+      const url = URL.createObjectURL(blob);
+      if (mode === "download") {
+        const anchor = document.createElement("a");
+        anchor.href = url;
+        anchor.download = name || "file";
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+      } else {
+        window.open(url, "_blank", "noopener");
+      }
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (failure) {
+      setPaneError(messageOf(failure));
     }
   };
 
@@ -939,6 +1038,7 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
     if (!agent || typeof actions?.loadConversations !== "function") return undefined;
     void reloadConversations().catch((failure) => setPaneError(messageOf(failure)));
     void refreshTopics();
+    if (typeof actions?.loadWorkspaceMirror === "function") void reloadWorkspaceMirror();
     return undefined;
   }, [agent?.agentId]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -1040,20 +1140,30 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
   // send rides the one app-scope stream; the ack settles the busy state
   // and either confirms (or names the send as a pending-steer for the
   // live turn) or refuses — a refused send drops its echo (the member's
-  // words never hang as a ghost row). The quoted reply rides the echo row
-  // for its rendering; the wire's reply field is a named future ruling.
-  const sendConversation = async (text, quote = null) => {
+  // words never hang as a ghost row). PORCH-190: the pending workspace
+  // attachment (the intake's landed file) composes into THIS turn as
+  // attachment: { path } — passed through unchanged — and the successful
+  // send consumes it (a refused send keeps it for the next one).
+  const sendConversation = async (text, quote = null, payload = null) => {
+    const attachment = attachmentPayloadOf(payload?.attachment ?? null);
     setSendBusy(true);
     setConversation((state) => (state.sessionId === null || state.sessionId === selectedId ? echoMessage(state, text, null, quote) : state));
     try {
-      const ack = await actions.conversationSend?.({ text, session: selectedId ?? null });
+      const ack = await actions.conversationSend?.({ text, session: selectedId ?? null, ...(attachment ? { attachment } : {}) });
       if (ack && ack.ok === false) {
         setDegraded(isProviderDegraded(ack) ? { code: ack.code, message: ack.message } : null);
         setPaneError(isProviderDegraded(ack) ? "" : (ack.message || "The hub refused to open the turn."));
         setConversation((state) => dropEcho(state, text));
-      } else if (ack?.steered) {
-        steerSeq.current += 1;
-        setPendingSteers((rows) => (rows.some((row) => row.text === text) ? rows : [...rows, { id: `steer-${steerSeq.current}`, text }]));
+      } else {
+        // The send of record consumed the attachment (steer lane's note
+        // included — the turn's parse composes from the workspace hub-side).
+        setWorkspaceAttachment(null);
+        setIntakeError("");
+        if (ack?.steered) {
+          steerSeq.current += 1;
+          setPendingSteers((rows) => (rows.some((row) => row.text === text) ? rows : [...rows, { id: `steer-${steerSeq.current}`, text }]));
+        }
+        if (attachment) void reloadWorkspaceMirror().catch(() => {});
       }
       void reloadConversations().catch(() => {});
     } catch (failure) {
@@ -1154,6 +1264,24 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
       <Alert severity="warning">{readError}</Alert>
     </Paper>;
   }
+  // The workspace panel's wiring of record: the open fact, the mirror,
+  // the intake state, and the four actions the surface rides (the swap,
+  // the refresh, the file view/download, the attach/clear).
+  const workspace = {
+    open: workspaceOpen,
+    mirror: workspaceMirror,
+    loading: workspaceLoading,
+    error: workspaceError,
+    attachment: workspaceAttachment,
+    intakeBusy,
+    intakeError,
+    onToggle: toggleWorkspace,
+    onReload: () => void reloadWorkspaceMirror(),
+    onFileAction: (path, mode, name) => void workspaceFileAction(path, mode, name),
+    onAttach: (file) => void intakeWorkspaceFile(file),
+    onClearAttachment: () => { setWorkspaceAttachment(null); setIntakeError(""); },
+  };
+
   return agent ? (
     <AgentChatSurface
       agent={agent}
@@ -1170,10 +1298,11 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
       unreadIds={unreadIds}
       respondingIds={respondingIds}
       curateBusy={curateBusy}
+      workspace={workspace}
       onSelect={selectConversation}
       onStart={() => void startConversation()}
       onRename={(conversationId, label) => renameSelected(conversationId, label)}
-      onSend={(text, quote) => void sendConversation(text, quote)}
+      onSend={(text, quote, payload) => void sendConversation(text, quote, payload)}
       onStop={stopConversation}
       onLoadEarlier={() => void loadEarlier()}
       onManageTopic={(row) => void manageTopic(row)}
@@ -1412,6 +1541,11 @@ export function Agent({ data = null, actions, scope = "all" }) {
   const [memberNames, setMemberNames] = useState(null);
   const [roster, setRoster] = useState(null);
   const [rosterError, setRosterError] = useState("");
+  // PORCH-190: the owner's workspace governance numbers — the per-member
+  // usage-against-quota rows of record (GET workspace-governance) and the
+  // ONE quota write.
+  const [workspaceGovernance, setWorkspaceGovernance] = useState(null);
+  const [workspaceGovernanceError, setWorkspaceGovernanceError] = useState("");
   // PORCH-164: LLM Settings endpoint management state — the endpoints of
   // record with their live state, the add/edit/delete acts riding the SAME
   // endpoint vertical hub-side.
@@ -1442,6 +1576,36 @@ export function Agent({ data = null, actions, scope = "all" }) {
     } catch (failure) {
       setRoster(null);
       setRosterError(messageOf(failure));
+    }
+  };
+
+  // PORCH-190: the governance numbers of record — the non-admin's refusal
+  // lands in the section's inline error slot (the roster pattern).
+  const reloadWorkspaceGovernance = async () => {
+    if (typeof actions?.loadWorkspaceGovernance !== "function") return;
+    setWorkspaceGovernanceError("");
+    try {
+      const read = await actions.loadWorkspaceGovernance();
+      setWorkspaceGovernance(Array.isArray(read?.members) ? read.members : []);
+    } catch (failure) {
+      setWorkspaceGovernance(null);
+      setWorkspaceGovernanceError(messageOf(failure));
+    }
+  };
+
+  const setMemberWorkspaceQuota = async (row, quotaBytes) => {
+    setAdminBusy(true);
+    setWorkspaceGovernanceError("");
+    try {
+      await actions.setWorkspaceQuota(row.memberId, quotaBytes);
+      await reloadWorkspaceGovernance();
+      await reloadRoster();
+    } catch (failure) {
+      setWorkspaceGovernanceError(messageOf(failure));
+      setWorkspaceGovernance(null);
+      await reloadWorkspaceGovernance();
+    } finally {
+      setAdminBusy(false);
     }
   };
 
@@ -1499,6 +1663,7 @@ export function Agent({ data = null, actions, scope = "all" }) {
         }
       }
       if (!stale) void reloadRoster();
+      if (!stale) void reloadWorkspaceGovernance();
     })();
     return () => { stale = true; };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps — one mount pass
@@ -1756,6 +1921,15 @@ export function Agent({ data = null, actions, scope = "all" }) {
             onAssign={assignRosterProfile}
             onRename={renameRosterAgent}
             onMigrate={migrateRosterAgent}
+          />
+          {/* PORCH-190: the workspace governance beside the agent roster —
+              numbers only, no member file contents render anywhere. */}
+          <AgentWorkspaceGovernance
+            rows={workspaceGovernance}
+            error={workspaceGovernanceError}
+            busy={adminBusy}
+            onRefresh={reloadWorkspaceGovernance}
+            onSetQuota={(row, quotaBytes) => void setMemberWorkspaceQuota(row, quotaBytes)}
           />
           <MyAgentCard
             agentName={model?.agent?.name ?? null}

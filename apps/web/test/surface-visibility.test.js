@@ -8,7 +8,7 @@ const primary = ["/timeline", "/groups", "/compose", "/home", "/security", "/age
 
 test("PORCH-186 ac-4: agent chat's render condition is independent of surface visibility", () => {
   const mainSource = readFileSync(fileURLToPath(new URL("../src/main.jsx", import.meta.url)), "utf8");
-  assert.match(mainSource, /const chatSurface = route === "\/agent" && agentChatActive;/);
+  assert.match(mainSource, /const chatSurface = \(route === "\/agent" \|\| route\.startsWith\("\/agent\/workspace"\)\) && agentChatActive;/);
   const chatRenderCondition = mainSource.match(/const chatSurface = ([^;]+);/)?.[1] ?? "";
   assert.doesNotMatch(chatRenderCondition, /surfaceVisibility|visibility/);
 });

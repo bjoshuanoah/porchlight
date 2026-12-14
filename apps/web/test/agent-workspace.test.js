@@ -1,0 +1,417 @@
+// PORCH-190: the member workspace — the pure module (the mirror
+// projection, the delivery-row fact, the intake attachment payload), the
+// delivered file-row rendering branch in the conversation stream, the
+// composer's intake affordances, the workspace browser panel, the owner
+// governance numbers, and the deep link's route facts (the
+// agent.test.js/agent-chat.test.js render pattern: pure modules load
+// directly; the JSX surfaces bundle with esbuild and render with
+// react-dom/server — no fetch, no MUI theme Provider).
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { Server as SocketIOServer } from "socket.io";
+import { readFile, rm, mkdir } from "node:fs/promises";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
+import React from "react";
+import { renderToString } from "react-dom/server";
+
+import {
+  WORKSPACE_DELIVER_TOOL, fileNameOf, workspaceDeliveryFile, workspaceMirrorFromRead, mirrorFileRows,
+  mirrorIsEmpty, attachmentFromIntake, attachmentPayloadOf, parseRefusalCopy, quotaUsageLine, quotaByteValue,
+} from "../src/agent-workspace.js";
+import { emptyConversationState, applyConversationEvent, conversationFromEntriesPage } from "../src/agent-conversation.js";
+import { closeConversationStreams, openConversationStream } from "../src/agent-chat.js";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const webRoot = fileURLToPath(new URL("../", import.meta.url));
+const src = async (file) => await readFile(join(webRoot, file), "utf8");
+const mainSource = await src("src/main.jsx");
+const chatSource = await src("src/agent-chat.js");
+const surfaceSource = await src("src/agent-chat-surface.jsx");
+const listSource = await src("src/agent-chat-list.jsx"); // eslint-disable-line @typescript-eslint/no-unused-vars
+const composerSource = await src("src/agent-chat-composer.jsx"); // eslint-disable-line @typescript-eslint/no-unused-vars
+const actionsSource = await src("src/agent-actions.js");
+const agentSource = await src("src/agent.jsx");
+const panelSource = await src("src/agent-workspace-panel.jsx");
+const governanceSource = await src("src/agent-workspace-governance.jsx");
+const pureSource = await src("src/agent-workspace.js"); // eslint-disable-line @typescript-eslint/no-unused-vars
+
+const EXTERNALS = ["react", "react-dom", "@mui/*", "@emotion/*", "@noble/*"];
+const tmpRoot = join(here, `.tmp190-${process.pid}`);
+await mkdir(tmpRoot, { recursive: true });
+after(async () => { await rm(tmpRoot, { recursive: true, force: true }); });
+
+let Surface = null;
+async function workspaceSurface() {
+  if (Surface) return Surface;
+  await build({
+    stdin: {
+      contents: [
+        'export { MessageList } from "./src/agent-chat-list.jsx";',
+        'export { ChatComposer } from "./src/agent-chat-composer.jsx";',
+        'export { AgentChatSurface } from "./src/agent-chat-surface.jsx";',
+        'export { WorkspaceBrowser } from "./src/agent-workspace-panel.jsx";',
+        'export { AgentWorkspaceGovernance } from "./src/agent-workspace-governance.jsx";',
+        'export { MemberAgentEntry } from "./src/agent.jsx";',
+      ].join("\n"),
+      resolveDir: webRoot, loader: "jsx", sourcefile: "entry.jsx",
+    },
+    bundle: true, format: "esm", jsx: "automatic", platform: "neutral",
+    external: EXTERNALS,
+    outfile: join(tmpRoot, "workspace.built.mjs"), logLevel: "silent",
+  });
+  Surface = await import(join(tmpRoot, "workspace.built.mjs"));
+  return Surface;
+}
+
+/* ---- fixtures of record -------------------------------------------------- */
+
+const MIRROR_READ = {
+  sessions: [
+    { id: "s2", label: "Porch lights", updatedAt: "2026-12-13T19:00:00.000Z", files: [
+      { path: "porch/report-2.txt", name: "report-2.txt", at: "2026-12-13T18:00:00.000Z", size: 12, mime: "text/plain" },
+      { path: "porch/report-1.txt", name: "report-1.txt", at: "2026-12-12T10:00:00.000Z", size: 900, mime: "text/plain" },
+    ] },
+    { id: "s1", label: null, updatedAt: "2026-12-10T08:00:00.000Z", files: [] },
+  ],
+  unfiled: [
+    { path: "loose/scan.pdf", name: "scan.pdf", at: "2026-12-11T09:00:00.000Z", size: 2048, mime: "application/pdf" },
+  ],
+};
+
+const DELIVERY_ENTRY = {
+  id: "e_del", role: "tool", tool: WORKSPACE_DELIVER_TOOL,
+  args: { path: "porch/report-1.txt", note: "Here is the report from the porch sensors." },
+  text: JSON.stringify({ ok: true, result: { delivered: true } }), topic: "porch", at: "2026-12-12T10:00:01.000Z",
+};
+const OTHER_TOOL_ENTRY = {
+  id: "e_tool", role: "tool", tool: "home_list_devices",
+  args: {},
+  text: JSON.stringify({ ok: true, result: { devices: ["Porch light"] } }), topic: "porch", at: "2026-12-12T10:00:00.000Z",
+};
+
+/* ---- the pure module ----------------------------------------------------- */
+
+test("pure ac: the mirror renders the server's session order, the files within a session settle by time, and the unfiled row rides its own bucket", () => {
+  const mirror = workspaceMirrorFromRead(MIRROR_READ);
+  assert.deepEqual(mirror.sessions.map((row) => row.id), ["s2", "s1"], "the sessions render in the conversation list's own (newest-first) order — never re-sorted client-side");
+  assert.deepEqual(mirror.sessions[0].files.map((file) => file.name), ["report-2.txt", "report-1.txt"], "the files within a session settle newest-first");
+  assert.equal(mirror.sessions[1].label, null, "an unlabeled session renders its placeholder name at the panel, not a guess");
+  assert.deepEqual(mirror.unfiled.map((file) => file.name), ["scan.pdf"], "files that cannot be attributed ride the one Unfiled bucket");
+  const all = mirrorFileRows(mirror);
+  assert.equal(all.length, 3, "every file row exists exactly once");
+  assert.ok(all.every((file) => file.path && file.name), "every row carries its path and name — view and download ride every row");
+  assert.equal(mirrorIsEmpty(mirror), false);
+  assert.equal(mirrorIsEmpty(workspaceMirrorFromRead({ sessions: [], unfiled: [] })), true, "the empty shape renders the honest empty state");
+  assert.equal(mirrorIsEmpty(workspaceMirrorFromRead(null)), true);
+  // Row normalization: pathless rows are dropped, never guessed into shape;
+  // a nameless row derives from its own path.
+  const shaped = workspaceMirrorFromRead({ sessions: [{ id: "s", label: "Session", updatedAt: null, files: [{ path: "a/b file.txt", at: "2026-12-12T10:00:00.000Z", size: 1 }, { at: "2026-12-12T11:00:00.000Z" }, null] }] });
+  assert.deepEqual(shaped.sessions[0].files, [{ path: "a/b file.txt", name: "b file.txt", at: "2026-12-12T10:00:00.000Z", size: 1, mime: null }]);
+});
+
+test("pure ac: the delivery-row fact comes from the entry's own args — file rows only for workspace_deliver, the generic tool row stays for every other tool", () => {
+  const delivery = workspaceDeliveryFile(DELIVERY_ENTRY);
+  assert.deepEqual(delivery, { path: "porch/report-1.txt", name: "report-1.txt", note: "Here is the report from the porch sensors." });
+  assert.equal(workspaceDeliveryFile(OTHER_TOOL_ENTRY), null, "another tool's row never renders as a file row");
+  assert.equal(workspaceDeliveryFile({ role: "user", tool: WORKSPACE_DELIVER_TOOL, args: { path: "x" } }), null, "only role: tool rows render the delivery window");
+  assert.equal(workspaceDeliveryFile({ role: "tool", text: "not deliver" }), null);
+  assert.equal(workspaceDeliveryFile({ role: "tool", tool: WORKSPACE_DELIVER_TOOL, args: { note: "no path" } }), null, "a delivery without a nameable path stays the generic row");
+  // A string args body (an old projection) parses; a broken one never throws.
+  assert.deepEqual(workspaceDeliveryFile({ role: "tool", tool: WORKSPACE_DELIVER_TOOL, args: '{"path":"a/b.txt"}' }), { path: "a/b.txt", name: "b.txt", note: null });
+  assert.equal(workspaceDeliveryFile({ role: "tool", tool: WORKSPACE_DELIVER_TOOL, args: "not json" }), null);
+});
+
+test("pure ac: the intake attachment of record — the answer's landed path rides the NEXT send and nothing else", () => {
+  const answer = { file: { path: "porch/scan.pdf", name: "scan.pdf", size: 3, at: "2026-12-13T20:00:00.000Z", mime: "application/pdf", created: true }, parse: null };
+  const pending = attachmentFromIntake(answer);
+  assert.deepEqual(pending, { name: "scan.pdf", path: "porch/scan.pdf" });
+  assert.deepEqual(attachmentPayloadOf(pending), { path: "porch/scan.pdf" }, "the send payload carries the path only");
+  assert.equal(attachmentPayloadOf({ name: "x" }), null, "a pending attachment without a path sends nothing");
+  assert.equal(attachmentPayloadOf(null), null);
+  assert.equal(attachmentFromIntake({}), null, "a refused intake builds no attachment");
+  assert.equal(attachmentFromIntake({ file: { name: "only name" } }), null);
+  assert.equal(parseRefusalCopy({ parseRefused: { code: "E_PARSE_UNSUPPORTED", message: "That format has no parser here." } }), "That format has no parser here.", "the refusal copy is the server's own message verbatim");
+  assert.equal(parseRefusalCopy({}), null);
+});
+
+test("pure ac: the governance numbers — usage against quota renders plainly, and the quota edit commits a positive byte value or a clear", () => {
+  assert.equal(quotaUsageLine({ memberId: "m1", memberName: "Ada", usedBytes: 2048, quotaBytes: 10240 }), "2 KB of 10 KB used");
+  assert.equal(quotaUsageLine({ memberId: "m1", usedBytes: 500, quotaBytes: null }), "500 B used — no quota set");
+  assert.equal(quotaUsageLine({ memberId: "m1", usedBytes: 0, quotaBytes: 5 }), "0 B of 5 B used");
+  assert.equal(quotaByteValue(" 1024 "), 1024, "a positive byte quota commits");
+  assert.equal(quotaByteValue("1024.9"), 1024, "a byte quota floors to whole bytes");
+  assert.equal(quotaByteValue(""), null, "a cleared field commits the clear (null)");
+  assert.equal(quotaByteValue("-5"), undefined, "a negative number is not an edit");
+  assert.equal(quotaByteValue("0"), undefined, "zero is not a positive quota");
+  assert.equal(quotaByteValue("peanuts"), undefined, "non-numbers commit nothing");
+  assert.equal(fileNameOf("/a/b/report-1.txt"), "report-1.txt");
+  assert.equal(fileNameOf("report-1.txt"), "report-1.txt");
+  assert.equal(fileNameOf(""), null);
+});
+
+test("pure ac: the delivery row's facts ride the conversation state machine — the envelope entry carries its tool name and args to the renderer", () => {
+  const page = conversationFromEntriesPage({ entries: [
+    { id: "e_user", role: "user", text: "Send me the report", topic: "porch", at: "2026-12-12T09:00:00.000Z" },
+    DELIVERY_ENTRY,
+  ], hasMore: false, session: { id: "s2", label: "Porch lights" } }, "s2");
+  const row = page.entries.find((entry) => entry.entry.id === "e_del");
+  assert.equal(row.entry.tool, WORKSPACE_DELIVER_TOOL);
+  assert.deepEqual(row.entry.args, { path: "porch/report-1.txt", note: "Here is the report from the porch sensors." });
+  assert.ok(workspaceDeliveryFile(row.entry), "the rendered row derivable from the pane's own entries");
+  // The live wire path: the conversation.tool envelope rides the same facts.
+  let state = emptyConversationState();
+  state = applyConversationEvent(state, { type: "conversation.tool", did: "d", session: "s2", entry: OTHER_TOOL_ENTRY });
+  state = applyConversationEvent(state, { type: "conversation.tool", did: "d", session: "s2", entry: DELIVERY_ENTRY });
+  assert.equal(state.entries.length, 2);
+  assert.equal(state.entries.find((entry) => entry.entry.tool === WORKSPACE_DELIVER_TOOL) !== undefined, true);
+});
+
+/* ---- the conversation stream's file-row branch ---------------------------- */
+
+test("pane ac: a workspace_deliver tool entry renders as a FILE ROW with view + download riding the row; every other tool row stays the compact muted line", async () => {
+  const { MessageList } = await workspaceSurface();
+  const state = conversationFromEntriesPage({ entries: [OTHER_TOOL_ENTRY, DELIVERY_ENTRY], hasMore: false, session: { id: "s2", label: "Porch lights" } }, "s2");
+  let download = null;
+  const html = renderToString(React.createElement(MessageList, {
+    agent: { agentId: "a", name: "Rosie" },
+    conversation: state,
+    onFileAction: (path, mode) => { download = `${path}|${mode}`; },
+  }));
+  assert.match(html, /data-testid="workspace-file-row"/, "the delivery window renders as a file row, not a generic tool row");
+  assert.ok(html.includes("report-1.txt"), "the file's name renders (the args path's last segment)");
+  assert.ok(html.includes("Here is the report from the porch sensors."), "the note renders");
+  assert.match(html, /data-testid="workspace-file-row-view"/, "view rides the row");
+  assert.match(html, /data-testid="workspace-file-row-download"/, "download rides the row");
+  assert.ok(!html.includes("workspacerow") && html.includes('data-testid="tool-row"'), "the pane's ToolRow branch stays for every other tool");
+  assert.equal((html.match(/data-testid="workspace-file-row-view"/g) ?? []).length, 1, "exactly the deliver tool's row swapped — no second copy of the links anywhere");
+  assert.equal(download, null, "the row's actions dispatch through onFileAction only on click (the capture is the render-side seam)");
+});
+
+/* ---- the workspace browser panel ------------------------------------------ */
+
+test("pane ac: the workspace browser renders the grouped sessions, the Unfiled bucket, and view + download on EVERY row", async () => {
+  const { WorkspaceBrowser } = await workspaceSurface();
+  let actions = [];
+  const html = renderToString(React.createElement(WorkspaceBrowser, {
+    mirror: workspaceMirrorFromRead(MIRROR_READ),
+    onFileAction: (path, mode) => actions.push(`${mode}:${path}`),
+  }));
+  assert.match(html, /data-testid="workspace-panel"/);
+  assert.match(html, /Porch lights/, "the session's own label renders as the group header");
+  assert.match(html, /data-testid="workspace-unfiled"/, "the Unfiled bucket renders its own group");
+  assert.match(html, /Unfiled/);
+  assert.match(html, /data-testid="workspace-refresh"/);
+  assert.equal((html.match(/data-testid="workspace-file-view"/g) ?? []).length, 3, "view rides sessions and Unfiled alike (3 rows)");
+  const empty = renderToString(React.createElement(WorkspaceBrowser, { mirror: workspaceMirrorFromRead({ sessions: [], unfiled: [] }) }));
+  assert.match(empty, /No workspace files yet/, "the empty browser speaks its own state — never silent");
+  const broken = renderToString(React.createElement(WorkspaceBrowser, { mirror: null, error: "The hub refused the read." }));
+  assert.match(broken, /The hub refused the read\./, "a refused read renders the hub's plain language");
+  // The panel never renders file contents or a share affordance in V1.
+  assert.doesNotMatch(panelSource, /share|grant|invite/i, "no share affordance exists in V1 — no route grants another member access");
+});
+
+/* ---- the composer's intake ------------------------------------------------ */
+
+test("pane ac: the composer carries the attach affordance, the pending attachment chip, and a refusal's plain language inline near the composer", async () => {
+  const { ChatComposer } = await workspaceSurface();
+  const html = renderToString(React.createElement(ChatComposer, {
+    agent: { name: "Rosie" },
+    attachment: { name: "scan.pdf", path: "porch/scan.pdf" },
+    onSend: () => {}, onAttach: () => {},
+  }));
+  assert.match(html, /data-testid="workspace-intake"/, "the attach affordance rides the composer");
+  assert.match(html, /data-testid="workspace-intake-input"/, "the hidden file input rides the affordance");
+  assert.match(html, /scan\.pdf/, "the landed file's name rides the chip");
+  assert.match(html, /data-testid="chat-attachment-chip"/);
+  const refused = renderToString(React.createElement(ChatComposer, {
+    agent: { name: "Rosie" },
+    intakeError: "That file is over the workspace's 50 MiB per-file ceiling.",
+    onSend: () => {}, onAttach: () => {},
+  }));
+  assert.match(refused, /data-testid="chat-intake-error"/);
+  assert.ok(refused.includes("50 MiB"), "the hub's plain-language refusal renders verbatim and nothing sends");
+  const bare = renderToString(React.createElement(ChatComposer, { agent: { name: "Rosie" }, onSend: () => {} }));
+  assert.doesNotMatch(bare, /data-testid="chat-attachment-chip"/, "no pending attachment, no chip");
+});
+
+/* ---- the wire pass-through ------------------------------------------------- */
+
+test("wire ac: the conversation:send pass-through — the attachment rides the NEXT send exactly as { path }", async () => {
+  assert.match(chatSource, /attachment: \{ path: message\.attachment\.path \}/,
+    "the socket seam passes the attachment through unchanged");
+  assert.match(agentSource, /attachmentPayloadOf\s*\(\s*payload\?\.\s*attachment/);
+
+  // Functional: the emit carries exactly { token, text, session, attachment }.
+  const http = createServer();
+  const io = new SocketIOServer(http, { serveClient: false });
+  const sends = [];
+  io.on("connection", (socket) => {
+    socket.on("conversation:subscribe", (_payload, ack) => ack({ ok: true, did: "did:porchlight:member" }));
+    socket.on("conversation:send", async (payload, ack) => { sends.push(payload); ack({ ok: true }); });
+  });
+  await new Promise((resolve) => http.listen(0, "127.0.0.1", resolve));
+  const stream = openConversationStream({
+    url: `http://127.0.0.1:${http.address().port}`,
+    getAuth: () => ({ token: "t1" }),
+    onEvent: () => {},
+  });
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  await stream.sendConversation({ text: "here is the file", session: "s2", attachment: { path: "porch/scan.pdf" } });
+  assert.deepEqual(sends.at(-1), { token: "t1", text: "here is the file", session: "s2", attachment: { path: "porch/scan.pdf" } });
+  await stream.sendConversation({ text: "plain send", session: "s2" });
+  assert.equal("attachment" in sends.at(-1), false, "a send without a pending attachment rides no attachment field");
+  await stream.sendConversation({ text: "nameless", session: "s2", attachment: {} });
+  assert.equal("attachment" in sends.at(-1), false, "an attachment without a path is never emitted");
+  closeConversationStreams();
+  await new Promise((resolve) => { io.close(); http.closeAllConnections?.(); http.close(resolve); });
+});
+
+/* ---- the actions seam ------------------------------------------------------ */
+
+test("actions ac: the intake upload rides one JSON body with the file's base64 bytes and the CURRENT session id", async () => {
+  // The real agent-actions.js bundled with api.js's request replaced by an
+  // inline recorder (the agent.test.js bundledActions pattern).
+  const STUB = [
+    "const record = [];",
+    "export function recordOut() { return record; }",
+    "async function request(connection, path, init = {}) {",
+    "  const target = new URL(`/api/${String(path).replace(/^\\/+/, \"\")}`, connection.url);",
+    "  record.push({ url: target.toString(), method: init.method ?? \"GET\", body: init.body ? JSON.parse(init.body) : null });",
+    "  return { ok: true, file: { path: \"porch/scan.pdf\", name: \"scan.pdf\", size: 4, at: \"2026-12-13T20:00:00.000Z\", mime: \"application/pdf\", created: true } };",
+    "}",
+  ].join("\n");
+  const real = await readFile(join(webRoot, "src", "agent-actions.js"), "utf8");
+  const seeded = real.replace(/import \{[^}]*\} from "\.\/api\.js";/, `${STUB}\nconst markUnreachable = (cause) => cause;`);
+  assert.notEqual(seeded, real, "the api.js import is the stub seam");
+  const outfile = join(tmpRoot, "ws-actions.built.mjs");
+  await build({
+    stdin: { contents: seeded },
+    bundle: true, format: "esm", platform: "neutral", external: EXTERNALS, outfile, logLevel: "silent",
+  });
+  const mod = await import(join(tmpRoot, "ws-actions.built.mjs"));
+  const active = { url: "https://hub.family", identityToken: "identity-session", identity: { id: "did:porchlight:member" } };
+  const actions = mod.createAgentActions({ active });
+  const file = { name: "scan.pdf", type: "application/pdf", arrayBuffer: async () => new Uint8Array([104, 105, 33, 33]).buffer };
+  await actions.intakeWorkspaceFile(file, "s2");
+  const record = mod.recordOut();
+  const call = record.at(-1);
+  assert.equal(call.method, "POST");
+  assert.equal(call.url, "https://hub.family/api/agent/me/workspace/files");
+  assert.deepEqual(call.body, { name: "scan.pdf", mime: "application/pdf", session: "s2", content: "aGkhIQ==" },
+    "one body: the file's name, mime, the CURRENT conversation's session, the base64 bytes");
+  // The answer's landed file becomes the pending attachment of record.
+  assert.deepEqual(attachmentFromIntake({ file: { path: "porch/scan.pdf", name: "scan.pdf" } }), { path: "porch/scan.pdf", name: "scan.pdf" });
+});
+
+test("wire ac: the actions seam rides the hub's JSON prefix with the identity bearer — the serving route is fetched, never an anchor href", () => {
+  assert.match(actionsSource, /"agent\/me\/workspace\/mirror"/);
+  assert.match(actionsSource, /"agent\/me\/workspace\/files"/);
+  assert.match(actionsSource, /`agent\/me\/workspace\/file\?path=\$\{enc\(path\)\}&mode=/,
+    "the view/download bytes ride the authorized rest route");
+  assert.match(actionsSource, /authorization: `Bearer \$\{connection\.token\}`/,
+    "the serving route fetch carries the identity bearer in its header");
+  assert.match(actionsSource, /"workspace-governance"/);
+  assert.match(actionsSource, /`workspace-governance\/\$\{enc\(memberId\)\}\/quota`/
+    , "the quota write rides its own route with { quotaBytes }");
+  // The intake upload rides the same one-connection JSON body pattern.
+  assert.doesNotMatch(actionsSource, /FormData/);
+});
+
+/* ---- the pane wiring -------------------------------------------------------- */
+
+test("wire ac: the pane wires the workspace to the surface — the panel swap, the intake, and the file actions", () => {
+  assert.match(surfaceSource, /data-testid="chat-workspace"/, "the workspace icon rides the chat header");
+  assert.match(panelSource, /data-testid="workspace-panel"/, "the swapped panel carries its DOM name");
+  assert.match(surfaceSource, /data-testid="workspace-panel-slot"/, "the desktop form swaps the sidebar slot's content");
+  assert.match(surfaceSource, /<ConversationSidebar \{\.\.\.sidebarProps\} \/>/, "the conversations sidebar stays the panel's home base");
+  assert.match(surfaceSource, /workspaceOpen && !mobile \?/, "the swap rides the same panel slot (desktop form)");
+  assert.match(surfaceSource, /data-testid="workspace-drawer"/, "the mobile form rides the ruled drawer floor");
+  // The header row stays visible through the swap: the swap changes only
+  // the side panel, never the header or the stream.
+  assert.match(agentSource, /actions\.intakeWorkspaceFile\(file, selectedIdRef\.current \?\? null\)/,
+    "the intake POST carries the CURRENT conversation's session id — the mirror attribution lands under the right conversation");
+  assert.match(agentSource, /setWorkspaceAttachment\(null\)/, "the pending attachment clears after a successful send");
+  assert.match(agentSource, /URL\.createObjectURL\(blob\)/,
+    "the view opens the fetched bytes as a blob URL (an anchor href cannot carry the bearer)");
+});
+
+/* ---- the deep link ---------------------------------------------------------- */
+
+test("wire ac: the /agent/workspace deep link enters the chat surface with the panel active; refresh preserves the panel; the back button still exits", () => {
+  assert.match(mainSource, /route\.startsWith\("\/agent\/workspace"\)[^\n]*page = <MemberAgentEntry/,
+    "the /agent workspace prefix matches the existing /agent surface");
+  assert.match(mainSource, /workspaceActive=\{route\.startsWith\("\/agent\/workspace"\)\}/,
+    "the deep link seeds the panel (refresh preserves it)");
+  assert.match(mainSource, /const chatSurface = \(route === "\/agent" \|\| route\.startsWith\("\/agent\/workspace"\)\) && agentChatActive;/,
+    "the deep link keeps the chat's own chrome");
+  // The back button is the surface's own exit, not a workspace control.
+  assert.match(surfaceSource, /data-testid="chat-exit"/);
+  assert.match(agentSource, /onExit=\{\(\) => navigate\?\.\("\/timeline"\)\}/);
+});
+
+/* ---- the surfaced swap ------------------------------------------------------ */
+
+test("pane ac: the surface swaps the panel — the workspace browser in the sidebar slot while the stream, composer, and header row never move", async () => {
+  const { AgentChatSurface } = await workspaceSurface();
+  const state = conversationFromEntriesPage({ entries: [
+    { id: "e_user", role: "user", text: "Send me the report", at: "2026-12-12T09:00:00.000Z" },
+    DELIVERY_ENTRY,
+  ], hasMore: false, session: { id: "s2", label: "Porch lights" } }, "s2");
+  const workspaceProps = {
+    open: true,
+    mirror: workspaceMirrorFromRead(MIRROR_READ),
+    attachment: null, intakeBusy: false, intakeError: "",
+    onToggle: () => {}, onReload: () => {}, onFileAction: () => {},
+    onAttach: () => {}, onClearAttachment: () => {},
+  };
+  const html = renderToString(React.createElement(AgentChatSurface, {
+    agent: { agentId: "a_1", name: "Rosie" },
+    conversation: state,
+    conversations: [],
+    streamState: { connected: true, established: true, attempts: 0 },
+    sendBusy: false,
+    workspace: workspaceProps,
+    onSend: () => {},
+  }));
+  assert.match(html, /data-testid="workspace-panel"/, "the workspace browser occupies the swapped panel");
+  assert.match(html, /data-testid="chat-conversation-header"/, "the header row stays visible through the swap");
+  assert.match(html, /data-testid="chat-workspace"/, "the workspace icon rides the header");
+  assert.match(html, /Message Rosie/, "the conversation stream is the panel home base — the composer stays pinned below the stream");
+  assert.match(html, /Porch lights/, "the mirror's session renders in the panel");
+  const home = renderToString(React.createElement(AgentChatSurface, {
+    agent: { agentId: "a_1", name: "Rosie" },
+    conversation: state,
+    conversations: [],
+    streamState: { connected: true, established: true, attempts: 0 },
+    sendBusy: false,
+    workspace: { ...workspaceProps, open: false },
+    onSend: () => {},
+  }));
+  assert.match(home, /data-testid="conversation-sidebar-expanded"/, "the home base holds the conversations panel — the workspace icon swaps back");
+  assert.doesNotMatch(home, /data-testid="workspace-panel"/);
+});
+
+/* ---- the owner governance panel --------------------------------------------- */
+
+test("pane ac: the owner governance renders per-member rows beside the roster family — name, usage against quota, set/clear; numbers only", async () => {
+  const { AgentWorkspaceGovernance } = await workspaceSurface();
+  const html = renderToString(React.createElement(AgentWorkspaceGovernance, {
+    rows: [
+      { memberId: "m1", memberName: "Ada", usedBytes: 2048, quotaBytes: 10240 },
+      { memberId: "m2", memberName: "Grace", usedBytes: 512, quotaBytes: null },
+    ],
+    onSetQuota: () => {},
+    onRefresh: () => {},
+  }));
+  assert.match(html, /data-testid="workspace-governance"/);
+  assert.match(html, /data-testid="workspace-governance-row"/, "each member rides its own row");
+  assert.ok(html.includes("Ada") && html.includes("Grace"), "the member's name renders");
+  assert.match(html, /data-testid="workspace-quota-save"/, "the quota edit commits");
+  assert.match(html, /data-testid="workspace-quota-clear"/, "the quota edit clears");
+  assert.ok(html.includes("2 KB of 10 KB used") && html.includes("512 B used — no quota set"), "usage against quota renders as the numbers");
+  // Governance is numbers only — no file names, no browsing, no downloads.
+  assert.doesNotMatch(governanceSource, /workspaceFileBytes|workspace-file-row|mirror/i, "no file browsing exists owner-side");
+});

@@ -18,7 +18,8 @@ function tempPaths() {
   const paths = { ...homePaths({ PORCHLIGHT_HOME: root }), root };
   mkdirSync(paths.bin, { recursive: true });
   // The fake hub runtime install closure: the entry exists and the
-  // runtime + playwright-core packages resolve from it.
+  // runtime + playwright-core + the parser packages of record (PORCH-190)
+  // resolve from it.
   writeFileSync(join(paths.bin, "dist-entry.js"), "export {};\n");
   const runtimePath = join(paths.bin, "node_modules", "@porchlight", "agent-runtime", "package.json");
   const corePath = join(paths.bin, "node_modules", "playwright-core", "package.json");
@@ -26,7 +27,12 @@ function tempPaths() {
   mkdirSync(join(paths.bin, "node_modules", "playwright-core"), { recursive: true });
   writeFileSync(runtimePath, '{"name":"@porchlight/agent-runtime"}');
   writeFileSync(corePath, '{"name":"playwright-core"}');
-  return { paths, serverEntry: join(paths.bin, "dist-entry.js"), runtimePath, corePath };
+  const parserDir = join(paths.bin, "node_modules");
+  for (const name of ["xlsx", "pdf-parse"]) {
+    mkdirSync(join(parserDir, name), { recursive: true });
+    writeFileSync(join(parserDir, name, "package.json"), `{"name":"${name}"}`);
+  }
+  return { paths, serverEntry: join(paths.bin, "dist-entry.js"), runtimePath, corePath, parserDir };
 }
 
 const SEAMS = (fx) => ({
@@ -41,6 +47,8 @@ const SEAMS = (fx) => ({
   serverEntryPath: () => fx.serverEntry,
   resolveRuntime: (_serverEntry) => fx.runtimePath,
   resolveCore: (_serverEntry) => fx.corePath,
+  // The fake closure carries the parser packages of record too (PORCH-190).
+  resolveParser: (_serverEntry, parserPackage) => join(fx.parserDir, parserPackage),
 });
 
 test("tooldeps: a fresh home provisions all three dependencies with their states recorded", () => {

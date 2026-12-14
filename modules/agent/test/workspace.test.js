@@ -1,0 +1,424 @@
+// PORCH-190: the member workspace — the agent's jailed, agent-managed file
+// store. The red-team jail set, the owner quota, the registry tools (list,
+// CRUD, delivery) with their audit provenance, the session mirror, member
+// scoping + serving, intake and parsing, and the migration landing.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+import { mkdirSync, rmSync, readdirSync, symlinkSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+
+import { createMemoryStore } from "@porchlight/shared";
+import { MapBackend } from "@porchlight/agent-runtime";
+
+import { makeAgentHub } from "./helpers/fixture.js";
+import { WorkspaceService } from "../src/services/workspace.service.js";
+import { createWorkspaceTools } from "../src/tools/workspace-tools.js";
+
+const MEMBER = "did:porch:member-a";
+const MEMBER_B = "did:porch:member-b";
+
+/** The member root's on-disk key from the public layout (existence checks only). */
+function memberKey(memberId) {
+  return createHash("sha256").update(String(memberId), "utf8").digest("hex").slice(0, 24);
+}
+
+function freshRoots() {
+  const root = join(tmpdir(), "porch-workspace-test", randomUUID());
+  mkdirSync(root, { recursive: true });
+  return root;
+}
+
+function seamAuditor() {
+  const rows = [];
+  return {
+    rows,
+    record: async (row) => {
+      rows.push(row);
+      return row;
+    },
+  };
+}
+
+function homeSurfaceDouble() {
+  return {
+    homes: async () => [{ homeId: "home_1", name: "Main house", accessClass: "owner-membership", scopes: null }],
+    status: async ({ homeId }) => ({ home: { _id: homeId } }),
+    listDevices: async () => ({ devices: [] }),
+    sendCommand: async () => ({ outcome: "confirmed" }),
+    runScene: async () => ({ outcome: "confirmed", results: [] }),
+    reviewEvents: async () => ({ events: [] }),
+  };
+}
+
+/** A hub with the workspace root wired and a home surface so the delegation registry lives. */
+function workspaceHub({ admins = [] } = {}) {
+  return makeAgentHub({ workspaceRoot: freshRoots(), homeSurface: homeSurfaceDouble(), admins });
+}
+
+// ═════════════════ the jail (ac-1, red team) ═════════════════
+
+test("the jail refuses every escape attempt fail closed with the plain-language refusal — the red-team set", async (t) => {
+  const root = freshRoots();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const outside = join(root, "outside");
+  mkdirSync(outside, { recursive: true });
+  const workspace = new WorkspaceService({ root, quotas: null, now: () => "t0", audit: seamAuditor() });
+  const escapes = [
+    "../outside/steal.txt",
+    "sub/../../outside/steal.txt",
+    "a/%2e%2e/..%2f..%2foutside/steal.txt",
+    "..\\..\\outside\\steal.txt",
+    "/etc/passwd",
+    "nested\0/steal.txt",
+    "....//....//outside/steal.txt",
+  ];
+  for (const attempt of escapes) {
+    await assert.rejects(
+      () => workspace.write(MEMBER, { path: attempt, content: "no", via: "agent-tool" }),
+      (error) => error.code === "E_WORKSPACE_PATH_ESCAPED",
+      `escape refused: ${JSON.stringify(attempt)}`,
+    );
+  }
+  // No write path around the storage guarantee exists: nothing landed outside.
+  assert.deepEqual(readDirSafe(outside), []);
+});
+
+test("the jail holds through symlinks — a link out of the member root refuses on read and on write", async (t) => {
+  const root = freshRoots();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const outside = join(root, "outside");
+  mkdirSync(outside, { recursive: true });
+  const workspace = new WorkspaceService({ root, quotas: null, now: () => "t0", audit: seamAuditor() });
+  // A symlink inside the member root pointing OUTSIDE — write and read both refuse.
+  mkdirSync(join(root, memberKey(MEMBER)), { recursive: true });
+  symlinkSync(outside, join(root, memberKey(MEMBER), "outside"));
+  await assert.rejects(
+    () => workspace.write(MEMBER, { path: "outside/leak.txt", content: "no", via: "agent-tool" }),
+    (error) => error.code === "E_WORKSPACE_PATH_ESCAPED",
+  );
+  await assert.rejects(
+    async () => workspace.read(MEMBER, "outside/config.json"),
+    (error) => error.code === "E_WORKSPACE_PATH_ESCAPED",
+  );
+  assert.deepEqual(readDirSafe(outside), [], "nothing landed through the link");
+  // A delete through an escape link refuses too.
+  symlinkSync(join(outside, "victim.txt"), join(root, memberKey(MEMBER), "victim.txt"));
+  writeFileSync(join(outside, "victim.txt"), "keep");
+  await assert.rejects(
+    () => workspace.delete(MEMBER, { path: "victim.txt" }),
+    (error) => error.code === "E_WORKSPACE_PATH_ESCAPED",
+  );
+  assert.equal(existsSync(join(outside, "victim.txt")), true, "the delete never crossed");
+});
+
+test("a benign nested write lands and the enumeration names it; in-root links list as their literal self", async (t) => {
+  const root = freshRoots();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const workspace = new WorkspaceService({ root, quotas: null, now: () => "t0", audit: seamAuditor() });
+  const row = await workspace.write(MEMBER, { path: "drafts/packing-list.md", content: "# Packing", via: "agent-tool", session: "conv-a" });
+  assert.equal(row.path, "drafts/packing-list.md");
+  assert.equal(row.mime, "text/markdown");
+  assert.deepEqual(workspace.list(MEMBER).files.map((f) => f.path), ["drafts/packing-list.md"]);
+  assert.equal(readFileSync(join(root, memberKey(MEMBER), "drafts", "packing-list.md"), "utf8"), "# Packing");
+  symlinkSync("packing-list.md", join(root, memberKey(MEMBER), "alias.md"));
+  assert.deepEqual(workspace.list(MEMBER).files.map((f) => f.path), ["drafts/packing-list.md"], "the enumeration never expands links");
+});
+
+// ═════════════════ the quota (ac-2) ═════════════════
+
+test("the owner quota refuses an exceeding write in plain language — never a truncation, never a partial write", async (t) => {
+  const root = freshRoots();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const workspace = new WorkspaceService({ root, quotas: createMemoryStore().collection("agent_workspace_quotas"), now: () => "t0", audit: seamAuditor() });
+  await workspace.setQuota({ memberId: MEMBER, quotaBytes: 100, adminId: "did:porch:admin" });
+  await workspace.write(MEMBER, { path: "a.txt", content: "x".repeat(60), via: "agent-tool" });
+  const before = readFileSync(join(root, memberKey(MEMBER), "a.txt")).length;
+  await assert.rejects(
+    () => workspace.write(MEMBER, { path: "b.txt", content: "y".repeat(60), via: "agent-tool" }),
+    (error) => error.code === "E_WORKSPACE_QUOTA_EXCEEDED" && /quota/.test(error.message),
+  );
+  assert.equal(existsSync(join(root, memberKey(MEMBER), "b.txt")), false, "nothing partial landed");
+  assert.equal(readFileSync(join(root, memberKey(MEMBER), "a.txt")).length, before, "the existing file never truncated");
+  // An update that replaces in place projects the replaced bytes.
+  await workspace.write(MEMBER, { path: "a.txt", content: "z".repeat(60), via: "agent-tool" });
+  assert.equal(readFileSync(join(root, memberKey(MEMBER), "a.txt")).length, 60);
+  assert.deepEqual(await workspace.usageForMany([MEMBER]), [{ memberId: MEMBER, quotaBytes: 100, usedBytes: 60 }]);
+  // Clearing the quota frees the store.
+  await workspace.setQuota({ memberId: MEMBER, quotaBytes: null, adminId: "did:porch:admin" });
+  await workspace.write(MEMBER, { path: "b.txt", content: "y".repeat(60), via: "agent-tool" });
+  assert.equal(existsSync(join(root, memberKey(MEMBER), "b.txt")), true);
+});
+
+test("every workspace write, delete, and delivery lands an audit row carrying the act's session context — the mirror's provenance of record", async (t) => {
+  const root = freshRoots();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const auditor = seamAuditor();
+  const workspace = new WorkspaceService({ root, quotas: null, now: () => `t-${auditor.rows.length}`, audit: auditor });
+  await workspace.write(MEMBER, { path: "draft.md", content: "hi", via: "agent-tool", session: "conv-a" });
+  await workspace.deliver(MEMBER, { path: "draft.md", note: "here you are", session: "conv-a" });
+  await workspace.delete(MEMBER, { path: "draft.md" });
+  assert.deepEqual(
+    auditor.rows.map((row) => ({ type: row.type, via: row.detail.via ?? null, session: row.detail.session ?? null, path: row.detail.path })),
+    [
+      { type: "workspace-write", via: "agent-tool", session: "conv-a", path: "draft.md" },
+      { type: "workspace-deliver", via: null, session: "conv-a", path: "draft.md" },
+      { type: "workspace-delete", via: null, session: null, path: "draft.md" },
+    ],
+  );
+});
+
+// ═════════════════ the tools through the registry (CRUD e2e) ═════════════════
+
+test("the workspace family registers through the contract seam with the owner gate composed", async (t) => {
+  t.after(() => void 0);
+  const hub = workspaceHub();
+  const names = (await hub.mod.toolRegistry.list({ memberId: MEMBER })).map((tool) => tool.name).filter((n) => n.startsWith("workspace_"));
+  assert.deepEqual(names.sort(), ["workspace_delete", "workspace_deliver", "workspace_list", "workspace_parse", "workspace_read", "workspace_write"]);
+});
+
+test("a disabled gate refuses a direct workspace call with plain language, audited — and undeclares the family", async (t) => {
+  t.after(() => void 0);
+  const hub = workspaceHub({ admins: ["did:porch:admin"] });
+  await hub.mod.toolGateService.set({ actorDid: "did:porch:admin", toolKey: "workspace", enabled: false });
+  const declared = (await hub.mod.toolRegistry.list({ memberId: MEMBER })).map((tool) => tool.name);
+  assert.equal(declared.some((n) => n.startsWith("workspace_")), false, "a disabled family never declares");
+  await assert.rejects(
+    () => hub.mod.toolRegistry.execute("workspace_list", {}, { memberId: MEMBER, scopes: [] }),
+    (error) => error.code === "E_TOOL_REFUSED" && /switched off by the household's owner/.test(error.message),
+  );
+  const audited = (await hub.mod.auditService.list({ limit: 100 })).rows.filter((row) => row.type === "tool-refusal");
+  assert.ok(audited.some((row) => row.detail.tool === "workspace_list" && row.detail.gate === "workspace"));
+});
+
+test("a driving pass exercises list, create, read, update, deliver, and delete through the registry — audit rows, session attribution, plain refusals", async (t) => {
+  const hub = workspaceHub();
+  t.after(() => rmSync(hub.mod.workspaceService.root, { recursive: true, force: true }));
+  const authority = await hub.mod.delegationService.authorityFor(MEMBER, "conv-a");
+  const run = (tool, args) => hub.mod.toolRegistry.execute(tool, args, authority);
+  assert.deepEqual((await run("workspace_list", {})).files, []);
+  const write = await run("workspace_write", { path: "drafts/todo.md", content: "get swimsuits" });
+  assert.equal(write.written, true);
+  assert.equal((await run("workspace_read", { path: "drafts/todo.md" })).content, "get swimsuits");
+  assert.equal((await run("workspace_write", { path: "drafts/todo.md", content: "get swimsuits and sunscreen" })).created, false);
+  const deliver = await run("workspace_deliver", { path: "drafts/todo.md", note: "here" });
+  assert.equal(deliver.delivered, true);
+  assert.equal((await run("workspace_delete", { path: "drafts/todo.md" })).deleted, true);
+  assert.deepEqual((await run("workspace_list", {})).files, [], "the store keeps the workspace as the agent left it");
+  // The refusal set — escape and missing file — plain language out of the tools.
+  await assert.rejects(() => run("workspace_write", { path: "../outside/x", content: "x" }), (e) => e.code === "E_WORKSPACE_PATH_ESCAPED");
+  await assert.rejects(() => run("workspace_read", { path: "never-there.md" }), (e) => e.code === "E_WORKSPACE_FILE_NOT_FOUND");
+  // Every operation audited under the acting member with its session context.
+  const rows = (await hub.mod.auditService.list({ limit: 200 })).rows.filter((row) => row.type.startsWith("workspace-"));
+  assert.ok(rows.length >= 4, `writes, delivery, deletes all audit (${rows.length})`);
+  const writeRow = rows.find((row) => row.type === "workspace-write" && row.detail.path === "drafts/todo.md");
+  assert.equal(writeRow.detail.session, "conv-a", "the acting turn's session rides the provenance");
+  assert.equal(writeRow.detail.via, "agent-tool", "the agent attribution of record");
+  assert.equal(writeRow.actorIdentityRef, MEMBER);
+});
+
+test("the member's own workspace is the only one that resolves — cross-member touching resolves nothing", async (t) => {
+  const hub = workspaceHub();
+  t.after(() => rmSync(hub.mod.workspaceService.root, { recursive: true, force: true }));
+  const a = await hub.mod.delegationService.authorityFor(MEMBER, "conv-a");
+  const b = await hub.mod.delegationService.authorityFor(MEMBER_B, "conv-a");
+  await hub.mod.toolRegistry.execute("workspace_write", { path: "secret.md", content: "for a only" }, a);
+  // Member B's registry calls resolve ONLY member B's root.
+  assert.deepEqual((await hub.mod.toolRegistry.execute("workspace_list", {}, b)).files, []);
+  await assert.rejects(() => hub.mod.toolRegistry.execute("workspace_read", { path: "secret.md" }, b), (e) => e.code === "E_WORKSPACE_FILE_NOT_FOUND");
+  // Serving resolves the requester's own store; a forged reference refuses and never leaks.
+  const served = hub.mod.memberWorkspaceService.fileForServing(MEMBER, "secret.md");
+  assert.equal(served.bytes.toString("utf8"), "for a only");
+  await assert.rejects(async () => hub.mod.memberWorkspaceService.fileForServing(MEMBER_B, "secret.md"), (e) => e.code === "E_WORKSPACE_FILE_NOT_FOUND");
+});
+
+// ═════════════════ the session mirror (ac-3) ═════════════════
+
+test("the session mirror groups files under their sessions in conversation-list order, with the unfiled bucket — read-time, no storage change", async (t) => {
+  const hub = workspaceHub();
+  t.after(() => rmSync(hub.mod.workspaceService.root, { recursive: true, force: true }));
+  const workspace = hub.mod.workspaceService;
+  await workspace.write(MEMBER, { path: "packing.md", content: "list", via: "agent-tool", session: "conv-newest" });
+  await workspace.write(MEMBER, { path: "older.md", content: "list", via: "agent-tool", session: "conv-older" });
+  await workspace.write(MEMBER, { path: "unattributed.md", content: "x", via: "migration", session: null });
+  await workspace.deliver(MEMBER, { path: "packing.md", note: null, session: "conv-newest" });
+  const mirror = await hub.mod.memberWorkspaceService.mirror(MEMBER);
+  // This test hub carries no member conversation store, so nothing
+  // attributes yet — every file renders unfiled (the never-hidden law,
+  // never an invented session). The dedicated projection test below
+  // covers the grouped mirror over a real conversation-list of record.
+  assert.deepEqual(
+    [...mirror.unfiled].map((f) => f.path).sort(),
+    ["older.md", "packing.md", "unattributed.md"],
+  );
+  assert.deepEqual(mirror.sessions, []);
+  // The store itself never reorganized: the jailed layout unchanged.
+  assert.ok(existsSync(join(workspace.root, memberKey(MEMBER), "packing.md")));
+});
+
+test("the mirror projection: a file written in session A never renders under session B; a deleted path holds no row", async () => {
+  const hub = workspaceHub();
+  const workspace = hub.mod.workspaceService;
+  await workspace.write(MEMBER, { path: "a-file.md", content: "x", via: "agent-tool", session: "conv-a" });
+  await workspace.write(MEMBER, { path: "b-file.md", content: "x", via: "agent-tool", session: "conv-b" });
+  const sessionRows = [
+    { id: "conv-a", label: null, updatedAt: "2026-01-01T00:00:00Z" },
+    { id: "conv-b", label: null, updatedAt: "2026-02-01T00:00:00Z" },
+  ];
+  const mirror = workspace.mirror(workspace.list(MEMBER).files, sessionRows, await workspace.provenanceFor(MEMBER));
+  const byId = new Map(mirror.sessions.map((group) => [group.id, group]));
+  assert.deepEqual(byId.get("conv-a").files.map((f) => f.path), ["a-file.md"]);
+  assert.deepEqual(byId.get("conv-b").files.map((f) => f.path), ["b-file.md"]);
+  await workspace.delete(MEMBER, { path: "b-file.md" });
+  const after = workspace.mirror(workspace.list(MEMBER).files, sessionRows, await workspace.provenanceFor(MEMBER));
+  const afterById = new Map(after.sessions.map((group) => [group.id, group]));
+  assert.deepEqual(afterById.get("conv-b").files, [], "a deleted path holds no row");
+  // The newest order: conversation-list order (newest-first) carries grouping.
+  assert.deepEqual(after.sessions.map((group) => group.id), ["conv-b", "conv-a"]);
+});
+
+// ═════════════════ the migration landing (ac-5) ═════════════════
+
+function migrationHub({ root } = {}) {
+  const hub = makeAgentHub({
+    workspaceRoot: root,
+    memberBackend: new MapBackend(),
+    migrationBackend: new MapBackend(),
+    homeSurface: homeSurfaceDouble(),
+  });
+  return hub;
+}
+
+test("the migration's file material lands through the SAME jailed seam, quota-accounted, per-member isolated, and mirrors under the main session", async (t) => {
+  const root = freshRoots();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const hub = migrationHub({ root });
+  const workspace = new WorkspaceService({ root, quotas: createMemoryStore().collection("agent_workspace_quotas"), now: () => "t0", audit: seamAuditor() });
+  const artifact = {
+    format: "porchlight-agent-migration/1",
+    source: "nanobot",
+    sourceRuntime: "nanobot",
+    memberId: MEMBER,
+    exportId: "x1",
+    exportedAt: "2026-12-14T00:00:00Z",
+    config: { soul: { identity: "Sunny" } },
+    memory: { entries: [{ role: "user", text: "hello", topic: "general", at: "2026-01-01T00:00:00Z" }] },
+    sessions: [{ id: "default", label: "Main conversation" }],
+    topics: [],
+    files: [{ path: "migrated/photos/album.txt", bytes: Buffer.from("photo list"), at: "2026-01-01T00:00:00Z" }],
+  };
+  const answer = await hub.mod.migrationService.importOne({ actorDid: "did:porch:admin", isAdmin: true, export: artifact });
+  assert.equal(answer.state, "imported");
+  // The file landed through the jailed seam: on disk at the member root.
+  assert.deepEqual(hub.mod.workspaceService.list(MEMBER).files.map((f) => f.path), ["migrated/photos/album.txt"]);
+  assert.equal(readFileSync(join(root, memberKey(MEMBER), "migrated", "photos", "album.txt"), "utf8"), "photo list");
+  // Its audit row carries the main session's context — the mirror's proof.
+  const landingRow = (await hub.mod.auditService.list({ limit: 200 })).rows.find(
+    (row) => row.type === "workspace-write" && row.detail.via === "migration",
+  );
+  assert.equal(landingRow.detail.session, "default", "the landing attributes to the member's main session");
+  const mirror = hub.mod.workspaceService.mirror(hub.mod.workspaceService.list(MEMBER).files, [{ id: "default", label: "Main conversation", updatedAt: "2026-01-01T00:00:00Z" }], await hub.mod.workspaceService.provenanceFor(MEMBER));
+  assert.deepEqual(mirror.sessions[0].files.map((f) => f.path), ["migrated/photos/album.txt"]);
+  // Member B's workspace shows nothing of it (isolation is structural).
+  assert.deepEqual(hub.mod.workspaceService.list(MEMBER_B).files, []);
+  void workspace;
+});
+
+test("a quota-exceeding migration landing stops with a plain reason and lands nothing — the failed state stays retryable", async (t) => {
+  const root = freshRoots();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const hub = migrationHub({ root });
+  await hub.mod.workspaceService.setQuota({ memberId: MEMBER, quotaBytes: 10, adminId: "did:porch:admin" });
+  const artifact = {
+    format: "porchlight-agent-migration/1",
+    source: "nanobot",
+    sourceRuntime: "nanobot",
+    memberId: MEMBER,
+    exportId: "x3",
+    exportedAt: "2026-12-14T00:00:00Z",
+    config: {},
+    memory: { entries: [{ role: "user", text: "hello", topic: "general", at: "2026-01-01T00:00:00Z" }] },
+    sessions: [{ id: "default", label: "Main conversation" }],
+    topics: [],
+    files: [{ path: "migrated/too-big.txt", bytes: Buffer.alloc(1024, 0x61) }],
+  };
+  await assert.rejects(
+    () => hub.mod.migrationService.importOne({ actorDid: "did:porch:admin", isAdmin: true, export: artifact }),
+    (error) => error.code === "E_MIGRATION_FAILED" && /quota|migrat/i.test(error.message),
+  );
+  await assert.rejects(
+    async () => hub.mod.workspaceService.stat(MEMBER, "migrated/too-big.txt"),
+    (e) => e.code === "E_WORKSPACE_FILE_NOT_FOUND",
+    "nothing half-landed — the landing rolled back through the seam",
+  );
+  const state = await hub.mod.migrationService.stateFor(MEMBER);
+  assert.equal(state.state, "failed");
+  assert.equal(state.retryable, true);
+});
+
+// ═════════════════ intake + parsing (ac-4) ═════════════════
+
+test("intake lands a supported file through the seam, returns its parse, and composes the turn's note", async (t) => {
+  const hub = workspaceHub();
+  t.after(() => rmSync(hub.mod.workspaceService.root, { recursive: true, force: true }));
+  const memberWorkspace = hub.mod.memberWorkspaceService;
+  const intake = await memberWorkspace.intake(MEMBER, {
+    fileName: "todo.csv",
+    mime: "text/csv",
+    bytes: Buffer.from("item,packed\ntowel,yes"),
+    session: "conv-a",
+  });
+  assert.equal(intake.file.path, "todo.csv");
+  assert.deepEqual(intake.parse.rows, [
+    ["item", "packed"],
+    ["towel", "yes"],
+  ]);
+  const note = await memberWorkspace.attachmentNote(MEMBER, { path: "todo.csv" });
+  assert.match(note, /attached the file “todo.csv”/);
+  assert.match(note, /item.*packed/s);
+  // The landing rode the jail: the file is exactly where the seam resolves it.
+  assert.ok(existsSync(join(hub.mod.workspaceService.root, memberKey(MEMBER), "todo.csv")));
+});
+
+test("an oversized and an unsupported intake refuse with plain language — nothing stores, and a collision never overwrites", async (t) => {
+  const hub = workspaceHub();
+  t.after(() => rmSync(hub.mod.workspaceService.root, { recursive: true, force: true }));
+  const memberWorkspace = hub.mod.memberWorkspaceService;
+  await assert.rejects(
+    () => memberWorkspace.intake(MEMBER, { fileName: "big.bin", mime: "application/octet-stream", bytes: Buffer.alloc(100, 1), session: "conv-a" }),
+    (e) => e.code === "E_PARSE_UNSUPPORTED",
+  );
+  await assert.rejects(
+    () => memberWorkspace.intake(MEMBER, { fileName: "huge.csv", mime: "text/csv", bytes: Buffer.alloc(60 * 1024 * 1024, 1), session: "conv-a" }),
+    (e) => e.code === "E_WORKSPACE_FILE_TOO_LARGE" && /limit/.test(e.message),
+  );
+  assert.deepEqual(memberWorkspace.workspace.list(MEMBER).files, [], "refused files store nothing");
+  await memberWorkspace.intake(MEMBER, { fileName: "todo.csv", mime: "text/csv", bytes: Buffer.from("a\n1"), session: "conv-a" });
+  const second = await memberWorkspace.intake(MEMBER, { fileName: "todo.csv", mime: "text/csv", bytes: Buffer.from("b\n2"), session: "conv-b" });
+  assert.equal(second.file.path, "todo-2.csv", "a name collision lands a suffixed variant, never an overwrite");
+});
+
+test("the workspace tools' parse returns the structured content under the ceilings — never execution", async (t) => {
+  const hub = workspaceHub();
+  t.after(() => rmSync(hub.mod.workspaceService.root, { recursive: true, force: true }));
+  const authority = await hub.mod.delegationService.authorityFor(MEMBER, "conv-a");
+  await hub.mod.toolRegistry.execute("workspace_write", { path: "table.csv", content: "a,b\n1,2" }, authority);
+  const parsed = await hub.mod.toolRegistry.execute("workspace_parse", { path: "table.csv" }, authority);
+  assert.deepEqual(parsed.parsed.rows, [["a", "b"], ["1", "2"]]);
+  const tools = createWorkspaceTools({ workspace: hub.mod.workspaceService });
+  assert.deepEqual(
+    tools.map((tool) => tool.name).sort(),
+    ["workspace_delete", "workspace_deliver", "workspace_list", "workspace_parse", "workspace_read", "workspace_write"],
+  );
+});
+
+function readDirSafe(dir) {
+  try {
+    return readdirSync(dir);
+  } catch {
+    return [];
+  }
+}

@@ -169,6 +169,17 @@ export const DEFAULT_CONFIG = Object.freeze({
     replayHours: 24,
   },
   /**
+   * The member workspace root (PORCH-190, PORCH-I-013 pair 2): the
+   * workspace's OWN storage configuration — independent of the media root
+   * and the NVR storage (the storage-separation law; nothing crosses).
+   * null = the hub data directory default (`<configDir>/workspace`);
+   * otherwise an absolute POSIX path (validated like the media root — a
+   * relative root would resolve against the process cwd and fail loudly).
+   */
+  workspace: {
+    root: null,
+  },
+  /**
    * The engine connection of record (PORCH-139, TS 2). The camera/NVR
    * engine (PORCH-I-009) is a separate service consumed by the hub's home
    * bridge: `baseUrl` is the engine's HTTP surface (the bridge proxies the
@@ -209,6 +220,16 @@ export function normalizeConfig(raw) {
     }
   }
   merged.realtime = { ...merged.realtime, ...src.realtime };
+  // PORCH-190: the workspace root of record — same validation family as
+  // the media root (null = the hub data directory default; otherwise an
+  // absolute POSIX path, because a relative root would resolve against
+  // the process cwd: a silently moving store).
+  merged.workspace = { ...merged.workspace, ...src.workspace };
+  if (merged.workspace.root != null) {
+    if (typeof merged.workspace.root !== "string" || !isAbsolute(merged.workspace.root)) {
+      throw new Error("config workspace.root must be an absolute path (or null for the hub data directory default)");
+    }
+  }
   // PORCH-139: the engine connection of record — string-or-null fields,
   // validated below.
   merged.engine = { ...merged.engine, ...src.engine };

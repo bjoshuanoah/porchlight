@@ -13,9 +13,14 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Box, Button, Chip, Stack, Typography } from "@mui/material";
 import BuildOutlined from "@mui/icons-material/BuildOutlined";
+import DescriptionOutlined from "@mui/icons-material/DescriptionOutlined";
 import PsychologyOutlined from "@mui/icons-material/PsychologyOutlined";
 import SplitscreenOutlined from "@mui/icons-material/SplitscreenOutlined";
 import StopCircleOutlined from "@mui/icons-material/StopCircleOutlined";
+// PORCH-190: the delivery window's pure fact — a workspace_deliver tool
+// entry renders as a file row; the pure module derives the name, note,
+// and path from the call's argument payload of record.
+import { workspaceDeliveryFile } from "./agent-workspace.js";
 // PORCH-111: the repo's constrained markdown parser — structured blocks and
 // runs, pure data, no HTML anywhere. Agent answers render through this
 // shared path (the same law the release-notes card rides): no renderer in
@@ -185,8 +190,29 @@ function TurnTimeline({ events }) {
 /** One tool row: a REFUSED call renders the hub's plain-language refusal
  * inline (never a silent drop, never a fabricated success); a successful
  * call stays the compact muted line (tool activity is named, never
- * narrated). */
-function ToolRow({ entry, agentName }) {
+ * narrated). PORCH-190: the workspace_deliver call is the delivery window
+ * of record — it renders as a FILE ROW (the file's name, its optional
+ * note, view + download riding the row) instead of the generic tool line;
+ * every other tool row stays exactly as shipped. */
+function ToolRow({ entry, agentName, onFileAction = null }) {
+  const delivery = workspaceDeliveryFile(entry);
+  if (delivery) {
+    return (
+      <Box data-testid="workspace-file-row" sx={{ maxWidth: "90%", alignSelf: "flex-start", display: "flex", gap: "6px", alignItems: "flex-start" }}>
+        <DescriptionOutlined sx={{ fontSize: "1rem", color: "text.secondary", mt: "3px", flexShrink: 0 }} />
+        <Box sx={{ border: "1px solid", borderColor: "divider", borderRadius: "8px", bgcolor: "var(--porch-surface)", px: "10px", py: "6px", minWidth: 0 }}>
+          <Typography variant="body2" sx={{ fontWeight: 600 }}>{delivery.name}</Typography>
+          {delivery.note && <Typography variant="body2" color="text.secondary" sx={{ whiteSpace: "pre-wrap" }}>{delivery.note}</Typography>}
+          <Stack direction="row" spacing={1} sx={{ mt: "2px" }}>
+            <Button size="small" data-testid="workspace-file-row-view" disabled={!onFileAction}
+              onClick={() => onFileAction?.(delivery.path, "view", delivery.name)} sx={{ textTransform: "none" }}>View</Button>
+            <Button size="small" data-testid="workspace-file-row-download" disabled={!onFileAction}
+              onClick={() => onFileAction?.(delivery.path, "download", delivery.name)} sx={{ textTransform: "none" }}>Save</Button>
+          </Stack>
+        </Box>
+      </Box>
+    );
+  }
   const refusal = toolRefusalCopy(entry);
   if (refusal) {
     return (
@@ -254,11 +280,11 @@ function TopicHeader({ title, active }) {
  * square-corner "tail" toward its own edge), agent left in the card
  * bubble; the timestamp line on both; the reply quote in the bubble; the
  * model chip under the answer riding the multiple-options gate. */
-function MessageRow({ row, agent, showModelLine, onReply }) {
+function MessageRow({ row, agent, showModelLine, onReply, onFileAction = null }) {
   const entry = row.entry;
   // Tool rows and steered context rows carry their own anatomy (the
   // compact muted line / the dashed added-context treatment).
-  if (entry.role === "tool") return <ToolRow entry={entry} agentName={agent?.name ?? "Your agent"} />;
+  if (entry.role === "tool") return <ToolRow entry={entry} agentName={agent?.name ?? "Your agent"} onFileAction={onFileAction} />;
   if (entry.role === "user" && entry.steered) return <SteerRow text={entry.text} at={entry.at ?? null} />;
   const isUser = entry.role === "user";
   return (
@@ -323,7 +349,7 @@ function PendingBubble({ turn, conversation, agent }) {
  * and steer rows, pending streaming bubbles, timestamps and the gated
  * model line.
  */
-export function MessageList({ agent, conversation, topics = null, showModelLine = false, onLoadEarlier = null, onReply = null, scrollToTopicId = null }) {
+export function MessageList({ agent, conversation, topics = null, showModelLine = false, onLoadEarlier = null, onReply = null, onFileAction = null, scrollToTopicId = null }) {
   const rows = Array.isArray(conversation?.entries) ? conversation.entries : [];
   const scrollRef = useRef(null);
   const followingRef = useRef(true);
@@ -414,7 +440,7 @@ export function MessageList({ agent, conversation, topics = null, showModelLine 
               <Box key={group.topic || `group-${groupIndex}`} data-topic-anchor={group.topic || undefined} sx={{ mb: groupGap }}>
                 <TopicHeader title={title} active={groupIndex === groups.length - 1} />
                 {group.rows.map((row) => (
-                  <MessageRow key={row.entry.id} row={row} agent={agent} showModelLine={showModelLine} onReply={onReply} />
+                  <MessageRow key={row.entry.id} row={row} agent={agent} showModelLine={showModelLine} onReply={onReply} onFileAction={onFileAction} />
                 ))}
               </Box>
             );

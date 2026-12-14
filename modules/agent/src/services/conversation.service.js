@@ -176,9 +176,14 @@ export class ConversationService {
    *     The identity-plane member name resolver (PORCH-184, pair 3): the
    *     identity line names the owning member from user info of record,
    *     never an opaque identifier.
+   *   attachmentNotes?: ((memberId: string, attachment: { path: string }, session: string) => Promise<string[]>) | null,
+   *     PORCH-190: the workspace intake's turn hand-off — the landed
+   *     file's parse composed as context notes the turn rides (the agent
+   *     answers from the real file content). Absent → an attachment-carrying
+   *     send refuses closed (never a turn that lost its file silently).
    * }} deps
    */
-  constructor({ inference, backend, agents, resolution, provenance, tools = null, authority = null, emit = null, curate = null, loopCap = null, memberNames = null }) {
+  constructor({ inference, backend, agents, resolution, provenance, tools = null, authority = null, emit = null, curate = null, loopCap = null, memberNames = null, attachmentNotes = null }) {
     if (!agents || typeof agents.forMember !== "function") {
       throw new TypeError("ConversationService: the member agent entity service is required — creation gates the conversation");
     }
@@ -200,6 +205,9 @@ export class ConversationService {
     // record (never an opaque identifier). Absent → the line carries the
     // agent's own name alone (graceful, never blank).
     this.#memberNames = typeof memberNames === "function" ? memberNames : null;
+    // PORCH-190: the workspace intake's turn hand-off (the landed file's
+    // parse as the turn's context note).
+    this.#attachmentNotes = typeof attachmentNotes === "function" ? attachmentNotes : null;
     // The user-entry emission rides the first inference call of the turn —
     // the runtime appends the member's input itself (the loop of record),
     // and by the time the seam opens, the honest entry (its own id, time,
@@ -269,6 +277,9 @@ export class ConversationService {
   #curate;
   // PORCH-184 (pair 3): the identity line's member-name resolver.
   #memberNames;
+
+  /** The workspace intake's turn hand-off note builder (PORCH-190). */
+  #attachmentNotes;
   #loopCap;
   #loopCapNumber;
   #steering;
@@ -324,7 +335,7 @@ export class ConversationService {
    * is a steer, never a lost message, never a parallel turn.
    * @returns {Promise<{steered?: boolean, turnId?: string, session?: string} | {turnId: string, user: object, answer: object, provenance: object, toolsUsed: string[], toolEntries: object[], session: string} | {code: string, message: string}>}
    */
-  async converse({ did, text, session, guided = false, onEvent = null } = {}) {
+  async converse({ did, text, session, guided = false, attachment = null, onEvent = null } = {}) {
     if (typeof did !== "string" || did.length === 0) {
       return fail("E_VALIDATION", "Every conversation turn names its member.");
     }
@@ -339,7 +350,7 @@ export class ConversationService {
       this.#steering.set(steerKey, queue);
       return { steered: true, turnId: active.turnId, session: active.session };
     }
-    return this.send({ did, text, session, guided, onEvent });
+    return this.send({ did, text, session, guided, attachment, onEvent });
   }
 
   /**
@@ -365,7 +376,7 @@ export class ConversationService {
    * one conversation pattern, no separate chat mechanism.
    * @returns {Promise<{turnId: string, user: object, answer: object, provenance: object, toolsUsed: string[], toolEntries: object[], session: string}>}
    */
-  async send({ did, text, session, onEvent = null, guided = false } = {}) {
+  async send({ did, text, session, onEvent = null, guided = false, attachment = null } = {}) {
     if (typeof did !== "string" || did.length === 0) {
       return fail("E_VALIDATION", "Every conversation turn names its member.");
     }
@@ -406,8 +417,26 @@ export class ConversationService {
     const key = `${did}:${sid}`;
     if (guidedRide) this.#guidedFlows.add(key);
     const guidedLawRides = guidedRide || this.#guidedFlows.has(key);
+    // PORCH-190: an attached file's parse rides the turn as context notes
+    // (the landed workspace file's real content). Fail closed BEFORE the
+    // turn opens: a missing file or an absent hand-off seam refuses the
+    // send plainly — never a turn that answers without its file silently.
+    const attachmentNotes = [];
+    if (attachment) {
+      if (!this.#attachmentNotes) {
+        return fail("E_STORE_NOT_CONFIGURED", "The workspace intake hand-off is not wired on this hub yet — the attached file could not reach the turn. Nothing was sent.");
+      }
+      if (typeof attachment !== "object" || typeof attachment.path !== "string" || !attachment.path.trim()) {
+        return fail("E_VALIDATION", "Name the attached file's workspace path — the turn reads its content from the workspace.");
+      }
+      const note = await this.#attachmentNotes(did, { path: attachment.path }, sid);
+      if (typeof note !== "string" || note.length === 0) {
+        return fail("E_STORE_NOT_CONFIGURED", "The workspace intake hand-off is not wired on this hub yet — the attached file could not reach the turn. Nothing was sent.");
+      }
+      attachmentNotes.push(note);
+    }
     const pending = (this.#pending.get(did) ?? Promise.resolve()).catch(() => {});
-    const result = pending.then(() => this.#runTurn({ did, text, session: sid, onEvent, guided: guidedLawRides, guidedKey: key }));
+    const result = pending.then(() => this.#runTurn({ did, text, session: sid, onEvent, guided: guidedLawRides, guidedKey: key, attachmentNotes }));
     this.#pending.set(did, result.catch(() => {}));
     return result;
   }
@@ -534,7 +563,7 @@ export class ConversationService {
     this.#emit(did, session, { type: "conversation.topic", topic });
   }
 
-  async #runTurn({ did, text, session, onEvent, guided = false, guidedKey = null }) {
+  async #runTurn({ did, text, session, onEvent, guided = false, guidedKey = null, attachmentNotes = [] }) {
     const turnId = randomUUID();
     const entity = this.#runtime.agentFor(did);
     // PORCH-184: the identity line resolves the agent's name from the
@@ -597,7 +626,7 @@ export class ConversationService {
         // PORCH-174: the guided personality-definition law rides the turn
         // the member's personality ask rides — one law, one conversation
         // pattern, no separate mechanism.
-        notes: [...(guided ? [PERSONALITY_GUIDE_LAW] : []), ...(await this.#turnNotes()), ...(await this.#identityLine(did, identity?.name ?? null))],
+        notes: [...(guided ? [PERSONALITY_GUIDE_LAW] : []), ...(await this.#turnNotes()), ...(await this.#identityLine(did, identity?.name ?? null)), ...attachmentNotes],
         // PORCH-181 ac-4: the cap of record — configurable per member
         // (the option may resolve live); null rides the loop's default 50.
         ...(this.#loopCap !== null ? { maxToolTurns: await this.#loopCap(did) } : this.#loopCapNumber !== null ? { maxToolTurns: this.#loopCapNumber } : {}),

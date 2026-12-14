@@ -2233,7 +2233,12 @@ function App() {
   // PORCH-166: creation lands in conversation — after naming (either path)
   // the conversation with the named agent is the next surface, and the
   // interstitial of record retires with it (source pins hold in CI).
-  else if (route === "/agent") page = <MemberAgentEntry actions={actions} navigate={navigate} memberLabel={identity?.name ?? null} onSurfaceMode={setAgentChatActive} />;
+  // PORCH-190: the /agent/workspace deep link — the chat surface entered
+  // with the workspace panel active. The same route family: refresh
+  // preserves the panel (the URL is the panel's state of record), and the
+  // header's own back button still exits to the main app. Chrome rules
+  // ride the chatSurface fact below.
+  else if (route === "/agent" || route.startsWith("/agent/workspace")) page = <MemberAgentEntry actions={actions} navigate={navigate} memberLabel={identity?.name ?? null} workspaceActive={route.startsWith("/agent/workspace")} onSurfaceMode={setAgentChatActive} />;
   else if (!connections.length) page = <Join {...props} />;
   else page = <Timeline {...props} />;
   // PORCH-051: which install surface this device earns — capability checks
@@ -2286,8 +2291,10 @@ function App() {
   };
 
   // The member agent chat's own full-viewport mode: with the member in
-  // conversation, the app chrome drops (the main-nav-drop ruling).
-  const chatSurface = route === "/agent" && agentChatActive;
+  // conversation, the app chrome drops (the main-nav-drop ruling). The
+  // /agent/workspace deep link rides the SAME chat surface (the workspace
+  // panel is the chat's own side panel — PORCH-190).
+  const chatSurface = (route === "/agent" || route.startsWith("/agent/workspace")) && agentChatActive;
 
   return <ThemeProvider theme={muiTheme}><CssBaseline />
         {/* PORCH-095: the boot surface — the app's first paint, before route

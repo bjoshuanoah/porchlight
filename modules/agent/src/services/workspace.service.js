@@ -1,0 +1,593 @@
+/**
+ * The workspace storage seam (PORCH-190, PORCH-I-013 pair 2): the member's
+ * agent-managed, programmatically sandboxed file store. One member-root
+ * directory per member under a hub-configurable workspace root (its own
+ * storage configuration, independent of the social media root and the NVR
+ * storage — the storage-separation law); every operation resolves
+ * member-keyed and every path resolves through the jail BEFORE the
+ * filesystem is touched.
+ *
+ * The jail (the path law of record): normalization, traversal refusal,
+ * percent-decoded variant refusal, and symlink resolution with refusal on
+ * any link that leaves the member root. Any path escape fails closed with
+ * plain language; no write path bypasses this seam (the source pin — every
+ * agent file operation, intake, and migration write resolves HERE).
+ *
+ * The quota law (owner-set per member): every write path accounts bytes
+ * against the member's quota; an exceeding write refuses with plain
+ * language naming the quota — it never truncates and never partially
+ * lands.
+ *
+ * The audit law (the mirror's provenance of record): every workspace
+ * write, delete, and delivery lands one audit row carrying the acting
+ * turn's session context; the session-mirror browser is a READ-TIME
+ * projection over these rows — the store itself never reorganizes (no
+ * second hierarchy, no session folders).
+ *
+ * Member scoping is structural: this service names ONE member per call
+ * and its roots are member-keyed — cross-member access never resolves.
+ */
+import { createHash } from "node:crypto";
+import {
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	readFileSync,
+	realpathSync,
+	readdirSync,
+	statSync,
+	unlinkSync,
+	writeFileSync,
+} from "node:fs";
+import { isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
+
+const MIME_BY_EXT = new Map([
+	[".txt", "text/plain"],
+	[".md", "text/markdown"],
+	[".csv", "text/csv"],
+	[".json", "application/json"],
+	[".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
+	[".xls", "application/vnd.ms-excel"],
+	[".pdf", "application/pdf"],
+	[".png", "image/png"],
+	[".jpg", "image/jpeg"],
+	[".jpeg", "image/jpeg"],
+	[".gif", "image/gif"],
+	[".webp", "image/webp"],
+	[".zip", "application/zip"],
+]);
+
+export function mimeOfPath(path = "") {
+	const index = path.lastIndexOf(".");
+	return MIME_BY_EXT.get(index === -1 ? "" : path.slice(index).toLowerCase()) ?? "application/octet-stream";
+}
+
+/** The plain-language jail refusal of record (fail closed, never convention). */
+export function escapeRefusal(rawPath) {
+	return `That path is outside your workspace — the agent's file reach ends at the member's own workspace, so “${describePath(rawPath)}” was refused and nothing was written, read, or deleted.`;
+}
+
+function describePath(rawPath) {
+	const text = String(rawPath ?? "");
+	return text.length > 80 ? `${text.slice(0, 77)}…` : text;
+}
+
+/**
+ * The workspace service. The jail, the quota, the audit, and the mirror
+ * projection ride injected seams so the service stays the one code path
+ * every workspace write resolves through (tool call, intake, migration).
+ *
+ * @param {{
+ *   root: string | null,
+ *     The hub-configurable workspace root of record (its own storage
+ *     configuration). Null → fail closed: nothing stores.
+ *   quotas: object,
+ *     The per-member quota collection of record (documents keyed by member).
+ *   audit: { record: (input: object) => Promise<object> },
+ *     The agent audit service of record (the mirror's provenance).
+ *   now?: () => string,
+ * }} deps
+ */
+export class WorkspaceService {
+	#root;
+	#quotas;
+	#audit;
+	#now;
+
+	constructor({ root, quotas, audit, now = defaultNow }) {
+		if (quotas && typeof quotas !== "object") throw new TypeError("WorkspaceService: quotas must be the per-member quota collection");
+		if (!audit || typeof audit.record !== "function") {
+			throw new TypeError("WorkspaceService: the agent audit service is required (provenance is never silent)");
+		}
+		// The root validation rides the config plane; here null means the
+		// hub has not configured workspace storage — the service fails
+		// closed (nothing stores, nothing is browsed, every call refuses).
+		this.#root = typeof root === "string" && root.trim().length > 0 ? resolve(root) : null;
+		this.#quotas = quotas ?? null;
+		this.#audit = audit;
+		this.#now = now;
+	}
+
+	/** The hub-configurable root of record (or null — storage not configured). */
+	get root() {
+		return this.#root;
+	}
+
+	#configured() {
+		if (!this.#root) {
+			throw failWorkspace("E_WORKSPACE_UNCONFIGURED", "Workspace storage is not configured on this hub yet — ask the hub's owner to set it up, then try again.");
+		}
+		mkdirSync(this.#root, { recursive: true });
+	}
+
+	/** The member-keyed root directory of record for one member. */
+	memberRoot(memberId) {
+		this.#configured();
+		if (typeof memberId !== "string" || memberId.trim().length === 0) {
+			throw failWorkspace("E_VALIDATION", "Every workspace operation names its member.");
+		}
+		const key = keyOf(memberId);
+		return realpathExisting(join(this.#root, key)) ?? join(this.#root, key);
+	}
+
+	// ───────────────────────────── the jail ─────────────────────────────
+
+	/**
+	 * Resolve one workspace-relative path against the member root:
+	 * normalization, traversal refusal (raw AND percent-decoded variants),
+	 * null-byte refusal, and post-write/realpath containment. Returns the
+	 * absolute path. Throws fail-closed plain language on ANY escape.
+	 */
+	#jail(memberId, rawPath, { mustExist = false } = {}) {
+		const root = this.memberRoot(memberId);
+		const raw = typeof rawPath === "string" ? rawPath : null;
+		if (!raw || raw.trim().length === 0) {
+			throw failWorkspace("E_VALIDATION", "Name the workspace file. An unnamed path resolves nowhere.");
+		}
+		if (raw.includes("\0")) {
+			throw failWorkspace("E_WORKSPACE_PATH_ESCAPED", `That path is not a workspace path — “${describePath(raw)}” carries characters no workspace file name holds.`);
+		}
+		const variants = new Set([raw]);
+		try {
+			const decoded = decodeURIComponent(raw);
+			if (decoded !== raw) variants.add(decoded);
+		} catch {
+			// Malformed escapes: keep the raw variant only.
+		}
+		const members = [];
+		for (const variant of variants) {
+			const normalized = normalize(variant).replaceAll("\\", "/").replace(/^\.\//, "").replace(/^\/+/, "").replace(/\/+$/, "");
+			const parts = normalized.split("/").filter((part) => part.length > 0);
+			const traverses = parts.some((part) => part === "..");
+			if (traverses || isAbsolute(normPath(variant))) {
+				throw failWorkspace("E_WORKSPACE_PATH_ESCAPED", escapeRefusal(raw));
+			}
+			members.push({ variant, normalized: parts.join("/") });
+		}
+		// Two variants agreeing with each other but disagreeing in bytes
+		// (an encoded path the raw path shadows) stay one of record: the
+		// resolved name is the RAW path; the decoded check passed the jail
+		// above. Resolve the raw path.
+		const resolved = resolve(root, members[0].normalized || ".");
+		if (resolved !== root && relative(root, resolved).startsWith("..")) {
+			throw failWorkspace("E_WORKSPACE_PATH_ESCAPED", escapeRefusal(raw));
+		}
+		if (mustExist) {
+			if (!existsSync(resolved)) {
+				// A dangling path THROUGH an escape link is still an escape (the
+				// link's own presence at the resolved spot is the reach): fail
+				// closed with the escape refusal, never the not-found mask.
+				const linkProbe = deepestExisting(resolved, root);
+				if (linkProbe && linkProbe !== root && lstatSync(linkProbe).isSymbolicLink()) {
+					const rootReal = realpathExisting(root) ?? root;
+					if (relative(rootReal, realpathSync(linkProbe)).startsWith("..")) {
+						throw failWorkspace("E_WORKSPACE_PATH_ESCAPED", escapeRefusal(raw));
+					}
+				}
+				throw failWorkspace("E_WORKSPACE_FILE_NOT_FOUND", `“${describePath(members[0].normalized)}” is not in this workspace — nothing was read, delivered, or deleted.`);
+			}
+			// Symlink containment: the file's realpath must stay inside the
+			// member root's realpath — a link that leaves refuses closed.
+			const rootReal = realpathSync(root);
+			const real = realpathSync(resolved);
+			if (relative(rootReal, real).startsWith("..") || relative(rootReal, real) === "") {
+				throw failWorkspace("E_WORKSPACE_PATH_ESCAPED", escapeRefusal(raw));
+			}
+		} else {
+			// Refuse a write whose existing path is a link leaving the member
+			// root, INCLUDING a dangling link (its own presence at the target
+			// spot is the reach — the write branch never follows it).
+			const rootReal = realpathExisting(root) ?? root;
+			try {
+				const targetLstat = lstatSync(resolved);
+				if (targetLstat?.isSymbolicLink()) {
+					const targetReal = realpathExisting(resolved);
+					if (targetReal == null || relative(rootReal, targetReal).startsWith("..")) {
+						throw failWorkspace("E_WORKSPACE_PATH_ESCAPED", escapeRefusal(raw));
+					}
+				}
+			} catch (cause) {
+				if (cause?.code === "E_WORKSPACE_PATH_ESCAPED") throw cause;
+			}
+			let deepest = root;
+			let probe = resolved;
+			while (probe !== root) {
+				const linkHere = lstatSafe(probe);
+				if (linkHere) {
+					deepest = probe;
+					break;
+				}
+				const parent = resolve(probe, "..");
+				if (parent === probe) break;
+				probe = parent;
+			}
+			if (deepest !== root) {
+				const real = realpathExisting(deepest);
+				// A dangling link has no real target at all: it refuses exactly
+				// like a link that leaves the member root (fail closed).
+				if (real == null || relative(rootReal, real).startsWith("..") || lstatSync(deepest).isSymbolicLink()) {
+					throw failWorkspace("E_WORKSPACE_PATH_ESCAPED", escapeRefusal(raw));
+				}
+			}
+		}
+		return { root, resolved, path: members[0].normalized, raw };
+	}
+
+	// ───────────────────────────── the quota ─────────────────────────────
+
+	/** The owner-set quota of record for one member (null = unrestricted). */
+	async quotaFor(memberId) {
+		if (!this.#quotas) return null;
+		const doc = await this.#quotas.findOne({ _id: keyOf(memberId) });
+		return doc ? (doc.quotaBytes === null ? null : Number(doc.quotaBytes)) : null;
+	}
+
+	/** Usage of record: the member root's on-disk sum. */
+	async usageFor(memberId) {
+		return walkSize(this.memberRoot(memberId));
+	}
+
+	/** The owner's governance surface rows: quota + usage per member. */
+	async usageForMany(memberIds) {
+		const rows = [];
+		for (const memberId of memberIds) {
+			let usedBytes = 0;
+			let quotaBytes = null;
+			try {
+				usedBytes = await this.usageFor(memberId);
+			} catch (failure) {
+				if (failure?.code !== "E_WORKSPACE_UNCONFIGURED") throw failure;
+			}
+			try {
+				quotaBytes = await this.quotaFor(memberId);
+			} catch (failure) {
+				if (failure?.code !== "E_WORKSPACE_UNCONFIGURED") throw failure;
+			}
+			rows.push({ memberId, quotaBytes, usedBytes });
+		}
+		return rows;
+	}
+
+	/**
+	 * The owner sets (or clears) one member's storage quota. Governed, not
+	 * browsed: the surface carries numbers of record only.
+	 */
+	async setQuota({ memberId, quotaBytes, adminId }) {
+		if (typeof memberId !== "string" || memberId.trim().length === 0) {
+			throw failWorkspace("E_VALIDATION", "Name the member whose quota changes.");
+		}
+		if (quotaBytes !== null && quotaBytes !== undefined) {
+			if (!Number.isFinite(Number(quotaBytes)) || Number(quotaBytes) <= 0) {
+				throw failWorkspace("E_VALIDATION", "A storage quota is a positive number of bytes (or cleared).");
+			}
+			quotaBytes = Math.floor(Number(quotaBytes));
+		} else {
+			quotaBytes = null;
+		}
+		const key = keyOf(memberId);
+		if (!this.#quotas) throw failWorkspace("E_WORKSPACE_UNCONFIGURED", "Workspace storage is not configured on this hub yet — quotas have nowhere of record to rest.");
+		const existing = await this.#quotas.findOne({ _id: key });
+		if (existing) await this.#quotas.updateOne({ _id: key }, { $set: { quotaBytes, updatedBy: adminId ?? null, updatedAt: this.#now() } });
+		else await this.#quotas.insertOne({ _id: key, memberId, quotaBytes, updatedBy: adminId ?? null, updatedAt: this.#now() });
+		await this.#audit.record({
+			type: "workspace-quota",
+			actorIdentityRef: adminId ?? null,
+			detail: { memberId, quotaBytes },
+			outcome: "recorded",
+		});
+		return { memberId, quotaBytes };
+	}
+
+	/**
+	 * Quota enforcement of record: would this write exceed the quota?
+	 * Projects the post-write usage (current − replaced + incoming) against
+	 * the member's quota. A refusal names the quota in plain language and
+	 * NEVER truncates or partially lands (the check precedes the write).
+	 */
+	async #checkQuota(memberId, incomingBytes, replacedBytes) {
+		const quotaBytes = await this.quotaFor(memberId);
+		if (quotaBytes === null || quotaBytes === undefined) return;
+		const used = await walkSize(this.memberRoot(memberId));
+		const projected = used - replacedBytes + incomingBytes;
+		if (projected > quotaBytes) {
+			throw failWorkspace(
+				"E_WORKSPACE_QUOTA_EXCEEDED",
+				`That write would pass this member's workspace storage quota — the quota of record is ${bytesLabel(quotaBytes)} and the workspace would hold ${bytesLabel(projected)} (now ${bytesLabel(used)}). Nothing was written and nothing was truncated.`,
+			);
+		}
+	}
+
+	// ─────────────────────────── the operations ───────────────────────────
+
+	/**
+	 * One jailed write (the tool write, an intake landing, and a migration
+	 * write all resolve through HERE — one write path, one quota, one
+	 * jail). Creates parent directories inside the member root; updates
+	 * replace in place (the same path, the same file of record).
+	 * @returns {Promise<{ path: string, name: string, size: number, at: string, created: boolean }>}
+	 */
+	async write(memberId, { path, content, via, session = null }) {
+		const jailed = this.#jail(memberId, path);
+		const bytes = Buffer.isBuffer(content) ? content : Buffer.from(String(content ?? ""), "utf8");
+		const existed = existsSync(jailed.resolved) && statSync(jailed.resolved).isFile();
+		const replaced = existed ? statSync(jailed.resolved).size : 0;
+		await this.#checkQuota(memberId, bytes.byteLength, replaced);
+		mkdirSync(resolve(jailed.resolved, ".."), { recursive: true });
+		writeFileSync(jailed.resolved, bytes);
+		const at = this.#now();
+		const row = {
+			path: jailed.path,
+			name: jailed.path.split("/").pop(),
+			size: bytes.byteLength,
+			mime: mimeOfPath(jailed.path),
+			at,
+			created: !existed,
+		};
+		await this.#audit.record({
+			type: "workspace-write",
+			actorIdentityRef: memberId,
+			detail: { via: via ?? "unknown", path: jailed.path, bytes: bytes.byteLength, replaced, session: session ?? null },
+			outcome: "recorded",
+		});
+		return row;
+	}
+
+	/** One jailed read: the file's bytes (existence and containment enforced). */
+	read(memberId, path) {
+		const jailed = this.#jail(memberId, path, { mustExist: true });
+		if (!statSync(jailed.resolved).isFile()) {
+			throw failWorkspace("E_WORKSPACE_FILE_NOT_FOUND", `“${describePath(jailed.path)}” is not a file in this workspace.`);
+		}
+		return { bytes: readFileSync(jailed.resolved), row: statRow(jailed) };
+	}
+
+	/** One jailed stat (existence + containment, no content). */
+	stat(memberId, path) {
+		const jailed = this.#jail(memberId, path, { mustExist: true });
+		return statRow(jailed);
+	}
+
+	/**
+	 * The agent's list: the member's workspace files (by path and size),
+	 * optionally beneath one subpath. The enumeration itself rides the
+	 * jail: a list subpath that escapes refuses exactly like a write.
+	 */
+	list(memberId, { path: subpath = "" } = {}) {
+		const root = this.memberRoot(memberId);
+		const base = subpath ? this.#jail(memberId, subpath).resolved : root;
+		if (!existsSync(base)) {
+			// A member whose jail has never written anything yet holds an
+			// empty workspace — an honest empty list, never an error. A
+			// named subpath that resolves nowhere is the named not-found.
+			if (!subpath) return { files: [] };
+			throw failWorkspace("E_WORKSPACE_FILE_NOT_FOUND", `“${describePath(subpath)}” is not in this workspace.`);
+		}
+		const files = [];
+		visit(base, (full, stat) => {
+			if (!stat.isFile()) return;
+			const path = relative(root, full).split(sep).join("/");
+			files.push({ path, name: path.split("/").pop(), size: stat.size, at: stat.mtimeMs ? new Date(stat.mtimeMs).toISOString() : null, mime: mimeOfPath(path) });
+		});
+		files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+		return { files };
+	}
+
+	/**
+	 * One jailed delete. Audited and irreversible in V1 — the store keeps
+	 * the workspace as the agent left it; no trash, no versioning.
+	 */
+	async delete(memberId, { path }) {
+		const jailed = this.#jail(memberId, path, { mustExist: true });
+		if (!statSync(jailed.resolved).isFile()) {
+			throw failWorkspace("E_WORKSPACE_FILE_NOT_FOUND", `“${describePath(jailed.path)}” is not a file in this workspace — directories delete file by file only.`);
+		}
+		const size = statSync(jailed.resolved).size;
+		unlinkSync(jailed.resolved);
+		await this.#audit.record({
+			type: "workspace-delete",
+			actorIdentityRef: memberId,
+			detail: { path: jailed.path, bytes: size, session: null },
+			outcome: "recorded",
+		});
+		return { deleted: true, path: jailed.path, size };
+	}
+
+	// ─────────────────── delivery + the session mirror ───────────────────
+
+	/**
+	 * Delivery of record: the agent puts a stored workspace file in front
+	 * of the member in conversation. Delivery WRITES NOTHING — the file's
+	 * home is the workspace; the row references it and one audited row
+	 * carries the provenance (the acting turn's session context).
+	 */
+	async deliver(memberId, { path, note = null, session = null }) {
+		const jailed = this.#jail(memberId, path, { mustExist: true });
+		if (!statSync(jailed.resolved).isFile()) {
+			throw failWorkspace("E_WORKSPACE_FILE_NOT_FOUND", `“${describePath(jailed.path)}” is not a file in this workspace — nothing was delivered.`);
+		}
+		const row = statRow(jailed);
+		await this.#audit.record({
+			type: "workspace-deliver",
+			actorIdentityRef: memberId,
+			detail: { path: jailed.path, bytes: row.size, note: note ?? null, session: session ?? null },
+			outcome: "recorded",
+		});
+		return { delivered: true, ...row, note: note ?? null };
+	}
+
+	/**
+	 * The session mirror (the read-time projection of record): the
+	 * member's workspace files attributed to sessions from the audit
+	 * provenance, ordered by the conversation list's order (newest-first),
+	 * files within a session by time. Files whose attribution cannot
+	 * resolve render under the unfiled bucket — never hidden, never
+	 * invented into a session. Read-time only: no storage change, no
+	 * second hierarchy. THIS METHOD WRITES NOTHING.
+	 *
+	 * @param {Array<{ path: string, at?: string|null }>} files
+	 *   The workspace's real files (the jailed enumeration).
+	 * @param {Array<{ id: string, label?: string|null, updatedAt?: string|null }>} sessionRows
+	 *   The conversation list of record (the member's sessions).
+	 * @param {Array<{ type: string, detail: object, at: string }>} provenance
+	 *   The member's workspace audit rows (the workspace-* family).
+	 */
+	mirror(files, sessionRows, provenance) {
+		// The newest workspace-touch row per path decides attribution: the
+		// provenance of record is the acting turn's session context. The
+		// mirror lists only files THAT EXIST now (the enumeration is the
+		// store; a deleted path holds no row).
+		const live = new Map((files ?? []).map((file) => [file.path, file]));
+		const attributed = new Map(); // path → { session, at }
+		for (const row of [...(provenance ?? [])].sort((a, b) => String(a.at).localeCompare(String(b.at)))) {
+			const path = row?.detail?.path;
+			if (typeof path !== "string" || path.length === 0 || !live.has(path)) continue;
+			if (row.type === "workspace-delete") {
+				attributed.delete(path);
+				continue;
+			}
+			attributed.set(path, { session: row.detail.session ?? null, at: row.at });
+		}
+		const groups = (sessionRows ?? []).map((s) => ({ id: s.id, label: s.label ?? null, updatedAt: s.updatedAt ?? null, files: [] }));
+		groups.sort((a, b) => String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? "")));
+		const byId = new Map(groups.map((group) => [group.id, group]));
+		const unfiled = [];
+		for (const [path, info] of [...attributed.entries()].sort((a, b) => String(a[1].at).localeCompare(String(b[1].at)))) {
+			const file = { ...(live.get(path) ?? { path }), at: info.at };
+			const group = info.session != null ? byId.get(info.session) : null;
+			if (group) group.files.push(file);
+			else unfiled.push(file);
+		}
+		return { sessions: groups, unfiled };
+	}
+
+	/** Provenance page of record for one member: the workspace audit rows. */
+	async provenanceFor(memberId) {
+		const rows = await this.#audit.list({ limit: 5000, offset: 0 });
+		return (rows.rows ?? []).filter(
+			(row) => row.actorIdentityRef === memberId && typeof row.type === "string" && row.type.startsWith("workspace-"),
+		);
+	}
+}
+
+function statRow(jailed) {
+	const stat = statSync(jailed.resolved);
+	return {
+		path: jailed.path,
+		name: jailed.path.split("/").pop(),
+		size: stat.size,
+		at: stat.mtimeMs ? new Date(stat.mtimeMs).toISOString() : null,
+		mime: mimeOfPath(jailed.path),
+	};
+}
+
+function defaultNow() {
+	return new Date().toISOString();
+}
+
+function failWorkspace(code, message) {
+	const error = new Error(message);
+	error.code = code;
+	return error;
+}
+
+function keyOf(memberId) {
+	return createHash("sha256").update(String(memberId), "utf8").digest("hex").slice(0, 24);
+}
+
+function normPath(p) {
+	return String(p).replaceAll("\\", "/");
+}
+
+function realpathExisting(p) {
+	try {
+		return realpathSync(p);
+	} catch {
+		return null;
+	}
+}
+
+/** Anything that exists on the path (a dangling symlink included), else null. */
+function lstatSafe(p) {
+	try {
+		return lstatSync(p);
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * The deepest path component of `resolved` that exists on disk (walking
+ * from the member root inward). Returns the root itself when nothing
+ * along the path exists.
+ */
+function deepestExisting(resolved, root) {
+	let probe = resolved;
+	while (probe !== root) {
+		if (existsSync(probe)) return probe;
+		const parent = resolve(probe, "..");
+		if (parent === probe) return root;
+		probe = parent;
+	}
+	return root;
+}
+
+function visit(dir, visitor) {
+	let entries = [];
+	try {
+		entries = readdirSync(dir, { withFileTypes: true });
+	} catch {
+		return;
+	}
+	for (const entry of entries) {
+		const full = join(dir, entry.name);
+		let stat = null;
+		try {
+			stat = lstatSync(full);
+		} catch {
+			continue;
+		}
+		if (stat.isSymbolicLink()) {
+			// Links never expand the enumeration: the store stays the jail's
+			// (an in-root link lists as its literal self, never its target's
+			// world).
+			continue;
+		}
+		if (stat.isDirectory()) visit(full, visitor);
+		else if (stat.isFile()) visitor(full, stat);
+	}
+}
+
+function walkSize(dir) {
+	let total = 0;
+	visit(dir, (_full, stat) => {
+		total += stat.size;
+	});
+	return total;
+}
+
+function bytesLabel(n) {
+	if (n >= 1024 * 1024 * 1024) return `${(n / (1024 * 1024 * 1024)).toFixed(1)} GiB`;
+	if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MiB`;
+	if (n >= 1024) return `${Math.round(n / 1024)} KiB`;
+	return `${n} bytes`;
+}

@@ -129,7 +129,14 @@ test("the loop executes registry tools under the resolved member authority", asy
 	});
 	const result = await runtime.agentFor("alice").runTurn({ text: "anything on the porch?" });
 
-	assert.deepEqual(seen, [{ args: { area: "porch" }, authority: { memberId: "alice", scopes: ["home:read"] } }]);
+	// PORCH-190: the authority now carries the acting turn's conversation as
+	// context — the standing conversation's id rides by default.
+	assert.deepEqual(seen, [
+		{
+			args: { area: "porch" },
+			authority: { memberId: "alice", scopes: ["home:read"], sessionId: "default" },
+		},
+	]);
 	assert.deepEqual(result.toolsUsed, ["home_status"]);
 	assert.equal(result.text, "porch is clear");
 	const entries = await runtime.agentFor("alice").memory.all();

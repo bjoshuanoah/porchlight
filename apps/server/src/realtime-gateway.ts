@@ -41,7 +41,7 @@ export interface AgentChatGatewayOptions {
    * `stop` aborts the member's live turn through the conversation's abort
    * seam. Both verify the SAME device-bound identity token.
    */
-  send?: (input: { did: string; text: string; session?: string | null; guided?: boolean }) => Promise<unknown>;
+  send?: (input: { did: string; text: string; session?: string | null; guided?: boolean; attachment?: { path: string } | null }) => Promise<unknown>;
   stop?: (did: string) => Promise<unknown> | unknown;
 }
 
@@ -151,7 +151,7 @@ export function attachRealtimeGateway(httpServer: HttpServer, deps: RealtimeGate
     // send, opens the turn through the send seam, and acks only
     // acceptance (or the steer fact when a turn already runs) — never a
     // settled turn body.
-    socket.on("conversation:send", async (message: { token?: unknown; text?: unknown; session?: unknown; guided?: unknown } = {}, ack?: (result: Record<string, unknown>) => void) => {
+    socket.on("conversation:send", async (message: { token?: unknown; text?: unknown; session?: unknown; guided?: unknown; attachment?: unknown } = {}, ack?: (result: Record<string, unknown>) => void) => {
       if (!deps.agentChat?.send) {
         ack?.({ ok: false, code: "E_AGENT_CHAT_UNAVAILABLE", message: "The agent conversation is not available on this hub." });
         return;
@@ -174,6 +174,13 @@ export function attachRealtimeGateway(httpServer: HttpServer, deps: RealtimeGate
           text: typeof message?.text === "string" ? message.text : "",
           session: typeof message?.session === "string" && message.session.trim().length > 0 ? message.session : null,
           guided: message?.guided === true,
+          // PORCH-190: the intake hand-off — the attached file's workspace
+          // path rides the send; the conversation's send composes the
+          // landed file's parse into the turn's notes (never the text).
+          attachment:
+            message?.attachment && typeof message.attachment === "object" && "path" in message.attachment && typeof message.attachment.path === "string" && message.attachment.path.trim().length > 0
+              ? { path: message.attachment.path }
+              : null,
         });
         // The seam's own ack (acceptance, the steer fact, or the named
         // refusal) rides; anything else is plain acceptance — never a
