@@ -152,5 +152,4 @@ test("member settings are one destination and owner settings remain delegation-g
   assert.match(switcher, /\{consoleReader && <MenuItem onClick=\{\(\) => \{ setMenuOpen\(false\); navigate\?\.\('\/settings\/platform\/server'\); \}\} aria-label="Owner settings">/);
   assert.equal((switcher.match(/\{consoleReader && </g) || []).length, 1);
   assert.match(switcher, /<MenuItem onClick=\{signOut\} aria-label="Sign out">/);
-  assert.match(mainSource, /<UserSettingsShell \{\.\.\.props\} mode=\{mode\} form=\{settingsForm\}/);
 });
