@@ -2183,11 +2183,11 @@ function App() {
   else if (route === "/who-is-here") page = <WhoIsHere {...props} />;
   // PORCH-159: /settings/me is the member's own settings (User settings);
   // /settings/<group>/<item> is the ruled side-nav shell's deep link, and
-  // bare /settings defaults to the first ruled item.
+  // bare /settings/me opens the member's main personal settings first.
   else if (route === "/settings/me" || route.startsWith("/settings/me/")) {
     const parts = route.split("/").filter(Boolean);
     page = <UserSettingsShell {...props} form={settingsForm}
-      group="you" item={parts[2] ?? "agent"} />;
+      group="you" item={parts[2] ?? "personal"} />;
   }
   else if (route === "/settings" || route.startsWith("/settings/")) {
     const parts = route.split("/").filter(Boolean); // ["settings", group?, item?]
