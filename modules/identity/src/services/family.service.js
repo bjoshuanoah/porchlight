@@ -126,6 +126,21 @@ export class FamilyService {
     return rows.filter((family) => (family.memberIdentityRefs ?? []).includes(did));
   }
 
+  /**
+   * The families where the DID governs or belongs (PORCH-196: the
+   * household standing-context resolve beside the PORCH-184 identity
+   * line): a family creator's and a governed member's own households,
+   * full view rows. Resolves exactly the actor's own world per turn,
+   * never another household's roster — and never cached.
+   */
+  async familiesForActor(did) {
+    if (typeof did !== "string" || !did) return [];
+    const rows = await this.families.find({});
+    return rows
+      .filter((family) => (family.parentIdentityRefs ?? []).includes(did) || (family.memberIdentityRefs ?? []).includes(did))
+      .map((family) => this.familyView(family));
+  }
+
   // ---- internals ----
 
   async #mutate({ actorDid, familyId }, mutate) {

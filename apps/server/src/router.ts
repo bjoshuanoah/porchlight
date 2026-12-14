@@ -799,6 +799,11 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       },
       familyFacts: {
         familiesForMember: (did: string) => identityModule!.familyService.familiesForMember(did),
+        // PORCH-196 (pair 3): the household standing-context block's
+        // family resolve beside the identity line — the actor's own
+        // households by role (creator or governed member), resolved fresh
+        // per turn.
+        familiesForActor: (did: string) => identityModule!.familyService.familiesForActor(did),
       },
       // PORCH-169: the removal guardrail's plain-language refusals ride the
       // SAME identity-plane name resolver the member directory reads through
