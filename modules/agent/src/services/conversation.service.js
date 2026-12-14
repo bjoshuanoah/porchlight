@@ -106,13 +106,21 @@ export function stripPersonalityDrafts(text) {
     .trim();
 }
 
-/**
- * The plain-language ask of record (ac-1): a member typing anything in
+/** The plain-language ask of record (ac-1): a member typing anything in
  * this family rides the guided law without any client flag. Deliberately
  * narrow to the define-my-agent family — a passing mention of the word
  * never rewrites the turn.
  */
 export const PERSONALITY_INTENT = /(?:help me|let's|lets|can we|i want to|i'd like to|help)\s+(?:.*\s+)?define (?:my|the) agent'?s personality|^help me define my agent|define (?:my|the) agent'?s personality/i;
+
+/**
+ * PORCH-194: the browser-timezone note of record — the client's own zone
+ * name (the device's Intl resolution) riding every turn it is sent with,
+ * a context note only (never a stored profile, never a schedule guess):
+ * a scheduled job the member asks for interprets in this zone.
+ */
+export const THE_BROWSER_TIMEZONE_NOTE = (timezone) =>
+  `Context: the member's browser timezone is ${timezone} — a scheduled job they ask you to set interprets its schedule in that zone, and you carry that zone name in the job's timezone field.`;
 
 
 /**
@@ -335,7 +343,7 @@ export class ConversationService {
    * is a steer, never a lost message, never a parallel turn.
    * @returns {Promise<{steered?: boolean, turnId?: string, session?: string} | {turnId: string, user: object, answer: object, provenance: object, toolsUsed: string[], toolEntries: object[], session: string} | {code: string, message: string}>}
    */
-  async converse({ did, text, session, guided = false, attachment = null, onEvent = null } = {}) {
+  async converse({ did, text, session, guided = false, attachment = null, onEvent = null, timezone = null } = {}) {
     if (typeof did !== "string" || did.length === 0) {
       return fail("E_VALIDATION", "Every conversation turn names its member.");
     }
@@ -350,7 +358,7 @@ export class ConversationService {
       this.#steering.set(steerKey, queue);
       return { steered: true, turnId: active.turnId, session: active.session };
     }
-    return this.send({ did, text, session, guided, attachment, onEvent });
+    return this.send({ did, text, session, guided, attachment, onEvent, timezone });
   }
 
   /**
@@ -376,7 +384,7 @@ export class ConversationService {
    * one conversation pattern, no separate chat mechanism.
    * @returns {Promise<{turnId: string, user: object, answer: object, provenance: object, toolsUsed: string[], toolEntries: object[], session: string}>}
    */
-  async send({ did, text, session, onEvent = null, guided = false, attachment = null } = {}) {
+  async send({ did, text, session, onEvent = null, guided = false, attachment = null, timezone = null } = {}) {
     if (typeof did !== "string" || did.length === 0) {
       return fail("E_VALIDATION", "Every conversation turn names its member.");
     }
@@ -436,7 +444,7 @@ export class ConversationService {
       attachmentNotes.push(note);
     }
     const pending = (this.#pending.get(did) ?? Promise.resolve()).catch(() => {});
-    const result = pending.then(() => this.#runTurn({ did, text, session: sid, onEvent, guided: guidedLawRides, guidedKey: key, attachmentNotes }));
+    const result = pending.then(() => this.#runTurn({ did, text, session: sid, onEvent, guided: guidedLawRides, guidedKey: key, attachmentNotes, timezone }));
     this.#pending.set(did, result.catch(() => {}));
     return result;
   }
@@ -563,7 +571,7 @@ export class ConversationService {
     this.#emit(did, session, { type: "conversation.topic", topic });
   }
 
-  async #runTurn({ did, text, session, onEvent, guided = false, guidedKey = null, attachmentNotes = [] }) {
+  async #runTurn({ did, text, session, onEvent, guided = false, guidedKey = null, attachmentNotes = [], timezone = null }) {
     const turnId = randomUUID();
     const entity = this.#runtime.agentFor(did);
     // PORCH-184: the identity line resolves the agent's name from the
@@ -626,7 +634,17 @@ export class ConversationService {
         // PORCH-174: the guided personality-definition law rides the turn
         // the member's personality ask rides — one law, one conversation
         // pattern, no separate mechanism.
-        notes: [...(guided ? [PERSONALITY_GUIDE_LAW] : []), ...(await this.#turnNotes()), ...(await this.#identityLine(did, identity?.name ?? null)), ...attachmentNotes],
+        notes: [
+          ...(guided ? [PERSONALITY_GUIDE_LAW] : []),
+          ...(await this.#turnNotes()),
+          ...(await this.#identityLine(did, identity?.name ?? null)),
+          ...attachmentNotes,
+          // PORCH-194: the member's browser timezone rides the turn's
+          // context (the client sends it with its messages) — a scheduled
+          // job they ask for interprets its schedule in this zone, never a
+          // hub guess.
+          ...(typeof timezone === "string" && timezone.trim() ? [THE_BROWSER_TIMEZONE_NOTE(timezone.trim())] : []),
+        ],
         // PORCH-181 ac-4: the cap of record — configurable per member
         // (the option may resolve live); null rides the loop's default 50.
         ...(this.#loopCap !== null ? { maxToolTurns: await this.#loopCap(did) } : this.#loopCapNumber !== null ? { maxToolTurns: this.#loopCapNumber } : {}),

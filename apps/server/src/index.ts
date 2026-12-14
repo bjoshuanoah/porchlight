@@ -64,6 +64,11 @@ export async function bootServer(): Promise<BootResult> {
     eventPlane,
     memberKvBackend: memberKvBackend(deps.db),
   });
+  // PORCH-194: the in-process jobs machine of record — the scheduler
+  // starts with the wiring (its first beat applies the missed-run
+  // skip-forward law on a hub resume: a spanned fire time skips forward,
+  // zero catch-up messages) and dies exactly with the hub's shutdown.
+  if (app.agentJobsScheduler) app.agentJobsScheduler.start();
   const httpPort = config.hub.httpPort;
   // Operator bind address (hub.host; PORCH-025). "0.0.0.0" adds LAN
   // reachability beside the tunnel; one app pipeline serves every interface,
@@ -117,6 +122,9 @@ export async function start(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     server.close();
+    // PORCH-194: the scheduler's interval dies with the hub — never a
+    // machine outliving its process.
+    boot.app.agentJobsScheduler?.stop();
     // PORCH-047: every live real-time channel disconnects with the hub —
     // the socket gateway (and its origin channels) die exactly like the
     // HTTP listener, never lingering past process exit.

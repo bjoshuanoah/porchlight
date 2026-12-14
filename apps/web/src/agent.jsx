@@ -45,6 +45,10 @@ import {
 // intake attachment of record, and the delivered-file rows' payload ride
 // this module; the surfaces render its projections.
 import { attachmentFromIntake, attachmentPayloadOf, workspaceMirrorFromRead } from "./agent-workspace.js";
+// PORCH-194: the jobs tab's pure half — the panel's rows and the browser
+// timezone of record (the scheduled-jobs family's creation seam: the
+// client sends its own Intl zone with every message).
+import { browserTimezone, jobsRowsFromRead } from "./agent-jobs.js";
 // PORCH-193: the share-card handoff of record — a social_draft_post tool
 // entry renders as a handoff row, and the live arrival opens the member's
 // compose surface pre-populated (the same pure derivation both ride).
@@ -845,7 +849,7 @@ export function AssignForm({ profiles, busy, error, onAssign, loadCandidates = n
  * copy never render for an agent that does not exist. `initial` seeds the
  * entity/model the surface renders at first paint (the mount read then
  * refreshes both). */
-export function MemberAgentEntry({ actions, navigate, memberLabel = null, initial = null, workspaceActive = false, onSurfaceMode = null, onDraftHandoff = null }) {
+export function MemberAgentEntry({ actions, navigate, memberLabel = null, initial = null, workspaceActive = false, jobsActive = false, onSurfaceMode = null, onDraftHandoff = null }) {
   const [agent, setAgent] = useState(initial ? initial.agent : undefined); // undefined = still reading; null = none exists yet
   const [model, setModel] = useState(initial ? initial.model : null);
   // ac-7's gate source: the member's selectable profiles (the availability
@@ -902,6 +906,15 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
   const [workspaceAttachment, setWorkspaceAttachment] = useState(null);
   const [intakeBusy, setIntakeBusy] = useState(false);
   const [intakeError, setIntakeError] = useState("");
+  // PORCH-194: the member jobs — the jobs tab's open fact (the deep link
+  // seeds it: /agent/jobs opens the surface with the panel active and
+  // every refresh keeps it), the jobs list of record, and the management
+  // state (one action at a time; the row editor's busy fact).
+  const [jobsOpen, setJobsOpen] = useState(Boolean(jobsActive));
+  const [jobsRows, setJobsRows] = useState(null);
+  const [jobsLoading, setJobsLoading] = useState(false);
+  const [jobsError, setJobsError] = useState("");
+  const [jobsBusy, setJobsBusy] = useState(null); // { action: "toggle"|"edit"|"delete", jobId, editing? }
 
   const refreshTopics = async () => {
     try {
@@ -938,10 +951,108 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
     setWorkspaceOpen(Boolean(workspaceActive));
   }, [workspaceActive]);
 
+  // PORCH-194: the jobs tab's deep link of record (/agent/jobs) and the
+  // panel family's one-at-a-time law — a panel swap moves the sidebar slot
+  // between conversations, jobs, and workspace: opening one closes the
+  // other, and the conversation stream is the home base both toggles
+  // return to.
+  useEffect(() => {
+    setJobsOpen(Boolean(jobsActive));
+  }, [jobsActive]);
+  useEffect(() => {
+    if (workspaceActive) setJobsOpen(false);
+  }, [workspaceActive]);
+  useEffect(() => {
+    if (jobsActive) setWorkspaceOpen(false);
+  }, [jobsActive]);
+
   const toggleWorkspace = () => {
     const next = !workspaceOpen;
     setWorkspaceOpen(next);
+    // The panel family's one-at-a-time law (PORCH-194): the sidebar slot
+    // holds conversations, jobs, or workspace — opening one closes the
+    // other, and the swap never moves the header row.
+    if (next) setJobsOpen(false);
     if (typeof navigate === "function") navigate(next ? "/agent/workspace" : "/agent");
+  };
+
+  // ─────────────── PORCH-194: the member jobs ───────────────
+
+  // The jobs list of record: the tab re-reads on the surface's landing
+  // (and on the panel's explicit refresh); the pure projection shapes
+  // what the browser renders.
+  const reloadJobs = async () => {
+    if (typeof actions?.loadJobs !== "function") return;
+    setJobsError("");
+    setJobsLoading(true);
+    try {
+      const read = await actions.loadJobs();
+      setJobsRows(jobsRowsFromRead(read));
+    } catch (failure) {
+      setJobsError(messageOf(failure));
+    } finally {
+      setJobsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (typeof actions?.loadJobs === "function") void reloadJobs();
+  }, [actions?.loadJobs]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const toggleJobs = () => {
+    const next = !jobsOpen;
+    setJobsOpen(next);
+    if (next) setWorkspaceOpen(false);
+    if (typeof navigate === "function") navigate(next ? "/agent/jobs" : "/agent");
+  };
+
+  // The management writes of record: pause/resume (one toggle), edit, and
+  // delete — each member-scoped, each refusal rendered verbatim beside the
+  // pane (never silently, never invented). Resume of record re-sends the
+  // browser timezone (the member's browser is the zone of record).
+  const toggleJob = async (row) => {
+    if (!row?.jobId) return;
+    setJobsBusy({ action: "toggle", jobId: row.jobId });
+    try {
+      if (row.active) await actions.pauseJob?.(row.jobId);
+      else await actions.resumeJob?.(row.jobId, browserTimezone());
+      await reloadJobs();
+    } catch (failure) {
+      setJobsError(messageOf(failure));
+    } finally {
+      setJobsBusy(null);
+    }
+  };
+
+  const saveJobEdit = async (jobId, draft) => {
+    if (!jobId) return;
+    if (draft == null) {
+      setJobsBusy({ action: "edit", jobId, editing: jobId });
+      return;
+    }
+    setJobsBusy({ action: "edit", jobId, editing: jobId });
+    try {
+      await actions.editJob?.(jobId, { prompt: draft.prompt, schedule: draft.schedule });
+      await reloadJobs();
+      setJobsBusy(null);
+    } catch (failure) {
+      // The row editor renders the refusal and stays open (the member's
+      // draft preserved); the busy fact folds.
+      setJobsBusy({ action: "edit", jobId, editing: jobId, refused: messageOf(failure) });
+    }
+  };
+
+  const deleteJobRow = async (jobId) => {
+    if (!jobId) return;
+    setJobsBusy({ action: "delete", jobId });
+    try {
+      await actions.deleteJob?.(jobId);
+      await reloadJobs();
+    } catch (failure) {
+      setJobsError(messageOf(failure));
+    } finally {
+      setJobsBusy(null);
+    }
   };
 
   // The intake of record: the chosen file POSTs to the intake route (the
@@ -1175,7 +1286,10 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
     setSendBusy(true);
     setConversation((state) => (state.sessionId === null || state.sessionId === selectedId ? echoMessage(state, text, null, quote) : state));
     try {
-      const ack = await actions.conversationSend?.({ text, session: selectedId ?? null, ...(attachment ? { attachment } : {}) });
+      // PORCH-194: the member's browser timezone rides every send (the
+      // scheduled-jobs creation seam — the hub composes the job's
+      // schedule in this zone, never a guess).
+      const ack = await actions.conversationSend?.({ text, session: selectedId ?? null, timezone: browserTimezone(), ...(attachment ? { attachment } : {}) });
       if (ack && ack.ok === false) {
         setDegraded(isProviderDegraded(ack) ? { code: ack.code, message: ack.message } : null);
         setPaneError(isProviderDegraded(ack) ? "" : (ack.message || "The hub refused to open the turn."));
@@ -1308,6 +1422,23 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
     onClearAttachment: () => { setWorkspaceAttachment(null); setIntakeError(""); },
   };
 
+  // PORCH-194: the jobs panel's wiring of record — the swap (the jobs icon
+  // in the chat header; the hamburger swaps back to conversations), the
+  // list, and the three management affordances the rows ride.
+  const jobs = {
+    open: jobsOpen,
+    rows: jobsRows,
+    loading: jobsLoading,
+    error: jobsError,
+    busy: jobsBusy,
+    onToggle: toggleJobs,
+    onClose: () => { setJobsOpen(false); if (typeof navigate === "function") navigate("/agent"); },
+    onReload: () => void reloadJobs(),
+    onToggleJob: (row) => void toggleJob(row),
+    onEdit: (jobId, draft) => void saveJobEdit(jobId, draft),
+    onDelete: (jobId) => void deleteJobRow(jobId),
+  };
+
   return agent ? (
     <AgentChatSurface
       agent={agent}
@@ -1325,6 +1456,7 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
       respondingIds={respondingIds}
       curateBusy={curateBusy}
       workspace={workspace}
+      jobs={jobs}
       onDraftAction={onDraftHandoff}
       onSelect={selectConversation}
       onStart={() => void startConversation()}

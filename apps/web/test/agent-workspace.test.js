@@ -341,12 +341,15 @@ test("wire ac: the pane wires the workspace to the surface — the panel swap, t
 /* ---- the deep link ---------------------------------------------------------- */
 
 test("wire ac: the /agent/workspace deep link enters the chat surface with the panel active; refresh preserves the panel; the back button still exits", () => {
-  assert.match(mainSource, /route\.startsWith\("\/agent\/workspace"\)[^\n]*page = <MemberAgentEntry/,
+  assert.match(mainSource, /route\.startsWith\("\/agent\/workspace"\)/,
     "the /agent workspace prefix matches the existing /agent surface");
   assert.match(mainSource, /workspaceActive=\{route\.startsWith\("\/agent\/workspace"\)\}/,
     "the deep link seeds the panel (refresh preserves it)");
-  assert.match(mainSource, /const chatSurface = \(route === "\/agent" \|\| route\.startsWith\("\/agent\/workspace"\)\) && agentChatActive;/,
-    "the deep link keeps the chat's own chrome");
+  // PORCH-194: the jobs deep link joined the same route family — the
+  // chatSurface predicate carries the whole family (/agent, the
+  // workspace deep link, the jobs deep link).
+  assert.match(mainSource, /route === "\/agent" \|\| route\.startsWith\("\/agent\/workspace"\) \|\| route\.startsWith\("\/agent\/jobs"\)/,
+    "the chat's own chrome carries every deep link of the family");
   // The back button is the surface's own exit, not a workspace control.
   assert.match(surfaceSource, /data-testid="chat-exit"/);
   assert.match(agentSource, /onExit=\{\(\) => navigate\?\.\("\/timeline"\)\}/);

@@ -58,9 +58,14 @@ export class ToolDelegationService {
 	 *     Hub-side only — they ride the injected social module's service
 	 *     verticals and never enter the runtime package; the `social`
 	 *     owner gate composes at registration.
+	 *   jobs?: Array<{ name: string, run: (args: object, authority: object) => Promise<unknown> }> | null,
+	 *     PORCH-194: the scheduled-jobs family's contract implementation
+	 *     (job_schedule over the hub scheduler) — registered through
+	 *     registerGatedTool beside the workspace, web, artifacts, and
+	 *     social families; the `jobs` owner gate composes at registration.
 	 * }} opts
 	 */
-	constructor({ surface, audit, registry = null, gates = null, workspace = null, web = null, artifacts = null, social = null } = {}) {
+	constructor({ surface, audit, registry = null, gates = null, workspace = null, web = null, artifacts = null, social = null, jobs = null } = {}) {
 		if (!surface || typeof surface !== "object") {
 			throw new TypeError("ToolDelegationService: the home tool surface is required (the MCP-for-the-home seams ride the home module's services)");
 		}
@@ -144,6 +149,16 @@ export class ToolDelegationService {
 			}
 			for (const impl of social) {
 				this.#registry.register(createGatedTool({ tool: impl, gates: this.#gateEnabledSeam(), audit: this.#audit, family: impl.gateKey ?? "social" }));
+			}
+		}
+		// PORCH-194: the scheduled-jobs family rides the same gated
+		// registration — job_schedule under its contract gateKey (`jobs`).
+		if (jobs) {
+			if (!Array.isArray(jobs) || jobs.length === 0 || jobs.some((impl) => !impl || typeof impl.name !== "string" || typeof impl.run !== "function")) {
+				throw new TypeError("ToolDelegationService: jobs must be the scheduled-jobs family's contract implementations (createJobsTools output)");
+			}
+			for (const impl of jobs) {
+				this.registerGatedTool(impl);
 			}
 		}
 	}

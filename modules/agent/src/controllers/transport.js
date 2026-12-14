@@ -57,6 +57,15 @@ const STATUS_BY_CODE = {
   E_WORKSPACE_FILE_TOO_LARGE: 413,
   E_PARSE_UNSUPPORTED: 400,
   E_PARSE_LIMIT: 413,
+  // PORCH-194: the scheduled-jobs vocabulary — the member's job documents
+  // are member-scoped (a cross-member reference resolves NOTHING, a 404,
+  // never 200), a disabled family refuses at the 503 named state, and a
+  // schedule/timezone refusal is a 400 in plain language.
+  E_JOBS_DISABLED: 503,
+  E_JOB_NOT_FOUND: 404,
+  E_JOB_SCHEDULE_INVALID: 400,
+  E_JOB_TIMEZONE_INVALID: 400,
+  E_JOB_BODY: 400,
 };
 
 export function memberError(res, error) {

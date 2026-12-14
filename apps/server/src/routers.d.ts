@@ -849,7 +849,10 @@ declare module "@porchlight/agent" {
     };
     resolutionService: { memberModelView(input: object): Promise<object> };
     provenanceService: unknown;
-    auditService: unknown;
+    auditService: {
+      record(input: object): Promise<unknown>;
+      list(input?: { limit?: number; offset?: number }): Promise<{ rows: Array<Record<string, unknown>>; total?: number }>;
+    };
     /** PORCH-162: the per-member agent-entity service (the naming/creation flow). */
     memberAgentService: { create(input: { actorDid: string; name: string }): Promise<unknown> };
     /** PORCH-165/181: the member conversation service (surface read; the socket-plane send/stop seams). */
@@ -862,9 +865,16 @@ declare module "@porchlight/agent" {
        * the steer fact; a send with no active turn opens the turn. The
        * settled turn never returns through this ack path.
        */
-      converse(input: { did: string; text: string; session?: string | null; guided?: boolean }): Promise<{ steered?: boolean; turnId?: string; session?: string; code?: string; message?: string }>;
+      converse(input: { did: string; text: string; session?: string | null; guided?: boolean; timezone?: string | null }): Promise<{ steered?: boolean; turnId?: string; session?: string; code?: string; message?: string }>;
       /** PORCH-181: the member's stop through the abort seam. */
       stopTurn(did: string): { stopped: boolean; turnId?: string; session?: string };
+    };
+    /** PORCH-194: the scheduled-jobs machinery (the in-process scheduler + the member's jobs of record). */
+    jobsService: {
+      list(did: string): Promise<Array<Record<string, unknown>>>;
+      tick(nowInput?: string | number | null): Promise<{ fired: number; skipped: number; held: string | null }>;
+      start(): void;
+      stop(): void;
     };
     /** The profile-routed inference seam consumer (composition seam 1). */
     createProfileInference(input: { providers?: Record<string, { name: string; providerClass: string; complete(r: object): Promise<object> }>; log?: (memberId: string, line: string) => void }): unknown;
@@ -909,7 +919,7 @@ declare module "@porchlight/agent" {
     surface(did: string): Promise<{ agent: { agentId: string; name: string; createdAt: string } | null; model: object; entries: Array<object> }>;
     send(input: { did: string; text: string; onEvent?: (event: object) => void }): Promise<{ turnId: string; user: object; answer: object | null; provenance: { provider: string; providerClass: string; modelId: string | null; at: string }; toolsUsed: string[]; toolEntries: Array<{ id?: string; text?: string; tool?: string }>; stopped?: boolean; stopReason?: string; capped?: boolean; session?: string }>;
     /** PORCH-181: the steer-aware send seam the socket plane rides. */
-    converse(input: { did: string; text: string; session?: string | null; guided?: boolean }): Promise<{ steered?: boolean; turnId?: string; session?: string; code?: string; message?: string }>;
+    converse(input: { did: string; text: string; session?: string | null; guided?: boolean; timezone?: string | null }): Promise<{ steered?: boolean; turnId?: string; session?: string; code?: string; message?: string }>;
     /** PORCH-181: the member's stop through the abort seam. */
     stopTurn(did: string): { stopped: boolean; turnId?: string; session?: string };
   }

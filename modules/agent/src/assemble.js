@@ -28,6 +28,8 @@ import { ImageGenerationService } from "./services/image-generation.service.js";
 import { createArtifactsTools } from "./tools/artifacts-tools.js";
 import { createSocialTools } from "./tools/social-tools.js";
 import { createDuckDuckGoSearchProvider } from "./tools/search-providers/duckduckgo.js";
+import { JobsService, fireComposition } from "./services/jobs.service.js";
+import { createJobsTools } from "./tools/jobs-tools.js";
 import { ToolRegistry, toolContractImplementation } from "@porchlight/agent-runtime";
 import { createGatedTool } from "./tools/gates.js";
 
@@ -316,8 +318,22 @@ export function assembleAgentModule(store, options = {}) {
   // surface — the module's own service verticals under the acting member's
   // perimeter). No surface wired → the family never registers.
   const socialTools = options.socialSurface ? createSocialTools({ social: options.socialSurface, audit }) : null;
+  // PORCH-194: the scheduled-jobs family's hub machinery — the in-process
+  // scheduler (runtime-setup provisioned, never a sidecar), the member's
+  // job documents in the agent store, and the owner gate of record ("jobs"
+  // decides the whole family: gate off → nothing schedules, nothing
+  // fires). The fire seam wires lazily: the conversation service of record
+  // builds below, and the scheduler's first beat binds to the SAME send
+  // seam every member turn rides (one fire path, never a parallel turn).
+  const jobs = new JobsService({
+    jobs: collection("member_jobs"),
+    audit,
+    gates: toolGates,
+    now,
+  });
+  const jobsTools = createJobsTools({ jobs });
   const delegation = options.homeSurface
-    ? new ToolDelegationService({ surface: options.homeSurface, audit, now, gates: toolGates, registry: sharedRegistry, workspace, web: webTools, artifacts: artifactsTools, social: socialTools })
+    ? new ToolDelegationService({ surface: options.homeSurface, audit, now, gates: toolGates, registry: sharedRegistry, workspace, web: webTools, artifacts: artifactsTools, social: socialTools, jobs: jobsTools })
     : null;
   if (!delegation) {
     // No home surface wired: the workspace family still registers through
@@ -340,6 +356,13 @@ export function assembleAgentModule(store, options = {}) {
     // verdicts (a member with no social membership is never declared them).
     for (const impl of socialTools ?? []) {
       sharedRegistry.register(createGatedTool({ tool: impl, gates: toolGates, audit }));
+    }
+    // PORCH-194: the scheduled-jobs family rides the same contract + gate
+    // composition — job_schedule under the `jobs` owner gate; management
+    // (pause/edit/delete) stays the member's ruled jobs-tab surface, never
+    // agent tools.
+    for (const impl of jobsTools) {
+      sharedRegistry.register(createGatedTool({ tool: toolContractImplementation(impl), gates: toolGates, audit }));
     }
   }
   const toolRegistry = delegation?.registry ?? sharedRegistry;
@@ -434,9 +457,17 @@ export function assembleAgentModule(store, options = {}) {
     conversations: conversationService,
   });
 
+  // PORCH-194: the jobs fire path wires here — the scheduler's turn rides
+  // the ONE send seam (one member turn at a time per member, the member's
+  // standing conversation, the same fan-out family): never a parallel
+  // turn path.
+  jobs.bindFire((job) =>
+    conversationService.send({ did: job.memberId, text: fireComposition(job) }),
+  );
+
   const controllers = {
     governance: new GovernanceController({ profiles, assignments, provenance, migration, discovery, agents, roster, toolGates, workspace, verifySession: options.verifySession }),
-    member: new MemberController({ profiles, assignments, resolution, provenance, agents, conversations: conversationService, memory: memberMemory, personality: memberPersonality, workspace: memberWorkspace, verifySession: options.verifySession }),
+    member: new MemberController({ profiles, assignments, resolution, provenance, agents, conversations: conversationService, memory: memberMemory, personality: memberPersonality, workspace: memberWorkspace, jobs, verifySession: options.verifySession }),
   };
 
   return {
@@ -462,6 +493,8 @@ export function assembleAgentModule(store, options = {}) {
     memberPersonalityService: memberPersonality,
     /** PORCH-190: the member workspace vertical (intake, mirror, member-scoped serving). */
     memberWorkspaceService: memberWorkspace,
+    /** PORCH-194: the scheduled-jobs machinery (the in-process scheduler + the member's jobs of record). */
+    jobsService: jobs,
     /** The profile-routed inference seam consumer (composition seam 1). */
     createProfileInference,
     /** PORCH-149: the MCP-for-the-home registry (null without homeSurface). */

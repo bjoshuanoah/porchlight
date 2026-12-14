@@ -145,6 +145,10 @@ export function openConversationStream({ url, identityToken = null, getAuth, onE
         text: typeof message.text === "string" ? message.text : "",
         ...(message.session ? { session: String(message.session) } : {}),
         ...(message.guided === true ? { guided: true } : {}),
+        // PORCH-194: the member's browser timezone rides the send — the
+        // scheduled-jobs creation seam interprets the job's schedule in
+        // this zone (the hub never guesses).
+        ...(typeof message.timezone === "string" && message.timezone ? { timezone: message.timezone } : {}),
         ...(message.attachment && typeof (message.attachment) === "object" && typeof message.attachment.path === "string" && message.attachment.path
           ? { attachment: { path: message.attachment.path } } : {}),
       },

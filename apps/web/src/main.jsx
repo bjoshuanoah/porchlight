@@ -2252,7 +2252,12 @@ function App() {
   // preserves the panel (the URL is the panel's state of record), and the
   // header's own back button still exits to the main app. Chrome rules
   // ride the chatSurface fact below.
-  else if (route === "/agent" || route.startsWith("/agent/workspace")) page = <MemberAgentEntry actions={actions} navigate={navigate} memberLabel={identity?.name ?? null} workspaceActive={route.startsWith("/agent/workspace")} onSurfaceMode={setAgentChatActive} onDraftHandoff={openDraftHandoffCompose} />;
+  // PORCH-194: the /agent/jobs deep link — the chat surface entered with
+  // the jobs panel active, the same route family and the same refresh
+  // law (the URL is the panel's state of record).
+  else if (route === "/agent" || route.startsWith("/agent/workspace") || route.startsWith("/agent/jobs")) {
+    page = <MemberAgentEntry actions={actions} navigate={navigate} memberLabel={identity?.name ?? null} workspaceActive={route.startsWith("/agent/workspace")} jobsActive={route.startsWith("/agent/jobs")} onSurfaceMode={setAgentChatActive} onDraftHandoff={openDraftHandoffCompose} />;
+  }
   else if (!connections.length) page = <Join {...props} />;
   else page = <Timeline {...props} />;
   // PORCH-051: which install surface this device earns — capability checks
@@ -2307,8 +2312,11 @@ function App() {
   // The member agent chat's own full-viewport mode: with the member in
   // conversation, the app chrome drops (the main-nav-drop ruling). The
   // /agent/workspace deep link rides the SAME chat surface (the workspace
-  // panel is the chat's own side panel — PORCH-190).
-  const chatSurface = (route === "/agent" || route.startsWith("/agent/workspace")) && agentChatActive;
+  // panel is the chat's own side panel — PORCH-190). PORCH-194: the
+  // /agent/jobs deep link rides the same surface the same way (the jobs
+  // panel is the jobs icon's panel in the chrome of record).
+  const chatSurface =
+    (route === "/agent" || route.startsWith("/agent/workspace") || route.startsWith("/agent/jobs")) && agentChatActive;
 
   return <ThemeProvider theme={muiTheme}><CssBaseline />
         {/* PORCH-095: the boot surface — the app's first paint, before route
