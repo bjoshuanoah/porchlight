@@ -820,6 +820,10 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       // setup's provisioning manifest, re-probed at read time (the owner
       // gate never claims a tool that cannot run).
       toolDependencies: toolDependencyStates,
+      // PORCH-191: the tooldeps manifest's state root — the page reader's
+      // engine state loads from the same provisioning manifest of record
+      // (a missing engine refuses the read plainly, never a stale copy).
+      toolDepsRoot: options.bootstrap.configDir,
       ...(options.agentInferenceProviders ? { inferenceProviders: options.agentInferenceProviders } : {}),
     });
     // PORCH-181: the conversation service of record binds into the

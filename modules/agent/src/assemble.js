@@ -21,6 +21,9 @@ import { ToolDelegationService } from "./tools/delegation.service.js";
 import { createWorkspaceTools } from "./tools/workspace-tools.js";
 import { WorkspaceService } from "./services/workspace.service.js";
 import { MemberWorkspaceService } from "./services/workspace-member.service.js";
+import { ReaderService } from "./services/reader.service.js";
+import { createWebTools } from "./tools/web-tools.js";
+import { createDuckDuckGoSearchProvider } from "./tools/search-providers/duckduckgo.js";
 import { ToolRegistry, toolContractImplementation } from "@porchlight/agent-runtime";
 import { createGatedTool } from "./tools/gates.js";
 
@@ -111,6 +114,11 @@ import { createGatedTool } from "./tools/gates.js";
  *     workspace's OWN storage configuration (independent of the media
  *     root and NVR storage). Absent → every workspace surface fails
  *     closed with the named E_WORKSPACE_UNCONFIGURED state.
+ *   toolDepsRoot?: string | null,
+ *     PORCH-191: the hub state root the tooldeps manifest of record loads
+ *     from — the reader's engine state (a missing root refuses the reader's
+ *     calls plainly; the owner gate surface already renders the
+ *     dependency-down state beside the family).
  *   now?: () => string,
  * }} [options]
  */
@@ -154,6 +162,20 @@ export function assembleAgentModule(store, options = {}) {
     ...(options.egressResolve ? { resolve: options.egressResolve } : {}),
     now,
   });
+  // PORCH-191: the web-access family's seams of record — the free search
+  // provider (DuckDuckGo, the build-time pick behind the runtime's swappable
+  // WebSearchProvider interface: no key, no account, no cost anywhere), the
+  // page reader (the provisioned engine loaded over the egress sanction),
+  // and the three contract tools composed over both — every outbound call
+  // rides the one managed egress path, never a tool's own transport.
+  const webReader = new ReaderService({
+    egress,
+    toolDepsRoot: typeof options.toolDepsRoot === "string" && options.toolDepsRoot.length > 0 ? options.toolDepsRoot : null,
+    // The engine launch seam (the hub's runtime-install closure is the
+    // default; tests inject their own through the same public options).
+    ...(options.readerLaunch ? { launch: options.readerLaunch } : {}),
+  });
+  const webTools = createWebTools({ egress, reader: webReader, searchProvider: createDuckDuckGoSearchProvider({ egress }) });
   const publishChange = typeof options.onProfileChange === "function" ? options.onProfileChange : null;
   // PORCH-162: the per-member agent entity — the real naming/creation flow.
   // (Constructed ahead of the profile service: the removal guardrail reads
@@ -250,13 +272,18 @@ export function assembleAgentModule(store, options = {}) {
   // owner gate with or without a wired home surface.
   const sharedRegistry = new ToolRegistry();
   const delegation = options.homeSurface
-    ? new ToolDelegationService({ surface: options.homeSurface, audit, now, gates: toolGates, registry: sharedRegistry, workspace })
+    ? new ToolDelegationService({ surface: options.homeSurface, audit, now, gates: toolGates, registry: sharedRegistry, workspace, web: webTools })
     : null;
   if (!delegation) {
     // No home surface wired: the workspace family still registers through
     // the contract + gate composition (the code-home split's seam).
     for (const impl of createWorkspaceTools({ workspace })) {
       sharedRegistry.register(createGatedTool({ tool: toolContractImplementation(impl), gates: toolGates, audit, family: "workspace" }));
+    }
+    // PORCH-191: the web family rides the same gate composition — each
+    // tool's own contract gateKey (search / fetch / reader) names its gate.
+    for (const impl of webTools) {
+      sharedRegistry.register(createGatedTool({ tool: toolContractImplementation(impl), gates: toolGates, audit }));
     }
   }
   const toolRegistry = delegation?.registry ?? sharedRegistry;

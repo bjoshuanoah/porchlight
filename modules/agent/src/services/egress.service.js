@@ -116,6 +116,40 @@ export class ManagedEgressService {
 		}
 	}
 
+	/**
+	 * The reader-class leg of the single managed path (PORCH-191, PORCH-I-013
+	 * pair 3): the page reader's byte transport is the provisioned headless
+	 * browser engine (runtime setup installs it — the npm-only law), so this
+	 * service cannot carry the engine's own fetch. The SANCTION carries the
+	 * path law instead: the same guard set (scheme, hostname, every resolved
+	 * address, the hub's own origins) runs before the engine touches the
+	 * page, and the hub-local tool-egress audit row lands here — refusals and
+	 * sanctioned reads alike. A refused target never reaches the engine.
+	 *
+	 * @param {{
+	 *   tool: string, memberId: string,
+	 *   url: string,
+	 * }} input
+	 * @returns {Promise<{ host: string }>} the sanctioned target host of record
+	 */
+	async sanction(input) {
+		const started = Date.now();
+		const { tool, memberId } = input ?? {};
+		const urlRefusal = await this.#guard(input?.url);
+		if (urlRefusal) {
+			await this.#auditDenied(tool, memberId, input?.url, urlRefusal.hostClass, urlRefusal.reason, started);
+			throw egressError("E_EGRESS_REFUSED", urlRefusal.reason);
+		}
+		const host = new URL(input.url).hostname;
+		await this.audit.record({
+			type: "tool-egress",
+			actorIdentityRef: memberId ?? null,
+			detail: { tool: tool ?? null, method: "RENDER", targetHost: host, hostClass: "external", outcome: "sanctioned", durationMs: Date.now() - started },
+			outcome: "recorded",
+		});
+		return { host };
+	}
+
 	/** The guard set: scheme, hostname, and every resolved address, against the internal ranges and the hub's own origins. */
 	async #guard(rawUrl) {
 		if (typeof rawUrl !== "string" || rawUrl.length === 0) {

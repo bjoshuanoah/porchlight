@@ -826,9 +826,15 @@ declare module "@porchlight/agent" {
       egressResolve?: (host: string) => Promise<Array<{ address: string; family: number }>>;
       /** PORCH-190: the member workspace's own storage root of record (jail, quota, mirror). */
       workspaceRoot?: string | null;
+      /** PORCH-191: the hub state root the tooldeps manifest of record loads from (the reader's engine state). */
+      toolDepsRoot?: string | null;
+      /** PORCH-191: the reader's engine launch seam (tests inject their own browser). */
+      readerLaunch?: () => Promise<object>;
       now?: () => string;
     },
-  ): {
+  ): AgentModuleServices;
+  /** The assembled agent module's services of record (the named contract the consumers import). */
+  export interface AgentModuleServices {
     api: import("express").Router;
     controllers: unknown;
     profileService: unknown;
