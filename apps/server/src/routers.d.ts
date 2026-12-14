@@ -757,8 +757,9 @@ declare module "@porchlight/agent-runtime" {
 	export class ToolRegistry {
 		register(tool: object): ToolRegistry;
 		has(name: string): boolean;
-		list(): Array<{ name: string; description?: string }>;
-		execute(name: string, args?: unknown, authority?: { memberId: string; scopes: string[] }): Promise<unknown>;
+		/** PORCH-181: context-filtered declaration of record (allowed-only). */
+		list(context?: { memberId?: string; sessionId?: string | null } | null): Promise<Array<{ name: string; description?: string; parameters?: object; gateKey?: string | null }>>;
+		execute(name: string, args?: unknown, authority?: { memberId: string; scopes: string[]; sessionId?: string | null }): Promise<unknown>;
 	}
 	export class MapBackend {
 		constructor(seed?: Map<string, string>);

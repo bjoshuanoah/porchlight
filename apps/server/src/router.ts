@@ -131,6 +131,13 @@ export interface ServerOptions {
     string,
     { name: string; providerClass: string; complete(request: object): Promise<{ text?: string; modelId?: string; [key: string]: unknown }> }
   > | null;
+  /**
+   * PORCH-192: the image family's endpoint transport override (tests
+   * inject a fake fetch; production rides the hub's own transport to the
+   * deployment's own inference endpoint). Contract-test seam through the
+   * SAME assemble options — never a parallel injection path.
+   */
+  imagesFetch?: typeof fetch | null;
 }
 
 /**
@@ -825,6 +832,9 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       // (a missing engine refuses the read plainly, never a stale copy).
       toolDepsRoot: options.bootstrap.configDir,
       ...(options.agentInferenceProviders ? { inferenceProviders: options.agentInferenceProviders } : {}),
+      // PORCH-192: the image family's endpoint transport seam rides the
+      // SAME public assemble options (test seam, never a parallel path).
+      ...(options.imagesFetch ? { imagesFetch: options.imagesFetch } : {}),
     });
     // PORCH-181: the conversation service of record binds into the
     // gateway's send/stop seams (built above, before this assemble ran).

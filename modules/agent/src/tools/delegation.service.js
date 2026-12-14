@@ -47,9 +47,14 @@ export class ToolDelegationService {
 	 *     (search, fetch, reader) — registered through registerGatedTool
 	 *     beside the workspace family (gates decide existence; the managed
 	 *     egress path carries the path law inside the tools).
+	 *   artifacts?: Array<{ name: string, run: (args: object, authority: object) => Promise<unknown> }> | null,
+	 *     PORCH-192: the composed-artifacts family's contract
+	 *     implementations (pdf_render, image_generate) — registered through
+	 *     registerGatedTool beside the workspace and web families; every
+	 *     artifact lands through the workspace storage seam.
 	 * }} opts
 	 */
-	constructor({ surface, audit, registry = null, gates = null, workspace = null, web = null } = {}) {
+	constructor({ surface, audit, registry = null, gates = null, workspace = null, web = null, artifacts = null } = {}) {
 		if (!surface || typeof surface !== "object") {
 			throw new TypeError("ToolDelegationService: the home tool surface is required (the MCP-for-the-home seams ride the home module's services)");
 		}
@@ -106,6 +111,17 @@ export class ToolDelegationService {
 				throw new TypeError("ToolDelegationService: web must be the web family's contract implementations (createWebTools output)");
 			}
 			for (const impl of web) {
+				this.registerGatedTool(impl);
+			}
+		}
+		// PORCH-192: the artifacts family rides the same gated registration —
+		// pdf_render and image_generate under their contract gateKeys; every
+		// artifact lands through the workspace storage seam the tools carry.
+		if (artifacts) {
+			if (!Array.isArray(artifacts) || artifacts.length === 0 || artifacts.some((impl) => !impl || typeof impl.name !== "string" || typeof impl.run !== "function")) {
+				throw new TypeError("ToolDelegationService: artifacts must be the artifacts family's contract implementations (createArtifactsTools output)");
+			}
+			for (const impl of artifacts) {
 				this.registerGatedTool(impl);
 			}
 		}
