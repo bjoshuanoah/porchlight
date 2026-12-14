@@ -302,16 +302,26 @@ test("Brian's Nov 29 ruling: the ruled shell is owner-class — a member deep li
   assert.match(mainSource, /import \{ viewerRole \} from "\.\/member-directory\.js";/);
 });
 
-test("member settings render a grouped full-page shell with agent controls and mobile navigation", () => {
-  const desktop = render(surfaces.UserSettingsShell, {
+test("member settings land on personal settings before the separate agent controls", () => {
+  const defaultLanding = render(surfaces.UserSettingsShell, {
+    group: "you", data, actions, navigate, form: "desktop",
+  });
+  assert.match(defaultLanding, /aria-label="Settings — Personal settings"/);
+  assert.ok(defaultLanding.indexOf(">Personal settings</") < defaultLanding.indexOf(">Your agent</"),
+    "Personal settings precede the separate agent destination in the settings navigation");
+
+  const agent = render(surfaces.UserSettingsShell, {
     group: "you", item: "agent", data, actions, navigate, form: "desktop",
   });
-  assert.match(desktop, /aria-label="Settings groups"/);
-  assert.match(desktop, />Your agent</);
-  assert.match(desktop, />Personal settings</);
-  assert.match(desktop, /aria-label="Settings — Your agent"/);
-  assert.match(desktop, /Agent/);
+  assert.match(agent, /aria-label="Settings — Your agent"/);
+  assert.match(agent, /Agent/);
 
+  const mainSource = readFileSync(join(webRoot, "src", "main.jsx"), "utf8");
+  assert.match(mainSource, /group="you" item=\{parts\[2\] \?\? "personal"\}/,
+    "opening the main settings route defaults to personal settings");
+});
+
+test("member settings retain their mobile grouped shell while agent settings remain a separate destination", () => {
   const mobile = render(surfaces.UserSettingsShell, {
     group: "you", item: "agent", data, actions, navigate, form: "mobile",
   });

@@ -182,8 +182,8 @@ export const userSettingsGroups = [
 		id: 'you',
 		label: 'You',
 		items: [
-			{ id: 'agent', label: 'Your agent' },
 			{ id: 'personal', label: 'Personal settings' },
+			{ id: 'agent', label: 'Your agent' },
 		],
 	},
 ];
