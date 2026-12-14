@@ -169,3 +169,37 @@ test("ac-2: scene writes are fail-closed — no action may reach a device outsid
     (error) => error.code === "E_NOT_PERMITTED",
   );
 });
+
+test("PORCH-198: an agent-attributed device listing lands one devices-read audit row with member and agent attribution; the session-path listing lands none", async () => {
+  const fx = homeFixture();
+  const owner = fx.identity();
+  const { deviceService, auditService } = fx.mod;
+  const home = await createHomeFor(fx, owner, "Fieldstone");
+  await seedHomeDevices(fx, owner, home);
+
+  // The registry's deviceList tool read (PORCH-198 chain-and-audit-truth):
+  // one row per agent-attributed listing, member + agent attribution.
+  const listed = await deviceService.listForActor({
+    did: owner.did,
+    homeId: home._id,
+    detail: { source: "agent", agentTool: "home_list_devices" },
+  });
+  assert.equal(listed.devices.length, 2);
+
+  // The session-path listing (the UI's GET /homes/:homeId/devices) lands none.
+  const session = await deviceService.list({ accessToken: owner.token, homeId: home._id });
+  assert.equal(session.devices.length, 2);
+
+  const rows = (await auditService.list({ homeId: home._id })).events.filter((event) => event.type === "devices-read");
+  assert.equal(rows.length, 1, "one row per agent-attributed listing; the UI read landed none");
+  assert.equal(rows[0].homeId, home._id);
+  assert.equal(rows[0].actorIdentityRef, owner.did, "member attribution");
+  assert.equal(rows[0].outcome, "confirmed");
+  assert.equal(rows[0].detail.source, "agent");
+  assert.equal(rows[0].detail.agentTool, "home_list_devices", "agent attribution");
+
+  // A repeat agent listing lands its own row — one per executed call.
+  await deviceService.listForActor({ did: owner.did, homeId: home._id, detail: { source: "agent", agentTool: "home_list_devices" } });
+  const after = (await auditService.list({ homeId: home._id })).events.filter((event) => event.type === "devices-read");
+  assert.equal(after.length, 2);
+});

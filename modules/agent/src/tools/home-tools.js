@@ -111,7 +111,7 @@ export const HOME_TOOLS = Object.freeze({
  * home source.
  * @property {({ did, detail? }) => Promise<Array<{ homeId: string, name?: string, accessClass: string, scopes?: object[] | null }>>} homes
  * @property {({ did, homeId }) => Promise<object>} status
- * @property {({ did, homeId }) => Promise<{ devices: object[] }>} listDevices
+ * @property {({ did, homeId, detail? }) => Promise<{ devices: object[] }>} listDevices
  * @property {({ did, deviceId, command, detail? }) => Promise<object>} sendCommand
  * @property {({ did, sceneId, detail? }) => Promise<object>} runScene
  * @property {({ did, homeId, limit?, offset? }) => Promise<{ events: object[], total?, hasMore? }>} reviewEvents
@@ -150,7 +150,12 @@ export function createHomeTools({ surface }) {
 				if (typeof homeId !== "string" || homeId.length === 0) {
 					throw new Error("Porchlight needs to know which home's devices to list — name the home id.");
 				}
-				return surface.listDevices({ did: authority.memberId, homeId });
+				/**
+				 * PORCH-198 chain-and-audit-truth: the listing read is an
+				 * executed call — its row lands in the home audit family with
+				 * member and agent attribution, matching the homes read above.
+				 */
+				return surface.listDevices({ did: authority.memberId, homeId, detail: attribution(HOME_TOOLS.deviceList) });
 			},
 		},
 		{

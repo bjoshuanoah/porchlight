@@ -415,6 +415,58 @@ test("PORCH-195 ac-4 homes-chain e2e: the homes read feeds the device listing in
 	assert.ok(devicesFeed, "the member's message stayed in the chained context");
 });
 
+test("PORCH-198 ac-4: the chained turn carries audit rows for EVERY executed call — the homes read and the device listing, each with member and agent attribution; no row for a call that did not execute", async (t) => {
+	const world = await setupWorld(t);
+	const provider = capturingScriptedProvider([
+		{ text: "", toolCalls: [{ name: "home_list_homes", args: {} }] },
+		{ text: "", toolCalls: [{ name: "home_list_devices", args: { homeId: world.homeA } }] },
+		{ text: "In Fieldstone your devices are the Porch light and the Living lamp." },
+	]);
+	const runtime = new AgentRuntime({
+		backend: new MapBackend(),
+		inference: provider,
+		tools: world.agentModule.toolRegistry!,
+		authority: (memberId: string) => world.agentModule.authorityResolver!(memberId),
+	});
+	const entity = runtime.agentFor(world.owner.did);
+	const turn = await entity.runTurn({ text: "list my homes, then the devices in the first one." });
+	assert.deepEqual(turn.toolsUsed, ["home_list_homes", "home_list_devices"], "both calls of the chain executed");
+
+	// Audit truth: the answer ("In Fieldstone your devices are...") rides
+	// the two executed calls, and each carried call has its row in the home
+	// module's audit family with member and agent attribution.
+	const homeRows = (await hubRows(world, "home_audit")) as Json[];
+	const homesRead = homeRows.filter((row) => row.type === "homes-read");
+	const devicesRead = homeRows.filter((row) => row.type === "devices-read");
+	assert.equal(homesRead.length, 2, "the homes read: one audited row per resolved home (Fieldstone + Lakeside)");
+	assert.equal(devicesRead.length, 1, "the device listing: its own executed-call row");
+
+	// Member and agent attribution on every row of the chain.
+	assert.equal(homesRead.every((row) => row.actorIdentityRef === world.owner.did), true, "member attribution");
+	assert.equal(
+		homesRead.every(
+			(row) => (row.detail as Json).source === "agent" && (row.detail as Json).agentTool === "home_list_homes",
+		),
+		true,
+	);
+	assert.equal(devicesRead[0].homeId, world.homeA, "the listing's row names the chained home");
+	assert.equal(devicesRead[0].actorIdentityRef, world.owner.did, "member attribution");
+	assert.equal((devicesRead[0].detail as Json).source, "agent");
+	assert.equal((devicesRead[0].detail as Json).agentTool, "home_list_devices", "agent attribution");
+	assert.equal(devicesRead[0].outcome, "confirmed");
+
+	// No turn claims an audit row for a call that did not execute: nothing
+	// else in this turn's audit family claims a row beyond the two calls
+	// the chain actually ran (the world's own writes are state rows, never
+	// agent-attributed read rows).
+	const foreignAgentRows = homeRows.filter(
+		(row) =>
+			(row.detail as Json).source === "agent" &&
+			!["home_list_homes", "home_list_devices"].includes(String((row.detail as Json).agentTool)),
+	);
+	assert.deepEqual(foreignAgentRows, [], "no audit row for a call that did not execute");
+});
+
 test("PORCH-149: a member's agent produces the member's own membership verdicts, and a refusal beyond scopes never touches the service", async (t) => {
 	const world = await setupWorld(t);
 	const runtime = runtimeFor(world, [
