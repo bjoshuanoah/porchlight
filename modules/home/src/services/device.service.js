@@ -282,12 +282,32 @@ export class DeviceService {
    * The same authorizeMember verdicts, the same grant-scope filter — the
    * actor seams never widen a member's view (PORCH-149's tool registry
    * consumes this via the injected home tool surface).
+   *
+   * PORCH-198: an agent-attributed read (`detail.source === "agent"`)
+   * lands one devices-read audit row in the home module's audit family
+   * with the agent attribution (agentTool) — the chain-and-audit-truth
+   * rule: a turn whose answer references devices carries the rows of the
+   * calls that produced them. The session-path `list()` and the
+   * authority/declaration reads ride this with no detail and land none.
    */
-  async listForActor({ did, homeId } = {}) {
+  async listForActor({ did, homeId, detail = null } = {}) {
     const authorized = await this.homes.authorizeMember({ did, homeId });
     const rows = await this.devices.find({ homeId });
     const scopes = authorized.access?.scopes ?? null;
     const visible = scopes ? rows.filter((device) => coversDevice(scopes, device, "view")) : rows;
+    if (detail?.source === "agent" && this.audit) {
+      await this.audit.record({
+        type: "devices-read",
+        homeId,
+        actorIdentityRef: did,
+        detail: {
+          source: "agent",
+          agentTool: detail.agentTool ?? null,
+          accessClass: authorized.access?.accessClass ?? null,
+        },
+        outcome: "confirmed",
+      });
+    }
     return { devices: visible.sort(byName).map((device) => this.view(device)) };
   }
 

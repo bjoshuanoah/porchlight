@@ -348,7 +348,11 @@ export function assembleHomeModule(store, options = {}) {
       homeService.homesForActor({ did, detail: detail ? { source: "agent", ...detail } : null }),
     /** GET /homes/:homeId (the controller surfaces() payload), session-free. */
     status: ({ did, homeId }) => homeService.surfacesForActor({ did, homeId }),
-    listDevices: ({ did, homeId }) => deviceService.listForActor({ did, homeId }),
+    /** GET /homes/:homeId/devices (the UI device read's actor path);
+      * `detail` carries the agent tool attribution, the seam stamps the
+      * agent source (the homes seam's pattern). */
+    listDevices: ({ did, homeId, detail = null }) =>
+      deviceService.listForActor({ did, homeId, detail: detail ? { source: "agent", ...detail } : null }),
     /** POST /devices/:deviceId/command's verdict path; detail carries agent attribution. */
     sendCommand: ({ did, deviceId, command, detail = {} }) =>
       deviceService.commandForActor({ did, deviceId, command, source: "agent", detail }),
