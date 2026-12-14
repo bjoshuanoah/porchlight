@@ -412,6 +412,18 @@ export class MembershipService {
   }
 
   /**
+   * PORCH-193: every active membership one DID holds across the networks —
+   * the reach check the agent connector surface reads per declaration and
+   * per call (a member with no active membership reaches nothing). Read
+   * only: it never joins a write path.
+   */
+  async activeNetworkMemberships({ did } = {}) {
+    if (typeof did !== "string" || did.length === 0) return [];
+    const rows = await this.memberships.find({ did });
+    return (Array.isArray(rows) ? rows : []).filter((row) => row && row.state === "active" && typeof row.networkId === "string" && row.networkId.length > 0);
+  }
+
+  /**
    * Founder-root binding (PORCH-018). The hub account proves ownership,
    * never an invite: when `did` IS the network row's recorded `ownerDid`,
    * the owner holds an active owner-role membership on the network they

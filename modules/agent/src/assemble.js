@@ -26,6 +26,7 @@ import { createWebTools } from "./tools/web-tools.js";
 import { PdfCompositionService } from "./services/pdf-composition.service.js";
 import { ImageGenerationService } from "./services/image-generation.service.js";
 import { createArtifactsTools } from "./tools/artifacts-tools.js";
+import { createSocialTools } from "./tools/social-tools.js";
 import { createDuckDuckGoSearchProvider } from "./tools/search-providers/duckduckgo.js";
 import { ToolRegistry, toolContractImplementation } from "@porchlight/agent-runtime";
 import { createGatedTool } from "./tools/gates.js";
@@ -310,8 +311,13 @@ export function assembleAgentModule(store, options = {}) {
   // PORCH-192: the artifacts family's contract implementations over the
   // PDF compositor, the image generation service, and the workspace seam.
   const artifactsTools = createArtifactsTools({ pdf: pdfCompositor, images: imageGenerator, workspace });
+  // PORCH-193: the social connector family's implementations over the
+  // injected social connector surface (the social module's agentConnector
+  // surface — the module's own service verticals under the acting member's
+  // perimeter). No surface wired → the family never registers.
+  const socialTools = options.socialSurface ? createSocialTools({ social: options.socialSurface, audit }) : null;
   const delegation = options.homeSurface
-    ? new ToolDelegationService({ surface: options.homeSurface, audit, now, gates: toolGates, registry: sharedRegistry, workspace, web: webTools, artifacts: artifactsTools })
+    ? new ToolDelegationService({ surface: options.homeSurface, audit, now, gates: toolGates, registry: sharedRegistry, workspace, web: webTools, artifacts: artifactsTools, social: socialTools })
     : null;
   if (!delegation) {
     // No home surface wired: the workspace family still registers through
@@ -328,6 +334,12 @@ export function assembleAgentModule(store, options = {}) {
     // (pdf / image) names its owner gate.
     for (const impl of artifactsTools) {
       sharedRegistry.register(createGatedTool({ tool: toolContractImplementation(impl), gates: toolGates, audit }));
+    }
+    // PORCH-193: the social connectors — hub-side only (never runtime
+    // contracts), under the `social` owner gate with their own declaration
+    // verdicts (a member with no social membership is never declared them).
+    for (const impl of socialTools ?? []) {
+      sharedRegistry.register(createGatedTool({ tool: impl, gates: toolGates, audit }));
     }
   }
   const toolRegistry = delegation?.registry ?? sharedRegistry;

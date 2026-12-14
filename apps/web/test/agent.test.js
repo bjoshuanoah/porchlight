@@ -488,7 +488,7 @@ test("wiring ac: the agent surfaces register exactly where the ruled IA mounts t
   // state with the real creation path) — never a dead link; the member card
   // and the assignment surfaces ride Settings → AI → Agents, the model
   // profiles ride Settings → AI → LLM Settings.
-  assert.match(mainSource, /else if \(route === "\/agent" \|\| route\.startsWith\("\/agent\/workspace"\)\) page = <MemberAgentEntry actions=\{actions\} navigate=\{navigate\} memberLabel=\{identity\?\.name \?\? null\} workspaceActive=\{route\.startsWith\("\/agent\/workspace"\)\} onSurfaceMode=\{setAgentChatActive\} \/>;/);
+  assert.match(mainSource, /else if \(route === "\/agent" \|\| route\.startsWith\("\/agent\/workspace"\)\) page = <MemberAgentEntry actions=\{actions\} navigate=\{navigate\} memberLabel=\{identity\?\.name \?\? null\} workspaceActive=\{route\.startsWith\("\/agent\/workspace"\)\} onSurfaceMode=\{setAgentChatActive\}/);
   assert.match(mainSource, /import \{ MemberAgentEntry \} from "\.\/agent\.jsx";/);
   assert.match(mainSource, /import \{ createAgentActions \} from "\.\/agent-actions\.js";/);
   assert.match(mainSource, /\.\.\.createAgentActions\(\{ active, navigate \}\)/);

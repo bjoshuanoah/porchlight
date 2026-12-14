@@ -827,6 +827,12 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       // setup's provisioning manifest, re-probed at read time (the owner
       // gate never claims a tool that cannot run).
       toolDependencies: toolDependencyStates,
+      // PORCH-193: the social connector family rides the social module's
+      // OWN agent connector surface (its service verticals under the
+      // acting member's perimeter; audit lands in the social module's
+      // audit family with agent attribution) — absent when the hub serves
+      // no social surfaces, and the family never registers then.
+      socialSurface: socialModule ? socialModule.agentConnectorSurface : undefined,
       // PORCH-191: the tooldeps manifest's state root — the page reader's
       // engine state loads from the same provisioning manifest of record
       // (a missing engine refuses the read plainly, never a stale copy).

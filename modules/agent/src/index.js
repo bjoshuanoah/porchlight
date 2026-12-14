@@ -19,6 +19,7 @@ export { ToolDelegationService, HOME_TOOLS, createHomeTools } from "./tools/dele
 export { ToolGateService } from "./services/tool-gates.service.js";
 export { ManagedEgressService, DEFAULT_MAX_BYTES, DEFAULT_TIMEOUT_MS } from "./services/egress.service.js";
 export { createGatedTool } from "./tools/gates.js";
+export { SOCIAL_TOOLS, SOCIAL_GATE_KEY, createSocialTools } from "./tools/social-tools.js";
 export { createProfileInferenceProvider, PROFILE_PROVIDER_NAME, AGENT_TYPE_HOUSEHOLD_MEMBER } from "./inference/profile-provider.js";
 export { GovernanceController } from "./controllers/governance.controller.js";
 export { MemberController } from "./controllers/member.controller.js";

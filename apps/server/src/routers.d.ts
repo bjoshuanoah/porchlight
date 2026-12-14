@@ -88,6 +88,8 @@ declare module "@porchlight/social" {
     membershipService: MembershipService;
     quotaService: QuotaService;
     auditService: AuditService;
+    /** PORCH-193: the agent connector surface the social connector tools ride (reads ride the module's service verticals; audit lands with agent attribution). */
+    agentConnectorSurface: Record<string, unknown>;
     groupService: GroupService;
     postService: PostService;
     interactionService: InteractionService;
@@ -806,6 +808,8 @@ declare module "@porchlight/agent" {
       agentTypeFor?: (memberId: string) => string | Promise<string>;
       /** PORCH-149: the home module's toolSurface — the MCP-for-the-home seams. */
       homeSurface?: Record<string, unknown>;
+      /** PORCH-193: the social module's agent connector surface — the social connector family's injected seam (absent → the family never registers). */
+      socialSurface?: Record<string, unknown>;
       /** PORCH-151: the per-member storage seam behind migration imports. */
       migrationBackend?: KeyValueBackend;
       /** PORCH-165: the per-member storage seam behind the conversation history; absent → fail closed (E_STORE_NOT_CONFIGURED). */

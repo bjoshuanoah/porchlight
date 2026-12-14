@@ -21,6 +21,8 @@ import StopCircleOutlined from "@mui/icons-material/StopCircleOutlined";
 // entry renders as a file row; the pure module derives the name, note,
 // and path from the call's argument payload of record.
 import { workspaceDeliveryFile } from "./agent-workspace.js";
+import { draftHandoff, draftHandoffPreview } from "./agent-social.js";
+import EditOutlined from "@mui/icons-material/EditOutlined";
 import { webActivityLine } from "./agent-web.js";
 // PORCH-111: the repo's constrained markdown parser — structured blocks and
 // runs, pure data, no HTML anywhere. Agent answers render through this
@@ -194,8 +196,11 @@ function TurnTimeline({ events }) {
  * narrated). PORCH-190: the workspace_deliver call is the delivery window
  * of record — it renders as a FILE ROW (the file's name, its optional
  * note, view + download riding the row) instead of the generic tool line;
- * every other tool row stays exactly as shipped. */
-function ToolRow({ entry, agentName, onFileAction = null }) {
+ * every other tool row stays exactly as shipped. PORCH-193: the
+ * social_draft_post call is the share-card handoff of record — it renders
+ * as a HANDOFF ROW (the drafted text's preview and the compose-surface
+ * affordance riding the row; the member's finger does the posting). */
+function ToolRow({ entry, agentName, onFileAction = null, onDraftAction = null }) {
   const delivery = workspaceDeliveryFile(entry);
   if (delivery) {
     return (
@@ -209,6 +214,23 @@ function ToolRow({ entry, agentName, onFileAction = null }) {
               onClick={() => onFileAction?.(delivery.path, "view", delivery.name)} sx={{ textTransform: "none" }}>View</Button>
             <Button size="small" data-testid="workspace-file-row-download" disabled={!onFileAction}
               onClick={() => onFileAction?.(delivery.path, "download", delivery.name)} sx={{ textTransform: "none" }}>Save</Button>
+          </Stack>
+        </Box>
+      </Box>
+    );
+  }
+  const handoff = draftHandoff(entry);
+  if (handoff) {
+    const preview = draftHandoffPreview(handoff.text);
+    return (
+      <Box data-testid="draft-handoff-row" sx={{ maxWidth: "90%", alignSelf: "flex-start", display: "flex", gap: "6px", alignItems: "flex-start" }}>
+        <DraftIcon />
+        <Box sx={{ border: "1px solid", borderColor: "divider", borderRadius: "8px", bgcolor: "var(--porch-surface)", px: "10px", py: "6px", minWidth: 0 }}>
+          <Typography variant="body2" sx={{ fontWeight: 600 }}>Share draft</Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ whiteSpace: "pre-wrap", minWidth: 0 }}>{preview}</Typography>
+          <Stack direction="row" spacing={1} sx={{ mt: "2px" }}>
+            <Button size="small" data-testid="draft-handoff-open" disabled={!onDraftAction}
+              onClick={() => onDraftAction?.(handoff)} sx={{ textTransform: "none" }}>Open share card</Button>
           </Stack>
         </Box>
       </Box>
@@ -237,6 +259,8 @@ function ToolRow({ entry, agentName, onFileAction = null }) {
 const GavelGlyph = () => (
   <Typography component="span" variant="caption" sx={{ color: "text.secondary", lineHeight: 1 }}>§</Typography>
 );
+
+const DraftIcon = () => <EditOutlined sx={{ fontSize: "1rem", color: "text.secondary", mt: "3px", flexShrink: 0 }} />;
 
 /** A queued steer row: the member's own "Add context" note, dashed and
  * transparent (the added-context treatment), stamped as context — never
@@ -285,11 +309,11 @@ function TopicHeader({ title, active }) {
  * square-corner "tail" toward its own edge), agent left in the card
  * bubble; the timestamp line on both; the reply quote in the bubble; the
  * model chip under the answer riding the multiple-options gate. */
-function MessageRow({ row, agent, showModelLine, onReply, onFileAction = null }) {
+function MessageRow({ row, agent, showModelLine, onReply, onFileAction = null, onDraftAction = null }) {
   const entry = row.entry;
   // Tool rows and steered context rows carry their own anatomy (the
   // compact muted line / the dashed added-context treatment).
-  if (entry.role === "tool") return <ToolRow entry={entry} agentName={agent?.name ?? "Your agent"} onFileAction={onFileAction} />;
+  if (entry.role === "tool") return <ToolRow entry={entry} agentName={agent?.name ?? "Your agent"} onFileAction={onFileAction} onDraftAction={onDraftAction} />;
   if (entry.role === "user" && entry.steered) return <SteerRow text={entry.text} at={entry.at ?? null} />;
   const isUser = entry.role === "user";
   return (
@@ -354,7 +378,7 @@ function PendingBubble({ turn, conversation, agent }) {
  * and steer rows, pending streaming bubbles, timestamps and the gated
  * model line.
  */
-export function MessageList({ agent, conversation, topics = null, showModelLine = false, onLoadEarlier = null, onReply = null, onFileAction = null, scrollToTopicId = null }) {
+export function MessageList({ agent, conversation, topics = null, showModelLine = false, onLoadEarlier = null, onReply = null, onFileAction = null, onDraftAction = null, scrollToTopicId = null }) {
   const rows = Array.isArray(conversation?.entries) ? conversation.entries : [];
   const scrollRef = useRef(null);
   const followingRef = useRef(true);
@@ -445,7 +469,7 @@ export function MessageList({ agent, conversation, topics = null, showModelLine 
               <Box key={group.topic || `group-${groupIndex}`} data-topic-anchor={group.topic || undefined} sx={{ mb: groupGap }}>
                 <TopicHeader title={title} active={groupIndex === groups.length - 1} />
                 {group.rows.map((row) => (
-                  <MessageRow key={row.entry.id} row={row} agent={agent} showModelLine={showModelLine} onReply={onReply} onFileAction={onFileAction} />
+                  <MessageRow key={row.entry.id} row={row} agent={agent} showModelLine={showModelLine} onReply={onReply} onFileAction={onFileAction} onDraftAction={onDraftAction} />
                 ))}
               </Box>
             );

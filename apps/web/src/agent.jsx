@@ -45,6 +45,10 @@ import {
 // intake attachment of record, and the delivered-file rows' payload ride
 // this module; the surfaces render its projections.
 import { attachmentFromIntake, attachmentPayloadOf, workspaceMirrorFromRead } from "./agent-workspace.js";
+// PORCH-193: the share-card handoff of record — a social_draft_post tool
+// entry renders as a handoff row, and the live arrival opens the member's
+// compose surface pre-populated (the same pure derivation both ride).
+import { SOCIAL_DRAFT_TOOL, draftHandoff } from "./agent-social.js";
 import { AgentWorkspaceGovernance } from "./agent-workspace-governance.jsx";
 // PORCH-182: the rebuilt member agent chat surface — the driftless parity
 // surface and its sidebar/streams/composer/topics components.
@@ -841,7 +845,7 @@ export function AssignForm({ profiles, busy, error, onAssign, loadCandidates = n
  * copy never render for an agent that does not exist. `initial` seeds the
  * entity/model the surface renders at first paint (the mount read then
  * refreshes both). */
-export function MemberAgentEntry({ actions, navigate, memberLabel = null, initial = null, workspaceActive = false, onSurfaceMode = null }) {
+export function MemberAgentEntry({ actions, navigate, memberLabel = null, initial = null, workspaceActive = false, onSurfaceMode = null, onDraftHandoff = null }) {
   const [agent, setAgent] = useState(initial ? initial.agent : undefined); // undefined = still reading; null = none exists yet
   const [model, setModel] = useState(initial ? initial.model : null);
   // ac-7's gate source: the member's selectable profiles (the availability
@@ -881,6 +885,11 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
   // ack queued them; the steered entry clears them).
   const [pendingSteers, setPendingSteers] = useState([]);
   const steerSeq = useRef(0);
+  // PORCH-193: the share-card handoff's once-per-entry guard — the live
+  // arrival of a social_draft_post entry pulls the compose surface up
+  // exactly once; the row's affordance stays for anything re-opened
+  // (history, refresh) and the member's own tap.
+  const handedOffEntryIds = useRef(new Set());
   // PORCH-190: the member workspace — the panel's open fact (the deep link
   // seeds it: /agent/workspace opens the surface with the panel active and
   // every refresh keeps it), the session mirror of record, and the intake
@@ -1073,6 +1082,23 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
         // duplication).
         if (envelope?.type === "conversation.entry" && envelope?.entry?.role === "user") {
           setPendingSteers((rows) => rows.filter((row) => row.text !== envelope.entry.text));
+        }
+        // PORCH-193: the share-card handoff's live arrival — the agent's
+        // social_draft_post call pulls the member's compose surface up
+        // pre-populated (once per entry; the dedup set keeps history and
+        // refresh from re-popping it). Only the open conversation's own
+        // arrival: a background conversation's handoff waits behind its
+        // row's affordance.
+        const arrivalSession = envelope?.session ?? envelope?.entry?.session ?? null;
+        if (envelope?.type === "conversation.tool" && arrivalSession && arrivalSession === selectedIdRef.current) {
+          const arrival = envelope.entry ?? null;
+          if (arrival?.id && !handedOffEntryIds.current.has(arrival.id)) {
+            handedOffEntryIds.current.add(arrival.id);
+            const handoff = draftHandoff(arrival);
+            if (handoff && typeof onDraftHandoff === "function") {
+              onDraftHandoff(handoff);
+            }
+          }
         }
         const sid = typeof envelope?.session === "string" && envelope.session
           ? envelope.session
@@ -1299,6 +1325,7 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
       respondingIds={respondingIds}
       curateBusy={curateBusy}
       workspace={workspace}
+      onDraftAction={onDraftHandoff}
       onSelect={selectConversation}
       onStart={() => void startConversation()}
       onRename={(conversationId, label) => renameSelected(conversationId, label)}
