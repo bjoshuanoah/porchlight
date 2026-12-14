@@ -185,13 +185,18 @@ export class ConversationService {
    *     identity line names the owning member from user info of record,
    *     never an opaque identifier.
    *   attachmentNotes?: ((memberId: string, attachment: { path: string }, session: string) => Promise<string[]>) | null,
-   *     PORCH-190: the workspace intake's turn hand-off — the landed
+   *   PORCH-190: the workspace intake's turn hand-off — the landed
    *     file's parse composed as context notes the turn rides (the agent
    *     answers from the real file content). Absent → an attachment-carrying
    *     send refuses closed (never a turn that lost its file silently).
+   *   household?: HouseholdContextService | null,
+   *     PORCH-196 (pair 3): the household standing-context resolver — the
+   *     member's households, roles, stated relationships, and reachable
+   *     homes composed fresh per turn beside the identity line. Absent →
+   *     no household block composes.
    * }} deps
    */
-  constructor({ inference, backend, agents, resolution, provenance, tools = null, authority = null, emit = null, curate = null, loopCap = null, memberNames = null, attachmentNotes = null }) {
+  constructor({ inference, backend, agents, resolution, provenance, tools = null, authority = null, emit = null, curate = null, loopCap = null, memberNames = null, attachmentNotes = null, household = null }) {
     if (!agents || typeof agents.forMember !== "function") {
       throw new TypeError("ConversationService: the member agent entity service is required — creation gates the conversation");
     }
@@ -216,6 +221,10 @@ export class ConversationService {
     // PORCH-190: the workspace intake's turn hand-off (the landed file's
     // parse as the turn's context note).
     this.#attachmentNotes = typeof attachmentNotes === "function" ? attachmentNotes : null;
+    // PORCH-196 (pair 3): the household standing-context resolver beside
+    // the identity line — nothing resolvable, nothing renders (never
+    // invented).
+    this.#household = typeof household?.standingBlock === "function" ? household : null;
     // The user-entry emission rides the first inference call of the turn —
     // the runtime appends the member's input itself (the loop of record),
     // and by the time the seam opens, the honest entry (its own id, time,
@@ -285,6 +294,9 @@ export class ConversationService {
   #curate;
   // PORCH-184 (pair 3): the identity line's member-name resolver.
   #memberNames;
+
+  /** PORCH-196 (pair 3): the household standing-context resolver. */
+  #household;
 
   /** The workspace intake's turn hand-off note builder (PORCH-190). */
   #attachmentNotes;
@@ -638,6 +650,12 @@ export class ConversationService {
           ...(guided ? [PERSONALITY_GUIDE_LAW] : []),
           ...(await this.#turnNotes()),
           ...(await this.#identityLine(did, identity?.name ?? null)),
+          // PORCH-196 (pair 3, Brian Dec 13): the household/role block
+          // composes beside the identity line at the same turn-composition
+          // seam, fresh per turn — households, roles, stated
+          // relationships, and reachable homes ride the standing context
+          // by name only; awareness, never permission.
+          ...(await this.#householdBlock(did)),
           ...attachmentNotes,
           // PORCH-194: the member's browser timezone rides the turn's
           // context (the client sends it with its messages) — a scheduled
@@ -796,6 +814,32 @@ export class ConversationService {
     return [
       `Identity of record: your name is “${agentName.trim()}” — the name comes from this agent's own settings and is current as of this turn, never only a label on a screen.` + memberPart,
     ];
+  }
+
+  /**
+   * PORCH-196 (pair 3, Brian Dec 13): the household standing-context
+   * block of record — the member's households and roles in each, the
+   * stated relationships the records resolve, and the homes the member's
+   * access records reach, composed beside the identity line at the same
+   * turn-composition seam (the hub's own records, resolved fresh EVERY
+   * turn so a revoked grant, changed membership, or rename carries from
+   * the next one; never a cached read, never a parallel store, never a
+   * personality-version write). Awareness is not permission: the block
+   * names and roles only, resolves exactly the member's own world, and
+   * touches nothing in the delegation seam. Absent resolver, an
+   * unreachable seam, or nothing resolvable → no block (nothing
+   * invented, never a guessed relationship).
+   * @returns {Promise<string[]>} the per-turn household lines
+   */
+  async #householdBlock(did) {
+    if (!this.#household) return [];
+    try {
+      return await this.#household.standingBlock(did);
+    } catch {
+      // A resolver that itself fails never errors a settled turn — the
+      // graceful pattern the identity line already carries.
+      return [];
+    }
   }
 
   /** The default (standing) conversation record of record — minted on demand. */

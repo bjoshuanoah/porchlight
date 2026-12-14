@@ -13,6 +13,7 @@ import { createAgentRouter } from "./routes.js";
 import { createProfileInferenceProvider, AGENT_TYPE_HOUSEHOLD_MEMBER } from "./inference/profile-provider.js";
 import { createHubInferenceProviders } from "./inference/providers.js";
 import { ConversationService } from "./services/conversation.service.js";
+import { HouseholdContextService } from "./services/household.service.js";
 import { MemberMemoryService } from "./services/memory.service.js";
 import { MemberPersonalityService } from "./services/personality.service.js";
 import { ToolGateService } from "./services/tool-gates.service.js";
@@ -389,6 +390,17 @@ export function assembleAgentModule(store, options = {}) {
   const conversationProviders = options.inferenceProviders ?? createHubInferenceProviders({ endpoints: inferenceEndpoints, secrets: inferenceSecrets, log: null });
   const profileInferenceSeam = createProfileInference({ providers: conversationProviders, log: options.log ?? null });
 
+  // PORCH-196 (pair 3): the household standing-context resolver — the
+  // member's households and roles (the identity family records), the
+  // stated relationships (creators/members), and the reachable homes
+  // (the home module's one homes read of record, no audit rows), all
+  // injected through the same callback boundaries the hub already wires.
+  const householdContext = new HouseholdContextService({
+    familiesForActor: options.familyFacts?.familiesForActor ?? null,
+    memberNames: typeof options.memberNames === "function" ? options.memberNames : null,
+    homesReach: options.homeSurface?.homes ? ((did) => options.homeSurface.homes({ did })) : null,
+  });
+
   // PORCH-165: the member conversation — ONE runtime session whose
   // inference seam is exactly the profile router over the per-class
   // providers of record, whose memory stream is the member's runtime
@@ -417,6 +429,10 @@ export function assembleAgentModule(store, options = {}) {
     // user info of record through this resolver (member names, never
     // opaque identifiers).
     memberNames: typeof options.memberNames === "function" ? options.memberNames : null,
+    // PORCH-196 (pair 3): the household standing-context block composes
+    // beside the identity line at the same turn-composition seam —
+    // households, roles, relationships, and reachable homes by name only.
+    household: householdContext,
     curate: (input) => (memberMemory ? memberMemory.agentCuratedTopic(input) : Promise.resolve({})),
     // PORCH-181 ac-4: the tool-call cap of record — default 50 at the
     // loop; the hub may set a member resolver or a fixed cap here
@@ -489,6 +505,8 @@ export function assembleAgentModule(store, options = {}) {
     conversationService,
     /** PORCH-173: the member memory service (the honest view + the member's remember/set-down writes). */
     memberMemoryService: memberMemory,
+    /** PORCH-196: the household standing-context resolver (the per-turn block beside the identity line). */
+    householdContextService: householdContext,
     /** PORCH-174: the member personality service (the plain read + the ONE versioned-instance save path). */
     memberPersonalityService: memberPersonality,
     /** PORCH-190: the member workspace vertical (intake, mirror, member-scoped serving). */

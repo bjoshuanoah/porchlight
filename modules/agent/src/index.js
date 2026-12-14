@@ -12,6 +12,7 @@ export { InferenceDiscoveryService } from "./services/discovery.service.js";
 export { MemberAgentService, agentProjection } from "./services/agents.service.js";
 export { RosterService } from "./services/roster.service.js";
 export { ConversationService } from "./services/conversation.service.js";
+export { HouseholdContextService } from "./services/household.service.js";
 export { MemberPersonalityService } from "./services/personality.service.js";
 export { PERSONALITY_GUIDE_LAW, PERSONALITY_DRAFT_OPEN, PERSONALITY_DRAFT_CLOSE, personalityDraftOf, stripPersonalityDrafts, PERSONALITY_INTENT } from "./services/conversation.service.js";
 export { createHubInferenceProviders } from "./inference/providers.js";

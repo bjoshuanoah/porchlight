@@ -6,12 +6,23 @@ import { assembleAgentModule } from "../../src/index.js";
  * identity plane faked the hub would inject it: sessions, the hub-admin
  * fact, and the family facts the parental narrowing composes against.
  */
-export function makeAgentHub({ admins = [], families = [], ...assembleOptions } = {}) {
+export function makeAgentHub({ admins = [], families = [], familiesForActor = null, ...assembleOptions } = {}) {
   const store = createMemoryStore();
   const sessions = new Map();
   const events = [];
   const familyFacts = {
     familiesForMember: async (did) => families.filter((f) => f.parentIdentityRefs.includes(did) || f.memberIdentityRefs.includes(did)),
+    // PORCH-196: the household standing-context block's family resolve —
+    // the actor's own families by role (creator or governed member), or
+    // the caller's live resolver (a per-turn read the test can point at
+    // mutating state).
+    familiesForActor:
+      typeof familiesForActor === "function"
+        ? familiesForActor
+        : async (did) =>
+            families
+              .filter((f) => f.parentIdentityRefs.includes(did) || f.memberIdentityRefs.includes(did))
+              .map((f) => ({ _id: f._id ?? f.id ?? "fam_x", name: f.name, parentIdentityRefs: [...f.parentIdentityRefs], memberIdentityRefs: [...f.memberIdentityRefs] })),
   };
   const adminFacts = { isAdmin: async (did) => admins.includes(did) };
   const mod = assembleAgentModule(store, {

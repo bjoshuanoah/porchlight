@@ -133,6 +133,16 @@ test("ac-5: the fact resolution surfaces answer exactly what the family-grant ch
   assert.deepEqual((await service.familiesForMember("did:porch:kid")).map((row) => row._id), [family._id]);
   assert.deepEqual(await service.familiesForMember("did:porch:parent"), []);
   assert.deepEqual(await service.familiesForMember("did:porch:outside"), []);
+  // familiesForActor (PORCH-196: the household standing-context resolve):
+  // the actor's OWN families in either role — the creator's and the
+  // governed member's worlds, full view rows, never another household.
+  const parentFamilies = await service.familiesForActor("did:porch:parent");
+  assert.deepEqual(parentFamilies.map((row) => row._id), [family._id]);
+  assert.equal(parentFamilies[0].name, "River");
+  assert.deepEqual(parentFamilies[0].parentIdentityRefs, ["did:porch:parent"]);
+  assert.deepEqual((await service.familiesForActor("did:porch:kid")).map((row) => row._id), [family._id]);
+  assert.deepEqual(await service.familiesForActor("did:porch:outside"), []);
+  assert.deepEqual(await service.familiesForActor(null), []);
 });
 
 test("ac-5: the organizer read shows the caller's families — governed or governing", async () => {

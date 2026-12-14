@@ -32,6 +32,8 @@ declare module "@porchlight/identity" {
       familyById(familyId: string): Promise<{ _id: string; name: string; [key: string]: unknown } | null>;
       /** The governed members a family grant resolves against. */
       familiesForMember(did: string): Promise<Array<{ _id: string; name: string; [key: string]: unknown }>>;
+      /** PORCH-196: the actor's own families by role (creator or governed member) — the household standing-context resolve. */
+      familiesForActor(did: string): Promise<Array<{ _id: string; name: string; [key: string]: unknown }>>;
     };
     /** PORCH-070: the member avatar plane (service + its routes' controller). */
     avatarService: {
@@ -797,7 +799,11 @@ declare module "@porchlight/agent" {
       /** The hub-admin fact of record (resolution's availability gate rides it). */
       adminFacts?: { isAdmin: (did: string) => Promise<boolean> | boolean };
       /** The identity-plane family facts the parental narrowing composes against. */
-      familyFacts?: { familiesForMember?: (did: string) => Promise<Array<{ _id: string; parentIdentityRefs?: string[]; memberIdentityRefs?: string[]; [key: string]: unknown }>> };
+      familyFacts?: {
+        familiesForMember?: (did: string) => Promise<Array<{ _id: string; parentIdentityRefs?: string[]; memberIdentityRefs?: string[]; [key: string]: unknown }>>;
+        /** PORCH-196: the household standing-context block's family resolve — the actor's own households by role (creator or governed member). */
+        familiesForActor?: (did: string) => Promise<Array<{ _id: string; name: string; parentIdentityRefs?: string[]; memberIdentityRefs?: string[]; [key: string]: unknown }>>;
+      };
       /** PORCH-169: the identity-plane member-name resolver the profile removal guardrail's plain-language refusals ride (member names, never DIDs). */
       memberNames?: (dids: string[]) => Promise<Array<{ did: string; displayName: string | null }>>;
       /** PORCH-187: owner roster member projection through identity services. */
