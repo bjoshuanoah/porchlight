@@ -86,6 +86,8 @@ export const DEFAULT_CONFIG = Object.freeze({
      *  the per-household recognition switch of record is separate + opt-in). */
     recognitionServingEnabled: true,
   },
+  /** PORCH-186: Home and Security entry points start hidden from family members. */
+  surfaceVisibility: { home: false, security: false },
   /** Hub listener + tunnel binding. */
   hub: {
     /**
@@ -199,6 +201,13 @@ export function normalizeConfig(raw) {
   merged.quota = { ...merged.quota, ...src.quota };
   merged.hub = { ...merged.hub, ...src.hub, tunnel: { ...merged.hub.tunnel, ...src.hub?.tunnel } };
   merged.identity = { ...merged.identity, ...src.identity };
+  // PORCH-186: merge at read time; old config files need no migration.
+  merged.surfaceVisibility = { ...merged.surfaceVisibility, ...src.surfaceVisibility };
+  for (const surface of ["home", "security"]) {
+    if (typeof merged.surfaceVisibility[surface] !== "boolean") {
+      throw new Error(`config surfaceVisibility.${surface} must be a boolean`);
+    }
+  }
   merged.realtime = { ...merged.realtime, ...src.realtime };
   // PORCH-139: the engine connection of record — string-or-null fields,
   // validated below.

@@ -398,6 +398,19 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       hubUrl,
       ledger,
       system,
+      // PORCH-186: config is the setting of record; normalization supplies
+      // the off defaults for legacy files without running a migration.
+      surfaceVisibility: {
+        read: async () => {
+          const current = loadConfig(options.bootstrap.configDir);
+          return current?.surfaceVisibility ?? { home: false, security: false };
+        },
+        write: async (surfaceVisibility: { home: boolean; security: boolean }) => {
+          const current = loadConfig(options.bootstrap.configDir);
+          if (!current) throw new Error("the hub runtime config could not be re-read for surface visibility");
+          return saveConfig(options.bootstrap.configDir, { ...current, surfaceVisibility }).surfaceVisibility;
+        },
+      },
       verifyMemberIdToken: identityAuth ? (token: string | null) => (token ? identityAuth!.verifyAccessToken(token) : Promise.resolve(null)) : undefined,
       registeredDeviceKey: identityAuth ? (did: string, deviceId: string) => identityAuth!.activeDeviceRegistration(did, deviceId) : undefined,
       // PORCH-029: the member directory joins membership rows with the

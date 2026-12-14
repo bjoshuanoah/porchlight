@@ -42,7 +42,7 @@ export class ConsoleController {
    * @param {((line: string) => void) | null} [deps.log]
    *   Auth-failure capture sink (PORCH-019); defaults to console.log.
    */
-  constructor({ networks, invites, membership, quota, audit, groups, ranking, media, system, hubUrl, log, memberAdmin, lifecycle }) {
+  constructor({ networks, invites, membership, quota, audit, groups, ranking, media, system, hubUrl, log, memberAdmin, lifecycle, surfaceVisibility }) {
     this.networks = networks;
     this.invites = invites;
     this.membership = membership;
@@ -60,6 +60,7 @@ export class ConsoleController {
     this.system = system ?? null;
     this.hubUrl = typeof hubUrl === "function" ? hubUrl : null;
     this.log = log ?? null;
+    this.surfaceVisibility = surfaceVisibility ?? null;
   }
 
   /**
@@ -313,6 +314,34 @@ export class ConsoleController {
         E_FORBIDDEN: 403,
       };
       res.status(statusByCode[error.code] ?? 500).json({ error: error.message, code: error.code ?? "E_INTERNAL" });
+    }
+  };
+
+  /** Read-only for network members; visibility is a UI gate, not an access-control rule. */
+  getSurfaceVisibility = async (req, res) => {
+    if (!this.surfaceVisibility) return res.status(501).json({ error: "Surface visibility is not available" });
+    if (!(await this.#verifyPerimeter(req, res))) return;
+    res.json({ surfaceVisibility: await this.surfaceVisibility.get() });
+  };
+
+  /** Owner-only visibility setting; the service persists, audits, and emits the live control event. */
+  setSurfaceVisibility = async (req, res) => {
+    if (!this.surfaceVisibility) return res.status(501).json({ error: "Surface visibility is not available" });
+    const perimeter = await this.#requireOwner(req, res);
+    if (!perimeter) return;
+    const network = await this.networks.get();
+    if (!network) return res.status(409).json({ error: "No network exists yet" });
+    try {
+      const surfaceVisibility = await this.surfaceVisibility.set({
+        networkId: network._id,
+        did: perimeter.session.did,
+        surface: req.body?.surface,
+        enabled: req.body?.enabled,
+      });
+      res.json({ surfaceVisibility });
+    } catch (error) {
+      const status = error.code === "E_SURFACE_VISIBILITY_INVALID" ? 400 : 500;
+      res.status(status).json({ error: error.message, code: error.code ?? "E_INTERNAL" });
     }
   };
 

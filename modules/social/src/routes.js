@@ -146,6 +146,9 @@ export function createSocialRouter(controllers) {
   router.put("/push/settings", push.updateSettings);
 
   // Owner console server behaviors (PORCH-005 ac-1/3/4) + group containers.
+  // PORCH-186: members read the gate state; only the owner may change it.
+  router.get("/console/surface-visibility", ownerConsole.getSurfaceVisibility);
+  router.put("/console/surface-visibility", ownerConsole.setSurfaceVisibility);
   router.get("/console/ranking", ownerConsole.getRanking);
   router.get("/console/disk", ownerConsole.diskStatus);
   // Media storage location (PORCH-054): the owner's media-root setting —

@@ -22,6 +22,7 @@ import { MemberAdminService } from "./services/member-admin.service.js";
 import { LifecycleService } from "./services/lifecycle.service.js";
 import { createMemoryMediaStore, createRelocatableMediaStore, nodeDiskProbe } from "./services/media.store.js";
 import { MediaVolumeService } from "./services/media.volume.js";
+import { SurfaceVisibilityService } from "./services/surface-visibility.service.js";
 import { SocialBootstrapController } from "./controllers/social-bootstrap.controller.js";
 import { ContentController } from "./controllers/content.controller.js";
 import { FeedController } from "./controllers/feed.controller.js";
@@ -130,6 +131,10 @@ import { createSocialRouter } from "./routes.js";
  *       Promise<Array<{ kind, width, height, contentType, bytes }>> | null,
  *       The member-avatar ingest treatment (identity plane's function of
  *       record, avatar.treatment).
+ *   },
+ *   surfaceVisibility?: {
+ *     read: () => Promise<{ home: boolean; security: boolean }>,
+ *     write: (visibility: { home: boolean; security: boolean }) => Promise<unknown>,
  *   },
  * }} [options]
  */
@@ -247,6 +252,14 @@ export function assembleSocialModule(store, options = {}) {
     posts,
     replayHours: options.realtime?.replayHours ?? 24,
   });
+  const surfaceVisibilityService = options.surfaceVisibility
+    ? new SurfaceVisibilityService({
+      readConfig: options.surfaceVisibility.read,
+      writeConfig: options.surfaceVisibility.write,
+      audit,
+      realtime: realtimeService,
+    })
+    : null;
   // Media pipeline (PORCH-008): the blob store is content-addressed —
   // filesystem-backed for the real hub at the configured media root
   // (PORCH-054: re-pointable at runtime, never re-homed), memory for
@@ -514,6 +527,7 @@ export function assembleSocialModule(store, options = {}) {
       lifecycle: lifecycleService,
       system: options.system ?? null,
       hubUrl: options.hubUrl ?? null,
+      surfaceVisibility: surfaceVisibilityService,
       log: options.log ?? null,
     }),
     media: new MediaController({ media: mediaService, export: exportService }),
@@ -557,6 +571,7 @@ export function assembleSocialModule(store, options = {}) {
     bulkOriginalService,
     memberAdminService,
     lifecycleService,
+    surfaceVisibilityService,
     ogService,
     controllers,
     api: createSocialRouter(controllers),

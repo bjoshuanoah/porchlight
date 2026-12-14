@@ -112,6 +112,8 @@ declare module "@porchlight/social" {
     /** PORCH-059: the Web Push send pipeline (identity-scoped subscriptions + settings). */
     pushService: PushService;
     /** PORCH-047: the real-time event surface (subscribe/catch-up/revoke). */
+    /** PORCH-186: owner-controlled Home/Security entry-point visibility. */
+    surfaceVisibilityService: unknown;
     realtimeService: unknown;
     /** PORCH-079: the OG unfurl composer (images + the og: tag resolver). */
     ogService: {
@@ -142,6 +144,10 @@ declare module "@porchlight/social" {
           steps: Record<string, { status: string }>;
           diagnostics: Array<{ at: string; source: string; message: string }>;
         }>;
+      };
+      surfaceVisibility?: {
+        read: () => Promise<{ home: boolean; security: boolean }>;
+        write: (visibility: { home: boolean; security: boolean }) => Promise<unknown>;
       };
       verifyMemberIdToken?: (idToken: string | null) => Promise<{ did: string } | null>;
       registeredDeviceKey?: (did: string, deviceId: string) => Promise<{ publicKeyJwk: Record<string, unknown> } | null>;

@@ -57,6 +57,7 @@ import { MemberAgentEntry } from "./agent.jsx";
 // PORCH-159 fix-up: the ruled settings shell is owner-class — the route
 // branch reads the viewer's ladder role from the member directory.
 import { viewerRole } from "./member-directory.js";
+import { visiblePrimaryEntries } from "./surface-visibility.js";
 import { createHomeActions } from "./home-actions.js";
 // PORCH-159: the everyday Home surface keeps the route half in this ladder;
 // the settings/Security shells mount their own HomeDashboard instances.
@@ -378,7 +379,7 @@ function App() {
   const groupsRef = useRef(groups);
   identityRef.current = identity;
   groupsRef.current = groups;
-  const [owner, setOwner] = useState({ members: [], invites: [], devices: [], allDevices: null, deviceLinks: null, settings: {}, audit: [], disk: null, update: null, mediaRoot: null, availability: {} });
+  const [owner, setOwner] = useState({ members: [], invites: [], devices: [], allDevices: null, deviceLinks: null, settings: {}, audit: [], disk: null, update: null, mediaRoot: null, surfaceVisibility: { home: false, security: false }, availability: {} });
   const [network, setNetwork] = useState(null);
   const [networkLoaded, setNetworkLoaded] = useState(false);
   // PORCH-070: the open identity's own account read (avatar rungs, legacy
@@ -612,7 +613,7 @@ function App() {
     const feedsServed = !result.failures.length;
     if (deferFailure && !feedsServed) deferredFeedsFailure.current = result;
     else applyFeeds(result);
-    const [groupResult, memberResult, inviteResult, limitResult, diskResult, auditResult, deviceResult, allDevicesResult, linksResult, updateResult, mediaRootResult, reauthResult] = await Promise.allSettled([
+    const [groupResult, memberResult, inviteResult, limitResult, diskResult, auditResult, deviceResult, allDevicesResult, linksResult, updateResult, mediaRootResult, reauthResult, visibilityResult] = await Promise.allSettled([
       // Member-plane groups (PORCH-030): the Groups page reads the group
       // containers the member's own token can read — creation is open to
       // every member, so an owner-gated console read would leave every
@@ -635,6 +636,7 @@ function App() {
       // the CLI's reauth command reads (serving origin, last re-point);
       // owner-session guard server-side, availability flag on the client.
       request(liveActive, "reauth/status"),
+      request(liveActive, "social/console/surface-visibility"),
     ]);
     const value = (result, fallback) => result.status === "fulfilled" ? result.value : fallback;
     setGroups(value(groupResult, {}).groups || []);
@@ -646,6 +648,7 @@ function App() {
       deviceLinks: value(linksResult, {}).deviceLinks || null,
       update: value(updateResult, null)?.release || null,
       mediaRoot: value(mediaRootResult, null),
+      surfaceVisibility: value(visibilityResult, {}).surfaceVisibility ?? { home: false, security: false },
       reauth: value(reauthResult, null),
       availability: {
         groups: groupResult.status === "fulfilled", members: memberResult.status === "fulfilled",
@@ -655,6 +658,7 @@ function App() {
         allDevices: allDevicesResult.status === "fulfilled", deviceLinks: linksResult.status === "fulfilled",
         update: updateResult.status === "fulfilled", mediaRoot: mediaRootResult.status === "fulfilled",
         reauth: reauthResult.status === "fulfilled",
+        surfaceVisibility: visibilityResult.status === "fulfilled",
       },
     });
     if (deviceResult.status === "fulfilled") observeDevices(deviceResult.value.registrations || [], liveActive);
@@ -772,6 +776,12 @@ function App() {
   // against the catch-up endpoint (ac-4) — no polling cycle exists on this
   // path, and a no-op arrival re-renders nothing (ac-2).
   const mergeArrival = useCallback((envelope, connection) => {
+    if (envelope?.type === "surface.visibility.updated") {
+      void request(connection, "social/console/surface-visibility").then((result) => {
+        setOwner((current) => ({ ...current, surfaceVisibility: result.surfaceVisibility }));
+      }).catch(() => {});
+      return;
+    }
     if (membershipEndedRef.current) return;
     let eventUrl = null;
     try { eventUrl = new URL(connection.url).origin; } catch { return; }
@@ -1438,6 +1448,13 @@ function App() {
       return result;
     },
     updateSettings: async (settings) => { const result = await request(active, "social/console/limits", { method: "PUT", body: JSON.stringify(settings) }); await reload(); return result; },
+    setSurfaceVisibility: async (surface, enabled) => {
+      const result = await request(active, "social/console/surface-visibility", {
+        method: "PUT", body: JSON.stringify({ surface, enabled }),
+      });
+      setOwner((current) => ({ ...current, surfaceVisibility: result.surfaceVisibility }));
+      return result.surfaceVisibility;
+    },
     // Media-root edit (PORCH-054's hub surface, rendered by PORCH-057's Storage
     // tab): a failing path is refused with the check's named reason and the
     // surface carries it verbatim; media never moves on its own.
@@ -2028,9 +2045,13 @@ function App() {
   // The nav ladder labels itself: the member agent's item carries the
   // member-chosen name once loaded, "Agent" before that — never a generic
   // label once the fact exists.
+  const isOwner = viewerRole({ members: owner.members, identity }) === "owner";
+  const visibility = owner.surfaceVisibility ?? { home: false, security: false };
+  const navEntries = visiblePrimaryEntries(primary, visibility);
   const navLabels = agentNavName
     ? labels.map((label, index) => (index === AGENT_NAV_ITEM ? agentNavName : label))
     : labels;
+
 
   const data = {
     posts, groups, albums: [], connections, network: { name: active?.name || network?.name || null, id: active?.networkId || network?._id },
@@ -2041,6 +2062,7 @@ function App() {
     invites: owner.invites, audit: owner.audit, disk: owner.disk, availability: owner.availability,
     allDevices: owner.allDevices, deviceLinks: owner.deviceLinks, update: owner.update,
     mediaRoot: owner.mediaRoot,
+    surfaceVisibility: owner.surfaceVisibility,
     reauth: owner.reauth,
     server: { name: active?.name || "Your family's Porchlight", url: active?.url || origin }, offline, membershipEnded,
     // PORCH-081 ac-4: the REST catch-up note's state — a replay older than
@@ -2282,7 +2304,7 @@ function App() {
         {/* Brand lockup (PORCH-032): the new lamp mark plus the navy wordmark. */}
         <Lockup onClick={() => navigate("/timeline")} size={30} sx={{ cursor: "pointer", flex: { xs: 1, lg: 0 }, minWidth: { lg: 180 } }} />
         <Stack direction="row" spacing={3} alignItems="center" sx={{ display: { xs: "none", lg: "flex" }, flex: 1, justifyContent: "center" }}>
-          {primary.map((path, index) => index === COMPOSE_INDEX
+          {navEntries.map(({ path, index }) => index === COMPOSE_INDEX
             ? <IconButton key={path} aria-label="Compose" onClick={openCompose} sx={{ bgcolor: "secondary.main", color: "var(--porch-amber-ink)", boxShadow: "var(--porch-shadow-compose)", "&:hover": { bgcolor: "secondary.dark" } }}><AddOutlined /></IconButton>
             : <Button key={path} onClick={() => navigate(path)} sx={{ color: route.startsWith(path) ? "primary.main" : "text.secondary" }}>{navLabels[index]}</Button>)}
         </Stack>
@@ -2306,8 +2328,12 @@ function App() {
       {page}
     </Container>
     {!frontDoor && !chatSurface && <Paper elevation={0} sx={{ display: { xs: "block", lg: "none" }, position: "fixed", left: 0, bottom: 0, right: 0, zIndex: 10, borderTop: "1px solid", borderColor: "divider", pb: "env(safe-area-inset-bottom)" }}>
-      <BottomNavigation showLabels value={primary.findIndex((path) => route.startsWith(path))} onChange={(_event, value) => value === COMPOSE_INDEX ? openCompose() : navigate(primary[value])} sx={{ minHeight: 68 }}>
-        {primary.map((path, index) => <BottomNavigationAction key={path} label={navLabels[index]} icon={icons[index]}
+      <BottomNavigation showLabels value={navEntries.findIndex(({ path }) => route.startsWith(path))} onChange={(_event, value) => {
+        const selected = navEntries[value];
+        if (!selected) return;
+        selected.index === COMPOSE_INDEX ? openCompose() : navigate(selected.path);
+      }} sx={{ minHeight: 68 }}>
+        {navEntries.map(({ path, index }) => <BottomNavigationAction key={path} label={navLabels[index]} icon={icons[index]}
           sx={{ ...(index === COMPOSE_INDEX
             ? { "& .MuiSvgIcon-root": { bgcolor: "secondary.main", color: "var(--porch-amber-ink)", width: 52, height: 52, p: 1.5, borderRadius: "50%", transform: "translateY(-8px)", boxShadow: "var(--porch-shadow-compose)" } }
             : { minWidth: 44 }), ...(route.startsWith(path) ? { "&::before": { content: '""', position: "absolute", top: 6, left: "50%", transform: "translateX(-50%)", width: 24, height: 2, borderRadius: 1, bgcolor: "secondary.main" } } : {}) }} />)}

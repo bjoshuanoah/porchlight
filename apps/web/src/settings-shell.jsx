@@ -14,7 +14,7 @@
 // surface rides and passes it in, so the drawer component tests render
 // without a DOM.
 import React, { useState } from "react";
-import { Box, Drawer, IconButton, List, ListItemButton, ListItemText, Paper, Stack, Typography } from "@mui/material";
+import { Alert, Box, Drawer, FormControlLabel, IconButton, List, ListItemButton, ListItemText, Paper, Stack, Switch, Typography } from "@mui/material";
 import MenuOutlined from "@mui/icons-material/MenuOutlined";
 // The app shell's single mobile line (899.95px, the compose surface's
 // max-width media query) is read one story up: main.jsx resolves the form
@@ -28,6 +28,26 @@ import { Overwatch } from "./overwatch.jsx";
 import { Watchlists } from "./watchlists.jsx";
 import { People } from "./people.jsx";
 import { Agent, MemberAgentSettings } from "./agent.jsx";
+
+function SurfaceVisibilitySettings({ data, actions }) {
+  const [error, setError] = useState("");
+  const settings = data?.surfaceVisibility ?? { home: false, security: false };
+  const change = async (surface, enabled) => {
+    setError("");
+    try {
+      await actions.setSurfaceVisibility(surface, enabled);
+    } catch (cause) {
+      setError(cause?.message || "The visibility setting could not be saved.");
+    }
+  };
+  return <Stack spacing={2}>
+    <Typography variant="h6">Surface visibility</Typography>
+    <Typography color="text.secondary">These switches control who sees Home and Security entry points. They do not change access scopes.</Typography>
+    {error && <Alert severity="error">{error}</Alert>}
+    <FormControlLabel control={<Switch checked={settings.home === true} onChange={(_event, checked) => void change("home", checked)} />} label="Home" />
+    <FormControlLabel control={<Switch checked={settings.security === true} onChange={(_event, checked) => void change("security", checked)} />} label="Security" />
+  </Stack>;
+}
 
 /** The Settings item renderer of record: one item, one concern. The owner
  * console re-hosts chromeless (its tab model lives on; the shell picks the
@@ -49,6 +69,11 @@ function SettingsItem({ group, item, data, actions, navigate }) {
         </Paper>
         <OwnerConsole data={data} actions={actions} navigate={navigate} initialTab="activity" />
       </Stack>;
+    case 'home/homes':
+      return <Stack spacing={2}>
+        <HomeDashboard data={data} actions={actions} navigate={navigate} section="rooms" subNav={false} />
+        <SurfaceVisibilitySettings data={data} actions={actions} />
+      </Stack>;
     case 'platform/storage':
       return <OwnerConsole data={data} actions={actions} navigate={navigate} initialTab="storage" />;
     case 'platform/updates':
@@ -61,8 +86,6 @@ function SettingsItem({ group, item, data, actions, navigate }) {
       return <OwnerConsole data={data} actions={actions} navigate={navigate} initialTab="members" />;
     case 'social/families':
       return <FamiliesOrganizer data={data} actions={actions} navigate={navigate} />;
-    case 'home/homes':
-      return <HomeDashboard data={data} actions={actions} navigate={navigate} section="rooms" subNav={false} />;
     case 'home/devices':
       return <HomeDashboard data={data} actions={actions} navigate={navigate} section="devices" subNav={false} />;
     case 'home/camera':

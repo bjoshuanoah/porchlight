@@ -18,6 +18,8 @@ export interface PorchlightConfig {
      *  the per-household recognition switch of record is separate + opt-in). */
     recognitionServingEnabled: boolean;
   };
+  /** PORCH-186: owner-controlled visibility gates, default-off at read time. */
+  surfaceVisibility: { home: boolean; security: boolean };
   hub: {
     host: string;
     httpPort: number;

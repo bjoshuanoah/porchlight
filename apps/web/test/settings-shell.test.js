@@ -215,7 +215,7 @@ test("PORCH-163 ac-1: at 900px and above the persistent shell renders exactly as
 
 test("PORCH-163 ac-2: the open drawer carries the four ruled groups in order, rows at the 44px floor, active-item state", async () => {
   const { settingsGroups } = await import("../src/console-tabs.js");
-  const drawer = render(surfaces.SettingsDrawerNav, { onClose: () => {}, activeGroup: "home", activeItem: "camera", navigate });
+  const drawer = render(surfaces.SettingsDrawerNav, { onClose: () => {}, activeGroup: "home", activeItem: "homes", navigate });
   // The whole ruled body rides inside the drawer (source: the Drawer wraps
   // exactly this nav body; the paper carries the settings-nav rail label).
   const shellSource = readFileSync(join(webRoot, "src", "settings-shell.jsx"), "utf8");
@@ -233,7 +233,7 @@ test("PORCH-163 ac-2: the open drawer carries the four ruled groups in order, ro
   }
   // Active-item state is visible for the open item.
   assert.match(drawer, /aria-current="true"/);
-  assert.match(drawer, />Camera</);
+  assert.match(drawer, />Homes</);
   // Every one of the ruled rows carries the 44px touch floor — the rows
   // share one sx (one emotion rule), and the rule pins min-height: 44px.
   const rowCount = settingsGroups.reduce((total, entry) => total + entry.items.length, 0);
