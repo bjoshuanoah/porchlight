@@ -1,0 +1,76 @@
+import React, { useState } from "react";
+import { Alert, Box, Button, FormControl, InputLabel, MenuItem, Paper, Select, Stack, TextField, Typography } from "@mui/material";
+
+const surface = { p: 2, mb: 1.5, borderRadius: 3, bgcolor: "var(--porch-surface)", border: "1px solid", borderColor: "var(--porch-border)" };
+
+function migrationCopy(state) {
+  if (state?.state === "migrated") {
+    const counts = state.counts ?? {};
+    return `Migrated${state.sourceRuntime ? ` from ${state.sourceRuntime}` : ""} · ${counts.sessions ?? 0} sessions · ${counts.topics ?? 0} topics · ${counts.entries ?? 0} entries`;
+  }
+  if (state?.state === "failed") return `Migration failed: ${state.reason} Retry with this member's workspace zip.`;
+  return "Not migrated yet";
+}
+
+/** Owner-only roster projection and its per-agent actions. IDs stay in state and request paths; family copy renders names only. */
+export function OwnerAgentRoster({ rows = [], profiles = [], error = "", busy = false, onRefresh, onCreate, onAssign, onRename, onMigrate }) {
+  const [names, setNames] = useState({});
+  const [selected, setSelected] = useState({});
+  return (
+    <Paper elevation={0} sx={surface}>
+      <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 1.5 }}>
+        <Typography variant="h6" sx={{ flex: 1 }}>Personal agents</Typography>
+        <Button size="small" onClick={onRefresh} disabled={busy}>Refresh</Button>
+      </Stack>
+      <Typography variant="body2" sx={{ color: "text.secondary", mb: 1.5 }}>
+        Manage each family member's personal agent. Workspace migration accepts one zip per member: nanobot, hermes, or openclaw.
+      </Typography>
+      {error && <Alert severity="warning" sx={{ mb: 1.5 }}>{error}</Alert>}
+      {!error && rows.length === 0 && <Typography color="text.secondary">No family members are available to this owner.</Typography>}
+      {(rows ?? []).map((row) => {
+        const draftName = names[row.memberId] ?? row.agentName ?? "";
+        const profileId = selected[row.memberId] ?? "";
+        return (
+          <Box key={row.memberId} sx={{ py: 1.5, borderBottom: "1px solid", borderColor: "var(--porch-border)" }} data-testid="owner-agent-row">
+            <Stack direction={{ xs: "column", md: "row" }} spacing={1.5} alignItems={{ md: "center" }}>
+              <Box sx={{ minWidth: { md: 220 }, flex: 1 }}>
+                <Typography variant="body1" sx={{ fontWeight: 600 }}>{row.memberName}</Typography>
+                {row.agentName
+                  ? <Typography variant="body2" color="text.secondary">Agent: {row.agentName}</Typography>
+                  : <Alert severity="info" sx={{ mt: 0.75 }}>This member has no agent yet. Create one here so the member can use it.</Alert>}
+              </Box>
+              <Typography variant="body2" color="text.secondary" sx={{ minWidth: { md: 190 } }}>
+                Profile: {row.profileName ?? "Unassigned"}
+              </Typography>
+              <Typography variant="body2" color="text.secondary" sx={{ minWidth: { md: 230 } }}>
+                {migrationCopy(row.migrationState)}
+              </Typography>
+            </Stack>
+            <Stack direction={{ xs: "column", md: "row" }} spacing={1} sx={{ mt: 1.25 }}>
+              <TextField size="small" label={row.agentName ? "Agent name" : "New agent name"} value={draftName}
+                onChange={(event) => setNames((current) => ({ ...current, [row.memberId]: event.target.value }))} />
+              <Button variant="outlined" disabled={busy || !draftName.trim() || draftName.trim() === row.agentName}
+                onClick={() => (row.agentName ? onRename(row, draftName) : onCreate(row, draftName))}>
+                {row.agentName ? "Rename agent" : "Create agent"}
+              </Button>
+              <FormControl size="small" sx={{ minWidth: 220 }}>
+                <InputLabel>Running profile</InputLabel>
+                <Select label="Running profile" value={profileId} onChange={(event) => setSelected((current) => ({ ...current, [row.memberId]: event.target.value }))}>
+                  <MenuItem value=""><em>Choose a profile</em></MenuItem>
+                  {(profiles ?? []).map((profile) => <MenuItem key={profile._id} value={profile._id}>{profile.name} · {profile.modelId}</MenuItem>)}
+                </Select>
+              </FormControl>
+              <Button variant="contained" disabled={busy || !profileId || !row.agentId} onClick={() => onAssign(row, profileId)}>Assign profile</Button>
+              <Button component="label" variant="outlined" disabled={busy || !row.agentId}>
+                {row.migrationState?.state === "failed" ? "Retry migration" : "Migrate workspace"}
+                <input hidden type="file" accept=".zip,application/zip" onChange={(event) => { const file = event.target.files?.[0]; if (file) void onMigrate(row, file); event.target.value = ""; }} />
+              </Button>
+            </Stack>
+          </Box>
+        );
+      })}
+    </Paper>
+  );
+}
+
+export default OwnerAgentRoster;

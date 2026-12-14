@@ -1,0 +1,218 @@
+import AdmZip from "adm-zip";
+
+const RUNTIMES = ["nanobot", "hermes", "openclaw"];
+const ROLE_MAP = new Map([
+  ["human", "user"],
+  ["user", "user"],
+  ["assistant", "agent"],
+  ["agent", "agent"],
+  ["model", "agent"],
+  ["tool", "tool"],
+  ["function", "tool"],
+]);
+
+function textOf(value) {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) return value.map(textOf).filter(Boolean).join("\n");
+  if (value && typeof value === "object") return textOf(value.text ?? value.content ?? value.value ?? value.output ?? "");
+  return "";
+}
+
+function parseJson(text, name) {
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    throw new Error(`The workspace file ${name} is not valid JSON: ${error.message}`);
+  }
+}
+
+function safeId(value, fallback) {
+  const clean = String(value ?? "").trim().replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
+  return clean || fallback;
+}
+
+function iso(value, fallback) {
+  const date = new Date(value ?? fallback);
+  return Number.isNaN(date.getTime()) ? fallback : date.toISOString();
+}
+
+function runtimeFromValue(value) {
+  if (!value || typeof value !== "object") return null;
+  const candidate = String(value.runtime ?? value.runtimeName ?? value.sourceRuntime ?? value.engine ?? "").toLowerCase();
+  return RUNTIMES.find((runtime) => candidate.includes(runtime)) ?? null;
+}
+
+function detectRuntime(files, parsed) {
+  const names = files.map(({ name }) => name.toLowerCase());
+  for (const runtime of RUNTIMES) {
+    if (names.some((name) => name.split(/[\\/]/).includes(runtime) || name.includes(`${runtime}-workspace`) || name.includes(`${runtime}_workspace`))) return runtime;
+  }
+  for (const value of parsed) {
+    const runtime = runtimeFromValue(value.value);
+    if (runtime) return runtime;
+  }
+  throw new Error("The workspace structure could not be attributed to nanobot, hermes, or openclaw. Nothing was imported; choose a known runtime workspace and retry.");
+}
+
+function roleOf(message) {
+  const role = String(message?.role ?? message?.author?.role ?? message?.sender?.role ?? message?.type ?? "").toLowerCase();
+  return ROLE_MAP.get(role) ?? null;
+}
+
+function normalizeEntry(message, sessionId, index, fallbackTopic = "general") {
+  const role = roleOf(message);
+  const text = textOf(message?.text ?? message?.content ?? message?.message ?? message?.body ?? message?.output);
+  if (!role || !text) return null;
+  const topic = String(message.topic ?? message.topicName ?? message.thread ?? fallbackTopic).trim() || fallbackTopic;
+  const at = iso(message.at ?? message.timestamp ?? message.createdAt ?? message.time, new Date(0).toISOString());
+  return {
+    role,
+    text,
+    topic,
+    at,
+    session: sessionId,
+    ...(role === "tool" ? { tool: String(message.tool ?? message.name ?? "tool") } : {}),
+    _index: index,
+  };
+}
+
+function messageArray(value) {
+  if (!value || typeof value !== "object") return [];
+  for (const key of ["messages", "entries", "history", "turns", "conversation"]) {
+    if (Array.isArray(value[key])) return value[key];
+  }
+  return [];
+}
+
+function sourceSessions(parsed) {
+  const found = [];
+  for (const { value, name } of parsed) {
+    const collections = [];
+    if (Array.isArray(value?.sessions)) collections.push(...value.sessions);
+    else if (value?.sessions && typeof value.sessions === "object") collections.push(...Object.entries(value.sessions).map(([id, session]) => ({ id, ...session })));
+    if (Array.isArray(value?.conversations)) collections.push(...value.conversations);
+    if (messageArray(value).length) collections.push({ id: name, label: value.title ?? value.name, messages: messageArray(value) });
+    for (const session of collections) {
+      if (!session || typeof session !== "object") continue;
+      const messages = messageArray(session);
+      if (!messages.length) continue;
+      found.push({
+        id: safeId(session.id ?? session.sessionId ?? session.name ?? session.title ?? name, `source-${found.length + 1}`),
+        label: session.label ?? session.title ?? session.name ?? null,
+        messages,
+      });
+    }
+  }
+  if (found.length) return found;
+  const messages = parsed.flatMap(({ value }) => messageArray(value));
+  return messages.length ? [{ id: "source-main", label: null, messages }] : [];
+}
+
+function configOf(parsed) {
+  for (const { value } of parsed) {
+    const candidate = value?.config ?? value?.settings ?? value;
+    if (!candidate || typeof candidate !== "object") continue;
+    const soul = candidate.soul ?? candidate.persona ?? candidate.personality;
+    const keyset = candidate.keyset ?? candidate.secrets ?? candidate.credentials;
+    const result = {};
+    if (soul !== undefined && soul !== null) result.soul = soul;
+    if (keyset !== undefined && keyset !== null) result.keyset = keyset;
+    if (Object.keys(result).length) return result;
+  }
+  return {};
+}
+function topicRows(entries) {
+  const rows = new Map();
+  const previousTopicBySession = new Map();
+  for (const entry of entries) {
+    const current = rows.get(entry.topic) ?? { name: entry.topic, createdAt: entry.at, entries: [], driftBoundaries: 0 };
+    if (previousTopicBySession.has(entry.session) && previousTopicBySession.get(entry.session) !== entry.topic) current.driftBoundaries += 1;
+    previousTopicBySession.set(entry.session, entry.topic);
+    current.entries.push(entry);
+    if (entry.at < current.createdAt) current.createdAt = entry.at;
+    rows.set(entry.topic, current);
+  }
+  const titleFor = (group) => {
+    const first = group.entries.find((entry) => entry.role === "user") ?? group.entries[0];
+    return String(first?.text ?? group.name).replace(/\s+/g, " ").trim().slice(0, 80) || group.name;
+  };
+  return [...rows.values()].map((group) => ({
+    name: group.name,
+    createdAt: group.createdAt,
+    title: titleFor(group),
+    summary: group.entries.map((entry) => entry.text).join(" ").replace(/\s+/g, " ").trim().slice(0, 300),
+    ...(group.driftBoundaries ? { driftBoundaries: group.driftBoundaries } : {}),
+  }));
+}
+
+/**
+ * Parse one owner-provided workspace zip into the artifact consumed by the
+ * existing migration landing path. The zip bytes are not returned or stored.
+ */
+export function ingestWorkspaceZip(input, { memberId } = {}) {
+  if (!memberId || !/^(?:did:[A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+)*|[A-Za-z0-9_-]+)$/.test(memberId)) {
+    throw new Error("The migration target member is invalid; the workspace was not retained or imported.");
+  }
+  let bytes;
+  try {
+    bytes = Buffer.isBuffer(input) ? input : Buffer.from(input instanceof Uint8Array ? input : String(input ?? ""), typeof input === "string" ? "base64" : undefined);
+    if (!bytes.length) throw new Error("the uploaded workspace zip is empty");
+  } catch (error) {
+    throw new Error(`The workspace upload could not be read: ${error.message}`);
+  }
+  let zip;
+  try {
+    zip = new AdmZip(bytes);
+  } catch (error) {
+    throw new Error(`The workspace upload is not a readable zip: ${error.message}`);
+  }
+  const files = zip.getEntries()
+    .filter((entry) => !entry.isDirectory)
+    .map((entry) => ({ name: entry.entryName, text: entry.getData().toString("utf8") }));
+  if (!files.length) throw new Error("The workspace zip contains no files; nothing was imported.");
+  const parsed = files.flatMap((file) => {
+    if (!/\.(json|jsonl|ndjson)$/i.test(file.name)) return [];
+    if (/\.(jsonl|ndjson)$/i.test(file.name)) {
+      return file.text.split(/\r?\n/).filter(Boolean).map((line) => ({ name: file.name, value: parseJson(line, file.name) }));
+    }
+    return [{ name: file.name, value: parseJson(file.text, file.name) }];
+  });
+  const runtime = detectRuntime(files, parsed);
+  const source = "nanobot-class";
+  const sources = sourceSessions(parsed);
+  if (!sources.length) throw new Error(`The ${runtime} workspace contains no recognizable conversation sessions; nothing was imported.`);
+  const sessionRows = sources.map((session, index) => ({
+    id: safeId(session.id, `source-${index + 1}`),
+    label: session.label,
+  }));
+  const single = sessionRows.length === 1;
+  const entries = [];
+  for (let index = 0; index < sources.length; index += 1) {
+    const target = single ? "default" : `migrated-${safeId(sessionRows[index].id, `session-${index + 1}`)}`;
+    for (const [messageIndex, message] of sources[index].messages.entries()) {
+      const entry = normalizeEntry(message, target, messageIndex, String(message.topic ?? message.topicName ?? "general"));
+      if (entry) entries.push(entry);
+    }
+  }
+  if (!entries.length) throw new Error(`The ${runtime} workspace contains no recognizable conversation entries; nothing was imported.`);
+  const now = new Date().toISOString();
+  return {
+    format: "porchlight-agent-migration/1",
+    source,
+    sourceRuntime: runtime,
+    memberId,
+    exportId: `workspace-${runtime}-${Date.now()}`,
+    exportedAt: now,
+    config: configOf(parsed),
+    sessions: sessionRows.map((session, index) => ({
+      id: single ? "default" : `migrated-${safeId(session.id, `session-${index + 1}`)}`,
+      label: session.label ?? (single ? "Main conversation" : null),
+    })),
+    memory: { entries: entries.map(({ _index, ...entry }) => entry) },
+    topics: topicRows(entries),
+  };
+}
+
+export function detectWorkspaceRuntime(files, parsed = []) {
+  return detectRuntime(files, parsed);
+}

@@ -65,6 +65,12 @@ export function createAgentRouter({ governance, member }) {
   router.put("/endpoints/:endpointId", governance.updateEndpoint);
   router.delete("/endpoints/:endpointId", governance.removeEndpoint);
 
+  // Owner roster: one projection plus per-agent rename and zip migration.
+  // Every write stays owner-gated in the controller/service.
+  router.get("/roster", governance.rosterList);
+  router.put("/roster/:memberId/name", governance.renameRosterAgent);
+  router.post("/roster/:memberId/migrate", governance.migrateRosterAgent);
+
   // Migration (PORCH-151): the explicit per-member import of a nanobot-class
   // export artifact, and the per-member migration state the admin surface
   // renders. Admin-only in the service; the artifact is the only input.

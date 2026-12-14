@@ -771,6 +771,8 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       // SAME identity-plane name resolver the member directory reads through
       // (member names, never DIDs).
       memberNames: identityModule ? (dids: string[]) => identityModule.accountService.namesFor(dids) : undefined,
+      // PORCH-187: owner roster identity projection through the identity service.
+      memberRoster: identityModule ? () => identityModule!.accountService.memberRoster() : undefined,
       // PORCH-149: the MCP-for-the-home tool registry rides the home
       // module's OWN service verticals through its session-free actor seams
       // (toolSurface) — the same callables the UI routes resolve into, no

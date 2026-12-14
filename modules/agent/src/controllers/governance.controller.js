@@ -16,13 +16,14 @@ export class GovernanceController {
    *   verifySession: (token: string | null) => Promise<{ did: string, deviceId?: string } | null>,
    * }} deps
    */
-  constructor({ profiles, assignments, provenance, migration, discovery, agents, verifySession }) {
+  constructor({ profiles, assignments, provenance, migration, discovery, agents, roster, verifySession }) {
     this.profiles = profiles;
     this.assignments = assignments;
     this.provenance = provenance;
     this.migration = migration;
     this.discovery = discovery;
     this.agents = agents;
+    this.roster = roster;
     this.verifySession = verifySession;
   }
 
@@ -251,6 +252,42 @@ export class GovernanceController {
         return { rows: [], total: 0 };
       }
       return this.provenance.forMember({ memberId, limit: Number(req.query?.limit ?? 50), offset: Number(req.query?.offset ?? 0) });
+    });
+  };
+
+  /** GET /roster — owner projection: member names, agent names, profile state, migration state. */
+  rosterList = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#actor(req);
+      return this.roster.list({ actorDid: did, isAdmin: await this.assignments.resolvesAdmin(did) });
+    });
+  };
+
+  /** PUT /roster/:memberId/name — owner rename over the MemberAgent entity. */
+  renameRosterAgent = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#actor(req);
+      return this.agents.renameForMember({
+        actorDid: did,
+        isAdmin: await this.assignments.resolvesAdmin(did),
+        memberId: req.params?.memberId,
+        name: this.#body(req).name,
+      });
+    });
+  };
+
+  /** POST /roster/:memberId/migrate — owner zip upload into the existing migration service. */
+  migrateRosterAgent = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#actor(req);
+      const body = this.#body(req);
+      return this.migration.importWorkspace({
+        actorDid: did,
+        isAdmin: await this.assignments.resolvesAdmin(did),
+        memberId: req.params?.memberId,
+        workspaceZip: body.workspaceZip ?? body.zip ?? null,
+        fileName: body.fileName ?? "workspace.zip",
+      });
     });
   };
 

@@ -135,6 +135,33 @@ export class MemberAgentService {
     }
     return agentProjection(renamed);
   }
+  /** Owner rename for a member's agent; the same entity and event path as member rename. */
+  async renameForMember({ actorDid, isAdmin = false, memberId, name } = {}) {
+    if (!actorDid) return fail("E_MUST_SIGN_IN", "Sign in first.");
+    if (!isAdmin) return fail("E_NOT_PERMITTED", "Only the hub owner can rename a member's agent.");
+    const trimmed = typeof name === "string" ? name.trim() : "";
+    if (!trimmed) return fail("E_VALIDATION", "Type a name before saving — an empty name is not a rename.");
+    if (trimmed.length > 64) return fail("E_VALIDATION", "Agent names stay under 64 characters.");
+    const existing = await this.memberAgents.findOne({ memberId });
+    if (!existing) return fail("E_AGENT_REQUIRED", "Create this member's agent before renaming it.");
+    if (existing.name === trimmed) return agentProjection(existing);
+    const previousName = existing.name;
+    const result = await this.memberAgents.updateOne({ memberId }, { $set: { name: trimmed } });
+    const renamed = result?.matchedCount > 0 ? { ...existing, name: trimmed } : await this.memberAgents.findOne({ memberId });
+    if (!renamed || renamed.name !== trimmed) return fail("E_INTERNAL", "The rename could not be written. Nothing was changed.");
+    await this.audit.record({
+      type: "agent-renamed",
+      actorIdentityRef: actorDid,
+      detail: { agentId: renamed._id, memberId, from: previousName, to: trimmed, ownerAction: true },
+    });
+    try {
+      this.onRenamed?.(memberId, agentProjection(renamed));
+    } catch {
+      // The entity and audit row remain authoritative if fan-out is unavailable.
+    }
+    return agentProjection(renamed);
+  }
+
 
   /** The agent entities for a set of members (assignment rows name the member's chosen agent, never the schema key). */
   async forMembers(memberIds) {
