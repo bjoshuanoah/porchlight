@@ -13,10 +13,12 @@ export class GovernanceController {
    *   profiles: import("../services/profiles.service.js").ProfileService,
    *   assignments: import("../services/assignments.service.js").AssignmentService,
    *   provenance: import("../services/provenance.service.js").ProvenanceService,
+   *   roster: import("../services/roster.service.js").RosterService,
+   *   toolGates: import("../services/tool-gates.service.js").ToolGateService,
    *   verifySession: (token: string | null) => Promise<{ did: string, deviceId?: string } | null>,
    * }} deps
    */
-  constructor({ profiles, assignments, provenance, migration, discovery, agents, roster, verifySession }) {
+  constructor({ profiles, assignments, provenance, migration, discovery, agents, roster, toolGates, verifySession }) {
     this.profiles = profiles;
     this.assignments = assignments;
     this.provenance = provenance;
@@ -24,6 +26,7 @@ export class GovernanceController {
     this.discovery = discovery;
     this.agents = agents;
     this.roster = roster;
+    this.toolGates = toolGates ?? null;
     this.verifySession = verifySession;
   }
 
@@ -337,6 +340,27 @@ export class GovernanceController {
     return delegate(res, async () => {
       await this.#actor(req);
       return this.assignments.narrowingView(req.params?.memberId);
+    });
+  };
+
+  /** GET /tool-gates — the owner's tool-gate surface: every family's gate of record with its dependency state and its flip history (PORCH-189). */
+  listToolGates = async (req, res) => {
+    return delegate(res, async () => {
+      await this.#requireAdmin(req);
+      return this.toolGates.surface();
+    });
+  };
+
+  /** PUT /tool-gates/:toolKey — the owner flips one tool family's gate; the flip applies on the next resolve (no restart) and lands its audited row. */
+  setToolGate = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#actor(req);
+      return this.toolGates.set({
+        actorDid: did,
+        isAdmin: await this.assignments.resolvesAdmin(did),
+        toolKey: req.params?.toolKey,
+        enabled: this.#body(req).enabled,
+      });
     });
   };
 

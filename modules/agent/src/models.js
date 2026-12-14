@@ -261,6 +261,24 @@ export const agentModels = {
       at: { type: "string" },
     },
   },
+
+  /**
+   * Owner tool gates (PORCH-189): one document per tool family, flipped by
+   * the hub admin from the AI settings family. A disabled family never
+   * enters the agent's declared set, a direct call refuses with plain
+   * language, every flip lands a tool-gate-flip audit row, and the flip
+   * applies on the next resolve with no restart.
+   */
+  toolGate: {
+    type: "object",
+    required: ["_id", "enabled", "updatedBy", "updatedAt"],
+    properties: {
+      _id: { type: "string" },
+      enabled: { type: "boolean" },
+      updatedBy: { type: "string" },
+      updatedAt: { type: "string" },
+    },
+  },
 };
 
 export default agentModels;

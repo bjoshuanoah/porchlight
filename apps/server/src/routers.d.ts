@@ -815,6 +815,15 @@ declare module "@porchlight/agent" {
       inferenceProviders?: Record<string, { name: string; providerClass: string; complete(request: object): Promise<{ text?: string; modelId?: string; [key: string]: unknown }> }>;
       /** The member-tagged log sink the profile router rides. */
       log?: ((memberId: string, line: string) => void) | null;
+      /** PORCH-189: the hub's own origins the managed egress path refuses (hub-origin guard). */
+      egressSelfOrigins?: string[];
+      /** PORCH-189: the tool-dependency state provider of record (runtime setup's provisioning manifest, re-probed at read). */
+      toolDependencies?: () => Promise<Array<{ toolKey: string; dependency: string; state: "ok" | "down"; reason: string | null }>>;
+      /** PORCH-189: egress ceiling seams (tests). */
+      egressTimeoutMs?: number;
+      egressMaxBytes?: number;
+      egressFetch?: typeof fetch;
+      egressResolve?: (host: string) => Promise<Array<{ address: string; family: number }>>;
       now?: () => string;
     },
   ): {
@@ -848,7 +857,22 @@ declare module "@porchlight/agent" {
     createProfileInference(input: { providers?: Record<string, { name: string; providerClass: string; complete(r: object): Promise<object> }>; log?: (memberId: string, line: string) => void }): unknown;
     /** PORCH-149: the MCP-for-the-home registry (null without homeSurface). */
     toolRegistry: import("@porchlight/agent-runtime").ToolRegistry | null;
-    delegationService: unknown;
+    delegationService: {
+      authorityFor?(memberId: string): Promise<{ memberId: string; scopes: string[] }>;
+      registerGatedTool?(impl: { name: string; run: (args: object, authority: object) => Promise<unknown> }): void;
+    };
+    /** PORCH-189: the owner tool gates of record (live flips, audited). */
+    toolGateService: {
+      enabled(toolKey: string): Promise<boolean>;
+      set(input: { actorDid: string; toolKey: string; enabled: boolean }): Promise<{ toolKey: string; enabled: boolean }>;
+      surface(): Promise<{ families: Array<{ toolKey: string; enabled: boolean; runnable: boolean; dependency: { dependency: string; state: string; reason: string | null } | null }>; history: Array<Record<string, unknown>> }>;
+    };
+    /** PORCH-189: the single managed egress path (guards, ceilings, hub-local audit). */
+    egressService: unknown;
+    /** PORCH-189: the gated-tool registration seam the generic families ride. */
+    registerGatedTool: ((impl: { name: string; run: (args: object, authority: object) => Promise<unknown> }) => void) | null;
+    /** PORCH-189: wrap one tool under its owner gate without registering it. */
+    gateTool: (tool: object) => object;
     /** Composition seam 2: (memberId) => { memberId, scopes }. */
     authorityResolver: ((memberId: string) => Promise<{ memberId: string; scopes: string[] }>) | null;
   };

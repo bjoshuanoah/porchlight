@@ -1,6 +1,7 @@
-import { ToolRegistry } from "@porchlight/agent-runtime";
+import { ToolRegistry, toolContractImplementation } from "@porchlight/agent-runtime";
 import { fail } from "../services/errors.js";
 import { HOME_TOOLS, createHomeTools } from "./home-tools.js";
+import { createGatedTool } from "./gates.js";
 
 /**
  * The delegation-law enforcement layer of the agent tool registry
@@ -28,15 +29,21 @@ export class ToolDelegationService {
 	#surface;
 	#audit;
 	#registry;
+	#gates;
 
 	/**
 	 * @param {{
 	 *   surface: import("./home-tools.js").HomeToolSurface,
 	 *   audit: import("../services/audit.service.js").AgentAuditService,
 	 *   registry?: import("@porchlight/agent-runtime").ToolRegistry,
+	 *   gates?: import("../services/tool-gates.service.js").ToolGateService | null,
+	 *     PORCH-189: the owner tool gates of record — a registered tool
+	 *     carrying a `gateKey` composes them (gates decide existence, the
+	 *     delegation law underneath decides reach). Absent → no gated
+	 *     family is registered and no gate check runs.
 	 * }} opts
 	 */
-	constructor({ surface, audit, registry = null } = {}) {
+	constructor({ surface, audit, registry = null, gates = null } = {}) {
 		if (!surface || typeof surface !== "object") {
 			throw new TypeError("ToolDelegationService: the home tool surface is required (the MCP-for-the-home seams ride the home module's services)");
 		}
@@ -49,6 +56,7 @@ export class ToolDelegationService {
 		}
 		this.#surface = surface;
 		this.#audit = audit;
+		this.#gates = gates;
 		this.#registry = registry ?? new ToolRegistry();
 		for (const tool of createHomeTools({ surface })) {
 			this.#registry.register({
@@ -81,6 +89,30 @@ export class ToolDelegationService {
 			throw new TypeError("allowed: the acting member's id is required — tools declare against a member, never against nobody");
 		}
 		return this.#surface.homes({ did: memberId });
+	}
+
+	/**
+	 * PORCH-189: register one generic-family tool under its owner gate. The
+	 * registration projects the runtime contract's descriptor
+	 * (toolContractImplementation — one schema of record) and composes the
+	 * owner gate (gates decide existence; the gate check below is the
+	 * execution backstop; the delegation law underneath decides reach).
+	 * @param {{ name: string, run: (args: object, authority: object) => Promise<unknown> }} impl
+	 * @returns {Promise<unknown>} the registry's registration result
+	 */
+	registerGatedTool(impl) {
+		const descriptor = toolContractImplementation(impl);
+		return this.#registry.register(
+			createGatedTool({ tool: descriptor, gates: this.#gateEnabledSeam(), audit: this.#audit, family: descriptor.gateKey }),
+		);
+	}
+
+	/** @returns {{ enabled: (toolKey: string) => Promise<boolean> }} */
+	#gateEnabledSeam() {
+		if (!this.#gates || typeof this.#gates.enabled !== "function") {
+			throw new Error("ToolDelegationService: a gated family registers only where the owner tool gates of record are wired");
+		}
+		return this.#gates;
 	}
 
 	/** @type {import("@porchlight/agent-runtime").ToolRegistry} */
@@ -122,6 +154,21 @@ export class ToolDelegationService {
 	async #runTool(tool, args, authority) {
 		if (!args || typeof args !== "object") {
 			throw new Error("Porchlight needs the tool's arguments as named fields — the tool was called with none.");
+		}
+		// PORCH-189: the execution-time gate backstop — the owner gate decides
+		// existence at declaration, and a direct call against a family whose
+		// gate flipped mid-flight (or a gate-declaring tool called without
+		// declaration) refuses here with plain language and an audited row.
+		// Home tools carry no gateKey and never hit this seam.
+		if (tool.gateKey && this.#gates && !(await this.#gates.enabled(tool.gateKey))) {
+			const message = `That tool is switched off by the household's owner right now — the ${tool.gateKey} tool family is disabled, so I can't run it.`;
+			await this.#auditRefusal({
+				tool: tool.name,
+				memberId: authority.memberId,
+				homeId: null,
+				detail: { reason: message, gate: tool.gateKey },
+			});
+			return fail("E_TOOL_REFUSED", message);
 		}
 		const homeScope = homeScopeOf(tool, args);
 		if (homeScope != null && !authority.scopes.some((scope) => scope.startsWith(homeScope))) {
