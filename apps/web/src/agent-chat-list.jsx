@@ -21,6 +21,7 @@ import StopCircleOutlined from "@mui/icons-material/StopCircleOutlined";
 // entry renders as a file row; the pure module derives the name, note,
 // and path from the call's argument payload of record.
 import { workspaceDeliveryFile } from "./agent-workspace.js";
+import { webActivityLine } from "./agent-web.js";
 // PORCH-111: the repo's constrained markdown parser — structured blocks and
 // runs, pure data, no HTML anywhere. Agent answers render through this
 // shared path (the same law the release-notes card rides): no renderer in
@@ -222,9 +223,13 @@ function ToolRow({ entry, agentName, onFileAction = null }) {
       </Box>
     );
   }
+  // PORCH-191: a web call's row names its own call (the query, the URL,
+  // the result count / status / size ride the row) — the activity is
+  // named, never narrated; every other tool stays the generic line.
+  const webLine = webActivityLine(entry);
   return (
     <Typography data-testid="tool-row" variant="caption" sx={{ color: "text.secondary", display: "inline-flex", alignItems: "center", gap: "4px", maxWidth: "90%" }}>
-      <BuildOutlined sx={{ fontSize: "0.875rem" }} /> {agentName} used a home tool
+      <BuildOutlined sx={{ fontSize: "0.875rem" }} /> {webLine ?? `${agentName} used a home tool`}
     </Typography>
   );
 }

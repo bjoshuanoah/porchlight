@@ -42,9 +42,14 @@ export class ToolDelegationService {
 	 *     carrying a `gateKey` composes them (gates decide existence, the
 	 *     delegation law underneath decides reach). Absent → no gated
 	 *     family is registered and no gate check runs.
+	 *   web?: Array<{ name: string, run: (args: object, authority: object) => Promise<unknown> }> | null,
+	 *     PORCH-191: the web-access family's contract implementations
+	 *     (search, fetch, reader) — registered through registerGatedTool
+	 *     beside the workspace family (gates decide existence; the managed
+	 *     egress path carries the path law inside the tools).
 	 * }} opts
 	 */
-	constructor({ surface, audit, registry = null, gates = null, workspace = null } = {}) {
+	constructor({ surface, audit, registry = null, gates = null, workspace = null, web = null } = {}) {
 		if (!surface || typeof surface !== "object") {
 			throw new TypeError("ToolDelegationService: the home tool surface is required (the MCP-for-the-home seams ride the home module's services)");
 		}
@@ -90,6 +95,17 @@ export class ToolDelegationService {
 				throw new TypeError("ToolDelegationService: workspace must be the workspace storage seam of record (WorkspaceService)");
 			}
 			for (const impl of createWorkspaceTools({ workspace })) {
+				this.registerGatedTool(impl);
+			}
+		}
+		// PORCH-191: the web family rides the same gated registration — each
+		// tool's contract gateKey (search / fetch / reader) names its owner
+		// gate; the path law lives in the egress seams the tools ride.
+		if (web) {
+			if (!Array.isArray(web) || web.length === 0 || web.some((impl) => !impl || typeof impl.name !== "string" || typeof impl.run !== "function")) {
+				throw new TypeError("ToolDelegationService: web must be the web family's contract implementations (createWebTools output)");
+			}
+			for (const impl of web) {
 				this.registerGatedTool(impl);
 			}
 		}

@@ -21,6 +21,13 @@ export {
 	JOBS_TOOL_CONTRACT,
 	toolContractImplementation,
 } from "./tool-contracts.js";
+export {
+	assertSearchProvider,
+	normalizeSearchInput,
+	WEB_SEARCH_DEFAULT_LIMIT,
+	WEB_SEARCH_MAX_LIMIT,
+	WEB_SEARCH_RESULT_FIELDS,
+} from "./search-provider.js";
 export { MemoryStream, SESSION_DEFAULT } from "./memory.js";
 export { TopicsStore } from "./topics.js";
 export { SessionsStore } from "./sessions.js";

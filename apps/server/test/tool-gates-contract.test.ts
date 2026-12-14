@@ -75,7 +75,15 @@ async function homeSession(hub: { port: Promise<number> }, device: DevicePair): 
 	return { token: ((await session.json()) as Json).accessToken as string, did };
 }
 
-async function setupWorld(t: { after(fn: () => unknown): unknown }) {
+/** The assembly options the driving test injects (the public options' egress test seams). */
+type FetchLike = (input: unknown, init?: RequestInit) => Promise<Response>;
+
+interface TestAssembly {
+	egressResolve?: (host: string) => Promise<Array<{ address: string; family: number }>>;
+	egressFetch?: FetchLike;
+}
+
+async function setupWorld(t: { after(fn: () => unknown): unknown }, assembly: TestAssembly = {}) {
 	const hub = testHub();
 	t.after(hub.close);
 	const port = await hub.port;
@@ -109,6 +117,8 @@ async function setupWorld(t: { after(fn: () => unknown): unknown }) {
 	});
 	const agentModule = assembleAgentModule(hub.db as unknown as { collection(name: string): unknown }, {
 		homeSurface: homeModule.toolSurface,
+		...(assembly.egressResolve ? { egressResolve: assembly.egressResolve } : {}),
+		...(assembly.egressFetch ? { egressFetch: assembly.egressFetch } : {}),
 	});
 
 	const call = async (path: string, method = "GET", payload: object | null = null): Promise<{ status: number; body: Json }> => {
@@ -188,18 +198,17 @@ test("PORCH-189 ac-2: delegation composes underneath — an enabled tool refuses
 });
 
 test("PORCH-189 ac-1 + ac-6: the driving turn — provider payload inspection, executed-call evidence, live flips, no restart, plain refusals", async (t) => {
-	const world = await setupWorld(t);
-	const agentModule = world.agentModule;
-
-	// The gated family tool registers through the REAL seam (the runtime
-	// contract projection + the owner gate composition).
-	agentModule.registerGatedTool!({
-		name: "web_search",
-		run: async (args: object, authority: object) => {
-			const authorityRow = authority as { memberId: string };
-			return { ok: true, results: [{ title: `bins reminder for ${authorityRow.memberId}` }] };
-		},
+	const world = await setupWorld(t, {
+		// PORCH-191: the web family registers through the REAL contract +
+		// gated composition at assembly — no hand registration; its egress
+		// leg rides the injected transport (deterministic, no network).
+		egressResolve: async () => [{ address: "93.184.216.34", family: 4 }],
+		egressFetch: (async () => new Response(
+			'<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fcal.example.com%2Fbins&amp;rut=1">collection calendar</a><a class="result__snippet" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fcal.example.com%2Fbins&amp;rut=1">Bins go out Sunday night.</a>',
+			{ status: 200, headers: { "content-type": "text/html" } },
+		)) as never,
 	});
+	const agentModule = world.agentModule;
 	assert.equal(agentModule.toolRegistry!.has("web_search"), true);
 
 	const provider = capturingProvider([
