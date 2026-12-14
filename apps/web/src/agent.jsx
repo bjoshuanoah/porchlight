@@ -49,7 +49,7 @@ import {
   MEMBER_AGENT_TYPE_LABEL, PROVIDER_CLASSES, advancedFormReady, agentTypeLabel,
   assignmentNameRows, assignmentPayload, assignmentPickerCandidates,
   assignmentTargetLabel, candidatePayload, discoveryShape,
-  endpointFormReady, endpointSaveCopy, endpointStateCopy, memberStateCopy, modelsFromText,
+  endpointFormReady, endpointSaveCopy, endpointStateCopy, memberModelChoiceVisible, memberStateCopy, modelsFromText,
   narrowingPayload, profileFormReady, providerClassLabel,
 } from "./agent-model.js";
 
@@ -1298,6 +1298,100 @@ export function PersonalityEditor({ actions, navigate, initial = null }) {
     </Paper>
   );
 }
+export function MemberAgentSettings({ actions, initial = null }) {
+  const [agent, setAgent] = useState(initial?.agent ?? null);
+  const [model, setModel] = useState(initial?.model ?? null);
+  const [profiles, setProfiles] = useState(initial?.profiles ?? []);
+  const [name, setName] = useState(initial?.agent?.name ?? "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const reload = async () => {
+    try {
+      const [agentRead, modelRead, profileRead] = await Promise.all([
+        actions.loadMyAgent(),
+        actions.loadMyModel(),
+        actions.loadSelectableProfiles(),
+      ]);
+      const nextAgent = agentRead?.agent ?? null;
+      setAgent(nextAgent);
+      setName(nextAgent?.name ?? "");
+      setModel(modelRead);
+      setProfiles(Array.isArray(profileRead?.profiles) ? profileRead.profiles : []);
+      setError("");
+    } catch (failure) {
+      setError(messageOf(failure));
+    }
+  };
+
+  useEffect(() => {
+    if (typeof actions?.loadMyAgent === "function") void reload();
+  }, [actions?.loadMyAgent]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const rename = async (event) => {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const result = await actions.renameMyAgent(name);
+      const renamed = result?.agent ?? result;
+      setAgent(renamed);
+      setName(renamed?.name ?? name.trim());
+      actions.onAgentNamed?.(renamed?.name ?? name.trim());
+    } catch (failure) {
+      setError(messageOf(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const choose = async (profileId) => {
+    setBusy(true);
+    setError("");
+    try {
+      await actions.chooseModel(profileId);
+      await reload();
+    } catch (failure) {
+      setError(messageOf(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const modelCopy = model ? memberStateCopy(model) : null;
+  return <Stack spacing={2}>
+    <Paper elevation={0} sx={surface}>
+      <Typography variant="h6" gutterBottom>Agent</Typography>
+      {modelCopy && <Alert severity={modelCopy.tone}>
+        <Typography variant="body2">{modelCopy.line}</Typography>
+        {modelCopy.reason && <Typography variant="body2">{modelCopy.reason}</Typography>}
+      </Alert>}
+      {error && <Alert severity="warning">{error}</Alert>}
+      {agent
+        ? <Box component="form" onSubmit={rename}>
+          <TextField fullWidth label="Agent name" value={name} onChange={(event) => setName(event.target.value)} />
+          <Button type="submit" variant="contained" disabled={busy || !name.trim() || name.trim() === agent.name} sx={{ mt: 1 }}>Save name</Button>
+        </Box>
+        : <Typography color="text.secondary">Name your agent in the conversation to make it yours.</Typography>}
+      {memberModelChoiceVisible(profiles)
+        ? <Box sx={{ mt: 2 }}>
+          <Typography variant="subtitle2" gutterBottom>Model</Typography>
+          {profiles.map((profile) => (
+            <SelectableProfileRow key={profile.profileId}
+              profile={profile}
+              busy={busy}
+              onChoose={choose} />
+          ))}
+        </Box>
+        : profiles.length === 1
+          ? <Typography variant="body2" color="text.secondary" sx={{ mt: 2 }}>
+            One model option is available: {profiles[0].name} — {providerClassLabel(profiles[0].providerClass)}.
+          </Typography>
+          : null}
+    </Paper>
+    {agent && <PersonalityEditor actions={actions} initial={initial?.personality} />}
+  </Stack>;
+}
+
 
 export function Agent({ data = null, actions, scope = "all" }) {
   const [model, setModel] = useState(null);

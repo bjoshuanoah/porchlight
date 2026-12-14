@@ -14,8 +14,13 @@ export class MemberAgentService {
    * @param {import("@porchlight/shared").CollectionLike} memberAgents
    * @param {import("./audit.service.js").AgentAuditService} audit
    * @param {() => string} [now]
+   * @param {(memberId: string, projection: object) => void} [onRenamed]
+   *   PORCH-184: the rename fan-out seam — a successful rename fans the
+   *   member-scoped `agent.renamed` envelope (the member's OWN routing key)
+   *   so every subscribed session re-renders the name live from the entity
+   *   of record.
    */
-  constructor(memberAgents, audit, now = defaultNow) {
+  constructor(memberAgents, audit, now = defaultNow, onRenamed = null) {
     if (!memberAgents || typeof memberAgents.findOne !== "function" || typeof memberAgents.insertOne !== "function") {
       throw new TypeError("MemberAgentService: memberAgents collection required");
     }
@@ -25,6 +30,7 @@ export class MemberAgentService {
     this.memberAgents = memberAgents;
     this.audit = audit;
     this.now = now;
+    this.onRenamed = typeof onRenamed === "function" ? onRenamed : null;
   }
 
   /**
@@ -71,6 +77,63 @@ export class MemberAgentService {
   async forMember(memberId) {
     if (typeof memberId !== "string" || memberId.length === 0) return null;
     return this.memberAgents.findOne({ memberId });
+  }
+
+  /**
+   * PORCH-184: the member renames their own agent (pair 3's write path).
+   * The name of record lives on the member agent entity — ONE source for
+   * every rendering surface and the agent's own self-knowledge — and the
+   * rename never writes a personality version and never rewrites history:
+   * only this entity row moves. A successful rename lands its audit row and
+   * fans the member-scoped `agent.renamed` envelope (live propagation).
+   * @returns {Promise<object|null>} the updated projection
+   */
+  async rename({ actorDid, name } = {}) {
+    if (!actorDid) {
+      return fail("E_MUST_SIGN_IN", "Sign in first.");
+    }
+    const trimmed = typeof name === "string" ? name.trim() : "";
+    if (!trimmed) {
+      return fail("E_VALIDATION", "Type a name before saving — an empty name is not a rename.");
+    }
+    if (trimmed.length > 64) {
+      return fail("E_VALIDATION", "Agent names stay under 64 characters.");
+    }
+    const existing = await this.memberAgents.findOne({ memberId: actorDid });
+    if (!existing) {
+      return fail("E_AGENT_REQUIRED", "Name your agent first — a rename happens once an agent exists.");
+    }
+    if (trimmed === existing.name) {
+      return agentProjection(existing);
+    }
+    // Capture the previous name up front: the store row is a live object
+    // (the memory store mutates in place), so the audit's from/to must be
+    // resolved before the write lands.
+    const previousName = existing.name;
+    const update = { name: trimmed };
+    const result = await this.memberAgents.updateOne({ memberId: actorDid }, { $set: update });
+    const renamed = result?.matchedCount > 0
+      ? { ...existing, ...update }
+      : await this.memberAgents.findOne({ memberId: actorDid });
+    if (!renamed || renamed.name !== trimmed) {
+      return fail("E_INTERNAL", "The rename could not be written. Nothing was changed.");
+    }
+    await this.audit.record({
+      type: "agent-renamed",
+      actorIdentityRef: actorDid,
+      detail: { agentId: renamed._id, from: previousName, to: trimmed },
+    });
+    // Live propagation: every subscribed session of THIS member learns the
+    // name in the same frame (the entity of record is the source).
+    if (this.onRenamed) {
+      try {
+        this.onRenamed(actorDid, agentProjection(renamed));
+      } catch {
+        // A fan-out failure never rolls back the entity write; the surfaces
+        // re-read the entity of record on their next open.
+      }
+    }
+    return agentProjection(renamed);
   }
 
   /** The agent entities for a set of members (assignment rows name the member's chosen agent, never the schema key). */

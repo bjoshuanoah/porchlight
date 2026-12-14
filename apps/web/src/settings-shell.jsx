@@ -19,14 +19,15 @@ import MenuOutlined from "@mui/icons-material/MenuOutlined";
 // The app shell's single mobile line (899.95px, the compose surface's
 // max-width media query) is read one story up: main.jsx resolves the form
 // on MOBILE_CLASS_MAX and passes it in; this file owns no viewport query.
-import { settingsGroups } from "./console-tabs.js";
+import { settingsGroups, userSettingsGroups, visibleSettingsGroups } from "./console-tabs.js";
 import { cssVars } from "./theme.js";
-import { OwnerConsole } from "./identity.jsx";
+import { OwnerConsole, Settings } from "./identity.jsx";
+import { viewerRole } from "./member-directory.js";
 import { HomeDashboard, FamiliesOrganizer } from "./home.jsx";
 import { Overwatch } from "./overwatch.jsx";
 import { Watchlists } from "./watchlists.jsx";
 import { People } from "./people.jsx";
-import { Agent, PersonalityEditor } from "./agent.jsx";
+import { Agent, MemberAgentSettings } from "./agent.jsx";
 
 /** The Settings item renderer of record: one item, one concern. The owner
  * console re-hosts chromeless (its tab model lives on; the shell picks the
@@ -75,12 +76,10 @@ function SettingsItem({ group, item, data, actions, navigate }) {
     case 'ai/agents':
       // Agent assignments: the member card plus the hub-admin assignment
       // surfaces. Model profiles (their own ruled item) ride LLM Settings.
+      // PORCH-184: the plain personality editor's home is the member's user
+      // settings agent block — the governance shell renders no member
+      // personality surface.
       return <Agent data={data} actions={actions} navigate={navigate} scope="agents" />;
-    case 'ai/personality':
-      // PORCH-174: the plain editor of the member's own agent's personality
-      // — plain language in, plain language out; the guided flow lives in
-      // the conversation.
-      return <PersonalityEditor data={data} actions={actions} navigate={navigate} />;
     case 'ai/llm-settings':
       return <Agent data={data} actions={actions} navigate={navigate} scope="llm" />;
     default:
@@ -110,7 +109,7 @@ export function SettingsHeaderRow({ onOpen }) {
  * trap while open is Modal's default behavior, released to the page on
  * close. The scrim rides the compose modal's warm backdrop token, never a
  * cold gray. */
-export function SettingsDrawer({ open, onClose, activeGroup, activeItem, navigate }) {
+export function SettingsDrawer({ open, onClose, activeGroup, activeItem, navigate, groups, itemRoute }) {
   return <Drawer
     open={open}
     onClose={onClose}
@@ -125,18 +124,22 @@ export function SettingsDrawer({ open, onClose, activeGroup, activeItem, navigat
       },
     }}
   >
-    <SettingsDrawerNav activeGroup={activeGroup} activeItem={activeItem} navigate={navigate} onClose={onClose} />
+    <SettingsDrawerNav activeGroup={activeGroup} activeItem={activeItem} navigate={navigate} onClose={onClose} groups={groups} itemRoute={itemRoute} />
   </Drawer>;
 }
 
-/** The drawer's ruled nav body — the same settingsGroups model of record,
- * re-presented for touch. Exported so the DOM contract (groups, order,
+/** The drawer's ruled nav body — the side-nav groups' data model of record
+ * (the ruled owner groups by default; the user-settings shell passes its
+ * own member groups), re-presented for touch. Exported so the DOM contract
+ * (groups, order,
  * rows, active state) renders for the node --test sweep without a portal
  * (MUI Modal children are client-mounted, so the Drawer's own content
  * never server-renders). Its row pick runs the one same-frame routine:
  * write the deep link, close through the drawer's onClose. */
-export function SettingsDrawerNav({ activeGroup, activeItem, navigate, onClose }) {
-  return <>{settingsGroups.map((entry) => (
+export function SettingsDrawerNav({ activeGroup, activeItem, navigate, onClose, groups, itemRoute }) {
+  const entries = groups ?? settingsGroups;
+  const routeOf = itemRoute ?? ((group, item) => `/settings/${group}/${item}`);
+  return <>{entries.map((entry) => (
     <Box key={entry.id} sx={{ mb: 2.5 }}>
       <Typography variant="overline" color="text.secondary" sx={{ display: 'block' }}>{entry.label}</Typography>
       <List dense disablePadding>
@@ -144,7 +147,7 @@ export function SettingsDrawerNav({ activeGroup, activeItem, navigate, onClose }
           <ListItemButton key={itemEntry.id} dense disableRipple
             aria-current={entry.id === activeGroup && itemEntry.id === activeItem ? "true" : undefined}
             selected={entry.id === activeGroup && itemEntry.id === activeItem}
-            onClick={() => { navigate(`/settings/${entry.id}/${itemEntry.id}`); onClose(); }}
+            onClick={() => { navigate(routeOf(entry.id, itemEntry.id)); onClose(); }}
             sx={{ borderRadius: 1, minHeight: 44 }}>
             <ListItemText primary={itemEntry.label} primaryTypographyProps={{ variant: 'body2', fontWeight: entry.id === activeGroup && itemEntry.id === activeItem ? 600 : 400 }} />
           </ListItemButton>
@@ -162,7 +165,17 @@ export function SettingsDrawerNav({ activeGroup, activeItem, navigate, onClose }
  * persistent side-nav shell renders exactly as shipped. The form arrives
  * resolved from main.jsx on the app's one mobile media-query line. */
 export function SettingsShell({ group, item, data, actions, navigate, form = "desktop" }) {
-  const activeGroup = settingsGroups.find((entry) => entry.id === group) ?? settingsGroups[0];
+  // PORCH-184 (ac-3/ac-4): the shell's groups filter through the existing
+  // capability family — the owner rides every ruled surface; the delegate
+  // rides exactly the items the capability ladder grants (the ONE table the
+  // hub's API guards refuse through) and nothing more; a plain member never
+  // reaches the shell (the route gate). The deep-link resolution below runs
+  // against the VISIBLE groups only, so a delegate's route to a non-granted
+  // item resolves to their first granted surface — a refused panel never
+  // renders half-armed.
+  const roleOfViewer = viewerRole(data) ?? "member";
+  const groups = visibleSettingsGroups(roleOfViewer);
+  const activeGroup = groups.find((entry) => entry.id === group) ?? groups[0];
   const activeItem = activeGroup.items.find((entry) => entry.id === item) ?? activeGroup.items[0];
   const [drawerOpen, setDrawerOpen] = useState(false);
   const openDrawer = () => setDrawerOpen(true);
@@ -174,11 +187,11 @@ export function SettingsShell({ group, item, data, actions, navigate, form = "de
         <Box component="section" aria-label={`Settings — ${activeItem.label}`}>
           <SettingsItem group={activeGroup.id} item={activeItem.id} data={data} actions={actions} navigate={navigate} />
         </Box>
-        <SettingsDrawer open={drawerOpen} onClose={closeDrawer} activeGroup={activeGroup.id} activeItem={activeItem.id} navigate={navigate} />
+        <SettingsDrawer open={drawerOpen} onClose={closeDrawer} activeGroup={activeGroup.id} activeItem={activeItem.id} navigate={navigate} groups={groups} />
       </>
       : <Stack direction={{ xs: 'column', md: 'row' }} spacing={{ xs: 2, md: 4 }}>
       <Box sx={{ minWidth: { md: 210 }, flex: { md: '0 0 210px' } }} component="nav" aria-label="Settings groups">
-        {settingsGroups.map((entry) => (
+        {groups.map((entry) => (
           <Box key={entry.id} sx={{ mb: 2 }}>
             <Typography variant="overline" color="text.secondary" sx={{ display: 'block' }}>{entry.label}</Typography>
             <List dense disablePadding>
@@ -199,6 +212,44 @@ export function SettingsShell({ group, item, data, actions, navigate, form = "de
         <SettingsItem group={activeGroup.id} item={activeItem.id} data={data} actions={actions} navigate={navigate} />
       </Box>
     </Stack>}
+  </Box>;
+}
+
+/** Member settings use the same grouped, full-page and mobile-drawer shell
+ * form as owner settings, but contain only the member's own settings. */
+export function UserSettingsShell({ group, item, data, actions, navigate, form = "desktop", mode }) {
+  const groups = userSettingsGroups;
+  const activeGroup = groups.find((entry) => entry.id === group) ?? groups[0];
+  const activeItem = activeGroup.items.find((entry) => entry.id === item) ?? activeGroup.items[0];
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const itemRoute = (_group, key) => `/settings/me/${key}`;
+  const content = activeItem.id === "agent"
+    ? <MemberAgentSettings actions={actions} />
+    : <Settings data={data} actions={actions} navigate={navigate} mode={mode} />;
+  return <Box sx={{ maxWidth: 1180, mx: "auto" }}>
+    {form === "mobile"
+      ? <>
+        <SettingsHeaderRow onOpen={() => setDrawerOpen(true)} />
+        <Box component="section" aria-label={`Settings — ${activeItem.label}`}>{content}</Box>
+        <SettingsDrawer open={drawerOpen} onClose={() => setDrawerOpen(false)}
+          activeGroup={activeGroup.id} activeItem={activeItem.id}
+          navigate={navigate} groups={groups} itemRoute={itemRoute} />
+      </>
+      : <Stack direction={{ xs: "column", md: "row" }} spacing={{ xs: 2, md: 4 }}>
+        <Box minWidth={{ md: 210 }} flex={{ md: "0 0 210px" }} component="nav" aria-label="Settings groups">
+          {groups.map((entry) => <Box key={entry.id} sx={{ mb: 2 }}>
+            <Typography variant="overline" color="text.secondary" sx={{ display: "block" }}>{entry.label}</Typography>
+            <List dense disablePadding>{entry.items.map((row) => (
+              <ListItemButton key={row.id} selected={row.id === activeItem.id}
+                aria-current={row.id === activeItem.id ? "true" : undefined}
+                onClick={() => navigate(itemRoute(entry.id, row.id))} sx={{ borderRadius: 1, minHeight: 44 }}>
+                <ListItemText primary={row.label} />
+              </ListItemButton>
+            ))}</List>
+          </Box>)}
+        </Box>
+        <Box flex={1} minWidth={0} component="section" aria-label={`Settings — ${activeItem.label}`}>{content}</Box>
+      </Stack>}
   </Box>;
 }
 

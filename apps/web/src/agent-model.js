@@ -181,6 +181,11 @@ export function memberStateCopy(view) {
   };
 }
 
+/** A choice is member-visible only when there is a real choice to make. */
+export function memberModelChoiceVisible(profiles) {
+  return Array.isArray(profiles) && profiles.length > 1;
+}
+
 /**
  * The narrowing dialog's options ARE the parent's available set: the rows
  * the hub's member-facing list already serves (memberSelectable enforced

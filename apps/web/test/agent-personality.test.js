@@ -125,11 +125,6 @@ test("ac-3: the plain editor renders the current personality in plain language a
   assert.ok(actionsSource.includes("agent/me/personality"), "the editor rides the assembled personality routes");
 });
 
-test("ac-3: the editor is the Settings → AI → Personality item of record, reachable and mapped", () => {
-  assert.ok(shellSource.includes("ai/personality"), "the settings shell renders the personality item");
-  assert.ok(shellSource.includes("PersonalityEditor"), "the item mounts the plain editor");
-  assert.ok(tabsSource.includes("editAgentPersonality: 'ai/personality'"), "the capability map keeps the editor reachable");
-});
 
 test("ac-1: the guided flow composes as conversation — the plain-language ask rides the one send path, and the hub's intent detection carries the guided law", async () => {
   // The conversation carries conversation controls only: no guided button

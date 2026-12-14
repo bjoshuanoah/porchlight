@@ -5,7 +5,7 @@
 // import: node --test loads it without a loader.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { settingsGroups, consoleCapabilities, settingsRouteOf } from "../src/console-tabs.js";
+import { settingsGroups, consoleCapabilities, settingsRouteOf, settingsItemAllowed, visibleSettingsGroups } from "../src/console-tabs.js";
 
 test("ac-1: every console area is named by exactly one ruled item's section list", () => {
 	// One area, one item — never a duplicate concern between groups.
@@ -16,7 +16,7 @@ test("ac-1: every console area is named by exactly one ruled item's section list
 	assert.deepEqual(settingsGroups.find((g) => g.id === "platform").items.map((i) => i.id), ["server", "storage", "updates", "address"]);
 	assert.deepEqual(settingsGroups.find((g) => g.id === "social").items.map((i) => i.id), ["invitations", "members", "families"]);
 	assert.deepEqual(settingsGroups.find((g) => g.id === "home").items.map((i) => i.id), ["homes", "camera", "devices", "overwatch", "watchlists", "people"]);
-	assert.deepEqual(settingsGroups.find((g) => g.id === "ai").items.map((i) => i.id), ["agents", "personality", "llm-settings"]);
+	assert.deepEqual(settingsGroups.find((g) => g.id === "ai").items.map((i) => i.id), ["agents", "llm-settings"]);
 });
 
 test("ac-2: every shipped console capability maps to a rendered ruled item (or to the shell chrome)", () => {
@@ -47,4 +47,16 @@ test("ac-3: ruled items stay single-line short and deep-linkably routed", () => 
 	// fragment back to a ruled default rather than an empty page.
 	assert.deepEqual(settingsRouteOf("platform", "server"), { group: "platform", item: "server" });
 	assert.deepEqual(settingsRouteOf("nowhere", "nada"), { group: "platform", item: "server" }, "unknown fragments fall back to the first ruled item");
+});
+
+test("PORCH-184 delegation exposes only existing granted governance surfaces", () => {
+	assert.deepEqual(visibleSettingsGroups("member"), []);
+	assert.deepEqual(visibleSettingsGroups("delegate").map((group) => [group.id, group.items.map((item) => item.id)]), [
+		["social", ["invitations", "members"]],
+	]);
+	assert.equal(settingsItemAllowed("owner", "ai", "llm-settings"), true);
+	assert.equal(settingsItemAllowed("delegate", "ai", "llm-settings"), false);
+	assert.equal(settingsItemAllowed("delegate", "home", "homes"), false);
+	assert.equal(settingsItemAllowed("delegate", "social", "invitations"), true);
+	assert.equal(settingsItemAllowed("delegate", "social", "members"), true);
 });

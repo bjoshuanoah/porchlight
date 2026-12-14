@@ -51,7 +51,7 @@ import { Join, Settings, Pair, DeviceLink, WhoIsHere, Setup, UserSwitcher, hasLo
 // PORCH-159: the settings side-nav shell and the Security surface — the
 // ruled IA's two new shells; the settings shell re-hosts the owner console,
 // the family organizer, and the home-management/security components.
-import { SettingsShell } from "./settings-shell.jsx";
+import { SettingsShell, UserSettingsShell } from "./settings-shell.jsx";
 import { SecurityShell } from "./security-shell.jsx";
 import { MemberAgentEntry } from "./agent.jsx";
 // PORCH-159 fix-up: the ruled settings shell is owner-class — the route
@@ -2154,7 +2154,11 @@ function App() {
   // PORCH-159: /settings/me is the member's own settings (User settings);
   // /settings/<group>/<item> is the ruled side-nav shell's deep link, and
   // bare /settings defaults to the first ruled item.
-  else if (route === "/settings/me") page = <Settings {...props} />;
+  else if (route === "/settings/me" || route.startsWith("/settings/me/")) {
+    const parts = route.split("/").filter(Boolean);
+    page = <UserSettingsShell {...props} mode={mode} form={settingsForm}
+      group="you" item={parts[2] ?? "agent"} />;
+  }
   else if (route === "/settings" || route.startsWith("/settings/")) {
     const parts = route.split("/").filter(Boolean); // ["settings", group?, item?]
     // Brian's Nov 29, 2026 ruling: the ruled shell is owner-class — only the

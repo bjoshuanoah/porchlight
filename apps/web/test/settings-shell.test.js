@@ -34,7 +34,8 @@ surfaces = await import(`${toFileUrl(join(tmpRoot, "shells.built.mjs"))}`);
 function entry() {
   return {
     stdin: { contents: `
-export { SettingsShell, SettingsDrawer, SettingsDrawerNav } from "./src/settings-shell.jsx";
+export { SettingsShell, UserSettingsShell, SettingsDrawer, SettingsDrawerNav } from "./src/settings-shell.jsx";
+export { MemberAgentSettings } from "./src/agent.jsx";
 export { SecurityShell } from "./src/security-shell.jsx";
 export { ExplainedEmpty } from "./src/empty-state.jsx";
 export { AddUserPicker } from "./src/picker.jsx";
@@ -218,7 +219,7 @@ test("PORCH-163 ac-2: the open drawer carries the four ruled groups in order, ro
   // The whole ruled body rides inside the drawer (source: the Drawer wraps
   // exactly this nav body; the paper carries the settings-nav rail label).
   const shellSource = readFileSync(join(webRoot, "src", "settings-shell.jsx"), "utf8");
-  assert.match(shellSource, /<SettingsDrawerNav activeGroup=\{activeGroup\} activeItem=\{activeItem\} navigate=\{navigate\} onClose=\{onClose\} \/>/);
+  assert.match(shellSource, /<SettingsDrawerNav activeGroup=\{activeGroup\} activeItem=\{activeItem\} navigate=\{navigate\} onClose=\{onClose\} groups=\{groups\} itemRoute=\{itemRoute\} \/>/);
   assert.match(shellSource, /"aria-label": "Settings navigation"/);
   // The four ruled groups as section headers, items in the ruled order.
   // renderToString escapes entities ("People &amp; Things").
@@ -244,7 +245,7 @@ test("PORCH-163 ac-2: the open drawer carries the four ruled groups in order, ro
 test("PORCH-163 ac-2: one same-frame pick routine writes the deep link and closes; Escape and the scrim land on the one close, focus trapped", () => {
   const shellSource = readFileSync(join(webRoot, "src", "settings-shell.jsx"), "utf8");
   // Selecting an item: one handler writes the route and closes the drawer — never two.
-  assert.match(shellSource, /onClick=\{\(\) => \{ navigate\(`\/settings\/\$\{entry\.id\}\/\$\{itemEntry\.id\}`\); onClose\(\); \}\}/);
+  assert.match(shellSource, /onClick=\{\(\) => \{ navigate\(routeOf\(entry\.id, itemEntry\.id\)\); onClose\(\); \}\}/);
   // The shell wires the drawer to the single close routine it owns; Escape
   // and the scrim taps resolve through the same onClose (MUI Modal defaults).
   assert.match(shellSource, /<SettingsDrawer open=\{drawerOpen\} onClose=\{closeDrawer\}/);
@@ -299,4 +300,50 @@ test("Brian's Nov 29 ruling: the ruled shell is owner-class — a member deep li
   assert.doesNotMatch(userSettingsBranch, /viewerRole/);
   // The role fact rides the member directory model of record.
   assert.match(mainSource, /import \{ viewerRole \} from "\.\/member-directory\.js";/);
+});
+
+test("member settings render a grouped full-page shell with agent controls and mobile navigation", () => {
+  const desktop = render(surfaces.UserSettingsShell, {
+    group: "you", item: "agent", data, actions, navigate, form: "desktop",
+  });
+  assert.match(desktop, /aria-label="Settings groups"/);
+  assert.match(desktop, />Your agent</);
+  assert.match(desktop, />Personal settings</);
+  assert.match(desktop, /aria-label="Settings — Your agent"/);
+  assert.match(desktop, /Agent/);
+
+  const mobile = render(surfaces.UserSettingsShell, {
+    group: "you", item: "agent", data, actions, navigate, form: "mobile",
+  });
+  assert.match(mobile, /aria-label="Open settings navigation"/);
+  assert.match(mobile, /aria-label="Settings — Your agent"/);
+  assert.doesNotMatch(mobile, /aria-label="Settings groups"/);
+});
+
+test("member agent settings expose rename, personality, and only genuine model choices", () => {
+  const initial = {
+    agent: { agentId: "agent-1", name: "Rosie" },
+    model: { state: "assigned", name: "Kids", providerClass: "native-mlx", modelId: "gemma4:e2b-mlx" },
+    profiles: [
+      { profileId: "p-kids", name: "Kids", providerClass: "native-mlx", modelId: "gemma4:e2b-mlx" },
+      { profileId: "p-glm", name: "GLM", providerClass: "local-server", modelId: "glm-5" },
+    ],
+    personality: { personality: { description: "Warm and direct.", guidance: ["Keep it brief."], version: 1 } },
+  };
+  const multiple = render(surfaces.MemberAgentSettings, { initial });
+  assert.match(multiple, /Agent name/);
+  assert.match(multiple, /Save name/);
+  assert.match(multiple, /Agent personality/);
+  assert.match(multiple, /How your agent talks/);
+  assert.match(multiple, /Save personality/);
+  assert.match(multiple, /Model/);
+  assert.match(multiple, /Kids/);
+  assert.match(multiple, /GLM/);
+
+  const single = render(surfaces.MemberAgentSettings, {
+    initial: { ...initial, profiles: [initial.profiles[0]] },
+  });
+  assert.doesNotMatch(single, /<h6[^>]*>Model</);
+  const singleText = single.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  assert.match(singleText, /One model option is available: Kids/);
 });

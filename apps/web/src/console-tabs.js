@@ -51,14 +51,14 @@ export const settingsGroups = [
 		label: 'AI',
 		items: [
 			{ id: 'agents', label: 'Agents', sections: ['Agent assignments'] },
-			// PORCH-174: agent personality, member-shaped — the plain editor
-			// of the member's own agent's personality (plain language only;
-			// the guided flow lives in the conversation).
-			{ id: 'personality', label: 'Personality', sections: ['Agent personality'] },
 			// LLM Settings: the hub admin's LLM endpoints (add/manage, PORCH-164)
 			// and the model profiles the admin defines and keeps available or
 			// withheld.
 			{ id: 'llm-settings', label: 'LLM Settings', sections: ['LLM endpoints', 'Model profiles'] },
+			// PORCH-184: the member's own personality editor moved home — the
+			// agent block in user settings (the specced home of the plain
+			// editor; pair 8). This governance shell carries hub
+			// administration only, never duplicate member surfaces.
 		],
 	},
 ];
@@ -109,9 +109,6 @@ export const consoleCapabilities = {
 	addLlmEndpoint: 'ai/llm-settings',
 	editLlmEndpoint: 'ai/llm-settings',
 	removeLlmEndpoint: 'ai/llm-settings',
-	// ai/personality (PORCH-174): the member's own agent personality, plain
-	// language only; the guided definition flow lives in the conversation.
-	editAgentPersonality: 'ai/personality',
 };
 
 /** Resolve the group/item pair for a deep-linkable settings route fragment
@@ -122,3 +119,70 @@ export function settingsRouteOf(group, item) {
 	const resolvedItem = resolvedGroup.items.find((entry) => entry.id === item) ?? resolvedGroup.items[0];
 	return { group: resolvedGroup.id, item: resolvedItem.id };
 }
+
+/**
+ * PORCH-184: the delegation gate over the governance shell, riding the ONE
+ * capability table (the social capability ladder — no new permission class
+ * the member family holds): every item carries its grant — either a console
+ * capability the ladder hands the viewer's role, or `role: 'owner'` for the
+ * surfaces only the network owner may reach (the AI governance surfaces and
+ * the network configuration; the hub admin of record is the owner). The
+ * delegated member sees exactly the granted surfaces and nothing more; a
+ * plain member rides nothing (the shell renders nowhere for them).
+ */
+export const settingsItemGrants = {
+	'platform/server': { role: 'owner' },
+	'platform/storage': { role: 'owner' },
+	'platform/updates': { role: 'owner' },
+	'platform/address': { role: 'owner' },
+	'social/invitations': { capability: ['invites_read', 'invite_issue', 'invite_revoke'] },
+	'social/members': { capability: ['members_read'] },
+	'social/families': { role: 'owner' },
+	'home/homes': { role: 'owner' },
+	'home/camera': { role: 'owner' },
+	'home/devices': { role: 'owner' },
+	'home/overwatch': { role: 'owner' },
+	'home/watchlists': { role: 'owner' },
+	'home/people': { role: 'owner' },
+	'ai/agents': { role: 'owner' },
+	'ai/llm-settings': { role: 'owner' },
+};
+
+/** Pure check: does the viewer's role hold the item's grant? Owner rides
+ * everything; a delegate rides only the capability-granted items; anything
+ * else rides nothing. */
+export function settingsItemAllowed(role, group, item) {
+	const grant = settingsItemGrants[`${group}/${item}`];
+	if (!grant) return role === 'owner'; // unknown item: owner-class by default
+	if (role === 'owner') return true;
+	if (role !== 'delegate') return false;
+	return Array.isArray(grant.capability) && grant.capability.some((capability) => capabilityLadderDelegate().includes(capability));
+}
+
+/** The delegate ladder's granted console capabilities (the ONE table's
+ * delegate rung; kept in lockstep with packages' membership capability
+ * ladder — the hub refuses with the same list). Pure. */
+export function capabilityLadderDelegate() {
+	return ['members_read', 'invites_read', 'invite_issue', 'invite_revoke', 'device_links_read', 'device_link_issue', 'device_link_revoke', 'member_remove'];
+}
+
+/** The settings groups a viewer's role may see, in ruled order, items
+ * filtered per the grants (pure; the shell renders navigation and the item
+ * switch from this resolved list only). */
+export function visibleSettingsGroups(role, groups = settingsGroups) {
+	return groups
+		.map((entry) => ({ ...entry, items: entry.items.filter((item) => settingsItemAllowed(role, entry.id, item.id)) }))
+		.filter((entry) => entry.items.length > 0);
+}
+/** The member's own settings shell: existing identity/device settings remain
+ * together, while agent controls have their ruled home in a separate item. */
+export const userSettingsGroups = [
+	{
+		id: 'you',
+		label: 'You',
+		items: [
+			{ id: 'agent', label: 'Your agent' },
+			{ id: 'personal', label: 'Personal settings' },
+		],
+	},
+];

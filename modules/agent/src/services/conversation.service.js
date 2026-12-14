@@ -35,6 +35,10 @@
  *     a remember/set-down landing anywhere): topic identity beside session
  *     identity; the member surfaces re-read their topics of record from the
  *     one store on arrival.
+ *   - `agent.renamed` (PORCH-184) — the member renamed their agent (the
+ *     entity of record moved): the member's surfaces render the new name
+ *     live (nav item, header) and the agent's standing context carries it
+ *     from the next turn (the identity line recomposes per turn).
  * Envelopes carry content only: no endpoint addresses, tokens, refs, other
  * members' keys.
  */
@@ -168,9 +172,13 @@ export class ConversationService {
    *     settled turn — the agent curates on its own as it works, and a
    *     member-protected topic refuses and audits (never a silent drop).
    *   now?: () => string,
+   *   memberNames?: ((dids: string[]) => Promise<Array<{ did: string, displayName: string | null }>>) | null,
+   *     The identity-plane member name resolver (PORCH-184, pair 3): the
+   *     identity line names the owning member from user info of record,
+   *     never an opaque identifier.
    * }} deps
    */
-  constructor({ inference, backend, agents, resolution, provenance, tools = null, authority = null, emit = null, curate = null, loopCap = null }) {
+  constructor({ inference, backend, agents, resolution, provenance, tools = null, authority = null, emit = null, curate = null, loopCap = null, memberNames = null }) {
     if (!agents || typeof agents.forMember !== "function") {
       throw new TypeError("ConversationService: the member agent entity service is required — creation gates the conversation");
     }
@@ -187,6 +195,11 @@ export class ConversationService {
     this.emit = typeof emit === "function" ? emit : null;
     // PORCH-173: the agent's own curation hook (see the curate dep doc).
     this.#curate = typeof curate === "function" ? curate : null;
+    // PORCH-184 (pair 3): the identity line's member-name resolver — the
+    // owning member rides every turn by name, resolved from user info of
+    // record (never an opaque identifier). Absent → the line carries the
+    // agent's own name alone (graceful, never blank).
+    this.#memberNames = typeof memberNames === "function" ? memberNames : null;
     // The user-entry emission rides the first inference call of the turn —
     // the runtime appends the member's input itself (the loop of record),
     // and by the time the seam opens, the honest entry (its own id, time,
@@ -254,6 +267,8 @@ export class ConversationService {
   #runtime;
   #pending = new Map();
   #curate;
+  // PORCH-184 (pair 3): the identity line's member-name resolver.
+  #memberNames;
   #loopCap;
   #loopCapNumber;
   #steering;
@@ -522,6 +537,9 @@ export class ConversationService {
   async #runTurn({ did, text, session, onEvent, guided = false, guidedKey = null }) {
     const turnId = randomUUID();
     const entity = this.#runtime.agentFor(did);
+    // PORCH-184: the identity line resolves the agent's name from the
+    // entity of record at turn composition (a rename carries from here on).
+    const identity = await this.agents.forMember(did);
     // The settled entries of THIS turn — sliced against the pre-turn tail
     // so the response records the honest appended rows (ids and times are
     // the stream's, not ours).
@@ -565,6 +583,10 @@ export class ConversationService {
         onSteered: (entry) => sink({ type: "conversation.entry", did, session, entry, steered: true }),
         // PORCH-168: the honest-capability law rides every turn's context —
         // capability questions answer from live registry verdicts.
+        // PORCH-184 (pair 3): the identity line rides every turn too — the
+        // agent's own name (from the member agent entity of record) and the
+        // owning member's name from user info of record, recomposed per
+        // turn so a rename carries from the next one.
         // PORCH-173: the remembered topics of record ride every turn's
         // context too — the carry-forward law. A fresh conversation's
         // assembly includes them even though its own session is empty: the
@@ -575,7 +597,7 @@ export class ConversationService {
         // PORCH-174: the guided personality-definition law rides the turn
         // the member's personality ask rides — one law, one conversation
         // pattern, no separate mechanism.
-        notes: [...(guided ? [PERSONALITY_GUIDE_LAW] : []), ...(await this.#turnNotes())],
+        notes: [...(guided ? [PERSONALITY_GUIDE_LAW] : []), ...(await this.#turnNotes()), ...(await this.#identityLine(did, identity?.name ?? null))],
         // PORCH-181 ac-4: the cap of record — configurable per member
         // (the option may resolve live); null rides the loop's default 50.
         ...(this.#loopCap !== null ? { maxToolTurns: await this.#loopCap(did) } : this.#loopCapNumber !== null ? { maxToolTurns: this.#loopCapNumber } : {}),
@@ -696,6 +718,37 @@ export class ConversationService {
    */
   async #turnNotes() {
     return [CAPABILITY_LAW];
+  }
+
+  /**
+   * PORCH-184 (pair 3, Brian Dec 13): the identity line of record — the
+   * agent's own name resolved from the member agent entity of record (the
+   * ONE source the agent settings block reads and writes; never a surface
+   * copy) and the owning member's name resolved from user info of record
+   * through the injected resolver (never an opaque identifier). It
+   * recomposes EVERY turn, so a rename carries from the next turn without
+   * a personality-version write and without touching history, and the name
+   * is never only a surface label.
+   * @returns {Promise<string[]>} the line (none when the agent is unknown)
+   */
+  async #identityLine(did, agentName) {
+    if (typeof agentName !== "string" || !agentName.trim()) return [];
+    let memberPart = "";
+    if (this.#memberNames) {
+      try {
+        const rows = await this.#memberNames([did]);
+        const mine = Array.isArray(rows) ? rows.find((row) => row?.did === did) : null;
+        if (typeof mine?.displayName === "string" && mine.displayName.trim()) {
+          memberPart = ` You belong to ${mine.displayName.trim()} — you know the member by name, from their user info of record.`;
+        }
+      } catch {
+        // An unreachable identity seam never errors a settled turn: the
+        // line rides with the agent's own name alone.
+      }
+    }
+    return [
+      `Identity of record: your name is “${agentName.trim()}” — the name comes from this agent's own settings and is current as of this turn, never only a label on a screen.` + memberPart,
+    ];
   }
 
   /** The default (standing) conversation record of record — minted on demand. */

@@ -122,7 +122,11 @@ export function assembleAgentModule(store, options = {}) {
   // PORCH-162: the per-member agent entity — the real naming/creation flow.
   // (Constructed ahead of the profile service: the removal guardrail reads
   // the member-chosen agent names for its plain-language refusals.)
-  const agents = new MemberAgentService(memberAgents, audit, now);
+  // PORCH-184: a rename fans the member-scoped `agent.renamed` envelope
+  // through the same emit seam the conversation uses.
+  const agents = new MemberAgentService(memberAgents, audit, now, options.conversationEmit
+    ? (memberId, projection) => options.conversationEmit(memberId, { type: "agent.renamed", agent: projection })
+    : null);
   const profiles = new ProfileService(inferenceProfiles, audit, {
     publishChange,
     // PORCH-169: the removal guardrail's reference stores — the assignment
@@ -217,6 +221,12 @@ export function assembleAgentModule(store, options = {}) {
     tools: toolRegistry,
     authority: authorityResolver,
     emit: options.conversationEmit ?? null,
+    // PORCH-184 (pair 3, sharpened): the identity line rides every turn —
+    // the agent's own name resolves from the member agent entity of record
+    // (the agent settings' ONE source) and the owning member's name from
+    // user info of record through this resolver (member names, never
+    // opaque identifiers).
+    memberNames: typeof options.memberNames === "function" ? options.memberNames : null,
     curate: (input) => (memberMemory ? memberMemory.agentCuratedTopic(input) : Promise.resolve({})),
     // PORCH-181 ac-4: the tool-call cap of record — default 50 at the
     // loop; the hub may set a member resolver or a fixed cap here

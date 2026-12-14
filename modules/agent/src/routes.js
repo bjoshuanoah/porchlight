@@ -41,8 +41,12 @@ export function createAgentRouter({ governance, member }) {
 
   // The member agent entity (PORCH-162): the real creation flow with the
   // member-chosen name, plus the entity read the top-level surfaces resolve.
+  // PORCH-184: the rename write path — pair 3's rename affordance in user
+  // settings writes the entity of record and applies live (fan-out + the
+  // next turn's identity line); no personality version, no history write.
   router.get("/me/agent", member.myAgent);
   router.post("/me/agent", member.createMyAgent);
+  router.put("/me/agent", member.renameMyAgent);
   router.post("/agents", governance.createMemberAgent);
 
   // Inference service discovery (PORCH-162): the scan that powers the
