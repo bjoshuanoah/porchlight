@@ -57,7 +57,7 @@ export class DeviceService {
    * rides this after ITS signed write verified the owner's device signature —
    * one registration code path, no parallel authorize rules).
    */
-  async registerForActor({ did, homeId, payload = {} } = {}) {
+  async registerForActor({ did, homeId, payload = {}, initialState = null, stateConfirmedAt = null } = {}) {
     const authorized = await this.homes.authorizeMember({ did, homeId });
     if (!isMembership(authorized.access)) {
       return fail("E_NOT_PERMITTED", ACCESS_OWNER_ONLY);
@@ -66,6 +66,9 @@ export class DeviceService {
     const name = cleanDeviceName(payload?.name);
     const capabilities = cleanCapabilities(payload?.capabilities);
     const adapter = cleanAdapter(payload?.adapter);
+    if (initialState !== null && (typeof initialState !== "object" || Array.isArray(initialState))) {
+      return fail("E_VALIDATION", "The device did not report a usable state.");
+    }
     const device = {
       _id: `dev_${crypto.randomUUID()}`,
       homeId,
@@ -73,8 +76,8 @@ export class DeviceService {
       name,
       capabilities,
       adapter,
-      lastKnownState: null,
-      stateConfirmedAt: null,
+      lastKnownState: initialState,
+      stateConfirmedAt: initialState === null ? null : (stateConfirmedAt ?? this.now()),
       lastCommandAt: null,
       lastCommandResult: null,
       unreachable: null,
@@ -82,6 +85,16 @@ export class DeviceService {
       createdAt: this.now(),
     };
     await this.devices.insertOne(device);
+    if (initialState !== null) {
+      await this.audit.record({
+        type: "state-source-change",
+        homeId,
+        deviceId: device._id,
+        actorIdentityRef: did,
+        detail: { source: "read-back", state: initialState },
+        outcome: "confirmed",
+      });
+    }
     return { device: this.view(device) };
   }
 
@@ -330,9 +343,8 @@ export class DeviceService {
 
   /** THE single command path (member, scene, automation alike). */
   async #dispatch({ device, command, actorIdentityRef, detail, deviceSignature, _source }) {
-    const verbs = await this.adapters.commandsFor(device);
     const commandValid = validCommandShape(command);
-    if (!verbs.includes(command)) {
+    if (!(await this.adapters.supportsCommand(device, command))) {
       await this.audit.record({
         type: "command",
         homeId: device.homeId,

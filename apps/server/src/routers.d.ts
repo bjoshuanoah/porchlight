@@ -456,6 +456,18 @@ declare module "@porchlight/home" {
     onEvent: (detection: Record<string, unknown>) => Promise<unknown>;
   }): { status(): Record<string, unknown>; close(): Promise<void> };
   export function createHttpEngineAdapter(options: { baseUrl: string }): EngineAdapter;
+  /** PORCH-185: hub-side matter.js adapter; controller creation stays lazy until a Matter confirm. */
+  export class MatterAdapter {
+    constructor(options: { controller: object | Promise<object> | (() => Promise<object>) });
+    close(): Promise<void>;
+  }
+  export function createMatterController(options?: {
+    id?: string;
+    adminFabricLabel?: string;
+    adminVendorId?: number;
+    storagePath?: string;
+  }): Promise<object>;
+
   export function assembleHomeModule(
     store: { collection(name: string): unknown },
     options?: {
@@ -495,6 +507,8 @@ declare module "@porchlight/home" {
       onEngineEvent?: (handler: (detection: Record<string, unknown>) => Promise<unknown>) => void;
       /** PORCH-161: the device-discovery seam implementations; absent/empty fails closed. */
       discoveries?: DeviceDiscoveries;
+      /** PORCH-185: hub-side Matter commissioning and device adapter. */
+      matterAdapter?: MatterAdapter;
       /** PORCH-160: the camera-class scan pipeline; absent fails closed. */
       cameraDiscoveries?: {
         size: number;
