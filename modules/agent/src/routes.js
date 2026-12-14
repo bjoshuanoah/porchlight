@@ -104,9 +104,8 @@ export function createAgentRouter({ governance, member }) {
   // remember/set-down riding the pair-7 protected-curation path above.
   router.get("/me/topics", member.listTopics);
 
-  // PORCH-173: member memory management — the honest view of what the
-  // member's agent carries (full history read-only, remembered topics with
-  // attribution, essentials) and the member's own remember/set-down writes.
+  // PORCH-173: member memory view — full history (read-only) and remembered
+  // topics with attribution, plus the member's own remember/set-down writes.
   // The member's choices are protected curation of record; agent curation
   // never overrides them (refusals audit hub-side). No admin path exists:
   // administration never reads a member's memory.

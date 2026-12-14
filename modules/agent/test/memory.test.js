@@ -166,7 +166,7 @@ test("ac-1 (PORCH-176): the member-visible topics render named from the one stor
   assertMemberVisible(read);
 });
 
-test("ac-3: the honest view renders the three phases with attribution — and nothing member-visible carries what must never render", async () => {
+test("ac-1: the member memory view is limited to agent identity, topics, and history", async () => {
   const { mod } = await setupHub();
   const backend = mod.conversationService.backend;
   await seedTopic(backend, MEMBER, "weekend", [["user", "Shed paint"], ["agent", "Noted — sage green."]]);
@@ -180,8 +180,9 @@ test("ac-3: the honest view renders the three phases with attribution — and no
   assert.deepEqual([weekend.setBy, weekend.state], ["member", "remember"],
     "the member's protected curation holds through the agent's post-turn curation attempt (the refusal never rewrites their choice)");
 
-  // Essentials: the per-member always-present document, plain language.
-  assert.ok(typeof view.essentials.identity === "string" && view.essentials.identity.length > 0);
+  // The endpoint is a projection of member-visible data, not the runtime's
+  // agent-internal context store.
+  assert.deepEqual(Object.keys(view).sort(), ["agent", "history", "topics"]);
 
   // Full history: every word, read-only, newest window with a cursor.
   assert.equal(view.history.hasMore, false);
@@ -255,7 +256,7 @@ test("ac-3 over the REST vertical: GET /me/memory and POST /me/memory/topics rid
     const view = await call("/me/memory", { token });
     assert.equal(view.status, 200);
     assert.equal(view.body.topics.some((t) => t.topic === "weekend" && t.setBy === "member"), true);
-    assert.ok(view.body.essentials.identity.length > 0);
+    assert.deepEqual(Object.keys(view.body).sort(), ["agent", "history", "topics"]);
     assertMemberVisible(view.body);
 
     const setDown = await call("/me/memory/topics", { method: "POST", token, body: { topic: "weekend", action: "set-down" } });

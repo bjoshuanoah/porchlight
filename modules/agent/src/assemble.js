@@ -234,10 +234,9 @@ export function assembleAgentModule(store, options = {}) {
     loopCap: options.agentLoopCap ?? null,
   });
 
-  // PORCH-173: member memory management — the honest view (full history,
-  // remembered topics with attribution, essentials) and the member's own
-  // remember/set-down writes over the conversation's ONE runtime; agent
-  // curation refusals audit here like delegation refusals.
+  // PORCH-173: member memory management — the history and topic view plus
+  // the member's own remember/set-down writes over the conversation's ONE
+  // runtime; agent curation refusals audit here like delegation refusals.
   memberMemory = new MemberMemoryService({
     conversations: conversationService,
     agents,
