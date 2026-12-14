@@ -44,6 +44,22 @@ test("realtime: per-origin isolation — an origin's events reach only that orig
   assert.equal(chB.delivered.length, 0);
 });
 
+test("realtime: surface visibility controls reach only live origin members and never enter content replay", async () => {
+  const fx = realtimeFixture();
+  const member = await fx.admit({ networkId: "net_family", did: "did_member", device: device("dev_member") });
+  const seen = [];
+  await fx.realtime.subscribe({
+    token: member.accessToken,
+    networkId: "net_family",
+    channel: { id: "visibility-channel", emit: (event) => seen.push(event), close: () => {} },
+  });
+  const event = { type: "surface.visibility.updated", content: { surface: "home", enabled: true } };
+  await fx.realtime.broadcastControl("net_family", event);
+  assert.deepEqual(seen, [event]);
+  const replay = await fx.realtime.catchUp({ accessToken: member.accessToken, since: null });
+  assert.deepEqual(replay.events, [], "control-plane changes never enter the content replay stream");
+});
+
 test("realtime: payload privacy — envelopes carry content only, vote writes emit nothing (ac-2)", async () => {
   const fx = realtimeFixture();
   const ownerDevice = device("dev_owner");

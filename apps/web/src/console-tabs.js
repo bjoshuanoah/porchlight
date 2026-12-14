@@ -32,7 +32,7 @@ export const settingsGroups = [
 		id: 'home',
 		label: 'Home Management',
 		items: [
-			{ id: 'homes', label: 'Homes', sections: ['Rooms and areas'] },
+			{ id: 'homes', label: 'Homes', sections: ['Rooms and areas', 'Surface visibility'] },
 			{ id: 'camera', label: 'Camera', sections: ['Cameras'] },
 			{ id: 'devices', label: 'Devices', sections: ['Devices'] },
 			// The security items keep two entry points: the same component
@@ -135,6 +135,7 @@ export const settingsItemGrants = {
 	'platform/storage': { role: 'owner' },
 	'platform/updates': { role: 'owner' },
 	'platform/address': { role: 'owner' },
+	'platform/visibility': { role: 'owner' },
 	'social/invitations': { capability: ['invites_read', 'invite_issue', 'invite_revoke'] },
 	'social/members': { capability: ['members_read'] },
 	'social/families': { role: 'owner' },

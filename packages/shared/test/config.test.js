@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { CONFIG_SCHEMA_VERSION, DEFAULT_CONFIG, loadConfig, normalizeConfig, saveConfig } from "../src/index.js";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -84,6 +84,30 @@ test("normalizeConfig: identity.adoptionEnabled defaults false — and one flip 
   const enabled = normalizeConfig({ ...freshConfig(), identity: { adoptionEnabled: true } });
   assert.equal(enabled.identity.adoptionEnabled, true);
   assert.equal(enabled.hub.httpPort, 8710);
+});
+
+test("PORCH-186: reading a legacy config supplies visibility defaults without rewriting the file", () => {
+  const root = mkdtempSync(join(tmpdir(), "porchlight-visibility-"));
+  const path = join(root, "config.json");
+  const legacy = JSON.stringify({ schemaVersion: CONFIG_SCHEMA_VERSION, hub: {} });
+  try {
+    writeFileSync(path, legacy);
+    assert.deepEqual(loadConfig(root).surfaceVisibility, { home: false, security: false });
+    assert.equal(readFileSync(path, "utf8"), legacy);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("PORCH-186: visibility defaults off for legacy configs and validates independent boolean toggles", () => {
+  const legacy = normalizeConfig({ schemaVersion: CONFIG_SCHEMA_VERSION, hub: {} });
+  assert.deepEqual(legacy.surfaceVisibility, { home: false, security: false });
+  const enabled = normalizeConfig({ ...freshConfig(), surfaceVisibility: { home: true, security: false } });
+  assert.deepEqual(enabled.surfaceVisibility, { home: true, security: false });
+  assert.throws(
+    () => normalizeConfig({ ...freshConfig(), surfaceVisibility: { home: "yes", security: false } }),
+    /surfaceVisibility\.home must be a boolean/,
+  );
 });
 
 test("config round-trips through disk and re-normalizes on load (runtime config is the single source of truth)", () => {

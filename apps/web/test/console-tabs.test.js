@@ -59,4 +59,6 @@ test("PORCH-184 delegation exposes only existing granted governance surfaces", (
 	assert.equal(settingsItemAllowed("delegate", "home", "homes"), false);
 	assert.equal(settingsItemAllowed("delegate", "social", "invitations"), true);
 	assert.equal(settingsItemAllowed("delegate", "social", "members"), true);
+	assert.equal(settingsItemAllowed("owner", "home", "homes"), true);
+	assert.equal(settingsItemAllowed("delegate", "home", "homes"), false);
 });

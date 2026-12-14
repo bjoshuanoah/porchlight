@@ -385,6 +385,13 @@ export class RealtimeService {
     };
   }
 
+
+  /** Ephemeral control-plane events share the live origin channel but never enter the content replay log. */
+  async broadcastControl(networkId, envelope) {
+    for (const channel of this.channels.values()) {
+      if (channel.networkId === String(networkId)) channel.emit(envelope);
+    }
+  }
   /** Every live channel (owner-console/shutdown diagnostics). */
   channelsFor(networkId) {
     return [...this.channels.values()].filter((channel) => channel.networkId === networkId);
