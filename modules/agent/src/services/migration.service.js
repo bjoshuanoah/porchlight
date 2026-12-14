@@ -252,6 +252,9 @@ export function validateExport(doc) {
     if (typeof ud.text !== "string" || ud.text.trim().length === 0) {
       return fail("E_MIGRATION_REJECTED", "The export's userDescription.text must be the plain-language document (non-empty).");
     }
+    if (ud.text.trim().length > USER_DESCRIPTION_MAX) {
+      return fail("E_MIGRATION_REJECTED", `The export's userDescription.text is too long — keep the document brief (${USER_DESCRIPTION_MAX} characters).`);
+    }
     if (ud.at !== undefined && !isIso(ud.at)) {
       return fail("E_MIGRATION_REJECTED", "The export's userDescription.at must be an ISO-8601 timestamp when present.");
     }
