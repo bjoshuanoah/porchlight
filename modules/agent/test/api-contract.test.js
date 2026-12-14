@@ -166,8 +166,13 @@ test("the member identity read is names, never DIDs (PORCH-167): /me/agent and /
     assert.equal(created.status, 200);
     const agentRead = await call(port, "/me/agent", { token: member });
     assert.equal(agentRead.status, 200);
-    assert.deepEqual(Object.keys(agentRead.body.agent ?? {}).sort(), ["agentId", "createdAt", "name"],
-      "the identity projection of record is the {agentId, createdAt, name} projection — no member id, no DID");
+    assert.deepEqual(Object.keys(agentRead.body.agent ?? {}).sort(),
+      // PORCH-199 (pair 9): the member's OWN settings read carries the
+      // description document ({description, descriptionUpdatedAt}) beside
+      // the identity projection — the settings editor's render of record.
+      // No member id, no DID: the DID sweep below holds.
+      ["agentId", "createdAt", "description", "descriptionUpdatedAt", "name"],
+      "the member's own read carries the identity projection plus the description document");
 
     const view = await call(port, "/me/model", { token: member });
     const conversation = await call(port, "/me/conversation", { token: member });

@@ -33,6 +33,7 @@ import { JobsService, fireComposition } from "./services/jobs.service.js";
 import { createJobsTools } from "./tools/jobs-tools.js";
 import { ToolRegistry, toolContractImplementation } from "@porchlight/agent-runtime";
 import { createGatedTool } from "./tools/gates.js";
+import { createIdentityTools } from "./tools/identity-tools.js";
 
 /**
  * Agent module assembly (PORCH-148). Builds the full route → controller →
@@ -275,6 +276,9 @@ export function assembleAgentModule(store, options = {}) {
     // jailed workspace path (quota-accounted, per-member isolated) —
     // the workspace is the landing home of record.
     workspace,
+    // PORCH-199 (pair 9): the user-description material seeds the member's
+    // starting description through the member agent entity of record.
+    agents,
     now,
   });
   const roster = new RosterService({
@@ -311,6 +315,17 @@ export function assembleAgentModule(store, options = {}) {
     ...(options.imagesFetch ? { fetch: options.imagesFetch } : {}),
   });
   const sharedRegistry = new ToolRegistry();
+  // PORCH-199 (pair 9): the identity tool family — update_my_description
+  // rides the registry verbatim: always-declared core tooling
+  // (identity-adjacent — never owner-gated, never egress-class), declared
+  // and executable for every member in every turn, the write audited and
+  // the brief in-conversation notice fanned on the conversation emit seam.
+  // It registers on the SHARED registry so the same instance stands
+  // whether or not a home surface wired the delegation layer (the
+  // delegation service composes onto this same registry).
+  for (const impl of createIdentityTools({ agents, emit: options.conversationEmit ?? null })) {
+    sharedRegistry.register(impl);
+  }
   // PORCH-192: the artifacts family's contract implementations over the
   // PDF compositor, the image generation service, and the workspace seam.
   const artifactsTools = createArtifactsTools({ pdf: pdfCompositor, images: imageGenerator, workspace });
@@ -433,6 +448,13 @@ export function assembleAgentModule(store, options = {}) {
     // beside the identity line at the same turn-composition seam —
     // households, roles, relationships, and reachable homes by name only.
     household: householdContext,
+    // PORCH-199 (pair 9): the migration-row resolver behind the first-chat
+    // predicate — a migrated member never fires the guided offer, even
+    // before their seeded description is read back.
+    migrated: async (memberId) => {
+      const state = await migration.stateFor(memberId);
+      return state?.state === "migrated";
+    },
     curate: (input) => (memberMemory ? memberMemory.agentCuratedTopic(input) : Promise.resolve({})),
     // PORCH-181 ac-4: the tool-call cap of record — default 50 at the
     // loop; the hub may set a member resolver or a fixed cap here

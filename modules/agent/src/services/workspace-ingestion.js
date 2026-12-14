@@ -146,6 +146,48 @@ function topicRows(entries) {
 }
 
 /**
+ * PORCH-199 (pair 9): the user-description material of record a workspace
+ * may carry — the source runtime's user.md document and its equivalent
+ * persona-of-the-user material. Candidate zip entries: the user.md
+ * document family (the nanobot-class layout's own name for this document;
+ * basename `user.md` or an explicit user-description variant). JSON
+ * persona-of-the-user material rides the parsed documents' `user` /
+ * `personaOfUser` objects (the string `about`-family fields).
+ * Unattributable material blocks nothing: it simply does not land.
+ */
+const PERSONA_USER_FIELDS = ["user", "personaOfUser", "about_user", "aboutUser"];
+const USER_ABOUT_FIELDS = ["about", "bio", "description", "summary", "persona", "notes", "text", "content"];
+/** The user.md document family's own basename (the nanobot-class layout's name for the document, plus the explicit description variants). */
+const USER_MD_BASENAME = /^user(?:[-_. ]?desc(?:ription)?)?\.md$/i;
+
+/**
+ * The user-description text a workspace carries, if any (one document per
+ * member — the first attributable material in deterministic zip order wins;
+ * whitespace-trimmed, bounded later by the seeding path).
+ * @returns {{ text: string, origin: string, at?: string } | null}
+ */
+export function userDescriptionOf(files, parsed = []) {
+	for (const file of files) {
+		const base = file.name.split(/[\\/]/).pop() ?? "";
+		if (/\.md$/i.test(base) && USER_MD_BASENAME.test(base)) {
+			const text = textOf(file.text).trim();
+			if (text) return { text, origin: file.name };
+		}
+	}
+	for (const { value, name } of parsed) {
+		for (const holder of PERSONA_USER_FIELDS) {
+			const block = value?.[holder];
+			if (!block || typeof block !== "object" || Array.isArray(block)) continue;
+			for (const field of USER_ABOUT_FIELDS) {
+				const text = textOf(block[field]).trim();
+				if (text) return { text, origin: `${name}#${holder}.${field}` };
+			}
+		}
+	}
+	return null;
+}
+
+/**
  * Parse one owner-provided workspace zip into the artifact consumed by the
  * existing migration landing path. The zip bytes are not returned or stored.
  */
@@ -226,6 +268,12 @@ export function ingestWorkspaceZip(input, { memberId } = {}) {
     // only — the landing writes them through the workspace seam and the
     // zip bytes themselves are never retained).
     files: fileMaterial,
+    // PORCH-199 (pair 9): the user-description material of record — the
+    // source runtime's user.md document (and its persona-of-the-user
+    // equivalents) mapped into the member's starting description at the
+    // landing. Absent → the key never rides (unattributable material
+    // blocks nothing).
+    ...(userDescriptionOf(files, parsed) ? { userDescription: userDescriptionOf(files, parsed) } : {}),
   };
 }
 

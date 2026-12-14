@@ -1587,6 +1587,58 @@ export function PersonalityEditor({ actions, navigate, initial = null }) {
     </Paper>
   );
 }
+/**
+ * PORCH-199 (pair 9): the description editor of record — the agent block's
+ * plain editor for the member's own description document (the same block
+ * carrying the agent rename). Plain language only: prose in, prose out;
+ * system internals, schema fields, and template syntax render nowhere. The
+ * save rides the ONE entity write of record (PUT agent/me/agent/description),
+ * applies from the agent's next turn, never rewrites history, and never
+ * writes a personality version.
+ */
+function DescriptionEditor({ agent, busy, setBusy, onSaved, setError, actions }) {
+  const [description, setDescription] = useState(agent?.description ?? "");
+  const [savedAt, setSavedAt] = useState(agent?.descriptionUpdatedAt ?? null);
+  const [localError, setLocalError] = useState("");
+  const [savedFlash, setSavedFlash] = useState(false);
+
+  const save = async (event) => {
+    event.preventDefault();
+    setBusy(true);
+    setLocalError("");
+    setError("");
+    try {
+      const result = await actions?.saveMyAgentDescription(description);
+      const saved = result?.agent ?? result;
+      onSaved?.(saved);
+      setSavedAt(saved?.descriptionUpdatedAt ?? null);
+      setSavedFlash(true);
+      window.setTimeout(() => setSavedFlash(false), 2500);
+    } catch (failure) {
+      setLocalError(messageOf(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const dirty = description.trim() !== String(agent?.description ?? "").trim();
+  return (
+    <Box component="form" onSubmit={save} sx={{ mt: 2, borderTop: "1px solid", borderColor: "divider", pt: 2 }} data-testid="agent-description-editor">
+      <Typography variant="subtitle2" gutterBottom>What your agent knows about you</Typography>
+      <TextField fullWidth multiline minRows={4} label="Your description — your words, plain language"
+        value={description} onChange={(event) => setDescription(event.target.value)} />
+      {savedAt && <Typography variant="caption" sx={{ color: "text.muted", display: "block", mt: 0.5 }}>
+        {`Last saved · ${new Date(savedAt).toLocaleString()}`}
+      </Typography>}
+      <Button type="submit" variant="contained" disabled={busy || !description.trim() || !dirty} sx={{ mt: 1 }}>Save description</Button>
+      {savedFlash && <Typography variant="body2" data-testid="description-saved" sx={{ color: "text.secondary", mt: 0.5 }}>
+        Saved — your agent reads it from their very next exchange.
+      </Typography>}
+      {localError && <Alert severity="warning" sx={{ mt: 1 }}>{localError}</Alert>}
+    </Box>
+  );
+}
+
 export function MemberAgentSettings({ actions, initial = null }) {
   const [agent, setAgent] = useState(initial?.agent ?? null);
   const [model, setModel] = useState(initial?.model ?? null);
@@ -1661,6 +1713,7 @@ export function MemberAgentSettings({ actions, initial = null }) {
           <Button type="submit" variant="contained" disabled={busy || !name.trim() || name.trim() === agent.name} sx={{ mt: 1 }}>Save name</Button>
         </Box>
         : <Typography color="text.secondary">Name your agent in the conversation to make it yours.</Typography>}
+      {agent && <DescriptionEditor agent={agent} busy={busy} setBusy={setBusy} error={error} setError={setError} onSaved={setAgent} actions={actions} />}
       {memberModelChoiceVisible(profiles)
         ? <Box sx={{ mt: 2 }}>
           <Typography variant="subtitle2" gutterBottom>Model</Typography>

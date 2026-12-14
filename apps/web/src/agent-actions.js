@@ -74,6 +74,13 @@ export function createAgentActions({ active } = {}) {
     renameMyAgent: (name) => request(connection(), "agent/me/agent", {
       method: "PUT", body: JSON.stringify({ name }),
     }),
+    // PORCH-199 (pair 9): the description write of record — the settings
+    // agent block's plain editor saves prose onto the member agent entity
+    // ({description, descriptionUpdatedAt}); the edit applies from the
+    // agent's next turn.
+    saveMyAgentDescription: (description) => request(connection(), "agent/me/agent/description", {
+      method: "PUT", body: JSON.stringify({ description }),
+    }),
 
     // PORCH-165/172: the member agent's conversation — the conversations
     // list (a projection over the runtime session index), one

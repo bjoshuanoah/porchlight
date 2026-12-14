@@ -30,6 +30,15 @@ export const agentModels = {
       createdAt: { type: "string" },
       /** Actor DID of the creator (the member or the admin). */
       createdBy: { type: "string" },
+      /**
+       * PORCH-199 (pair 9): the member's ONE plain-language description of
+       * themselves — the document the standing context composes full-fidelity
+       * at every turn. One document per member; no tiering, no summary, no
+       * parallel store. Never rendered to the hub owner (no owner read path).
+       */
+      description: { type: "string" },
+      /** PORCH-199: the description's last write time (ISO-8601). */
+      descriptionUpdatedAt: { type: "string" },
     },
   },
 

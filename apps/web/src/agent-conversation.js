@@ -24,6 +24,10 @@ export const CONVERSATION_EVENT_TYPES = [
   "conversation.tool_call_end",
   "conversation.provider_retry",
   "conversation.turn_end",
+  // PORCH-199 (pair 9): the brief in-conversation notice of record — the
+  // agent's audited description write announces itself in the pane the
+  // turn it happens.
+  "conversation.notice",
 ];
 
 /** The closed family of activity events the hub relays live (PORCH-181). */
@@ -300,6 +304,19 @@ export function applyConversationEvent(state, envelope) {
     if (!entry?.id) return state;
     if (state.entries.some((row) => row.entry.id === entry.id)) return state; // replay: idempotent
     return { ...state, entries: [...state.entries, rowOf(entry, null, target)] };
+  }
+  // PORCH-199 (pair 9): the brief in-conversation notice — the agent's
+  // audited description write announces itself in the pane the turn it
+  // happens (a notice row in the scroll, never a store entry: a reload
+  // renders the history's own records, the write's tool row among them).
+  if (envelope.type === "conversation.notice") {
+    const text = typeof envelope.text === "string" && envelope.text.trim() ? envelope.text.trim() : null;
+    const noticeId = envelope.turnId ?? `notice-${envelope.notice ?? "updated"}`;
+    if (!text || state.entries.some((row) => row.noticeId === noticeId)) return state; // replay: idempotent
+    return {
+      ...state,
+      entries: [...state.entries, { noticeId, entry: { id: noticeId, notice: true, noticeKind: envelope.notice ?? "updated", text, at: envelope.at ?? null } }],
+    };
   }
   if (envelope.type === "conversation.entry") {
     const entry = envelope.entry;

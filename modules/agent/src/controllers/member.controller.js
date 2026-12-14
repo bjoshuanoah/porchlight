@@ -83,12 +83,21 @@ export class MemberController {
     });
   };
 
-  /** GET /me/agent — the member's agent entity (the member-chosen name top-level surfaces render), or null before it exists. */
+  /** GET /me/agent — the member's agent entity (the member-chosen name top-level surfaces render), or null before it exists. PORCH-199: the member's OWN read carries the description document ({description, descriptionUpdatedAt}) — the settings editor renders it. */
   myAgent = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
       const agent = await this.agents.forMember(did);
-      return { agent: agent ? { agentId: agent._id, name: agent.name, createdAt: agent.createdAt } : null };
+      return {
+        agent: agent
+          ? {
+              agentId: agent._id,
+              name: agent.name,
+              createdAt: agent.createdAt,
+              ...(typeof agent.description === "string" ? { description: agent.description, descriptionUpdatedAt: agent.descriptionUpdatedAt ?? null } : { description: null, descriptionUpdatedAt: null }),
+            }
+          : null,
+      };
     });
   };
 
@@ -109,6 +118,16 @@ export class MemberController {
       const body = typeof req.body === "object" && req.body !== null ? req.body : {};
       const renamed = await this.agents.rename({ actorDid: did, name: body.name });
       return { agent: renamed };
+    });
+  };
+
+  /** PUT /me/agent/description {description} (PORCH-199, pair 9) — the member's description write of record: the settings agent block's plain editor saves prose onto the member agent entity ({description, descriptionUpdatedAt}), the edit applies from the agent's next turn, and it never rewrites history or writes a personality version. Member-scoped throughout. */
+  myDescriptionSave = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#memberDid(req);
+      const body = typeof req.body === "object" && req.body !== null ? req.body : {};
+      const saved = await this.agents.saveMyDescription({ actorDid: did, description: body.description, via: "settings" });
+      return { agent: saved };
     });
   };
 
