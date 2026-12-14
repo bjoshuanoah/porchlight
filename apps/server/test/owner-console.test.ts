@@ -777,3 +777,39 @@ test("PORCH-093: the lifecycle route family serves the author edit, the comment 
   assert.equal(reRestoreRes.status, 404);
   assert.equal(reRestoreRes.body.code, "E_TOMBSTONE_NOT_FOUND");
 });
+test("PORCH-186: surface visibility API is registered on the running hub and persists owner flips", async (t) => {
+  const hub = testHub();
+  t.after(hub.close);
+  const port = await hub.port;
+  const owner = await bootOwner(port);
+  const route = `${OWNER_CONSOLE}/surface-visibility`;
+
+  const anonymous = await call(port, route);
+  assert.equal(anonymous.status, 401);
+
+  const initial = await call(port, route, { headers: owner.auth });
+  assert.equal(initial.status, 200);
+  assert.deepEqual(initial.body.surfaceVisibility, { home: false, security: false });
+
+  const changed = await call(port, route, {
+    method: "PUT",
+    headers: owner.auth,
+    body: JSON.stringify({ surface: "home", enabled: true }),
+  });
+  assert.equal(changed.status, 200, JSON.stringify(changed.body));
+  assert.deepEqual(changed.body.surfaceVisibility, { home: true, security: false });
+
+  const readBack = await call(port, route, { headers: owner.auth });
+  assert.equal(readBack.status, 200);
+  assert.deepEqual(readBack.body.surfaceVisibility, { home: true, security: false });
+
+  const audit = await call(port, `${OWNER_CONSOLE}/audit`, { headers: owner.auth });
+  assert.equal(audit.status, 200);
+  const change = (audit.body.events as Json[]).find((event) => event.action === "surface_visibility") as Json;
+  const detail = change.detail as Json;
+  assert.equal(detail.actor, owner.did);
+  assert.equal(detail.surface, "home");
+  assert.equal(detail.old, false);
+  assert.equal(detail.new, true);
+  assert.match(String(detail.timestamp), /^\d{4}-\d{2}-\d{2}T.+Z$/);
+});

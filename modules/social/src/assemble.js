@@ -256,7 +256,7 @@ export function assembleSocialModule(store, options = {}) {
     ? new SurfaceVisibilityService({
       readConfig: options.surfaceVisibility.read,
       writeConfig: options.surfaceVisibility.write,
-      audit,
+      audit: auditService,
       realtime: realtimeService,
     })
     : null;
