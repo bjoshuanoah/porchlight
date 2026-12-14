@@ -19,6 +19,8 @@ declare module "@porchlight/identity" {
       }>;
       /** Member display names by DID for the owner's member directory (PORCH-029); rows carry the avatar stamps (PORCH-070). */
       namesFor(dids: string[]): Promise<Array<{ did: string; displayName: string | null; avatar: Record<string, unknown> | null }>>;
+      /** PORCH-187: owner roster member projection through identity services. */
+      memberRoster(): Promise<Array<{ memberId: string; memberName: string }>>;
       /** PORCH-138: the existing-identity resolve the grant flow rides (never a mint). */
       resolveByDid(did: string): Promise<{ did: string; displayName: string } | null>;
       /** The hub's first account (bootstrap offer row) — the hub-admin fact resolves against it. */
@@ -795,6 +797,8 @@ declare module "@porchlight/agent" {
       familyFacts?: { familiesForMember?: (did: string) => Promise<Array<{ _id: string; parentIdentityRefs?: string[]; memberIdentityRefs?: string[]; [key: string]: unknown }>> };
       /** PORCH-169: the identity-plane member-name resolver the profile removal guardrail's plain-language refusals ride (member names, never DIDs). */
       memberNames?: (dids: string[]) => Promise<Array<{ did: string; displayName: string | null }>>;
+      /** PORCH-187: owner roster member projection through identity services. */
+      memberRoster?: () => Promise<Array<{ memberId?: string; did?: string; memberName?: string; displayName?: string; name?: string }>>;
       /** The live-apply change seam (every profile write publishes). */
       onProfileChange?: (event: object) => void;
       /** The member's agent type resolver; default the household-member agent. */

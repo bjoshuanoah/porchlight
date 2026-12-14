@@ -44,6 +44,7 @@ import {
 // PORCH-182: the rebuilt member agent chat surface — the driftless parity
 // surface and its sidebar/streams/composer/topics components.
 import { AgentChatSurface } from "./agent-chat-surface.jsx";
+import { OwnerAgentRoster } from "./agent-roster.jsx";
 import { viewerRole } from "./member-directory.js";
 import {
   MEMBER_AGENT_TYPE_LABEL, PROVIDER_CLASSES, advancedFormReady, agentTypeLabel,
@@ -1409,6 +1410,8 @@ export function Agent({ data = null, actions, scope = "all" }) {
   const [adminBusy, setAdminBusy] = useState(false);
   const [assignError, setAssignError] = useState("");
   const [memberNames, setMemberNames] = useState(null);
+  const [roster, setRoster] = useState(null);
+  const [rosterError, setRosterError] = useState("");
   // PORCH-164: LLM Settings endpoint management state — the endpoints of
   // record with their live state, the add/edit/delete acts riding the SAME
   // endpoint vertical hub-side.
@@ -1428,6 +1431,17 @@ export function Agent({ data = null, actions, scope = "all" }) {
     } catch (failure) {
       setModel(null);
       setMemberError(messageOf(failure));
+    }
+  };
+  const reloadRoster = async () => {
+    if (typeof actions?.loadAgentRoster !== "function") return;
+    setRosterError("");
+    try {
+      const listed = await actions.loadAgentRoster();
+      setRoster(Array.isArray(listed?.rows) ? listed.rows : []);
+    } catch (failure) {
+      setRoster(null);
+      setRosterError(messageOf(failure));
     }
   };
 
@@ -1484,6 +1498,7 @@ export function Agent({ data = null, actions, scope = "all" }) {
           setEndpointsError(messageOf(failure));
         }
       }
+      if (!stale) void reloadRoster();
     })();
     return () => { stale = true; };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps — one mount pass
@@ -1641,6 +1656,51 @@ export function Agent({ data = null, actions, scope = "all" }) {
       setAdminBusy(false);
     }
   };
+  const createRosterAgent = async (row, name) => {
+    setAdminBusy(true);
+    setRosterError("");
+    try {
+      await actions.createRosterAgent(row.memberId, name);
+      await reloadRoster();
+    } catch (failure) {
+      setRosterError(messageOf(failure));
+    } finally {
+      setAdminBusy(false);
+    }
+  };
+
+  const renameRosterAgent = async (row, name) => {
+    setAdminBusy(true);
+    setRosterError("");
+    try {
+      await actions.renameRosterAgent(row.memberId, name);
+      await reloadRoster();
+    } catch (failure) {
+      setRosterError(messageOf(failure));
+    } finally {
+      setAdminBusy(false);
+    }
+  };
+
+  const assignRosterProfile = async (row, profileId) => {
+    const ok = await assign({ memberId: row.memberId }, profileId);
+    if (ok) await reloadRoster();
+  };
+
+  const migrateRosterAgent = async (row, file) => {
+    setAdminBusy(true);
+    setRosterError("");
+    try {
+      await actions.migrateRosterAgent(row.memberId, file);
+      await reloadRoster();
+    } catch (failure) {
+      setRosterError(messageOf(failure));
+      await reloadRoster();
+    } finally {
+      setAdminBusy(false);
+    }
+  };
+
 
   const revoke = async (row) => {
     setAdminBusy(true);
@@ -1686,6 +1746,17 @@ export function Agent({ data = null, actions, scope = "all" }) {
           <Typography variant="body2" sx={{ color: "text.secondary", mb: 1.5 }}>
             Model profiles decide where your household's agents think. The hub admin defines them and keeps them available or withheld; parents narrow what their members' agents may use, inside the family organizer.
           </Typography>
+          <OwnerAgentRoster
+            rows={roster ?? []}
+            profiles={adminProfiles ?? []}
+            error={rosterError}
+            busy={adminBusy}
+            onRefresh={reloadRoster}
+            onCreate={createRosterAgent}
+            onAssign={assignRosterProfile}
+            onRename={renameRosterAgent}
+            onMigrate={migrateRosterAgent}
+          />
           <MyAgentCard
             agentName={model?.agent?.name ?? null}
             memberLabel={data?.identity?.name ?? null}

@@ -1,0 +1,157 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import express from "express";
+import AdmZip from "adm-zip";
+import { AgentRuntime, MapBackend, PROVIDER_CLASSES } from "@porchlight/agent-runtime";
+import { makeAgentHub } from "./helpers/fixture.js";
+
+const ADMIN = "did:porch:admin";
+const ALICE = "did:porch:alice";
+const BOB = "did:porch:bob";
+
+function workspaceZip(runtime = "openclaw", sessions = [{ id: "main", messages: [
+  { role: "user", content: "plan the garden", topic: "garden", timestamp: "2026-12-13T10:00:00.000Z" },
+  { role: "assistant", content: "The garden plan is ready.", topic: "garden", timestamp: "2026-12-13T10:00:01.000Z" },
+] }]) {
+  const zip = new AdmZip();
+  zip.addFile(`${runtime}/runtime.json`, Buffer.from(JSON.stringify({ runtime })));
+  zip.addFile(`${runtime}/sessions.json`, Buffer.from(JSON.stringify({ sessions })));
+  zip.addFile(`${runtime}/config.json`, Buffer.from(JSON.stringify({ soul: { identity: "A personal family agent" } })));
+  return zip.toBuffer().toString("base64");
+}
+
+async function serverFor(hub) {
+  const app = express();
+  app.use(express.json());
+  app.use("/agent", hub.mod.api);
+  const server = app.listen(0);
+  await new Promise((resolve) => server.once("listening", resolve));
+  return { server, port: server.address().port };
+}
+
+async function call(port, token, path, options = {}) {
+  const response = await fetch(`http://127.0.0.1:${port}/agent${path}`, {
+    ...options,
+    headers: { authorization: `Bearer ${token}`, ...(options.body ? { "content-type": "application/json" } : {}), ...(options.headers ?? {}) },
+  });
+  return { status: response.status, body: await response.json() };
+}
+
+test("owner roster projects every member, joins the running profile and migration state, and refuses non-owner reads", async () => {
+  const backend = new MapBackend();
+  const hub = makeAgentHub({
+    admins: [ADMIN],
+    migrationBackend: backend,
+    memberRoster: async () => [
+      { memberId: ALICE, memberName: "Alice" },
+      { memberId: BOB, memberName: "Bob" },
+    ],
+  });
+  const profile = await hub.mod.profileService.define({ actorDid: ADMIN, isAdmin: true, name: "Local family model", providerClass: "local-server", modelId: "family-model" });
+  await hub.mod.memberAgentService.create({ actorDid: ADMIN, isAdmin: true, forMemberId: ALICE, name: "Luna" });
+  await hub.mod.assignmentService.assign({ actorDid: ADMIN, isAdmin: true, target: { memberId: ALICE }, profileId: profile._id });
+  const listed = await hub.mod.rosterService.list({ actorDid: ADMIN, isAdmin: true });
+  assert.deepEqual(listed.rows.map((row) => ({ memberName: row.memberName, agentName: row.agentName, profileName: row.profileName, migration: row.migrationState.state })), [
+    { memberName: "Alice", agentName: "Luna", profileName: "Local family model", migration: "not-migrated" },
+    { memberName: "Bob", agentName: null, profileName: null, migration: "not-migrated" },
+  ]);
+  assert.equal(listed.rows[1].profileState, "unassigned");
+
+  const signed = hub.sign(ADMIN);
+  const memberSigned = hub.sign(BOB);
+  const { server, port } = await serverFor(hub);
+  try {
+    const refusal = await call(port, memberSigned, "/roster");
+    assert.equal(refusal.status, 403);
+    const renameRefusal = await call(port, memberSigned, `/roster/${encodeURIComponent(BOB)}/name`, { method: "PUT", body: JSON.stringify({ name: "Nope" }) });
+    assert.equal(renameRefusal.status, 403);
+    const migrationRefusal = await call(port, memberSigned, `/roster/${encodeURIComponent(BOB)}/migrate`, { method: "POST", body: JSON.stringify({ workspaceZip: "not-read" }) });
+    assert.equal(migrationRefusal.status, 403);
+    assert.match(refusal.body.error, /hub admin|owner/i);
+    const read = await call(port, signed, "/roster");
+    assert.equal(read.status, 200);
+    assert.equal(read.body.rows[0].memberName, "Alice");
+    assert.ok(!JSON.stringify(read.body).includes("endpoint"));
+    assert.ok(!JSON.stringify(read.body).includes("token"));
+  } finally {
+    server.close();
+  }
+});
+
+test("owner roster rename uses the live entity event and audit path, while assignment remains the existing assignment route", async () => {
+  const events = [];
+  const hub = makeAgentHub({ admins: [ADMIN], memberRoster: async () => [{ memberId: ALICE, memberName: "Alice" }], conversationEmit: (_memberId, event) => events.push(event) });
+  const profile = await hub.mod.profileService.define({ actorDid: ADMIN, isAdmin: true, name: "Family model", providerClass: "native-mlx", modelId: "family" });
+  await hub.mod.memberAgentService.create({ actorDid: ADMIN, isAdmin: true, forMemberId: ALICE, name: "Luna" });
+  const { server, port } = await serverFor(hub);
+  try {
+    const token = hub.sign(ADMIN);
+    const assigned = await call(port, token, "/assignments", { method: "POST", body: JSON.stringify({ target: { memberId: ALICE }, profileId: profile._id }) });
+    assert.equal(assigned.status, 200);
+    const renamed = await call(port, token, `/roster/${encodeURIComponent(ALICE)}/name`, { method: "PUT", body: JSON.stringify({ name: "Nova" }) });
+    assert.equal(renamed.status, 200);
+    assert.equal(renamed.body.name, "Nova");
+    assert.ok(events.some((event) => event.type === "agent.renamed" && event.agent?.name === "Nova"));
+    const audit = (await hub.mod.auditService.list({ limit: 50 })).rows;
+    assert.ok(audit.some((row) => row.type === "agent-renamed" && row.detail.to === "Nova"));
+  } finally {
+    server.close();
+  }
+});
+
+test("owner zip migration detects runtime, maps sessions, lands topic analysis, isolates bad workspaces, and retains no zip", async () => {
+  const backend = new MapBackend();
+  const hub = makeAgentHub({ admins: [ADMIN], migrationBackend: backend, memberRoster: async () => [{ memberId: ALICE, memberName: "Alice" }] });
+  await hub.mod.memberAgentService.create({ actorDid: ADMIN, isAdmin: true, forMemberId: ALICE, name: "Luna" });
+  const { server, port } = await serverFor(hub);
+  try {
+    const token = hub.sign(ADMIN);
+    const migrated = await call(port, token, `/roster/${encodeURIComponent(ALICE)}/migrate`, {
+      method: "POST",
+      body: JSON.stringify({ fileName: "alice-openclaw.zip", workspaceZip: workspaceZip("openclaw", [
+        { id: "morning", messages: [
+          { role: "user", content: "school plan", topic: "school", timestamp: "2026-12-13T10:00:00.000Z" },
+          { role: "user", content: "home plan", topic: "home", timestamp: "2026-12-13T10:30:00.000Z" },
+        ] },
+        { id: "evening", messages: [{ role: "user", content: "bedtime plan", topic: "home", timestamp: "2026-12-13T11:00:00.000Z" }] },
+      ]) }),
+    });
+    assert.equal(migrated.status, 200);
+    assert.equal(migrated.body.state, "imported");
+    assert.equal(migrated.body.sourceRuntime, "openclaw");
+    assert.equal(migrated.body.sessions.length, 2);
+    assert.ok(migrated.body.topics.every((topic) => topic.title && topic.summary));
+    assert.ok(migrated.body.topics.some((topic) => topic.driftBoundaries === 1));
+    const topicRows = await backend.list(`member:${ALICE}:topics:`);
+    assert.ok(topicRows.some((row) => row.value?.lastDriftVerdict === "fork"));
+    const rows = await backend.list(`member:${ALICE}:`);
+    assert.ok(rows.some((row) => row.key.includes(":sessions:session:migrated-morning")));
+    assert.ok(rows.some((row) => row.key.includes(":sessions:session:migrated-evening")));
+    const migrationRows = await hub.store.collection("agent_migrations").find({});
+    assert.equal(migrationRows.length, 1);
+    assert.ok(!("workspaceZip" in migrationRows[0]));
+
+    const unknownZip = new AdmZip();
+    unknownZip.addFile("mystery/data.json", Buffer.from(JSON.stringify({ messages: [{ role: "user", content: "unknown" }] })));
+    const bad = await call(port, token, `/roster/${encodeURIComponent(BOB)}/migrate`, {
+      method: "POST",
+      body: JSON.stringify({ workspaceZip: unknownZip.toBuffer().toString("base64") }),
+    });
+    assert.equal(bad.status, 400);
+    assert.match(bad.body.error, /could not be attributed|known runtime/i);
+    const already = await call(port, token, `/roster/${encodeURIComponent(ALICE)}/migrate`, {
+      method: "POST",
+      body: JSON.stringify({ workspaceZip: workspaceZip("openclaw") }),
+    });
+    assert.equal(already.status, 409);
+    assert.match(already.body.error, /already migrated/i);
+  } finally {
+    server.close();
+  }
+
+  const singleBackend = new MapBackend();
+  const singleHub = makeAgentHub({ admins: [ADMIN], migrationBackend: singleBackend });
+  await singleHub.mod.migrationService.importWorkspace({ actorDid: ADMIN, isAdmin: true, memberId: BOB, workspaceZip: workspaceZip("hermes") });
+  const runtime = new AgentRuntime({ backend: singleBackend, inference: { name: "stub", providerClass: PROVIDER_CLASSES[0], complete: async () => ({ text: "ok" }) } });
+  assert.deepEqual((await runtime.agentFor(BOB).sessions.list()).map((session) => session.id), ["default"]);
+});

@@ -356,6 +356,23 @@ export class AccountService {
       .filter((row) => row !== null);
   }
 
+  /** Owner agent roster projection: every human identity, with names only. */
+  async memberRoster() {
+    const rows = await this.identities.find({});
+    return rows
+      .filter((row) => row?.actorType === "human" || row?.kind === "owner" || row?.kind === "member")
+      .map((row) => {
+        const composed = [row.firstName, row.lastName]
+          .filter((part) => typeof part === "string" && part.length > 0)
+          .join(" ");
+        return {
+          memberId: row.did,
+          memberName: row.displayName ?? (composed || "Family member"),
+        };
+      })
+      .filter((row) => typeof row.memberId === "string" && row.memberId.length > 0);
+  }
+
   /**
    * Cross-module identity resolve for the home module's grant flow
    * (PORCH-138): grants ride an EXISTING Porchlight identity, so the grant

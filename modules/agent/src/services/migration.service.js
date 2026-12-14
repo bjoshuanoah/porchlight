@@ -23,22 +23,23 @@
  */
 import { fail } from "./errors.js";
 import { requireAdmin } from "./profiles.service.js";
-import { MemoryStream, TopicsStore, KeysetStore, createMemberStores, normalizeSoul } from "@porchlight/agent-runtime";
+import { ingestWorkspaceZip } from "./workspace-ingestion.js";
+import { MemoryStream, TopicsStore, KeysetStore, SessionsStore, createMemberStores, normalizeSoul, SESSION_DEFAULT } from "@porchlight/agent-runtime";
 
 /** The one export schema of record this import accepts. */
 export const MIGRATION_FORMAT = "porchlight-agent-migration/1";
 
-/** The source-runtime class of record (nanobot-class this build, per the task). */
-export const MIGRATION_SOURCES = ["nanobot-class"];
+/** Source runtimes accepted by the owner workspace ingestion head. */
+export const MIGRATION_SOURCES = ["nanobot-class", "nanobot", "hermes", "openclaw"];
 
-const ARTIFACT_KEYS = new Set(["format", "source", "memberId", "exportId", "exportedAt", "config", "memory", "topics"]);
+const ARTIFACT_KEYS = new Set(["format", "source", "sourceRuntime", "memberId", "exportId", "exportedAt", "config", "memory", "sessions", "topics"]);
 const CONFIG_KEYS = new Set(["soul", "keyset"]);
 const ENTRY_ROLES = new Set(["user", "agent", "tool"]);
 const MEMORY_KEYS = new Set(["entries"]);
-const ENTRY_KEYS = new Set(["role", "text", "topic", "at", "tool"]);
-const TOPIC_KEYS = new Set(["name", "createdAt"]);
-/** Namespace-safe member ids only — the id becomes the storage seam namespace. */
-const MEMBER_ID = /^[A-Za-z0-9_-]+$/;
+const ENTRY_KEYS = new Set(["role", "text", "topic", "at", "tool", "session"]);
+const TOPIC_KEYS = new Set(["name", "createdAt", "title", "summary", "driftBoundaries"]);
+const SESSION_KEYS = new Set(["id", "label"]);
+const MEMBER_ID = /^(?:did:[A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+)*|[A-Za-z0-9_-]+)$/;
 
 function isIso(value) {
   return typeof value === "string" && value.length > 0 && !Number.isNaN(Date.parse(value));
@@ -80,6 +81,9 @@ export function validateExport(doc) {
   if (typeof doc.source !== "string" || !MIGRATION_SOURCES.includes(doc.source)) {
     return fail("E_MIGRATION_REJECTED", `Unknown or missing export source ${JSON.stringify(doc.source ?? null)}; expected one of ${MIGRATION_SOURCES.join(", ")}.`);
   }
+  if (doc.sourceRuntime !== undefined && (typeof doc.sourceRuntime !== "string" || !["nanobot", "hermes", "openclaw"].includes(doc.sourceRuntime))) {
+    return fail("E_MIGRATION_REJECTED", `Unknown source runtime ${JSON.stringify(doc.sourceRuntime)}; expected nanobot, hermes, or openclaw.`);
+  }
   if (typeof doc.memberId !== "string" || !MEMBER_ID.test(doc.memberId)) {
     return fail("E_MIGRATION_REJECTED", "The export's memberId must be a plain identifier (letters, digits, dash, underscore) — it names the member's storage namespace.");
   }
@@ -105,6 +109,22 @@ export function validateExport(doc) {
   if (!Array.isArray(doc.memory.entries)) {
     return fail("E_MIGRATION_REJECTED", "The export's memory.entries must be an array of interaction entries.");
   }
+  const sessions = (doc.sessions ?? [{ id: SESSION_DEFAULT, label: "Main conversation" }]).map((session, i) => {
+    if (!session || typeof session !== "object" || Array.isArray(session)) {
+      return fail("E_MIGRATION_REJECTED", `sessions[${i}] must be an object with id and optional label.`);
+    }
+    const bad = Object.keys(session).filter((k) => !SESSION_KEYS.has(k));
+    if (bad.length) return fail("E_MIGRATION_REJECTED", `Unknown field(s) in sessions[${i}]: ${plainKeys(bad)}.`);
+    if (typeof session.id !== "string" || !session.id.trim() || session.id.includes("/")) {
+      return fail("E_MIGRATION_REJECTED", `sessions[${i}].id must be a non-empty key-safe session id.`);
+    }
+    if (session.label !== undefined && session.label !== null && typeof session.label !== "string") {
+      return fail("E_MIGRATION_REJECTED", `sessions[${i}].label must be a string when present.`);
+    }
+    return { id: session.id, label: session.label ?? null };
+  });
+  const sessionIds = new Set(sessions.map((session) => session.id));
+  if (sessionIds.size !== sessions.length) return fail("E_MIGRATION_REJECTED", "The export cannot map duplicate session ids.");
 
   const config = doc.config ?? {};
   const configUnknown = Object.keys(config).filter((k) => !CONFIG_KEYS.has(k));
@@ -155,6 +175,9 @@ export function validateExport(doc) {
     if (!isIso(e.at)) {
       return fail("E_MIGRATION_REJECTED", `memory.entries[${i}].at must be an ISO-8601 timestamp.`);
     }
+    if (e.session !== undefined && (typeof e.session !== "string" || !sessionIds.has(e.session))) {
+      return fail("E_MIGRATION_REJECTED", `memory.entries[${i}].session must reference one of the export's sessions.`);
+    }
     return e;
   });
 
@@ -172,10 +195,18 @@ export function validateExport(doc) {
     if (t.createdAt !== undefined && !isIso(t.createdAt)) {
       return fail("E_MIGRATION_REJECTED", `topics[${i}].createdAt must be an ISO-8601 timestamp when present.`);
     }
+    for (const field of ["title", "summary"]) {
+      if (t[field] !== undefined && t[field] !== null && typeof t[field] !== "string") {
+        return fail("E_MIGRATION_REJECTED", `topics[${i}].${field} must be a string when present.`);
+      }
+    }
+    if (t.driftBoundaries !== undefined && (!Number.isInteger(t.driftBoundaries) || t.driftBoundaries < 0)) {
+      return fail("E_MIGRATION_REJECTED", `topics[${i}].driftBoundaries must be a non-negative integer when present.`);
+    }
     return t;
   });
 
-  return { memberId: doc.memberId, exportId: doc.exportId, source: doc.source, exportedAt: doc.exportedAt, soul, keyset, entries, topics };
+  return { memberId: doc.memberId, exportId: doc.exportId, source: doc.source, sourceRuntime: doc.sourceRuntime ?? null, exportedAt: doc.exportedAt, soul, keyset, entries, sessions, hasSessions: Array.isArray(doc.sessions), topics };
 }
 
 /**
@@ -218,6 +249,56 @@ export class MigrationService {
     this.audit = audit;
     this.now = now;
   }
+  async stateFor(memberId) {
+    const imported = await this.migrations.findOne({ memberId, state: "imported" });
+    if (imported) {
+      return {
+        state: "migrated",
+        sourceRuntime: imported.sourceRuntime ?? imported.source ?? null,
+        counts: imported.counts ?? null,
+        at: imported.at ?? null,
+        retryable: false,
+      };
+    }
+    const failed = await this.migrations.findOne({ memberId, state: "failed" });
+    if (failed) return { state: "failed", reason: failed.reason, retryable: true, at: failed.at ?? null };
+    return { state: "not-migrated", retryable: false };
+  }
+
+  /** Owner-only zip entry point. The bytes are parsed and immediately discarded. */
+  async importWorkspace({ actorDid, isAdmin, memberId, workspaceZip, fileName = "workspace.zip" } = {}) {
+    await requireAdmin({ actorDid, isAdmin, audit: this.audit, action: "member-migration" });
+    let artifact;
+    try {
+      artifact = ingestWorkspaceZip(workspaceZip, { memberId, fileName });
+    } catch (error) {
+      const reason = String(error?.message ?? error);
+      if (typeof memberId === "string" && MEMBER_ID.test(memberId)) {
+        await this.migrations.insertOne({
+          _id: `agmig_${crypto.randomUUID()}`,
+          memberId,
+          exportId: null,
+          source: null,
+          sourceRuntime: null,
+          state: "failed",
+          reason,
+          counts: null,
+          at: this.now(),
+          actorIdentityRef: actorDid ?? null,
+          retryable: true,
+        });
+      }
+      await this.audit.record({
+        type: "member-migration",
+        actorIdentityRef: actorDid ?? null,
+        detail: { memberId: memberId ?? null, state: "failed", reason },
+        outcome: "denied",
+      });
+      return fail("E_MIGRATION_REJECTED", reason, { memberId: memberId ?? null });
+    }
+    return this.importOne({ actorDid, isAdmin, export: artifact });
+  }
+
 
   /**
    * The explicit per-member import. Admin-gated (the closed question this
@@ -251,6 +332,7 @@ export class MigrationService {
           memberId: artifact.memberId,
           exportId: typeof artifact?.exportId === "string" ? artifact.exportId : null,
           source: typeof artifact?.source === "string" ? artifact.source : null,
+          sourceRuntime: typeof artifact?.sourceRuntime === "string" ? artifact.sourceRuntime : null,
           state: "failed",
           reason,
           rollback: { undid: 0, failedKeys: [] },
@@ -293,22 +375,38 @@ export class MigrationService {
     const topics = new TopicsStore({ store: stores.topics });
     const memory = new MemoryStream({ store: stores.memory, topics });
     const keyset = new KeysetStore({ store: stores.keyset });
+    const sessions = new SessionsStore({ store: stores.sessions });
 
     /** Every key the write plan touches — the rollback plan too. */
     const plan = [];
     let stage = "writing the member's topics";
     try {
-      // Topics first: the union of the exported topic list and the topics
-      // the entries ride, so zero-entry topics land too. An exported
-      // createdAt with a different value is restored onto the ensured row.
+      // Session mapping is explicit: one source session becomes the member's
+      // main conversation; multiple source sessions become separate rows.
+      for (const sourceSession of shape.sessions) {
+        const row = await sessions.create({ id: sourceSession.id, label: sourceSession.label });
+        plan.push({ store: stores.sessions, key: `session:${row.id}`, value: row });
+      }
+      // Topics are landed before entries, then receive the imported title and
+      // summary so the first member open is organized, not an undifferentiated blob.
+      const topicByName = new Map(shape.topics.map((topic) => [topic.name, topic]));
       for (const [name, createdAt] of topicPlan(shape)) {
         const row = await topics.ensure(name);
         plan.push({ store: stores.topics, key: `topic:${row.id}`, value: row });
+        const imported = topicByName.get(name);
+        let landed = row;
         if (createdAt && createdAt !== row.createdAt) {
-          const landed = { ...row, createdAt };
+          landed = { ...landed, createdAt };
           await stores.topics.set(`topic:${row.id}`, landed);
-          plan[plan.length - 1].value = landed;
         }
+        if (imported?.title || imported?.summary || imported?.driftBoundaries) {
+          landed = await topics.setFields(row.id, {
+            ...(imported?.title ? { title: imported.title } : {}),
+            ...(imported?.summary ? { summary: imported.summary } : {}),
+            ...(imported?.driftBoundaries ? { lastDriftVerdict: "fork", lastDriftEvalAtTurns: landed.entryCount } : {}),
+          });
+        }
+        plan[plan.length - 1].value = landed;
       }
       // SOUL + keyset config.
       if (shape.soul) {
@@ -332,6 +430,7 @@ export class MigrationService {
           text: e.text,
           topic: e.topic,
           at: e.at,
+          session: e.session ?? (shape.sessions.length === 1 ? shape.sessions[0].id : SESSION_DEFAULT),
           ...(e.role === "tool" ? { tool: e.tool } : {}),
         });
         plan.push({ store: stores.memory, key: `entry:${entry.id}`, value: entry });
@@ -366,6 +465,7 @@ export class MigrationService {
         memberId: shape.memberId,
         exportId: shape.exportId,
         source: shape.source,
+        sourceRuntime: shape.sourceRuntime,
         state: "failed",
         reason,
         rollback,
@@ -391,7 +491,9 @@ export class MigrationService {
     // member's own stores, read through the runtime's own views.
     const landedTopics = await topics.list();
     const landedEntries = await memory.all();
+    const landedSessions = await sessions.list();
     const counts = {
+      ...(shape.hasSessions ? { sessions: landedSessions.length } : {}),
       topics: landedTopics.length,
       entries: landedEntries.length,
       soul: shape.soul ? 1 : 0,
@@ -402,6 +504,7 @@ export class MigrationService {
       memberId: shape.memberId,
       exportId: shape.exportId,
       source: shape.source,
+      sourceRuntime: shape.sourceRuntime,
       exportedAt: shape.exportedAt,
       /** imported | failed — the explicit per-member states of record. */
       state: "imported",
@@ -421,8 +524,21 @@ export class MigrationService {
     return {
       memberId: shape.memberId,
       exportId: shape.exportId,
+      source: shape.source,
+      sourceRuntime: shape.sourceRuntime,
       state: "imported",
-      topics: landedTopics.map((t) => ({ name: t.name, entryCount: t.entryCount, createdAt: t.createdAt })),
+      sessions: landedSessions,
+      topics: landedTopics.map((t) => {
+        const imported = shape.topics.find((topic) => topic.name === t.name);
+        return {
+          name: t.name,
+          entryCount: t.entryCount,
+          createdAt: t.createdAt,
+          ...(imported?.title ? { title: imported.title } : {}),
+          ...(imported?.summary ? { summary: imported.summary } : {}),
+          ...(imported?.driftBoundaries ? { driftBoundaries: imported.driftBoundaries } : {}),
+        };
+      }),
       entries: landedEntries.length,
       soulIdentity: shape.soul?.identity ?? null,
       keysetNames: shape.keyset ? Object.keys(shape.keyset).sort() : [],
@@ -449,13 +565,14 @@ export class MigrationService {
         state: "imported",
         exportId: imported.exportId,
         source: imported.source,
+        sourceRuntime: imported.sourceRuntime ?? imported.source ?? null,
         counts: imported.counts,
         at: imported.at,
         retryable: false,
       };
     }
     if (failedRow) {
-      return { memberId, state: "failed", reason: failedRow.reason, exportId: failedRow.exportId, retryable: true, at: failedRow.at };
+      return { memberId, state: "failed", reason: failedRow.reason, exportId: failedRow.exportId, sourceRuntime: failedRow.sourceRuntime ?? null, retryable: true, at: failedRow.at };
     }
     return { memberId, state: "not-migrated", retryable: false };
   }
@@ -495,7 +612,7 @@ export class MigrationService {
 }
 
 function publicRow(row) {
-  return { memberId: row.memberId, exportId: row.exportId, source: row.source, state: row.state, counts: row.counts, at: row.at };
+  return { memberId: row.memberId, exportId: row.exportId, source: row.source, sourceRuntime: row.sourceRuntime ?? row.source ?? null, state: row.state, counts: row.counts, at: row.at };
 }
 
 function defaultNow() {

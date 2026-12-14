@@ -18,6 +18,15 @@ function identityConnection(active) {
   }
   return { ...active, token: active.identityToken };
 }
+function base64Of(bytes) {
+  let binary = "";
+  const view = new Uint8Array(bytes);
+  const chunk = 0x8000;
+  for (let offset = 0; offset < view.length; offset += chunk) {
+    binary += String.fromCharCode(...view.subarray(offset, Math.min(offset + chunk, view.length)));
+  }
+  return btoa(binary);
+}
 
 export function createAgentActions({ active } = {}) {
   const connection = () => identityConnection(active);
@@ -157,6 +166,23 @@ export function createAgentActions({ active } = {}) {
     }),
     revokeAssignment: (assignmentId) =>
       request(connection(), `agent/assignments/${enc(assignmentId)}`, { method: "DELETE" }),
+    // PORCH-187: owner roster actions. The assignment write deliberately
+    // remains the existing POST /agent/assignments path.
+    loadAgentRoster: () => request(connection(), "agent/roster"),
+    renameRosterAgent: (memberId, name) => request(connection(), `agent/roster/${enc(memberId)}/name`, {
+      method: "PUT", body: JSON.stringify({ name: String(name ?? "") }),
+    }),
+    migrateRosterAgent: async (memberId, file) => {
+      if (!file || typeof file.arrayBuffer !== "function") throw new Error("Choose a workspace zip first.");
+      return request(connection(), `agent/roster/${enc(memberId)}/migrate`, {
+        method: "POST",
+        body: JSON.stringify({ fileName: file.name || "workspace.zip", workspaceZip: base64Of(await file.arrayBuffer()) }),
+      });
+    },
+    createRosterAgent: (memberId, name) => request(connection(), "agent/agents", {
+      method: "POST", body: JSON.stringify({ memberId, name: String(name ?? "") }),
+    }),
+
 
     // The family organizer's narrowing surface — the ONE parental write
     // (rendered by FamilyCard in home.jsx via these same actions; no parental

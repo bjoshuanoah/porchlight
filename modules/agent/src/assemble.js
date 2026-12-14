@@ -4,6 +4,7 @@ import { ResolutionService } from "./services/resolution.service.js";
 import { ProvenanceService } from "./services/provenance.service.js";
 import { MigrationService } from "./services/migration.service.js";
 import { InferenceDiscoveryService } from "./services/discovery.service.js";
+import { RosterService } from "./services/roster.service.js";
 import { MemberAgentService } from "./services/agents.service.js";
 import { AgentAuditService } from "./services/audit.service.js";
 import { GovernanceController } from "./controllers/governance.controller.js";
@@ -63,6 +64,9 @@ import { ToolDelegationService } from "./tools/delegation.service.js";
  *     probeService?: (endpoint: object, timeoutMs: number) => Promise<{status: "alive"|"unreachable", models: string[], reason: string|null}>,
  *     timeoutMs?: number,
  *   },
+  *   memberRoster?: () => Promise<Array<{ memberId?: string, did?: string, memberName?: string, displayName?: string, name?: string }>>,
+  *     Owner roster identity projection; identity is consumed through this
+  *     callback and never imported as a model.
  *     PORCH-162: the injectable scan seam behind inference-service discovery
  *     (defaults probe the deployment host's well-known inference ports; the
  *     native runtime rides this hub's own runtime).
@@ -177,6 +181,13 @@ export function assembleAgentModule(store, options = {}) {
     audit,
     now,
   });
+  const roster = new RosterService({
+    memberRoster: options.memberRoster,
+    agents,
+    resolution,
+    migration,
+    audit,
+  });
 
   // PORCH-149: the MCP-for-the-home tool registry. When the home module's
   // actor seams are injected, the registry rides the agent runtime
@@ -256,7 +267,7 @@ export function assembleAgentModule(store, options = {}) {
   });
 
   const controllers = {
-    governance: new GovernanceController({ profiles, assignments, provenance, migration, discovery, agents, verifySession: options.verifySession }),
+    governance: new GovernanceController({ profiles, assignments, provenance, migration, discovery, agents, roster, verifySession: options.verifySession }),
     member: new MemberController({ profiles, assignments, resolution, provenance, agents, conversations: conversationService, memory: memberMemory, personality: memberPersonality, verifySession: options.verifySession }),
   };
 
@@ -274,6 +285,7 @@ export function assembleAgentModule(store, options = {}) {
     discoveryService: discovery,
     /** PORCH-162: the per-member agent-entity service (the naming/creation flow). */
     memberAgentService: agents,
+    rosterService: roster,
     /** PORCH-165: the member conversation service (the surface read + the send path). */
     conversationService,
     /** PORCH-173: the member memory service (the honest view + the member's remember/set-down writes). */
