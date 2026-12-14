@@ -1219,21 +1219,12 @@ export function UserSwitcher({ data, actions, navigate }) {
       {operation.error && <MenuItem disabled aria-live="polite">
         <Typography variant="body2" color="error">{operation.error}</Typography>
       </MenuItem>}
-      {/* PORCH-159: the ruled avatar dropdown — User settings, Settings,
-          Owner settings, then Sign out. User settings is the member's own
-          surface; Settings opens the side-navigated shell (Platform /
-          Social Network / Home Management / AI); Owner settings deep-links
-          the owner's group-first item. Brian's Nov 29 ruling: the shell and
-          the owner entry are owner-class — only the owner and delegate (the
-          ladder roles the hub's own console capability admits, PORCH-053)
-          see them; every member sees User settings and Sign out only. */}
+      {/* One member destination for personal settings. Governance remains a
+          distinct owner/delegate destination and is never offered to members. */}
       <Divider />
-      <MenuItem onClick={() => { setMenuOpen(false); navigate?.('/settings/me'); }} aria-label="User settings">
-        <ListItemText primary="User settings" />
-      </MenuItem>
-      {consoleReader && <MenuItem onClick={() => { setMenuOpen(false); navigate?.('/settings'); }} aria-label="Settings">
+      <MenuItem onClick={() => { setMenuOpen(false); navigate?.('/settings/me'); }} aria-label="Settings">
         <ListItemText primary="Settings" />
-      </MenuItem>}
+      </MenuItem>
       {consoleReader && <MenuItem onClick={() => { setMenuOpen(false); navigate?.('/settings/platform/server'); }} aria-label="Owner settings">
         <ListItemText primary="Owner settings" />
       </MenuItem>}

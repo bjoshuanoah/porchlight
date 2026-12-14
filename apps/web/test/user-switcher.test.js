@@ -40,21 +40,15 @@ test("ac-1: switcher trigger renders for any open session, menu = device faces +
   assert.doesNotMatch(switcher, /faces\.length\s*>\s*1/);
   assert.doesNotMatch(switcher, /sharedDevice/);
 
-  // The menu rows are exactly this device's registrations (the WhoIsHere
-  // face filter), the ruled settings entries (PORCH-159: User settings,
-  // Settings, Owner settings), and one Sign out action.
-  assert.match(switcher, /connection\?\.identity\?\.id && connection\.deviceId/);
-  assert.match(switcher, /<Divider \/>/);
-  assert.match(switcher, /aria-label="User settings"/);
+  // The one member Settings destination and the separately gated governance destination.
   assert.match(switcher, /aria-label="Settings"/);
   assert.match(switcher, /aria-label="Owner settings"/);
   assert.match(switcher, /aria-label="Sign out"/);
   assert.match(switcher, /primary="Sign out"/);
-  // User settings lands on the member's own surface; the shell and the
-  // owner's item ride the ruled deep links.
   assert.match(switcher, /navigate\?\.\('\/settings\/me'\)/);
-  assert.match(switcher, /navigate\?\.\('\/settings'\)/);
   assert.match(switcher, /navigate\?\.\('\/settings\/platform\/server'\)/);
+  assert.doesNotMatch(switcher, /aria-label="User settings"/);
+  assert.doesNotMatch(switcher, /navigate\?\.\('\/settings'\)/);
 
   // No session, no switcher — the guard the front states rely on.
   assert.match(switcher, /if \(!data\?\.identity\?\.id\) return null;/);
@@ -134,7 +128,7 @@ test("ac-4: chrome discipline and copy audit hold", () => {
   // settings-class entries leave the top level entirely.
   assert.match(mainSource, /const primary = \["\/timeline", "\/groups", "\/compose", "\/home", "\/security", "\/agent"\];/);
   assert.match(mainSource, /const labels = \["Timeline", "Groups", "Compose", "Home", "Security", "Agent"\];/);
-  assert.match(mainSource, /route === "\/settings\/me"\) page = <Settings/);
+  assert.match(mainSource, /route === "\/settings\/me" \|\| route\.startsWith\("\/settings\/me\/"\)\)[\s\S]*?<UserSettingsShell/);
   // Stale /profile deep links land on the member's own surface.
   assert.match(mainSource, /next === "\/profile" \? "\/settings\/me" : next/);
   // Nav sweeps to /settings everywhere; the "/profile" string survives only
@@ -152,22 +146,11 @@ test("ac-4: chrome discipline and copy audit hold", () => {
   assert.match(identitySource, /open Settings, tap “Make pairing code”/);
 });
 
-test("ac-1b: the ruled settings entries are owner-class — every member sees User settings and Sign out only", () => {
-  // Brian's Nov 29, 2026 test feedback: Settings and Owner settings rode
-  // the avatar menu for every member. The two owner-class entries now gate
-  // on the viewer's ladder role — owner and delegate, exactly the roles the
-  // hub's own console capability (members_read, PORCH-053) admits; a plain
-  // member reads no directory, so the gate resolves shut hub-faithfully.
+test("member settings are one destination and owner settings remain delegation-gated", () => {
   assert.match(switcher, /const consoleReader = \['owner', 'delegate'\]\.includes\(viewerRole\(data\)\);/);
-  assert.match(switcher, /\{consoleReader && <MenuItem onClick=\{\(\) => \{ setMenuOpen\(false\); navigate\?\.\('\/settings'\); \}\}/);
-  assert.match(switcher, /\{consoleReader && <MenuItem onClick=\{\(\) => \{ setMenuOpen\(false\); navigate\?\.\('\/settings\/platform\/server'\); \}\}/);
-  // Exactly the two owner-class entries gate; nothing else in the menu does.
-  assert.equal((switcher.match(/\{consoleReader && </g) || []).length, 2);
-  // User settings and Sign out stay for every identity on the device.
-  assert.match(switcher, /^ {6}<MenuItem onClick=\{\(\) => \{ setMenuOpen\(false\); navigate\?\.\('\/settings\/me'\); \}\} aria-label="User settings">/m);
-  assert.match(switcher, /^ {6}<MenuItem onClick=\{signOut\} aria-label="Sign out">/m);
-  // The shell deep link is gated at the route too (settings-shell.test.js
-  // pins the main.jsx branch): the menu gate and the route gate read the
-  // same role fact, never two role sources.
-  assert.match(mainSource, /viewerRole\(data\)/);
+  assert.match(switcher, /<MenuItem onClick=\{\(\) => \{ setMenuOpen\(false\); navigate\?\.\('\/settings\/me'\); \}\} aria-label="Settings">/);
+  assert.match(switcher, /\{consoleReader && <MenuItem onClick=\{\(\) => \{ setMenuOpen\(false\); navigate\?\.\('\/settings\/platform\/server'\); \}\} aria-label="Owner settings">/);
+  assert.equal((switcher.match(/\{consoleReader && </g) || []).length, 1);
+  assert.match(switcher, /<MenuItem onClick=\{signOut\} aria-label="Sign out">/);
+  assert.match(mainSource, /<UserSettingsShell \{\.\.\.props\} mode=\{mode\} form=\{settingsForm\}/);
 });

@@ -90,6 +90,16 @@ export class MemberController {
     });
   };
 
+  /** PUT /me/agent {name} (PORCH-184, pair 3) — the member renames their own agent: the write rides the entity of record (a member-scoped fail-closed surface — another member's agent is simply not theirs), lives into every rendering surface through the fan-out, and never touches the personality instances or history. */
+  renameMyAgent = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#memberDid(req);
+      const body = typeof req.body === "object" && req.body !== null ? req.body : {};
+      const renamed = await this.agents.rename({ actorDid: did, name: body.name });
+      return { agent: renamed };
+    });
+  };
+
   /** GET /me/profiles — the profiles a member may select (withheld ones absent, existence never leaked). */
   mySelectableProfiles = async (req, res) => {
     return delegate(res, async () => {

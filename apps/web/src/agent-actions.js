@@ -36,6 +36,9 @@ export function createAgentActions({ active } = {}) {
     createMyAgent: (name) => request(connection(), "agent/me/agent", {
       method: "POST", body: JSON.stringify({ name }),
     }),
+    renameMyAgent: (name) => request(connection(), "agent/me/agent", {
+      method: "PUT", body: JSON.stringify({ name }),
+    }),
 
     // PORCH-165/172: the member agent's conversation — the conversations
     // list (a projection over the runtime session index), one

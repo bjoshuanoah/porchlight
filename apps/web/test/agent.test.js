@@ -21,7 +21,7 @@ import { renderToString } from "react-dom/server";
 
 import {
   PROVIDER_CLASSES, advancedFormReady, agentTypeLabel, assignmentPayload, assignmentTargetLabel,
-  candidatePayload, discoveryShape, memberStateCopy, narrowingPayload, profileFormReady, providerClassLabel,
+  candidatePayload, discoveryShape, memberModelChoiceVisible, memberStateCopy, narrowingPayload, profileFormReady, providerClassLabel,
 } from "../src/agent-model.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -114,6 +114,13 @@ test("model ac: the three compute classes label honestly; the form gates on fiel
   // hub-side and the field carries no client-side requirement.
   assert.equal(profileFormReady({ ...base, providerClass: "openai-spec" }), true);
   assert.equal(profileFormReady({ ...base, providerClass: "openai-spec", endpointRef: "engine:some-endpoint" }), true);
+});
+
+test("PORCH-184 model choice is absent for zero or one option and visible only for multiple options", () => {
+  assert.equal(memberModelChoiceVisible(null), false);
+  assert.equal(memberModelChoiceVisible([]), false);
+  assert.equal(memberModelChoiceVisible([KIDS]), false);
+  assert.equal(memberModelChoiceVisible([KIDS, GLM]), true);
 });
 
 test("model ac: the assignment payload names exactly one target — an agent type or a member", () => {
@@ -445,6 +452,7 @@ test("wire ac: every contract route rides request() with the exact path, method,
   const base = "https://hub.family/api/agent";
   await run("my-model", actions.loadMyModel(), { url: `${base}/me/model` });
   await run("selectable", actions.loadSelectableProfiles(), { url: `${base}/me/profiles` });
+  await run("rename-agent", actions.renameMyAgent("Jeeves"), { method: "PUT", url: `${base}/me/agent`, body: { name: "Jeeves" } });
   await run("choose", actions.chooseModel("p_kids"), { method: "POST", url: `${base}/me/model`, body: { profileId: "p_kids" } });
   await run("admin-profiles", actions.loadAdminProfiles(), { url: `${base}/profiles` });
   await run("define", actions.defineProfile({ name: "Kids", providerClass: "native-mlx", modelId: "gemma4:e2b-mlx", endpointRef: "" }), {
@@ -512,6 +520,7 @@ test("wiring ac: the wire file carries the full contract of routes", () => {
     ["loadSelectableProfiles", /"agent\/me\/profiles"/],
     ["loadMyAgent", /"agent\/me\/agent"/],
     ["createMyAgent", /"agent\/me\/agent"/],
+    ["renameMyAgent", /"agent\/me\/agent"/],
     ["loadDiscovery", /"agent\/discovery\/inference"/],
     ["confirmDiscoveryEndpoint", /"agent\/discovery\/endpoints"/],
     ["loadAdminProfiles", /"agent\/profiles"/],
