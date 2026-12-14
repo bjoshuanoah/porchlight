@@ -166,9 +166,21 @@ export function ingestWorkspaceZip(input, { memberId } = {}) {
   } catch (error) {
     throw new Error(`The workspace upload is not a readable zip: ${error.message}`);
   }
-  const files = zip.getEntries()
+  const zipEntries = zip.getEntries()
     .filter((entry) => !entry.isDirectory)
-    .map((entry) => ({ name: entry.entryName, text: entry.getData().toString("utf8") }));
+    .map((entry) => ({ name: entry.entryName, text: entry.getData().toString("utf8"), bytes: entry.getData(), at: entry.header?.time ?? null }));
+  if (!zipEntries.length) throw new Error("The workspace zip contains no files; nothing was imported.");
+  const files = zipEntries.map(({ bytes: _bytes, at: _at, ...rest }) => rest);
+  // PORCH-190: the zip's file material — every entry that is not the
+  // runtime's JSON/JSONL conversation record — lands in the member's
+  // workspace through the jailed seam at import (the migration landing).
+  const fileMaterial = zipEntries
+    .filter((entry) => !/\.(json|jsonl|ndjson)$/i.test(entry.name))
+    .map((entry) => ({
+      path: entry.name,
+      bytes: entry.bytes,
+      ...(entry.at ? { at: entry.at.toISOString() } : {}),
+    }));
   if (!files.length) throw new Error("The workspace zip contains no files; nothing was imported.");
   const parsed = files.flatMap((file) => {
     if (!/\.(json|jsonl|ndjson)$/i.test(file.name)) return [];
@@ -210,6 +222,10 @@ export function ingestWorkspaceZip(input, { memberId } = {}) {
     })),
     memory: { entries: entries.map(({ _index, ...entry }) => entry) },
     topics: topicRows(entries),
+    // PORCH-190: the file material of record (binary Buffers, in-memory
+    // only — the landing writes them through the workspace seam and the
+    // zip bytes themselves are never retained).
+    files: fileMaterial,
   };
 }
 

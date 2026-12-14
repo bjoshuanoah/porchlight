@@ -230,6 +230,11 @@ function rowEntry(entry, extras = null) {
   return {
     id: entry.id, role: entry.role, text: typeof entry.text === "string" ? entry.text : "",
     topic: entry.topic ?? null, at: entry.at ?? null,
+    // PORCH-190: the tool entry's own tool name and call args ride the row
+    // — the workspace_deliver delivery window renders the file row from
+    // these (the wire projection re-enters the call's argument payload of
+    // record); every other tool row is unchanged.
+    ...(entry.tool ? { tool: entry.tool, ...(entry.args && typeof entry.args === "object" ? { args: entry.args } : {}) } : {}),
     // The steered flag (the steering seam's arrival confirmation, riding
     // the envelope) and the reply quote ride the row for presentational
     // rendering only.

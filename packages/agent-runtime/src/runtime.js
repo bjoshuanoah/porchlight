@@ -32,7 +32,7 @@ export class AgentRuntime {
 	 *   inference: InferenceProvider,
 	 *   backend?: KeyValueBackend,
 	 *   tools?: import("./tools.js").ToolRegistry,
-	 *   authority?: (memberId: string) => Promise<MemberAuthority>,
+	 *   authority?: (memberId: string, sessionId?: string) => Promise<MemberAuthority>,
 	 *   onRefusal?: (entry: object) => void,
 	 *   onTopicEvent?: (event: object) => void,
 	 *   sessionId?: string,

@@ -25,6 +25,7 @@ import { fail } from "./errors.js";
 import { requireAdmin } from "./profiles.service.js";
 import { ingestWorkspaceZip } from "./workspace-ingestion.js";
 import { MemoryStream, TopicsStore, KeysetStore, SessionsStore, createMemberStores, normalizeSoul, SESSION_DEFAULT } from "@porchlight/agent-runtime";
+import { WORKSPACE_FILE_LIMIT_BYTES } from "./workspace-parse.js";
 
 /** The one export schema of record this import accepts. */
 export const MIGRATION_FORMAT = "porchlight-agent-migration/1";
@@ -32,11 +33,12 @@ export const MIGRATION_FORMAT = "porchlight-agent-migration/1";
 /** Source runtimes accepted by the owner workspace ingestion head. */
 export const MIGRATION_SOURCES = ["nanobot-class", "nanobot", "hermes", "openclaw"];
 
-const ARTIFACT_KEYS = new Set(["format", "source", "sourceRuntime", "memberId", "exportId", "exportedAt", "config", "memory", "sessions", "topics"]);
+const ARTIFACT_KEYS = new Set(["format", "source", "sourceRuntime", "memberId", "exportId", "exportedAt", "config", "memory", "sessions", "topics", "files"]);
 const CONFIG_KEYS = new Set(["soul", "keyset"]);
 const ENTRY_ROLES = new Set(["user", "agent", "tool"]);
 const MEMORY_KEYS = new Set(["entries"]);
 const ENTRY_KEYS = new Set(["role", "text", "topic", "at", "tool", "session"]);
+const FILE_ENTRY_KEYS = new Set(["path", "at", "bytes"]);
 const TOPIC_KEYS = new Set(["name", "createdAt", "title", "summary", "driftBoundaries"]);
 const SESSION_KEYS = new Set(["id", "label"]);
 const MEMBER_ID = /^(?:did:[A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+)*|[A-Za-z0-9_-]+)$/;
@@ -206,7 +208,35 @@ export function validateExport(doc) {
     return t;
   });
 
-  return { memberId: doc.memberId, exportId: doc.exportId, source: doc.source, sourceRuntime: doc.sourceRuntime ?? null, exportedAt: doc.exportedAt, soul, keyset, entries, sessions, hasSessions: Array.isArray(doc.sessions), topics };
+  // PORCH-190: the workspace file material — an optional array of
+  // {path, at, bytes}; the landing writes it through the workspace
+  // storage seam (the SAME jailed path, quota-accounted). Path safety is
+  // the jail's at landing time; the schema check refuses only the
+  // materially-wrong shapes here.
+  const files = (doc.files ?? []).map((file, i) => {
+    if (!file || typeof file !== "object" || Array.isArray(file)) {
+      return fail("E_MIGRATION_REJECTED", `files[${i}] must be an object {path, at?, bytes}.`);
+    }
+    const bad = Object.keys(file).filter((k) => !FILE_ENTRY_KEYS.has(k));
+    if (bad.length) {
+      return fail("E_MIGRATION_REJECTED", `Unknown field(s) in files[${i}]: ${plainKeys(bad)}.`);
+    }
+    if (typeof file.path !== "string" || file.path.trim().length === 0) {
+      return fail("E_MIGRATION_REJECTED", `files[${i}].path must be a non-empty workspace path.`);
+    }
+    if (file.at !== undefined && !isIso(file.at)) {
+      return fail("E_MIGRATION_REJECTED", `files[${i}].at must be an ISO-8601 timestamp when present.`);
+    }
+    if (file.bytes != null && !(file.bytes instanceof Uint8Array)) {
+      return fail("E_MIGRATION_REJECTED", `files[${i}].bytes must be the file's binary material when present.`);
+    }
+    return file;
+  });
+  if (files.length > 5000) {
+    return fail("E_MIGRATION_REJECTED", "The export's file material exceeds 5000 files — split the migration or trim the workspace zip.");
+  }
+
+  return { memberId: doc.memberId, exportId: doc.exportId, source: doc.source, sourceRuntime: doc.sourceRuntime ?? null, exportedAt: doc.exportedAt, soul, keyset, entries, sessions, hasSessions: Array.isArray(doc.sessions), topics, files: doc.files ?? [] };
 }
 
 /**
@@ -240,13 +270,19 @@ export class MigrationService {
    *     The module's agent_migrations rows: the per-member explicit states
    *     (imported | failed), the read-back record, the admin surface.
    *   audit: import("./audit.service.js").AgentAuditService,
+   *   workspace?: import("./workspace.service.js").WorkspaceService | null,
+   *     PORCH-190: the workspace storage seam the file material lands
+   *     through (the SAME jailed path, quota-accounted). Absent → the
+   *     artifact's file material is refused before any write (nothing
+   *     lands, the migration stays retryable).
    *   now?: () => string,
    * }} deps
    */
-  constructor({ backend, migrations, audit, now = defaultNow }) {
+  constructor({ backend, migrations, audit, workspace = null, now = defaultNow }) {
     this.backend = backend ?? null;
     this.migrations = migrations;
     this.audit = audit;
+    this.workspace = workspace;
     this.now = now;
   }
   async stateFor(memberId) {
@@ -316,6 +352,12 @@ export class MigrationService {
     if (!this.backend) {
       return fail("E_MIGRATION_NOT_CONFIGURED", "Member migration is not configured on this hub yet — no member storage backend is wired. Nothing was imported.");
     }
+    // The workspace file material is a landing prerequisite (PORCH-190):
+    // the workspace is the landing home of record, and a member cannot
+    // migrate file material where no workspace exists.
+    if ((artifact?.files ?? []).length > 0 && !this.workspace) {
+      return fail("E_MIGRATION_NOT_CONFIGURED", "This export carries workspace file material, but the hub's workspace storage is not configured yet — nothing was imported, and the migration stays retryable once workspace storage lands.");
+    }
 
     // The explicit per-member failed state (ac-3), even for artifacts the
     // schema check refuses: a member-attributable rejection stops THAT
@@ -379,6 +421,8 @@ export class MigrationService {
 
     /** Every key the write plan touches — the rollback plan too. */
     const plan = [];
+    /** The workspace file material landed in THIS import — the rollback plan's file half. */
+    let workspaceLanded = [];
     let stage = "writing the member's topics";
     try {
       // Session mapping is explicit: one source session becomes the member's
@@ -436,6 +480,41 @@ export class MigrationService {
         plan.push({ store: stores.memory, key: `entry:${entry.id}`, value: entry });
       }
 
+      // PORCH-190 (the migration landing): the source workspace's file
+      // material lands through the SAME jailed workspace path — quota-
+      // accounted and per-member isolated — never a parallel store, never
+      // outside the member root. A landing whose attribution resolves
+      // mirrors under the member's main session (the session the artifact
+      // landed as first, [Assumed, confirm at build]); each landing write
+      // audits with that session context so the session mirror groups it.
+      const workspaceLanded = [];
+      if (this.workspace && (shape.files ?? []).length > 0) {
+        stage = "landing the member's workspace file material";
+        const mainSession = shape.sessions.length > 0 ? shape.sessions[0].id : null;
+        for (const file of shape.files) {
+          if (Buffer.isBuffer(file.bytes) && file.bytes.byteLength > WORKSPACE_FILE_LIMIT_BYTES) {
+            throw new Error(
+              `workspace file ${file.path} is larger than the ${Math.round(WORKSPACE_FILE_LIMIT_BYTES / (1024 * 1024))} MiB per-file workspace limit — the landing refused it plainly and nothing half-landed`,
+            );
+          }
+          const landed = await this.workspace.write(shape.memberId, {
+            path: file.path,
+            content: file.bytes,
+            via: "migration",
+            session: mainSession,
+          });
+          workspaceLanded.push(landed);
+        }
+        // The landing's own read-back: every landed file must stat back at
+        // its byte size (a half-landed file is a failure like any other).
+        for (const landed of workspaceLanded) {
+          const stat = this.workspace.stat(shape.memberId, landed.path);
+          if (stat.size !== landed.size) {
+            throw new Error(`workspace file ${landed.path} did not read back at its landed byte size (${stat.size} ≠ ${landed.size})`);
+          }
+        }
+      }
+
       // The read-back of record: every written key, re-read and compared
       // verbatim. A mismatch is a failure like any other — rollback, then
       // the explicit state.
@@ -455,6 +534,19 @@ export class MigrationService {
       }
     } catch (error) {
       const rollback = await this.#rollbackTo(shape.memberId, baseline);
+      // PORCH-190: the landing's file half rolls back through the SAME
+      // jailed seam (each delete is its own audited row) — nothing half-
+      // landed, nothing half-landed outside the member root.
+      const undidFiles = [];
+      for (const landed of workspaceLanded) {
+        try {
+          await this.workspace.delete(shape.memberId, { path: landed.path });
+          undidFiles.push(landed.path);
+        } catch {
+          // A rollback delete that cannot complete still leaves the
+          // explicit failed state (retryable) — never swallowed silently.
+        }
+      }
       const reason = String(error?.message ?? error);
       const at = this.now();
       // The explicit failed state of record (ac-3): the member's migration
@@ -468,7 +560,7 @@ export class MigrationService {
         sourceRuntime: shape.sourceRuntime,
         state: "failed",
         reason,
-        rollback,
+        rollback: undidFiles.length ? { ...rollback, undidFiles } : rollback,
         at,
         actorIdentityRef: actorDid ?? null,
         retryable: true,

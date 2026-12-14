@@ -83,6 +83,17 @@ export function createAgentRouter({ governance, member }) {
   router.get("/tool-gates", governance.listToolGates);
   router.put("/tool-gates/:toolKey", governance.setToolGate);
 
+  // PORCH-190: the workspace — the member browser (the session mirror) and
+  // intake; the owner's per-member quota governance beside the tool gates
+  // it administers. The file route serves member-scoped (view + download);
+  // no share-grant surface exists in V1 (no route grants another member
+  // access to a file).
+  router.get("/me/workspace/mirror", member.workspaceMirror);
+  router.post("/me/workspace/files", member.workspaceIntake);
+  router.get("/me/workspace/file", member.workspaceFile);
+  router.get("/workspace-governance", governance.workspaceGovernance);
+  router.put("/workspace-governance/:memberId/quota", governance.setWorkspaceQuota);
+
   // The member surface: the running model read, the selectable list, and the
   // self-selection attempt. Withheld profiles are invisible throughout.
   router.get("/me/model", member.myModel);

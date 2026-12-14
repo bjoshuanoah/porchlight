@@ -420,7 +420,10 @@ const ACTIONS_STUB = [
 
 async function bundledActions() {
   const real = await readFile(join(webRoot, "src/agent-actions.js"), "utf8");
-  const seeded = real.replace('import { request } from "./api.js";', ACTIONS_STUB);
+  // The seam is the single api.js import line — whatever names it carries
+  // (PORCH-190 added markUnreachable beside request; the stub defines it
+  // honestly).
+  const seeded = real.replace(/import \{[^}]*\} from "\.\/api\.js";/, `${ACTIONS_STUB}\nconst markUnreachable = (cause) => cause;`);
   assert.notEqual(seeded, real, "the api.js import is the stub seam");
   const outfile = join(tmpRoot, "actions.built.mjs");
   await build({
@@ -485,7 +488,7 @@ test("wiring ac: the agent surfaces register exactly where the ruled IA mounts t
   // state with the real creation path) — never a dead link; the member card
   // and the assignment surfaces ride Settings → AI → Agents, the model
   // profiles ride Settings → AI → LLM Settings.
-  assert.match(mainSource, /else if \(route === "\/agent"\) page = <MemberAgentEntry actions=\{actions\} navigate=\{navigate\} memberLabel=\{identity\?\.name \?\? null\} onSurfaceMode=\{setAgentChatActive\} \/>;/);
+  assert.match(mainSource, /else if \(route === "\/agent" \|\| route\.startsWith\("\/agent\/workspace"\)\) page = <MemberAgentEntry actions=\{actions\} navigate=\{navigate\} memberLabel=\{identity\?\.name \?\? null\} workspaceActive=\{route\.startsWith\("\/agent\/workspace"\)\} onSurfaceMode=\{setAgentChatActive\} \/>;/);
   assert.match(mainSource, /import \{ MemberAgentEntry \} from "\.\/agent\.jsx";/);
   assert.match(mainSource, /import \{ createAgentActions \} from "\.\/agent-actions\.js";/);
   assert.match(mainSource, /\.\.\.createAgentActions\(\{ active, navigate \}\)/);

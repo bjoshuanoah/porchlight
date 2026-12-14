@@ -19,7 +19,9 @@
     "lint": "eslint ."
   },
   "dependencies": {
-    "playwright-core": "^1.50.0"
+    "pdf-parse": "^2.4.5",
+    "playwright-core": "^1.50.0",
+    "xlsx": "^0.18.5"
   },
   "publishConfig": {
     "access": "public"

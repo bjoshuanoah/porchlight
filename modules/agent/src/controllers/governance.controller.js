@@ -15,10 +15,15 @@ export class GovernanceController {
    *   provenance: import("../services/provenance.service.js").ProvenanceService,
    *   roster: import("../services/roster.service.js").RosterService,
    *   toolGates: import("../services/tool-gates.service.js").ToolGateService,
+   *   workspace: import("../services/workspace.service.js").WorkspaceService,
+   *     PORCH-190: the owner-side workspace governance numbers of record —
+   *     per-member quotas and usage, set and read from the AI settings
+   *     family. Governance is settings-side: the owner sees numbers, never
+   *     member file contents.
    *   verifySession: (token: string | null) => Promise<{ did: string, deviceId?: string } | null>,
    * }} deps
    */
-  constructor({ profiles, assignments, provenance, migration, discovery, agents, roster, toolGates, verifySession }) {
+  constructor({ profiles, assignments, provenance, migration, discovery, agents, roster, toolGates, workspace, verifySession }) {
     this.profiles = profiles;
     this.assignments = assignments;
     this.provenance = provenance;
@@ -27,6 +32,8 @@ export class GovernanceController {
     this.agents = agents;
     this.roster = roster;
     this.toolGates = toolGates ?? null;
+    // PORCH-190: the owner-side workspace governance seam (quotas + usage).
+    this.workspace = workspace ?? null;
     this.verifySession = verifySession;
   }
 
@@ -360,6 +367,43 @@ export class GovernanceController {
         isAdmin: await this.assignments.resolvesAdmin(did),
         toolKey: req.params?.toolKey,
         enabled: this.#body(req).enabled,
+      });
+    });
+  };
+
+  // ─────────────── PORCH-190: the owner's workspace governance ───────────────
+
+  /** GET /workspace-governance — the per-member workspace numbers of record: each member's quota of record and usage against it (usage from the member's own jailed store; the owner never browses member file contents here). Admin-gated. */
+  workspaceGovernance = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#actor(req);
+      const isAdmin = await this.assignments.resolvesAdmin(did);
+      const rows = await this.roster.list({ actorDid: did, isAdmin });
+      const names = new Map((rows?.rows ?? []).map((row) => [row.memberId, row.memberName ?? null]));
+      const members = (rows?.rows ?? []).map((row) => row.memberId).filter((id) => typeof id === "string" && id);
+      const usage = this.workspace ? await this.workspace.usageForMany(members) : [];
+      return { members: usage.map((row) => ({ ...row, memberName: names.get(row.memberId) ?? null })) };
+    });
+  };
+
+  /** PUT /workspace-governance/:memberId/quota {quotaBytes} — the owner sets (or clears, with null) one member's storage quota. Exceeding writes refuse with the quota's plain language at write time, never at sweep time. Admin-gated, audited. */
+  setWorkspaceQuota = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#actor(req);
+      if (!this.workspace) {
+        const error = new Error("Workspace governance is not wired on this hub yet.");
+        error.code = "E_WORKSPACE_UNCONFIGURED";
+        throw error;
+      }
+      if (!(await this.assignments.resolvesAdmin(did))) {
+        const error = new Error("Only the hub's owner administers member workspace quotas.");
+        error.code = "E_NOT_PERMITTED";
+        throw error;
+      }
+      return this.workspace.setQuota({
+        memberId: req.params?.memberId,
+        quotaBytes: this.#body(req).quotaBytes,
+        adminId: did,
       });
     });
   };

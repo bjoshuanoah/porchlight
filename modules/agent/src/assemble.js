@@ -18,6 +18,10 @@ import { MemberPersonalityService } from "./services/personality.service.js";
 import { ToolGateService } from "./services/tool-gates.service.js";
 import { ManagedEgressService } from "./services/egress.service.js";
 import { ToolDelegationService } from "./tools/delegation.service.js";
+import { createWorkspaceTools } from "./tools/workspace-tools.js";
+import { WorkspaceService } from "./services/workspace.service.js";
+import { MemberWorkspaceService } from "./services/workspace-member.service.js";
+import { ToolRegistry, toolContractImplementation } from "@porchlight/agent-runtime";
 import { createGatedTool } from "./tools/gates.js";
 
 /**
@@ -102,6 +106,11 @@ import { createGatedTool } from "./tools/gates.js";
  *     PORCH-181: the member agent loop's tool-call cap (default 50 at the
  *     runtime loop); a per-member resolver or fixed number rides this when
  *     the hub sets one [assumed: admin-set].
+ *   workspaceRoot?: string | null,
+ *     PORCH-190: the hub-configurable workspace root of record — the
+ *     workspace's OWN storage configuration (independent of the media
+ *     root and NVR storage). Absent → every workspace surface fails
+ *     closed with the named E_WORKSPACE_UNCONFIGURED state.
  *   now?: () => string,
  * }} [options]
  */
@@ -192,6 +201,18 @@ export function assembleAgentModule(store, options = {}) {
   // endpoint delete refuses, never cascades.
   const discovery = new InferenceDiscoveryService(inferenceEndpoints, audit, options.discoverySeam ?? {}, now, inferenceProfiles, inferenceSecrets);
 
+  // PORCH-190: the workspace storage seam of record — the member's
+  // agent-managed sandboxed file store. Its own storage configuration
+  // (options.workspaceRoot) rides every surface below: the tools' jailed
+  // write path, the intake landing, the migration's file material, and
+  // the member browser's read-time mirror.
+  const workspace = new WorkspaceService({
+    root: options.workspaceRoot ?? null,
+    quotas: collection("agent_workspace_quotas"),
+    audit,
+    now,
+  });
+
   // PORCH-151: the per-member nanobot-class migration service. The export
   // artifact is the ONLY input surface (one-time artifact, never a bridge,
   // never a coexistence path); the import writes the member's topics/memory/
@@ -202,6 +223,10 @@ export function assembleAgentModule(store, options = {}) {
     backend: options.migrationBackend ?? null,
     migrations: collection("agent_migrations"),
     audit,
+    // PORCH-190: the migration's file material lands through the SAME
+    // jailed workspace path (quota-accounted, per-member isolated) —
+    // the workspace is the landing home of record.
+    workspace,
     now,
   });
   const roster = new RosterService({
@@ -221,11 +246,25 @@ export function assembleAgentModule(store, options = {}) {
   // PORCH-189: the owner tool gates of record compose beside the scopes
   // (gates decide existence, scopes decide reach) and generic families
   // register through registerGatedTool.
+  // PORCH-190: the workspace family rides the SAME shared registry and its
+  // owner gate with or without a wired home surface.
+  const sharedRegistry = new ToolRegistry();
   const delegation = options.homeSurface
-    ? new ToolDelegationService({ surface: options.homeSurface, audit, now, gates: toolGates })
+    ? new ToolDelegationService({ surface: options.homeSurface, audit, now, gates: toolGates, registry: sharedRegistry, workspace })
     : null;
-  const toolRegistry = delegation?.registry ?? null;
-  const authorityResolver = delegation ? ((memberId) => delegation.authorityFor(memberId)) : null;
+  if (!delegation) {
+    // No home surface wired: the workspace family still registers through
+    // the contract + gate composition (the code-home split's seam).
+    for (const impl of createWorkspaceTools({ workspace })) {
+      sharedRegistry.register(createGatedTool({ tool: toolContractImplementation(impl), gates: toolGates, audit, family: "workspace" }));
+    }
+  }
+  const toolRegistry = delegation?.registry ?? sharedRegistry;
+  // Composition seam 2: home-scope verdicts resolve through the
+  // delegation service; a member whose hub carries no home surface gets
+  // member-derived authority with empty scopes (the workspace family
+  // reads its member scoping from the storage seam, never from scopes).
+  const authorityResolver = (memberId, sessionId = null) => (delegation ? delegation.authorityFor(memberId, sessionId) : ({ memberId, scopes: [], ...(sessionId != null ? { sessionId } : {}) }));
 
   /** The profile-routed inference seam consumer (composition seam 1). */
   const createProfileInference = ({ providers, log = null } = {}) =>
@@ -244,10 +283,14 @@ export function assembleAgentModule(store, options = {}) {
   // providers of record, whose memory stream is the member's runtime
   // memory (the injected backend), and whose live fan-out rides the emit
   // seam. No backend → fail closed, never a fake in-memory history.
-  // PORCH-173: the conversation carries the agent's own post-turn memory
+  // PORCH-173: conversation carries the agent's own post-turn memory
   // curation hook (a lazy wire — the memory service is built below and
   // reads/curates through this conversation's one runtime).
   let memberMemory = null;
+  // PORCH-190: the workspace intake's turn hand-off (a lazy wire — the
+  // member workspace vertical is built below; its parse note rides the
+  // send path from the conversation's next turn on).
+  let memberWorkspace = null;
   const conversationProviders = options.inferenceProviders ?? createHubInferenceProviders({ endpoints: inferenceEndpoints, secrets: inferenceSecrets, log: null });
   const conversationService = new ConversationService({
     inference: createProfileInference({ providers: conversationProviders, log: options.log ?? null }),
@@ -269,6 +312,11 @@ export function assembleAgentModule(store, options = {}) {
     // loop; the hub may set a member resolver or a fixed cap here
     // [assumed per directive: admin-set]. null rides the default.
     loopCap: options.agentLoopCap ?? null,
+    // PORCH-190: the workspace intake's turn hand-off — the landed file's
+    // fresh parse as the turn's context note (lazy wire onto the member
+    // workspace vertical built below).
+    attachmentNotes: async (memberId, attachment, session) =>
+      memberWorkspace ? memberWorkspace.attachmentNote(memberId, { path: attachment?.path ?? "", session }) : null,
   });
 
   // PORCH-173: member memory management — the history and topic view plus
@@ -292,9 +340,16 @@ export function assembleAgentModule(store, options = {}) {
     now,
   });
 
+  // PORCH-190: the member workspace vertical — intake, the session mirror,
+  // and member-scoped serving over the workspace storage seam.
+  memberWorkspace = new MemberWorkspaceService({
+    workspace,
+    conversations: conversationService,
+  });
+
   const controllers = {
-    governance: new GovernanceController({ profiles, assignments, provenance, migration, discovery, agents, roster, toolGates, verifySession: options.verifySession }),
-    member: new MemberController({ profiles, assignments, resolution, provenance, agents, conversations: conversationService, memory: memberMemory, personality: memberPersonality, verifySession: options.verifySession }),
+    governance: new GovernanceController({ profiles, assignments, provenance, migration, discovery, agents, roster, toolGates, workspace, verifySession: options.verifySession }),
+    member: new MemberController({ profiles, assignments, resolution, provenance, agents, conversations: conversationService, memory: memberMemory, personality: memberPersonality, workspace: memberWorkspace, verifySession: options.verifySession }),
   };
 
   return {
@@ -318,6 +373,8 @@ export function assembleAgentModule(store, options = {}) {
     memberMemoryService: memberMemory,
     /** PORCH-174: the member personality service (the plain read + the ONE versioned-instance save path). */
     memberPersonalityService: memberPersonality,
+    /** PORCH-190: the member workspace vertical (intake, mirror, member-scoped serving). */
+    memberWorkspaceService: memberWorkspace,
     /** The profile-routed inference seam consumer (composition seam 1). */
     createProfileInference,
     /** PORCH-149: the MCP-for-the-home registry (null without homeSurface). */
@@ -325,6 +382,8 @@ export function assembleAgentModule(store, options = {}) {
     delegationService: delegation,
     /** PORCH-189: the owner tool gates of record (one document per family; flips audited, live). */
     toolGateService: toolGates,
+    /** PORCH-190: the workspace storage seam of record (jail, quota, audit provenance, mirror projection). */
+    workspaceService: workspace,
     /** PORCH-189: the single managed egress path (guards, ceilings, hub-local audit). */
     egressService: egress,
     /** PORCH-189: the gated-tool registration seam the generic families ride (contract descriptor + gate composition). */

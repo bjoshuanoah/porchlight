@@ -6,7 +6,7 @@
  * nowhere and its existence never leaks), and the self-selection attempt
  * that rides the ONE assignment path.
  */
-import { delegate } from "./transport.js";
+import { delegate, memberError } from "./transport.js";
 
 
 export class MemberController {
@@ -26,10 +26,13 @@ export class MemberController {
    *     PORCH-174: the member personality service — the read of record
    *     (the plain editor) and the ONE save path (guided confirm + editor).
    *     Always wired by the assembly.
+   *   workspace?: import("../services/workspace-member.service.js").MemberWorkspaceService,
+   *     PORCH-190: the member workspace vertical — intake, the session
+   *     mirror, and member-scoped serving. Always wired by the assembly.
    *   verifySession: (token: string | null) => Promise<{ did: string, deviceId?: string } | null>,
    * }} deps
    */
-  constructor({ profiles, assignments, resolution, provenance, agents, conversations, memory, personality, verifySession }) {
+  constructor({ profiles, assignments, resolution, provenance, agents, conversations, memory, personality, workspace, verifySession }) {
     this.profiles = profiles;
     this.assignments = assignments;
     this.resolution = resolution;
@@ -41,6 +44,8 @@ export class MemberController {
     // the plain editor's save ride ONE write path (the versioned member
     // instances; latest applies live). Always wired by the assembly.
     this.personality = personality ?? null;
+    // PORCH-190: the member workspace vertical (intake, mirror, serving).
+    this.workspace = workspace ?? null;
     this.verifySession = verifySession;
   }
 
@@ -224,5 +229,65 @@ export class MemberController {
       }
       return this.memory.memberCurate(did, body.topic, action);
     });
+  };
+
+  // ─────────────────────── PORCH-190: the workspace ───────────────────────
+
+  /** GET /me/workspace/mirror — the session mirror of record: the member's files grouped under the conversations their writes and deliveries belong to (the conversation list's order, newest-first), view and download riding every file. Read-time over the audit provenance — never a storage change. */
+  workspaceMirror = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#memberDid(req);
+      return this.workspace.mirror(did);
+    });
+  };
+
+  /** POST /me/workspace/files — intake of record: the member hands a file over in conversation (base64 bytes, name, mime, session). A supported file lands through the jailed seam (quota-accounted, audited with the session provenance) and returns its parse; oversized or unsupported refuses in plain language, storing nothing. */
+  workspaceIntake = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#memberDid(req);
+      const body = typeof req.body === "object" && req.body !== null ? req.body : {};
+      let bytes = null;
+      if (typeof body.content === "string" && body.content.length > 0) {
+        bytes = Buffer.from(body.content, "base64");
+      } else if (Buffer.isBuffer(req.body)) {
+        bytes = req.body;
+      }
+      const intake = await this.workspace.intake(did, {
+        fileName: typeof body.name === "string" ? body.name : null,
+        mime: typeof body.mime === "string" ? body.mime : null,
+        bytes,
+        session: typeof body.session === "string" ? body.session : null,
+      });
+      return { file: intake.file, parse: intake.parse, ...(intake.parseRefused ? { parseRefused: intake.parseRefused } : {}) };
+    });
+  };
+
+  /** GET /me/workspace/file?path=&mode=view|download — the member-scoped serving both browser windows ride (the file row's view/download and the mirror's). Re-resolves through the jail against the requesting member's own root; a forged or cross-member reference resolves nothing. */
+  workspaceFile = async (req, res) => {
+    let bytes = null;
+    let mime = null;
+    let name = null;
+    try {
+      const did = await this.#memberDid(req);
+      const path = typeof req.query?.path === "string" ? req.query.path : null;
+      if (this.workspace == null) {
+        const error = new Error("The workspace surface is not wired on this hub.");
+        error.code = "E_STORE_NOT_CONFIGURED";
+        throw error;
+      }
+      const served = this.workspace.fileForServing(did, path);
+      bytes = served.bytes;
+      mime = served.mime;
+      name = (served.row?.path ?? "").split("/").pop();
+    } catch (error) {
+      return memberError(res, error);
+    }
+    const view = req.query?.mode === "view" && typeof mime === "string" && (mime.startsWith("text/") || mime === "application/pdf" || mime.startsWith("image/"));
+    res.status(200);
+    res.setHeader("Content-Type", mime || "application/octet-stream");
+    res.setHeader("Content-Length", String(bytes.byteLength));
+    res.setHeader("Content-Disposition", `${view ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(name ?? "file")}`);
+    res.setHeader("Cache-Control", "no-store");
+    res.send(bytes);
   };
 }

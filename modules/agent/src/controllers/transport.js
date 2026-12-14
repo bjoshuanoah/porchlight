@@ -46,6 +46,17 @@ const STATUS_BY_CODE = {
   // PORCH-169: the guarded model-profile removal vocabulary (the endpoint
   // removal law at the profile level).
   E_PROFILE_DELETE_REFERENCED: 409,
+  // PORCH-190: the workspace vocabulary — the jail refuses closed (an
+  // escape is a client-facing 400 in plain language), a quota refusal
+  // names the quota (413), and a not-on-this-workspace file is a 404
+  // (a forged reference resolves nothing, never 200).
+  E_WORKSPACE_UNCONFIGURED: 503,
+  E_WORKSPACE_PATH_ESCAPED: 400,
+  E_WORKSPACE_FILE_NOT_FOUND: 404,
+  E_WORKSPACE_QUOTA_EXCEEDED: 413,
+  E_WORKSPACE_FILE_TOO_LARGE: 413,
+  E_PARSE_UNSUPPORTED: 400,
+  E_PARSE_LIMIT: 413,
 };
 
 export function memberError(res, error) {

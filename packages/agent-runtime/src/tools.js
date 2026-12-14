@@ -10,8 +10,15 @@
 /**
  * Validate member-derived authority. Returns a frozen copy.
  *
- * @param {{ memberId: string, scopes: string[] }} [authority]
- * @returns {{ memberId: string, scopes: string[] }}
+ * re-slices authority: a missing or shape-invalid authority refuses fail
+ * closed before the tool runs. PORCH-190: an OPTIONAL `sessionId` — the
+ * acting turn's conversation — may ride the authority as context, never
+ * as reach (the scopes stay exactly the member's); a workspace tool's
+ * provenance audit carries it, and a resolver that fabricates a
+ * mismatched member still refuses.
+ *
+ * @param {{ memberId: string, scopes: string[], sessionId?: string }} [authority]
+ * @returns {{ memberId: string, scopes: string[], sessionId?: string }}
  */
 export function assertMemberAuthority(authority) {
 	if (
@@ -25,7 +32,14 @@ export function assertMemberAuthority(authority) {
 			"member-derived authority required: { memberId: string, scopes: string[] } — the tool-execution seam never runs a tool without it",
 		);
 	}
-	return Object.freeze({ memberId: authority.memberId, scopes: Object.freeze([...authority.scopes]) });
+	if (authority.sessionId !== undefined && (typeof authority.sessionId !== "string" || authority.sessionId.length === 0)) {
+		throw new Error("authority.sessionId must be a non-empty string (the acting turn's conversation) or be absent");
+	}
+	return Object.freeze({
+		memberId: authority.memberId,
+		scopes: Object.freeze([...authority.scopes]),
+		...(authority.sessionId !== undefined ? { sessionId: authority.sessionId } : {}),
+	});
 }
 
 export class ToolRegistry {

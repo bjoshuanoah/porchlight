@@ -8,7 +8,7 @@
 // agent-model.js. No parallel enforcement, ever: every write rides
 // PORCH-148's one assignment path.
 
-import { request } from "./api.js";
+import { markUnreachable, request } from "./api.js";
 
 const enc = encodeURIComponent;
 
@@ -18,6 +18,32 @@ function identityConnection(active) {
   }
   return { ...active, token: active.identityToken };
 }
+// PORCH-190: the workspace file bytes ride the same identity perimeter as
+// every other agent action (the serving route is an AUTHORIZED endpoint —
+// an anchor href cannot carry the bearer), so the view/download fetches
+// ride the authorized-GET pattern of record (identity/avatars
+// loadAvatarRendition's shape: bearer in the header, bytes as a blob,
+// refusals parsed and thrown named).
+async function authorizedBlob(connection, path) {
+  const base = new URL(connection.url || window.location.origin);
+  let response;
+  try {
+    response = await fetch(new URL(path, base), {
+      headers: { ...(connection.token ? { authorization: `Bearer ${connection.token}` } : {}) },
+    });
+  } catch (cause) {
+    throw markUnreachable(cause);
+  }
+  if (!response.ok) {
+    const refused = await response.json().catch(() => ({}));
+    const error = new Error(refused.error || `The hub returned ${response.status}.`);
+    error.code = refused.code;
+    error.status = response.status;
+    throw error;
+  }
+  return response.blob();
+}
+
 function base64Of(bytes) {
   let binary = "";
   const view = new Uint8Array(bytes);
@@ -72,6 +98,37 @@ export function createAgentActions({ active } = {}) {
     // pane's sends ride the socket plane (the conversationSend /
     // conversationStop seam the app-scope stream exposes), never an HTTP
     // response body.
+
+    // PORCH-190: the workspace — the session mirror (the browser of
+    // record), the intake (a file handed over in conversation: its answer
+    // carries the landed file's path the NEXT send composes as
+    // attachment), the authorized serving route (view + download ride the
+    // identity bearer — never an anchor href), and the OWNER's governance
+    // read (per-member usage against quota, numbers only).
+    loadWorkspaceMirror: () => request(connection(), "agent/me/workspace/mirror"),
+    intakeWorkspaceFile: async (file, sessionId = null) => {
+      if (!file || typeof file.arrayBuffer !== "function") throw new Error("Choose a file to hand to your agent.");
+      return request(connection(), "agent/me/workspace/files", {
+        method: "POST",
+        body: JSON.stringify({
+          name: file.name || "file",
+          mime: typeof file.type === "string" && file.type ? file.type : null,
+          ...(sessionId ? { session: String(sessionId) } : {}),
+          content: base64Of(await file.arrayBuffer()),
+        }),
+      });
+    },
+    workspaceFileBytes: (path, mode = "view") => authorizedBlob(
+      connection(),
+      `agent/me/workspace/file?path=${enc(path)}&mode=${mode === "download" ? "download" : "view"}`,
+    ),
+
+    // The owner workspace governance: the per-member numbers of record and
+    // the ONE quota write (positive bytes or a clear with null).
+    loadWorkspaceGovernance: () => request(connection(), "workspace-governance"),
+    setWorkspaceQuota: (memberId, quotaBytes) => request(connection(), `workspace-governance/${enc(memberId)}/quota`, {
+      method: "PUT", body: JSON.stringify({ quotaBytes }),
+    }),
 
     // PORCH-174: agent personality, member-shaped — the plain editor's read
     // and the ONE write path (the guided flow's confirm and this editor's

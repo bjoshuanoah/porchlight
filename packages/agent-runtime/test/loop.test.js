@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { AgentRuntime, ToolRegistry } from "../src/index.js";
+import { AgentRuntime, ToolRegistry, SESSION_DEFAULT } from "../src/index.js";
 
 test("runTurn: SOUL injection, provenance, memory, and topics of record", async () => {
 	const runtime = new AgentRuntime({
@@ -457,4 +457,59 @@ test("allowed-only declaration: beyond-scope tools never ride the provider paylo
 	declared = null;
 	await runtime.agentFor("admin").runTurn({ text: "what can you do?" });
 	assert.ok(declared.some((tool) => tool.name === "home_device_command"), "the allowed member sees the tool");
+});
+
+// PORCH-190: the acting turn's conversation rides the member-derived
+// authority as CONTEXT (never as reach) — a workspace tool's provenance
+// audit carries the session; the resolver may name it and the loop fills
+// the gap when it does not.
+test("the acting turn's session rides the resolved authority to the tool", async () => {
+	const seen = [];
+	const registry = new ToolRegistry();
+	registry.register({
+		name: "workspace_list",
+		run: async (_args, authority) => {
+			seen.push({ ...authority });
+			return {};
+		},
+	});
+	let round = 0;
+	const runtime = new AgentRuntime({
+		inference: {
+			name: "test",
+			providerClass: "openai-spec",
+			complete: async () => {
+				round += 1;
+				return round % 2 === 1 ? { text: "", toolCalls: [{ name: "workspace_list" }] } : { text: "settled", toolCalls: [] };
+			},
+		},
+		tools: registry,
+		authority: async (memberId) => ({ memberId, scopes: [] }),
+	});
+	await runtime.agentFor("alice").runTurn({ text: "list my files", session: "conv-a" });
+	assert.equal(seen.length, 1);
+	assert.equal(seen[0].sessionId, "conv-a", "the loop's acting session reaches the tool through the authority");
+	await runtime.agentFor("alice").runTurn({ text: "again" });
+	assert.equal(seen[1].sessionId, SESSION_DEFAULT, "the standing conversation rides by default");
+});
+
+test("the resolver-named session wins when it matches the acting turn", async () => {
+	const seen = [];
+	const registry = new ToolRegistry();
+	registry.register({ name: "workspace_list", run: async (_args, authority) => { seen.push({ ...authority }); return {}; } });
+	let round = 0;
+	const runtime = new AgentRuntime({
+		inference: {
+			name: "test",
+			providerClass: "openai-spec",
+			complete: async () => {
+				round += 1;
+				return round % 2 === 1 ? { text: "", toolCalls: [{ name: "workspace_list" }] } : { text: "settled" };
+			},
+		},
+		tools: registry,
+		authority: async (memberId, sessionId) => ({ memberId, scopes: [], sessionId }),
+	});
+	await runtime.agentFor("alice").runTurn({ text: "list", session: "conv-b" });
+	assert.equal(seen[0].sessionId, "conv-b");
 });

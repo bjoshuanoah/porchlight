@@ -10,11 +10,20 @@
 // back out. Platform machinery renders nowhere. Voice and the composer's
 // model picker are the named exclusions and ride nowhere.
 import React, { useEffect, useState } from "react";
-import { Alert, Box, IconButton, Stack, Typography, useMediaQuery } from "@mui/material";
+import { Alert, Box, Drawer, IconButton, Stack, Typography, useMediaQuery } from "@mui/material";
 import ArrowBack from "@mui/icons-material/ArrowBack";
+import Close from "@mui/icons-material/Close";
 import MenuRounded from "@mui/icons-material/MenuRounded";
+// PORCH-190: the workspace panel's swap icon (a folder — the member's own
+// agent workspace, always available on the row) and the conversations
+// icon (the swap-back affordance whenever the workspace panel holds).
+import FolderOpenOutlined from "@mui/icons-material/FolderOpenOutlined";
+import ForumOutlined from "@mui/icons-material/ForumOutlined";
 import ConversationSidebar from "./agent-chat-sidebar.jsx";
 import MessageList from "./agent-chat-list.jsx";
+// PORCH-190: the workspace browser panel — the swapped side panel of
+// record (the conversations panel's own family, its content swapped).
+import WorkspaceBrowser from "./agent-workspace-panel.jsx";
 import ChatComposer from "./agent-chat-composer.jsx";
 import TopicSelector from "./agent-chat-topics.jsx";
 import { STALE_RECOVERY_MAX_ATTEMPTS } from "./stale-recovery.js";
@@ -45,9 +54,12 @@ export function topicRowsFor(entries, topicStore) {
 
 /** The sticky header row: the exit icon (the way out of chat — chat mode
  * ends and the app's main navigation restores), the hamburger (the
- * conversations drawer only — it carries no exit role), the agent's name
- * with the member's label beside it, and the topics selector. */
-function SurfaceHeader({ agent, memberLabel, topicRows, busy, onPickTopic, onCurate, onExit, onOpenConversations }) {
+ * conversations drawer only — it carries no exit role), the workspace
+ * icon (PORCH-190 — the workspace panel's swap control, riding the
+ * conversations panel family; the jobs icon rides this row beside it as
+ * its own ruled slot), the agent's name with the member's label beside
+ * it, and the topics selector. */
+function SurfaceHeader({ agent, memberLabel, topicRows, busy, onPickTopic, onCurate, onExit, onOpenConversations, workspace = null }) {
   return (
     <Box data-testid="chat-conversation-header" sx={{
       position: "sticky", top: 0, zIndex: 2, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1,
@@ -64,6 +76,18 @@ function SurfaceHeader({ agent, memberLabel, topicRows, busy, onPickTopic, onCur
             <MenuRounded fontSize="small" />
           </IconButton>
         </Box>
+        {/* PORCH-190: the workspace icon — the panel swap control, after
+            the hamburger slot. The jobs icon is a later ruled addition;
+            its slot rides before the workspace icon. */}
+        <IconButton
+          size="small"
+          data-testid="chat-workspace"
+          aria-label={workspace?.open ? "Back to the conversation stream" : "Workspace"}
+          onClick={workspace?.onToggle}
+          sx={{ flexShrink: 0 }}
+        >
+          {workspace?.open ? <ForumOutlined fontSize="small" /> : <FolderOpenOutlined fontSize="small" />}
+        </IconButton>
         <Typography variant="subtitle1" noWrap sx={{ fontWeight: 600, flexShrink: 0 }}>
           {agent?.name ?? "Agent"}
         </Typography>
@@ -85,7 +109,7 @@ function SurfaceHeader({ agent, memberLabel, topicRows, busy, onPickTopic, onCur
  * component. The whole height is the real viewport (dvh): the composer is
  * never scrolled out of view.
  */
-export function AgentChatSurface({ agent, memberLabel = null, conversation, conversations, topics = [], streamState, degraded = null, paneError = "", profilesCount = null, sendBusy = false, pendingSteers = [], unreadIds = null, respondingIds = null, curateBusy = false, onSelect, onStart, onRename, onSend, onStop, onLoadEarlier, onManageTopic, onExit }) {
+export function AgentChatSurface({ agent, memberLabel = null, conversation, conversations, topics = [], streamState, degraded = null, paneError = "", profilesCount = null, sendBusy = false, pendingSteers = [], unreadIds = null, respondingIds = null, curateBusy = false, workspace = null, onSelect, onStart, onRename, onSend, onStop, onLoadEarlier, onManageTopic, onExit }) {
   const mobile = useMediaQuery("(max-width:768px)");
   const [replyTo, setReplyTo] = useState(null);
   const [scrollToTopicId, setScrollToTopicId] = useState(null);
@@ -145,6 +169,14 @@ export function AgentChatSurface({ agent, memberLabel = null, conversation, conv
     onMobileClose: () => setDrawerOpen(false),
   };
 
+  // PORCH-190: the panel family of record — the same panel slot the
+  // conversation sidebar owns, its CONTENT swapped. The conversation
+  // stream is the home base: workspaceOpen swaps the browser in (desktop:
+  // the sidebar slot; mobile: the workspace drawer), and the workspace
+  // icon (or the conversations affordance) swaps it back. The chat's
+  // header row never moves — the swap changes nothing above the stream.
+  const workspaceOpen = Boolean(workspace?.open);
+
   return (
     <Box data-testid="agent-chat-surface" sx={{
       display: "flex", flexDirection: "column", gap: 0, height: "100vh",
@@ -168,22 +200,57 @@ export function AgentChatSurface({ agent, memberLabel = null, conversation, conv
       )}
       {paneError && <Alert severity="warning" data-testid="pane-error" sx={{ borderRadius: 0 }}>{paneError}</Alert>}
       <Stack direction="row" sx={{ flex: 1, minHeight: 0 }}>
-        <ConversationSidebar {...sidebarProps} />
+        {workspaceOpen && !mobile ? (
+          <Box data-testid="workspace-panel-slot" sx={{ width: 280, flexShrink: 0, borderRight: "1px solid", borderColor: "divider", overflowY: "auto" }}>
+            <WorkspaceBrowser
+              mirror={workspace?.mirror ?? null}
+              loading={Boolean(workspace?.loading)}
+              error={workspace?.error ?? ""}
+              onReload={workspace?.onReload}
+              onFileAction={workspace?.onFileAction}
+            />
+          </Box>
+        ) : (
+          <ConversationSidebar {...sidebarProps} />
+        )}
+        {mobile && (
+          <Drawer data-testid="workspace-drawer" anchor="left" open={workspaceOpen} onClose={() => workspace?.onToggle?.()}
+            PaperProps={{ sx: { width: 300, maxWidth: "92vw" } }}>
+            <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", p: 1.5, borderBottom: "1px solid", borderColor: "divider" }}>
+              <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>Workspace</Typography>
+              <IconButton size="small" aria-label="Close workspace panel" onClick={() => workspace?.onToggle?.()}>
+                <Close fontSize="small" />
+              </IconButton>
+            </Box>
+            <WorkspaceBrowser
+              mirror={workspace?.mirror ?? null}
+              loading={Boolean(workspace?.loading)}
+              error={workspace?.error ?? ""}
+              onReload={workspace?.onReload}
+              onFileAction={workspace?.onFileAction}
+            />
+          </Drawer>
+        )}
         <Box data-testid="conversation-column" sx={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0, overflowX: "hidden", bgcolor: "background.paper", position: "relative" }}>
           <SurfaceHeader agent={agent} memberLabel={memberLabel} topicRows={topicRows} busy={curateBusy}
             onPickTopic={pickTopic} onCurate={(row) => onManageTopic?.(row)} onExit={onExit}
-            onOpenConversations={() => setDrawerOpen(true)} />
+            onOpenConversations={() => setDrawerOpen(true)} workspace={workspace} />
           <MessageList agent={agent} conversation={conversation} topics={topics} showModelLine={showModelLine}
-            onLoadEarlier={onLoadEarlier} onReply={onReply} scrollToTopicId={scrollToTopicId} />
+            onLoadEarlier={onLoadEarlier} onReply={onReply} onFileAction={workspace?.onFileAction ?? null} scrollToTopicId={scrollToTopicId} />
           <ChatComposer
             agent={agent}
             responding={responding}
             sendBusy={sendBusy}
             pendingSteers={pendingSteers}
             replyTo={replyTo}
-            onSend={(text) => { onSend?.(text, Boolean(replyTo), { snippet: replyTo }); setReplyTo(null); }}
+            attachment={workspace?.attachment ?? null}
+            intakeBusy={Boolean(workspace?.intakeBusy)}
+            intakeError={workspace?.intakeError ?? ""}
+            onSend={(text) => { onSend?.(text, Boolean(replyTo), { snippet: replyTo, attachment: workspace?.attachment ?? null }); setReplyTo(null); }}
             onStop={onStop}
             onClearReply={() => setReplyTo(null)}
+            onAttach={(file) => workspace?.onAttach?.(file)}
+            onClearAttachment={() => workspace?.onClearAttachment?.()}
           />
         </Box>
       </Stack>

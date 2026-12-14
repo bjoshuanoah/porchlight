@@ -34,6 +34,9 @@ import {
 const ENGINE_BROWSERS_DIRNAME = "playwright";
 const ENGINE_MARKER = "chrome-headless-shell";
 
+/** The workspace parse seam's parser packages of record (PORCH-190; npm-only, no sidecars). */
+const PARSER_PACKAGES = ["xlsx/package.json", "pdf-parse/package.json"];
+
 function runtimeResolveFrom(serverEntry) {
   const require = createRequire(serverEntry);
   return require.resolve("@porchlight/agent-runtime");
@@ -75,6 +78,10 @@ export function ensureToolDependencies(paths, logger, deps = {}) {
   const resolveServerEntry = deps.serverEntryPath ?? null;
   const resolveRuntime = deps.resolveRuntime ?? runtimeResolveFrom;
   const resolveCore = deps.resolveCore ?? playwrightCoreRequire;
+  // PORCH-190: the parser packages of record resolve from the runtime
+  // package's install closure (the npm-only install law); tests fake the
+  // closure the same way they fake the engine's.
+  const resolveParser = deps.resolveParser ?? ((serverEntry, parserPackage) => createRequire(resolveRuntime(serverEntry)).resolve(parserPackage));
   const log = (message) => logger(paths, `tooldeps: ${message}`);
   const manifest = loadToolDependencyManifest(paths.root) ?? {};
   const now = new Date().toISOString();
@@ -101,10 +108,36 @@ export function ensureToolDependencies(paths, logger, deps = {}) {
   log("scheduler: in-process, present");
   record("scheduler", { state: "ok" });
 
-  // parsers — the runtime package's parse seam (text/CSV ride Node stdlib).
+  // parsers — the runtime package's parse seam (text/CSV ride Node stdlib;
+  // the spreadsheet + PDF parsers ride the runtime's npm dependencies —
+  // PORCH-190: a parser missing from the install closure renders its
+  // families' disabled states with the plain reason, never a stale claim).
   const runtimeModule = resolveRuntime(serverEntry);
-  log(`parsers: runtime parse seam present at ${runtimeModule}`);
-  record("parsers", { state: "ok" });
+  const parserFailures = [];
+  try {
+    for (const parserPackage of PARSER_PACKAGES) {
+      let resolved = null;
+      try {
+        resolved = resolveParser(serverEntry, parserPackage);
+      } catch {
+        parserFailures.push(parserPackage);
+      }
+      if (resolved && !existsSync(resolved)) parserFailures.push(parserPackage);
+    }
+    if (parserFailures.length) {
+      log(`parsers: ${parserFailures.join(", ")} missing from the runtime install closure`);
+      record("parsers", {
+        state: "missing",
+        reason: `the workspace's parser package(s) of record are missing from the hub's install closure — re-run \`porchlight setup\`.`,
+        path: runtimeModule,
+      });
+    } else {
+      log(`parsers: runtime parse seam present at ${runtimeModule}`);
+      record("parsers", { state: "ok", path: runtimeModule });
+    }
+  } catch (cause) {
+    record("parsers", { state: "missing", reason: `the runtime package's parse seam could not resolve: ${cause?.message ?? "unknown failure"}`, path: null });
+  }
 
   // engine — the headless browser engine from the runtime's playwright-core.
   const browsersDir = join(paths.bin, ENGINE_BROWSERS_DIRNAME);

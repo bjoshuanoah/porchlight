@@ -824,6 +824,8 @@ declare module "@porchlight/agent" {
       egressMaxBytes?: number;
       egressFetch?: typeof fetch;
       egressResolve?: (host: string) => Promise<Array<{ address: string; family: number }>>;
+      /** PORCH-190: the member workspace's own storage root of record (jail, quota, mirror). */
+      workspaceRoot?: string | null;
       now?: () => string;
     },
   ): {

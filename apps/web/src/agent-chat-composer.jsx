@@ -9,12 +9,14 @@
 // Pinned to the pane's bottom edge (the last flex child of the column —
 // never scrolled out of view).
 import React, { useState } from "react";
-import { Box, Button, IconButton, Stack, TextField, Typography, CircularProgress, Divider } from "@mui/material";
+import { Alert, Box, Button, IconButton, Stack, TextField, Typography, CircularProgress } from "@mui/material";
 import Close from "@mui/icons-material/Close";
 import ReplyOutlined from "@mui/icons-material/ReplyOutlined";
 import StopOutlined from "@mui/icons-material/StopOutlined";
 import SendOutlined from "@mui/icons-material/SendOutlined";
 import AddCommentOutlined from "@mui/icons-material/AddCommentOutlined";
+import AttachFileOutlined from "@mui/icons-material/AttachFileOutlined";
+import DescriptionOutlined from "@mui/icons-material/DescriptionOutlined";
 
 /** The quoted-reply chip: the snippet the member is answering, clearable
  * before it ever leaves the composer. */
@@ -34,7 +36,29 @@ function ReplyChip({ snippet, onClear }) {
   );
 }
 
-export function ChatComposer({ agent, responding = false, sendBusy = false, pendingSteers = [], replyTo = null, onSend, onStop, onClearReply }) {
+/** The pending-attachment chip: the file the member handed over in this —
+ * still unsent — message, named and clearable before it rides the send. */
+function AttachmentChip({ attachment, busy, onClear }) {
+  return (
+    <Stack data-testid="chat-attachment-chip" direction="row" spacing={0.5} alignItems="center"
+      sx={{ px: "8px", py: "4px", mx: "4px", bgcolor: "action.hover", borderRadius: "8px", minWidth: 0 }}>
+      <DescriptionOutlined sx={{ fontSize: "0.875rem", color: "text.secondary", flexShrink: 0 }} />
+      <Box sx={{ minWidth: 0, overflow: "hidden" }}>
+        <Typography variant="caption" sx={{ fontWeight: 600, display: "block" }}>
+          {busy ? "Working on it…" : attachment?.name || "Attached file"}
+        </Typography>
+        <Typography variant="caption" color="text.secondary" noWrap sx={{ display: "block", maxWidth: 320 }}>
+          Rides your next send
+        </Typography>
+      </Box>
+      <IconButton size="small" data-testid="chat-attachment-clear" aria-label="Remove attached file" onClick={onClear} disabled={busy} sx={{ flexShrink: 0 }}>
+        <Close sx={{ fontSize: "0.875rem" }} />
+      </IconButton>
+    </Stack>
+  );
+}
+
+export function ChatComposer({ agent, responding = false, sendBusy = false, pendingSteers = [], replyTo = null, attachment = null, intakeBusy = false, intakeError = "", onSend, onStop, onClearReply, onAttach = null, onClearAttachment = null }) {
   const [draft, setDraft] = useState("");
 
   const submit = (event) => {
@@ -67,6 +91,16 @@ export function ChatComposer({ agent, responding = false, sendBusy = false, pend
         </Stack>
       )}
       {replyTo && <ReplyChip snippet={replyTo} onClear={onClearReply} />}
+      {/* PORCH-190: the intake of record. A refused hand-over renders the
+          hub's plain language inline near the composer and sends nothing;
+          a landed file rides the named chip until the send consumes it. */}
+      {intakeError && (
+        <Alert severity="warning" data-testid="chat-intake-error" sx={{ mx: "4px", my: "4px", py: 0 }}>
+          <Typography variant="body2">{intakeError}</Typography>
+        </Alert>
+      )}
+      {intakeBusy && <Typography data-testid="chat-intake-progress" variant="caption" color="text.secondary" sx={{ mx: "8px" }}>Handing the file over…</Typography>}
+      {attachment && <AttachmentChip attachment={attachment} busy={intakeBusy} onClear={() => onClearAttachment?.()} />}
       {responding && (
         <Stack data-testid="composer-activity" direction="row" spacing={0.5} alignItems="center" sx={{ mb: "2px", color: "text.secondary" }}>
           <CircularProgress size={12} color="primary" aria-label="Agent is responding" />
@@ -74,6 +108,15 @@ export function ChatComposer({ agent, responding = false, sendBusy = false, pend
         </Stack>
       )}
       <Stack direction="row" spacing={1} alignItems="center" component="form" onSubmit={submit}>
+        {/* The attach affordance: selecting a file POSTs it to the intake
+            route (the pane owns the upload); the landed file rides the
+            NEXT send as the attachment of record. */}
+        <IconButton size="small" component="label" data-testid="workspace-intake"
+          aria-label="Attach a file for your agent" disabled={intakeBusy} sx={{ flexShrink: 0 }}>
+          <AttachFileOutlined fontSize="small" />
+          <input hidden type="file" data-testid="workspace-intake-input"
+            onChange={(event) => { const chosen = event.target.files?.[0]; event.target.value = ""; if (chosen) onAttach?.(chosen); }} />
+        </IconButton>
         <TextField
           fullWidth
           size="small"

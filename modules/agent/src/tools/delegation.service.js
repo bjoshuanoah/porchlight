@@ -1,6 +1,7 @@
 import { ToolRegistry, toolContractImplementation } from "@porchlight/agent-runtime";
 import { fail } from "../services/errors.js";
 import { HOME_TOOLS, createHomeTools } from "./home-tools.js";
+import { createWorkspaceTools } from "./workspace-tools.js";
 import { createGatedTool } from "./gates.js";
 
 /**
@@ -43,7 +44,7 @@ export class ToolDelegationService {
 	 *     family is registered and no gate check runs.
 	 * }} opts
 	 */
-	constructor({ surface, audit, registry = null, gates = null } = {}) {
+	constructor({ surface, audit, registry = null, gates = null, workspace = null } = {}) {
 		if (!surface || typeof surface !== "object") {
 			throw new TypeError("ToolDelegationService: the home tool surface is required (the MCP-for-the-home seams ride the home module's services)");
 		}
@@ -77,6 +78,20 @@ export class ToolDelegationService {
 					return CONTROL_TOOLS.has(tool.name) ? blocks.some(canControl) : blocks.length > 0;
 				},
 			});
+		}
+		// PORCH-190: the workspace family — the runtime contract's tools
+		// implemented over the workspace storage seam (the jail, the quota,
+		// the audit provenance live in the seam; the tools carry no sandbox
+		// of their own). Every member's own workspace resolves from the
+		// acting member's authority, so declaration needs no resource
+		// verdict — only the owner gate composes.
+		if (workspace) {
+			if (typeof workspace.write !== "function") {
+				throw new TypeError("ToolDelegationService: workspace must be the workspace storage seam of record (WorkspaceService)");
+			}
+			for (const impl of createWorkspaceTools({ workspace })) {
+				this.registerGatedTool(impl);
+			}
 		}
 	}
 
@@ -128,7 +143,7 @@ export class ToolDelegationService {
 	 * `home:<homeId>:<accessClass>`; resource-level verdicts stay at the home
 	 * services (never re-sliced here, never cached).
 	 */
-	async authorityFor(memberId) {
+	async authorityFor(memberId, sessionId = null) {
 		if (typeof memberId !== "string" || memberId.length === 0) {
 			throw new TypeError("authorityFor: memberId required — member-derived authority resolves from the acting member's identity");
 		}
@@ -139,6 +154,9 @@ export class ToolDelegationService {
 		return {
 			memberId,
 			scopes: blocks.map((block) => `home:${block.homeId}:${block.accessClass}`),
+			// PORCH-190: the acting turn's conversation rides as context (the
+			// workspace provenance's session attribution) — never as reach.
+			...(sessionId != null ? { sessionId } : {}),
 		};
 	}
 

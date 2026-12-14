@@ -58,6 +58,10 @@ export interface PorchlightConfig {
   realtime: {
     replayHours: number;
   };
+  /** PORCH-190: the member workspace's OWN storage root of record (null = the hub data directory default). */
+  workspace: {
+    root: string | null;
+  };
   /** PORCH-139: the engine connection of record (all null = unwired, fail closed). */
   engine: {
     baseUrl: string | null;

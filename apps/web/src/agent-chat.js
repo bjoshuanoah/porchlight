@@ -133,7 +133,11 @@ export function openConversationStream({ url, identityToken = null, getAuth, onE
       : Promise.resolve(null);
   return {
     state,
-    /** The socket plane's send of record: { text, session?, guided? }. */
+    /** The socket plane's send of record: { text, session?, guided?,
+     * attachment? }. PORCH-190: the workspace intake's landed file rides
+     * the NEXT send as attachment: { path } — passed through unchanged
+     * (the gateway's own projection validates the shape; nothing is
+     * expanded or rewritten here). */
     sendConversation: (message = {}) => withAck(
       "conversation:send",
       {
@@ -141,6 +145,8 @@ export function openConversationStream({ url, identityToken = null, getAuth, onE
         text: typeof message.text === "string" ? message.text : "",
         ...(message.session ? { session: String(message.session) } : {}),
         ...(message.guided === true ? { guided: true } : {}),
+        ...(message.attachment && typeof (message.attachment) === "object" && typeof message.attachment.path === "string" && message.attachment.path
+          ? { attachment: { path: message.attachment.path } } : {}),
       },
     ),
     /** The member's stop (the abort seam's socket entry). */
