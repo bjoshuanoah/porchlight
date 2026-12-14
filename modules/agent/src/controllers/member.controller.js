@@ -200,7 +200,7 @@ export class MemberController {
     });
   };
 
-  /** GET /me/memory?before=&limit= (PORCH-173) — the honest view of what the member's agent carries: the full history (page-bounded, read-only), the remembered topics with attribution, and the essentials. The member's own; administration reads none of this. */
+  /** GET /me/memory?before=&limit= (PORCH-173) — the member-visible history (page-bounded, read-only) and topics with curation data. Agent-internal context is not projected; administration reads none of this. */
   memoryView = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);

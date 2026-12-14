@@ -33,14 +33,6 @@ function pageLimit(limit) {
   return Math.min(n, MEMORY_PAGE_MAX);
 }
 
-/** The essentials of record, mapped for the member surface: plain language, nothing internal. */
-function essentialsProjection(doc) {
-  return {
-    identity: typeof doc?.identity === "string" ? doc.identity : "",
-    ...(typeof doc?.voice === "string" && doc.voice.trim() ? { voice: doc.voice } : {}),
-    ...(Array.isArray(doc?.law) && doc.law.length ? { law: doc.law.filter((l) => typeof l === "string" && l.trim()) } : {}),
-  };
-}
 
 /**
  * One topic row of the member's memory views: the runtime topic record's
@@ -110,11 +102,11 @@ export class MemberMemoryService {
   }
 
   /**
-   * The honest view of record (ac-3): full history (page-bounded,
-   * read-only), the remembered topics with attribution and the member
-   * controls' data, and the essentials — nothing the agent carries is
-   * hidden; administration reads none of this (no admin surface exists).
-   * @returns {Promise<{agent: object, essentials: object, topics: object[], history: {entries: object[], hasMore: boolean}}>}
+   * The member-visible view of record: full history (page-bounded,
+   * read-only), topics with their curation data, and agent identity.
+   * Agent-internal context stores are not projected here; administration
+   * reads none of this (no admin surface exists).
+   * @returns {Promise<{agent: object, topics: object[], history: {entries: object[], hasMore: boolean}}>}
    */
   async view(did, { before = null, limit } = {}) {
     this.#requireStore();
@@ -123,10 +115,9 @@ export class MemberMemoryService {
       return fail("E_AGENT_REQUIRED", "Name your agent first — its memory opens once it exists.");
     }
     const entity = this.conversations.memberEntity(did);
-    const [topicRows, curation, essentials, all] = await Promise.all([
+    const [topicRows, curation, all] = await Promise.all([
       entity.topics.list(),
       entity.memory.curationState(),
-      entity.essentials(),
       entity.memory.all(),
     ]);
     const cap = pageLimit(limit);
@@ -135,7 +126,6 @@ export class MemberMemoryService {
     const windowStart = Math.max(0, eligible.length - cap);
     return {
       agent: agentProjection(agent),
-      essentials: essentialsProjection(essentials),
       topics: topicRows.map((t) => topicProjection(t, curation.get(t.name) ?? null)),
       history: { entries: eligible.slice(windowStart), hasMore: windowStart > 0 },
     };
