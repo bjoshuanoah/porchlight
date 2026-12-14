@@ -88,6 +88,24 @@ export interface HomePaths {
 
 export declare function homePaths(env?: Record<string, string | undefined>): HomePaths;
 
+/** One tool-dependency row of record (PORCH-189): runtime setup's provisioning state. */
+export interface ToolDependencyState {
+  state: "ok" | "missing" | "failed";
+  path?: string;
+  reason?: string;
+  at?: string;
+}
+
+export interface ToolDependencyManifest {
+  [dependency: string]: ToolDependencyState;
+}
+
+export declare function toolDependenciesPath(root: string): string;
+export declare function saveToolDependencyManifest(root: string, dependencies: Record<string, ToolDependencyState>): ToolDependencyManifest;
+export declare function loadToolDependencyManifest(root: string): ToolDependencyManifest | null;
+/** Dependency → consuming owner-gate tool families (the disabled-with-reason mapping). */
+export declare const TOOL_DEPENDENCY_CONSUMERS: Readonly<Record<"engine" | "parsers" | "scheduler", readonly string[]>>;
+
 export declare function configPath(root: string): string;
 
 export declare function normalizeConfig(raw: unknown): PorchlightConfig;

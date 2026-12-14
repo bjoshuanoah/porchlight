@@ -9,7 +9,9 @@ import {
   ensureMongod,
   ensureRedis,
 } from "./binaries.mjs";
+import { ensureToolDependencies } from "./tooldeps.mjs";
 import { ensureDirs, home, logsPath } from "./state.mjs";
+import { serverEntryPath } from "./supervisor.mjs";
 import { appendFileSync } from "node:fs";
 
 const log = (paths, message) => {
@@ -37,6 +39,11 @@ export async function run(args = {}) {
   log(paths, `redis-server ready: ${redisServer}`);
   const cloudflared = args.tunnel ? await ensureCloudflared(paths.root, (m) => log(paths, m)) : null;
   log(paths, `cloudflared ready: ${cloudflared}`);
+
+  // PORCH-189: the tools' dependencies provision beside the daemons (the
+  // green-field law — nothing pre-deployed, no sidecars; a failed install
+  // refuses setup completion with its explicit state).
+  ensureToolDependencies(paths, (p, m) => log(p, m), { serverEntryPath });
 
   process.stdout.write(
     `setup complete.\nNext: run \`porchlight start\` — the server starts with this config and prints the hub URL for remote bootstrap.\n` +

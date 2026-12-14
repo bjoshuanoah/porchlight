@@ -1,6 +1,6 @@
 import express, { Router } from "express";
 import type { Express } from "express-serve-static-core";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,7 +19,7 @@ import { assembleHomeModule, createHttpEngineAdapter, createMqttEngineConsumer, 
 import type { EngineAdapter, EngineSeamConfig, HomeModule } from "@porchlight/home";
 import { TRACKED_CLASSES, extendTrackedVocabulary } from "@porchlight/overwatch";
 import mqtt from "mqtt";
-import { loadConfig, saveConfig } from "@porchlight/shared";
+import { loadConfig, saveConfig, loadToolDependencyManifest, TOOL_DEPENDENCY_CONSUMERS } from "@porchlight/shared";
 import { HealthService } from "./services/health.service.js";
 import { UpdateService, npmInstaller, npmRegistry } from "./services/update.service.js";
 import { spawnMigrator } from "./services/migration.service.js";
@@ -756,6 +756,26 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
         return conversationSeam.stopTurn(did);
       },
     };
+    // PORCH-189: the tool-dependency state provider of record — runtime
+    // setup's provisioning manifest, re-probed at read time (each dependency's
+    // file path must still exist: a removed binary renders its families'
+    // disabled states with the plain reason, never a stale copy).
+    const toolDependencyStates = async (): Promise<Array<{ toolKey: string; dependency: string; state: "ok" | "down"; reason: string | null }>> => {
+      const manifest = loadToolDependencyManifest(options.bootstrap.configDir);
+      if (!manifest) return [];
+      const rows: Array<{ toolKey: string; dependency: string; state: "ok" | "down"; reason: string | null }> = [];
+      for (const [dependency, raw] of Object.entries(manifest as Record<string, { state?: string; path?: string; reason?: string | null }>)) {
+        const state = raw?.state === "ok" && (!raw.path || existsSync(raw.path)) ? "ok" : "down";
+        const reason = state === "down"
+          ? raw?.reason ?? (raw?.path ? `The provisioned ${dependency} is not present where runtime setup installed it — re-run \`porchlight setup\`.` : null)
+          : null;
+        for (const toolKey of TOOL_DEPENDENCY_CONSUMERS[dependency as keyof typeof TOOL_DEPENDENCY_CONSUMERS] ?? []) {
+          rows.push({ toolKey, dependency, state, reason });
+        }
+      }
+      return rows;
+    };
+
     const agentModule = assembleAgentModule(options.store, {
       verifySession: (token: string | null) => identityAuth!.verifyAccessTokenWithDevice(token ?? ""),
       adminFacts: {
@@ -787,6 +807,15 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       // assemble options (test seam, never a parallel injection path).
       memberBackend: options.memberKvBackend ?? null,
       conversationEmit: (did: string, envelope: unknown) => agentChannels.fanout(did, envelope),
+      // PORCH-189: the managed egress path — the hub's own origins of record
+      // (the local serving origin + the captured tunnel URL) ride the
+      // service's hub-origin guard; the hub never reaches itself or its LAN
+      // through the member agent's web tools.
+      egressSelfOrigins: hubSelfOrigins(options.config, options.bootstrap.configDir),
+      // PORCH-189: the tool-dependency state provider of record — runtime
+      // setup's provisioning manifest, re-probed at read time (the owner
+      // gate never claims a tool that cannot run).
+      toolDependencies: toolDependencyStates,
       ...(options.agentInferenceProviders ? { inferenceProviders: options.agentInferenceProviders } : {}),
     });
     // PORCH-181: the conversation service of record binds into the
@@ -961,6 +990,24 @@ function readTunnelUrl(options: ServerOptions): () => string | null {
   // the server re-reads it per call instead of holding a stale copy — the
   // config file remains the single source of truth (never a fork).
   return () => loadConfig(options.bootstrap.configDir)?.hub.tunnel.url ?? null;
+}
+
+/**
+ * PORCH-189: the hub's own origins of record for the managed egress path's
+ * hub-origin guard — the local serving origin (loopback bind host and
+ * loopback alias on the hub's port) plus the captured tunnel URL. A request
+ * back to any of them refuses as hub-origin (the member agent's web tools
+ * reach the internet, never the hub itself).
+ */
+function hubSelfOrigins(config: PorchlightConfig, configDir: string): string[] {
+  const port = config.hub.httpPort;
+  const origins = [`http://127.0.0.1:${port}`, `http://localhost:${port}`];
+  if (config.hub.host && config.hub.host !== "127.0.0.1") origins.push(`http://${config.hub.host}:${port}`);
+  // The captured tunnel URL of record (the config file is the single
+  // source of truth — re-read, never a stale copy).
+  const tunnel = loadConfig(configDir)?.hub.tunnel.url ?? config.hub.tunnel.url;
+  if (tunnel) origins.push(tunnel.replace(/\/$/, ""));
+  return origins;
 }
 
 /**

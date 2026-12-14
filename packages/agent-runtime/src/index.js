@@ -11,6 +11,16 @@ export { AgentRuntime } from "./runtime.js";
 export { AgentEntity, DEFAULT_MAX_TOOL_TURNS } from "./agent.js";
 export { PROVIDER_CLASSES } from "./constants.js";
 export { ToolRegistry, assertMemberAuthority } from "./tools.js";
+export {
+	TOOL_GATE_FAMILIES,
+	TOOL_CONTRACTS,
+	TOOL_CONTRACT_TOOLS,
+	WORKSPACE_TOOL_CONTRACT,
+	WEB_TOOL_CONTRACT,
+	ARTIFACTS_TOOL_CONTRACT,
+	JOBS_TOOL_CONTRACT,
+	toolContractImplementation,
+} from "./tool-contracts.js";
 export { MemoryStream, SESSION_DEFAULT } from "./memory.js";
 export { TopicsStore } from "./topics.js";
 export { SessionsStore } from "./sessions.js";

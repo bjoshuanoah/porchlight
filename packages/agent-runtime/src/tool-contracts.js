@@ -1,0 +1,287 @@
+// tool-contracts.js — the generic tool-family interface contracts of record
+// (PORCH-189, PORCH-I-013 pair 1: the code-home split).
+//
+// The runtime package DEFINES every generic tool family's interface: the
+// tool names, the real parameter schemas, and the family's gate key. The
+// hub module IMPLEMENTS them behind the contracts (storage, the browser
+// engine, the inference machinery, the scheduler) — the implementations,
+// the concrete providers, and the social connectors never enter this
+// package. Porchlight's own connectors (the social drafting family) are
+// hub-side only by this same law and carry NO runtime contract.
+//
+// A hub implements a contract by registering tools that satisfy
+// `assertTollContractTool` (name + gateKey from the contract, a real
+// parameter schema, and run). The registry's allowed()/run() composition
+// composes the owner gate underneath (the hub's gate service), so a
+// disabled family never declares and never executes.
+
+/** The owner-gated tool families of record (one ToolGate document each). */
+export const TOOL_GATE_FAMILIES = Object.freeze([
+	"workspace",
+	"search",
+	"fetch",
+	"reader",
+	"pdf",
+	"image",
+	"social",
+	"jobs",
+]);
+
+const SCHEMA_ADDITIONAL = false;
+
+/** The workspace family: the member's agent-managed, sandboxed file store. */
+export const WORKSPACE_TOOL_CONTRACT = Object.freeze({
+	family: "workspace",
+	gateKey: "workspace",
+	methods: Object.freeze(["list", "read", "create", "update", "delete", "parse", "deliver"]),
+	tools: Object.freeze({
+		workspace_list: Object.freeze({
+			name: "workspace_list",
+			description: "List the member's workspace files (names and sizes), under an optional subpath of their workspace.",
+			parameters: Object.freeze({
+				type: "object",
+				properties: {
+					path: { type: "string", description: "An optional subpath of the workspace to list beneath." },
+				},
+				required: [],
+				additionalProperties: SCHEMA_ADDITIONAL,
+			}),
+		}),
+		workspace_read: Object.freeze({
+			name: "workspace_read",
+			description: "Read one member workspace file's content into the turn.",
+			parameters: Object.freeze({
+				type: "object",
+				properties: {
+					path: { type: "string", description: "The workspace file's path of record." },
+				},
+				required: ["path"],
+				additionalProperties: SCHEMA_ADDITIONAL,
+			}),
+		}),
+		workspace_write: Object.freeze({
+			name: "workspace_write",
+			description: "Create or update one file in the member's workspace (create and update are the writing half).",
+			parameters: Object.freeze({
+				type: "object",
+				properties: {
+					path: { type: "string", description: "The workspace file's path of record." },
+					content: { type: "string", description: "The file content to write." },
+				},
+				required: ["path", "content"],
+				additionalProperties: SCHEMA_ADDITIONAL,
+			}),
+		}),
+		workspace_delete: Object.freeze({
+			name: "workspace_delete",
+			description: "Delete one file from the member's workspace (audited; in V1 a delete is irreversible).",
+			parameters: Object.freeze({
+				type: "object",
+				properties: {
+					path: { type: "string", description: "The workspace file's path of record." },
+				},
+				required: ["path"],
+				additionalProperties: SCHEMA_ADDITIONAL,
+			}),
+		}),
+		workspace_parse: Object.freeze({
+			name: "workspace_parse",
+			description: "Parse one member workspace file (text, CSV, spreadsheet, PDF) into structured content the turn reasons over. Produces content only — never code execution.",
+			parameters: Object.freeze({
+				type: "object",
+				properties: {
+					path: { type: "string", description: "The workspace file's path of record." },
+				},
+				required: ["path"],
+				additionalProperties: SCHEMA_ADDITIONAL,
+			}),
+		}),
+		workspace_deliver: Object.freeze({
+			name: "workspace_deliver",
+			description: "Deliver one workspace file to the member in conversation: it renders as a file row with view and download. Files always live in the workspace — delivery never copies.",
+			parameters: Object.freeze({
+				type: "object",
+				properties: {
+					path: { type: "string", description: "The workspace file's path of record." },
+					note: { type: "string", description: "An optional note rendered beside the file row." },
+				},
+				required: ["path"],
+				additionalProperties: SCHEMA_ADDITIONAL,
+			}),
+		}),
+	}),
+});
+
+/** The web-access family: search, full HTTP fetch, and page reading. */
+export const WEB_TOOL_CONTRACT = Object.freeze({
+	family: "web",
+	methods: Object.freeze(["search", "fetch", "read"]),
+	tools: Object.freeze({
+		web_search: Object.freeze({
+			gateKey: "search",
+			name: "web_search",
+			description: "Search the web for <query>. Returns bounded results: titles, links, and snippets.",
+			parameters: Object.freeze({
+				type: "object",
+				properties: {
+					query: { type: "string", description: "The search text." },
+					limit: { type: "number", description: "Maximum results (bounded by the hub)." },
+				},
+				required: ["query"],
+				additionalProperties: SCHEMA_ADDITIONAL,
+			}),
+		}),
+		web_fetch: Object.freeze({
+			gateKey: "fetch",
+			name: "web_fetch",
+			description: "Fetch one URL with a full HTTP request (method, headers, body) and return the bounded response.",
+			parameters: Object.freeze({
+				type: "object",
+				properties: {
+					url: { type: "string", description: "The absolute http(s) URL to request." },
+					method: { type: "string", description: "HTTP method (default GET)." },
+					headers: { type: "object", description: "Request headers." },
+					body: { type: "string", description: "The request body, when the method carries one." },
+				},
+				required: ["url"],
+				additionalProperties: SCHEMA_ADDITIONAL,
+			}),
+		}),
+		web_read: Object.freeze({
+			gateKey: "reader",
+			name: "web_read",
+			description: "Load one page (including JavaScript-heavy pages), wait for render, and return its readable content.",
+			parameters: Object.freeze({
+				type: "object",
+				properties: {
+					url: { type: "string", description: "The absolute http(s) URL to read." },
+				},
+				required: ["url"],
+				additionalProperties: SCHEMA_ADDITIONAL,
+			}),
+		}),
+	}),
+});
+
+/** The composed-artifacts family: PDF rendering and V1 image shapes. */
+export const ARTIFACTS_TOOL_CONTRACT = Object.freeze({
+	family: "artifacts",
+	methods: Object.freeze(["renderPdf", "generateImage"]),
+	tools: Object.freeze({
+		pdf_render: Object.freeze({
+			gateKey: "pdf",
+			name: "pdf_render",
+			description: "Compose a PDF document for the member from text or markdown (native) or a rich layout document, landing it in their workspace.",
+			parameters: Object.freeze({
+				type: "object",
+				properties: {
+					content: { type: "string", description: "The document content: text, markdown, or a rich-layout document." },
+					format: { type: "string", enum: ["text", "markdown", "layout"], description: "How the content renders (default markdown)." },
+					filename: { type: "string", description: "The workspace file name for the rendered PDF." },
+				},
+				required: ["content"],
+				additionalProperties: SCHEMA_ADDITIONAL,
+			}),
+		}),
+		image_generate: Object.freeze({
+			gateKey: "image",
+			name: "image_generate",
+			description: "Compose an image from a prompt and land it in the member's workspace. When the hub has no image-capable model, the answer says so honestly.",
+			parameters: Object.freeze({
+				type: "object",
+				properties: {
+					prompt: { type: "string", description: "What the image shows." },
+					filename: { type: "string", description: "The workspace file name for the image." },
+				},
+				required: ["prompt"],
+				additionalProperties: SCHEMA_ADDITIONAL,
+			}),
+		}),
+	}),
+});
+
+/** The scheduled-jobs family: reminders and recurring agent-initiated turns. */
+export const JOBS_TOOL_CONTRACT = Object.freeze({
+	family: "jobs",
+	gateKey: "jobs",
+	methods: Object.freeze(["schedule", "run"]),
+	tools: Object.freeze({
+		job_schedule: Object.freeze({
+			name: "job_schedule",
+			description: "Create a scheduled job for the member: a reminder (fires once at a time) or a recurring job (fires on a recurring schedule). The member manages their jobs in the jobs panel.",
+			parameters: Object.freeze({
+				type: "object",
+				properties: {
+					prompt: { type: "string", description: "What the agent runs when the job fires." },
+					kind: { type: "string", enum: ["reminder", "recurring"], description: "One-shot reminder or recurring job." },
+					schedule: { type: "string", description: "When it fires: an interval or a time-of-week expression." },
+					timezone: { type: "string", description: "The member's browser timezone for interpreting the schedule." },
+				},
+				required: ["prompt", "kind", "schedule"],
+				additionalProperties: SCHEMA_ADDITIONAL,
+			}),
+		}),
+	}),
+});
+
+/**
+ * The runtime-package contracts of record. The social family is
+ * deliberately ABSENT: Porchlight's connectors are hub-side only (the agent
+ * module rides the social module's service verticals) — they never enter
+ * this package.
+ */
+export const TOOL_CONTRACTS = Object.freeze({
+	workspace: WORKSPACE_TOOL_CONTRACT,
+	web: WEB_TOOL_CONTRACT,
+	artifacts: ARTIFACTS_TOOL_CONTRACT,
+	jobs: JOBS_TOOL_CONTRACT,
+});
+
+/** The contract tools' descriptor bank: name → { gateKey, description, parameters }. */
+export const TOOL_CONTRACT_TOOLS = Object.freeze(
+	Object.fromEntries(
+		Object.values(TOOL_CONTRACTS).flatMap((contract) =>
+			Object.values(contract.tools).map((tool) => [
+				tool.name,
+				{ family: contract.family, gateKey: tool.gateKey ?? contract.gateKey ?? null, description: tool.description, parameters: tool.parameters },
+			]),
+		),
+	),
+);
+
+/**
+ * Validate + project one hub-side implementation of a contract tool for
+ * registry registration (the code-home split's seam): the name must be a
+ * contract tool of record, the implementation must carry `run`, and the
+ * descriptor's schema/description ride the contract of record (the
+ * implementation never re-declares a schema — one schema of record per
+ * tool). Returns the registry-ready descriptor carrying the contract's
+ * `gateKey` so the hub composes the owner gate underneath.
+ *
+ * @param {{ name: string, run: (args: object, authority: object) => Promise<unknown>, gateKey?: string }} impl
+ * @returns {{ name: string, description: string, parameters: object, gateKey: string | null, run: (args: object, authority: object) => Promise<unknown> }}
+ */
+export function toolContractImplementation(impl) {
+	if (!impl || typeof impl !== "object") {
+		throw new TypeError("toolContractImplementation: an implementation object is required");
+	}
+	const contract = TOOL_CONTRACT_TOOLS[impl.name];
+	if (!contract) {
+		throw new TypeError(
+			`toolContractImplementation: ${String(impl?.name)} is not a contract tool of record — generic tool families declare through the runtime package's contracts (workspace, web, artifacts, jobs); the social connectors are hub-side and never ride these contracts`,
+		);
+	}
+	if (typeof impl.run !== "function") {
+		throw new TypeError(`toolContractImplementation: ${impl.name} must carry a run(args, authority) — the hub implements behind the contract`);
+	}
+	if (impl.gateKey != null && impl.gateKey !== contract.gateKey) {
+		throw new TypeError(`toolContractImplementation: ${impl.name} carries gateKey ${String(impl.gateKey)} — its family gate of record is ${String(contract.gateKey)}`);
+	}
+	return {
+		name: impl.name,
+		description: contract.description,
+		parameters: contract.parameters,
+		gateKey: contract.gateKey,
+		run: impl.run,
+	};
+}

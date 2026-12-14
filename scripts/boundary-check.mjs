@@ -200,6 +200,97 @@ for (const file of collectHalScanFiles()) {
 }
 errors.push(...halScanErrors.map((e) => `hal isolation (PORCH-132 ac-2): ${e}`));
 
+// --- PORCH-189: the runtime-package boundary (the code-home split) ---------
+//
+// The agent runtime library (packages/agent-runtime, the MIT open-source
+// unit) DEFINES the generic tool families' interfaces (tool-contracts.js:
+// workspace, web, artifacts, jobs) and imports nothing hub-specific — no
+// @porchlight module package, no module source tree, and never the social
+// module's connectors. Hub implementations (storage, browser engine wiring,
+// providers, the social connectors) live in modules/agent only.
+//
+// Fails the build when:
+//   1. the runtime package imports any @porchlight package (the library
+//      carries zero hub code — compositions ride injected seams);
+//   2. the runtime package imports a modules/<name> source path; or
+//   3. the runtime package carries social-connector material (the
+//      connectors resolve hub-side; nothing of them belongs in the runtime).
+//   4. the agent module's tools layer takes a direct socket path (the
+//      managed egress law: every outbound call rides the single egress
+//      service — no node:http/https/net/dns import in the tools/egress
+//      paths, the direct-socket source pin).
+
+const RUNTIME_PACKAGE_DIR = join(repoRoot, "packages", "agent-runtime");
+const PORCHLIGHT_PACKAGE_IMPORT = /(?:from\s+|\bimport\s+|\bimport\(\s*)["']@porchlight\/([^"']+)?["']/g;
+const SOCIAL_CONNECTOR_TOKENS = [
+  ["createSocialTools", "the social connector factory belongs to modules/agent (hub-side)"],
+  ["social_connector", "social connector material belongs to modules/agent (hub-side)"],
+];
+
+/** Every .js/.ts file under the runtime package's src (test fixtures ride the unit tests, not the boundary). */
+function collectRuntimeFiles() {
+  const target = join(RUNTIME_PACKAGE_DIR, "src");
+  const out = [];
+  if (!existsSync(target)) return out;
+  const stack = [target];
+  while (stack.length) {
+    const dir = stack.pop();
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
+      const file = join(dir, entry.name);
+      if (entry.isDirectory()) stack.push(file);
+      else if (/\.(js|ts)$/.test(entry.name)) out.push(file);
+    }
+  }
+  return out;
+}
+
+const runtimeErrors = [];
+for (const file of collectRuntimeFiles()) {
+  const where = rel(file);
+  const text = readFileSync(file, "utf8");
+  for (const m of text.matchAll(PORCHLIGHT_PACKAGE_IMPORT)) {
+    runtimeErrors.push(`${where}: @porchlight/${m[1] ?? ""} import — the runtime package imports nothing hub-specific (compositions ride injected seams)`);
+  }
+  for (const m of text.matchAll(/(?:from\s+|require\(\s*|import\(\s*)["'](?:\.\.?\/)*modules\/([^"']+)/g)) {
+    runtimeErrors.push(`${where}: modules/${m[1]} import — hub implementation source never enters the runtime package`);
+  }
+  for (const [token, why] of SOCIAL_CONNECTOR_TOKENS) {
+    if (text.includes(token)) runtimeErrors.push(`${where}: "${token}" — ${why}`);
+  }
+}
+
+// The direct-socket source pin: the agent module's tools + egress paths
+// carry NO direct outbound transport — fetch and DNS arrive as injected
+// seams (the single managed egress path in the hub wiring).
+const AGENT_SOCKET_SCOPE = ["modules", "agent", "src"];
+const AGENT_SOCKET_EXTS = /\.(js|ts)$/;
+const DIRECT_SOCKET_IMPORT = /(?:from\s+|require\(\s*|import\(\s*)["']node:(?:http|https|net|dns)(?:\/.*)?["']/;
+function collectAgentSocketFiles() {
+  const out = [];
+  const root = join(repoRoot, ...AGENT_SOCKET_SCOPE);
+  const stack = [root];
+  while (stack.length) {
+    const dir = stack.pop();
+    if (!existsSync(dir)) continue;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
+      const file = join(dir, entry.name);
+      if (entry.isDirectory()) stack.push(file);
+      else if (AGENT_SOCKET_EXTS.test(entry.name)) out.push(file);
+    }
+  }
+  return out;
+}
+for (const file of collectAgentSocketFiles()) {
+  const text = readFileSync(file, "utf8");
+  if (DIRECT_SOCKET_IMPORT.test(text)) {
+    runtimeErrors.push(`${rel(file)}: direct socket transport import — every egress-class call rides the single managed egress path (injected fetch/resolve seams; source pin PORCH-189)`);
+  }
+}
+
+errors.push(...runtimeErrors.map((e) => `runtime-package boundary (PORCH-189): ${e}`));
+
 if (errors.length) {
   console.error("\nREPOSITORY BOUNDARY VIOLATION:\n");
   for (const e of errors) console.error("  \u2717 " + e);
@@ -211,9 +302,14 @@ if (errors.length) {
       "\nOS frameworks and native bindings are importable ONLY inside packages/hal (PORCH-132 ac-2).",
     );
   }
+  if (runtimeErrors.length) {
+    console.error(
+      "\nThe runtime package defines the generic tool interfaces and carries NO hub code; implementations and social connectors live in modules/agent (PORCH-189).",
+    );
+  }
   process.exit(1);
 }
 
 console.log(
-  "boundary check passed: no cross-module imports or shared models; HAL isolation clean (no OS-framework usage outside packages/hal)",
+  "boundary check passed: no cross-module imports or shared models; HAL isolation clean (no OS-framework usage outside packages/hal); runtime-package boundary clean (interfaces in the runtime package, hub implementations in the agent module)",
 );

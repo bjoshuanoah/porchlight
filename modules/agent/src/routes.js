@@ -77,6 +77,12 @@ export function createAgentRouter({ governance, member }) {
   router.post("/migrations", governance.importMember);
   router.get("/migrations", governance.migrationStatus);
 
+  // Owner tool gates (PORCH-189): every family's gate of record with its
+  // dependency state + flip history, and the ONE flip write — admin-gated,
+  // audited, applying on the next resolve with no restart.
+  router.get("/tool-gates", governance.listToolGates);
+  router.put("/tool-gates/:toolKey", governance.setToolGate);
+
   // The member surface: the running model read, the selectable list, and the
   // self-selection attempt. Withheld profiles are invisible throughout.
   router.get("/me/model", member.myModel);

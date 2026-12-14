@@ -337,6 +337,66 @@ export function homePaths(env = {}) {
 }
 
 /**
+ * The tool-dependency manifest paths + save/load (PORCH-189). Runtime setup
+ * is the provisioning of record: `porchlight setup` installs the tools'
+ * dependencies beside Mongo and Redis and records each one's state in
+ * <root>/state/tooldeps.json — the manifest the hub's tool surface reads
+ * and re-probes at read time (never a stale copy of a removed binary).
+ */
+export function toolDependenciesPath(root) {
+  return join(root, "state", "tooldeps.json");
+}
+
+const TOOL_DEPENDENCY_STATES = new Set(["ok", "missing", "failed"]);
+
+/** Validate + normalize one manifest row of record ({ state, path?, reason?, at }). */
+function normalizeToolDependency(raw) {
+  const row = raw && typeof raw === "object" ? raw : {};
+  const state = row.state;
+  if (!TOOL_DEPENDENCY_STATES.has(state)) {
+    throw new Error("tooldeps manifest row carries no state of record (ok | missing | failed)");
+  }
+  const out = { state };
+  if (typeof row.path === "string" && row.path) out.path = row.path;
+  if (typeof row.reason === "string" && row.reason) out.reason = row.reason;
+  if (typeof row.at === "string" && row.at) out.at = row.at;
+  return out;
+}
+
+export function saveToolDependencyManifest(root, dependencies) {
+  if (!dependencies || typeof dependencies !== "object") {
+    throw new Error("the tool-dependency manifest carries the dependencies of record — writing nothing is never a success");
+  }
+  const normalized = {};
+  for (const [key, raw] of Object.entries(dependencies)) {
+    normalized[key] = normalizeToolDependency(raw);
+  }
+  mkdirSync(join(root, "state"), { recursive: true });
+  writeFileSync(toolDependenciesPath(root), JSON.stringify(normalized, null, 2) + "\n");
+  return normalized;
+}
+
+/** Load the tool-dependency manifest; null when runtime setup has not landed one. */
+export function loadToolDependencyManifest(root) {
+  const path = toolDependenciesPath(root);
+  if (!existsSync(path)) return null;
+  return JSON.parse(readFileSync(path, "utf8"));
+}
+
+/**
+ * The tool-dependency → consuming-family map of record: which owner-gated
+ * tool families render a dependency's state beside their gate. The
+ * scheduler is in-process (never a sidecar); the engine serves the reader,
+ * the rich PDF render path, and the workspace's document parsing; search
+ * and fetch ride the egress service itself (no further dependency).
+ */
+export const TOOL_DEPENDENCY_CONSUMERS = Object.freeze({
+  engine: ["reader", "pdf", "workspace"],
+  parsers: ["workspace"],
+  scheduler: ["jobs"],
+});
+
+/**
  * In-memory store exposing the mongodb-driver collection surface used by
  * services (findOne, insertOne, updateOne with upsert, plus counts). Real
  * dependency-free substitute for tests and for running without a daemon.

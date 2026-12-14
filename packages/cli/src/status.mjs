@@ -5,6 +5,7 @@ import { join, dirname } from "node:path";
 import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
 import { supervisorRunningState, readChildStateByPaths, hubFallbackState, serverEntryPath } from "./supervisor.mjs";
+import { toolDependencyStatus } from "./tooldeps.mjs";
 import { home, readJson } from "./state.mjs";
 import { loadHomeConfig, hubJson } from "./httpx.mjs";
 
@@ -101,6 +102,19 @@ export async function run(args = {}) {
         `${child.lastExitCode != null ? ` lastExit=${child.lastExitCode}` : ""}` +
         `${child.lastError ? ` lastError="${child.lastError}"` : ""}\n`,
     );
+  }
+
+  // PORCH-189: the tools' dependencies and their states (the tooldeps
+  // manifest runtime setup landed; absent = setup has not provisioned yet).
+  const toolDeps = toolDependencyStatus(paths);
+  if (toolDeps) {
+    for (const dep of toolDeps) {
+      process.stdout.write(
+        `tools:       ${dep.name}=${dep.state}` + (dep.reason ? ` (${dep.reason})` : "") + "\n",
+      );
+    }
+  } else {
+    process.stdout.write("tools:       (no tooldeps manifest — run `porchlight setup` to provision)\n");
   }
 
   const tunnel = readJson(join(paths.state, "tunnel.json"));

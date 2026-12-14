@@ -15,7 +15,10 @@ import { createHubInferenceProviders } from "./inference/providers.js";
 import { ConversationService } from "./services/conversation.service.js";
 import { MemberMemoryService } from "./services/memory.service.js";
 import { MemberPersonalityService } from "./services/personality.service.js";
+import { ToolGateService } from "./services/tool-gates.service.js";
+import { ManagedEgressService } from "./services/egress.service.js";
 import { ToolDelegationService } from "./tools/delegation.service.js";
+import { createGatedTool } from "./tools/gates.js";
 
 /**
  * Agent module assembly (PORCH-148). Builds the full route → controller →
@@ -122,6 +125,26 @@ export function assembleAgentModule(store, options = {}) {
   const inferenceSecrets = collection("inference_secrets");
 
   const audit = new AgentAuditService(agentAudit, now);
+  // PORCH-189: the owner tool gates (one ToolGate document per family) and
+  // the single managed egress path — the platform layer every generic tool
+  // family composes with. Gates decide existence (a disabled family never
+  // declares, a direct call refuses plainly, flips apply on the next
+  // resolve with an audited row and no restart); egress carries the path
+  // law for every egress-class call (internal-range guards, ceilings,
+  // hub-local audit rows — never telemetry).
+  const toolGates = new ToolGateService(collection("tool_gates"), audit, {
+    isAdmin: options.adminFacts?.isAdmin ?? null,
+    dependencies: typeof options.toolDependencies === "function" ? options.toolDependencies : null,
+  }, now);
+  const egress = new ManagedEgressService({
+    audit,
+    selfOrigins: Array.isArray(options.egressSelfOrigins) ? options.egressSelfOrigins : [],
+    ...(options.egressTimeoutMs != null ? { timeoutMs: options.egressTimeoutMs } : {}),
+    ...(options.egressMaxBytes != null ? { maxBytes: options.egressMaxBytes } : {}),
+    ...(options.egressFetch ? { fetch: options.egressFetch } : {}),
+    ...(options.egressResolve ? { resolve: options.egressResolve } : {}),
+    now,
+  });
   const publishChange = typeof options.onProfileChange === "function" ? options.onProfileChange : null;
   // PORCH-162: the per-member agent entity — the real naming/creation flow.
   // (Constructed ahead of the profile service: the removal guardrail reads
@@ -195,8 +218,11 @@ export function assembleAgentModule(store, options = {}) {
   // enforced hub-side — identity + scopes resolved per call, refusals
   // fail-closed, plain language, audited with agent attribution — and the
   // tools executing the home-module services the UI routes resolve to.
+  // PORCH-189: the owner tool gates of record compose beside the scopes
+  // (gates decide existence, scopes decide reach) and generic families
+  // register through registerGatedTool.
   const delegation = options.homeSurface
-    ? new ToolDelegationService({ surface: options.homeSurface, audit, now })
+    ? new ToolDelegationService({ surface: options.homeSurface, audit, now, gates: toolGates })
     : null;
   const toolRegistry = delegation?.registry ?? null;
   const authorityResolver = delegation ? ((memberId) => delegation.authorityFor(memberId)) : null;
@@ -267,7 +293,7 @@ export function assembleAgentModule(store, options = {}) {
   });
 
   const controllers = {
-    governance: new GovernanceController({ profiles, assignments, provenance, migration, discovery, agents, roster, verifySession: options.verifySession }),
+    governance: new GovernanceController({ profiles, assignments, provenance, migration, discovery, agents, roster, toolGates, verifySession: options.verifySession }),
     member: new MemberController({ profiles, assignments, resolution, provenance, agents, conversations: conversationService, memory: memberMemory, personality: memberPersonality, verifySession: options.verifySession }),
   };
 
@@ -297,6 +323,13 @@ export function assembleAgentModule(store, options = {}) {
     /** PORCH-149: the MCP-for-the-home registry (null without homeSurface). */
     toolRegistry,
     delegationService: delegation,
+    /** PORCH-189: the owner tool gates of record (one document per family; flips audited, live). */
+    toolGateService: toolGates,
+    /** PORCH-189: the single managed egress path (guards, ceilings, hub-local audit). */
+    egressService: egress,
+    /** PORCH-189: the gated-tool registration seam the generic families ride (contract descriptor + gate composition). */
+    registerGatedTool: delegation ? ((impl) => delegation.registerGatedTool(impl)) : null,
+    gateTool: (tool) => createGatedTool({ tool, gates: toolGates, audit }),
     /** Composition seam 2: (memberId) => { memberId, scopes } — pass into AgentRuntime's authority opt. */
     authorityResolver,
     agentType: AGENT_TYPE_HOUSEHOLD_MEMBER,
