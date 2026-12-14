@@ -42,8 +42,14 @@ export class DiscoveryService {
    * @param {import("./discovery.registry.js").DeviceDiscoveries} discoveries
    * @param {() => string} [now]
    * @param {import("./matter.adapter.js").MatterAdapter|null} [matterAdapter]
+   * @param {(({ homeId, candidate, phase, at }) => void | Promise<void>) | null} [progress]
+   *     The commissioning progress publisher (the hub's live event channel,
+   *     wired by assembly). Each Matter phase runs hub-side and is
+   *     published as it happens; the app is a control surface only and
+   *     never performs a network exchange. Absent → phases ride the HTTP
+   *     confirm lifecycle only.
    */
-  constructor(candidates, credentials, homes, devices, audit, discoveries, identity, now = defaultNow, matterAdapter = null) {
+  constructor(candidates, credentials, homes, devices, audit, discoveries, identity, now = defaultNow, matterAdapter = null, progress = null) {
     this.candidates = candidates;
     this.credentials = credentials;
     this.homes = homes;
@@ -54,6 +60,7 @@ export class DiscoveryService {
     this.registeredDeviceKey = identity.registeredDeviceKey ?? null;
     this.now = now;
     this.matterAdapter = matterAdapter;
+    this.progress = progress;
   }
 
   /**
@@ -166,7 +173,21 @@ export class DiscoveryService {
       }
       const pairingCode = readField(payload?.credentials, "pairingCode");
       if (!pairingCode) return fail("E_CREDENTIALS_REQUIRED", "Enter this device's 11-digit pairing code to continue.");
-      commissioned = await this.matterAdapter.commission({ address: candidate.address, pairingCode });
+      // PORCH-185: every phase publishes as the hub's own operation produces
+      // it — the app renders progress in family language and watches; the
+      // exchanges themselves never leave the hub (the hub is the network
+      // actor, source-blind: at-home and through-the-tunnel add identically).
+      const onProgress = this.progress
+        ? (phase) => {
+            try {
+              void this.progress({ homeId, candidate: this.view(candidate), phase, at: this.now() });
+            } catch {
+              // A progress-publishing failure never breaks the commissioning
+              // itself; the HTTP lifecycle still carries the outcome.
+            }
+          }
+        : undefined;
+      commissioned = await this.matterAdapter.commission({ address: candidate.address, pairingCode, onProgress });
     }
     const regPayload = {
       name: typeof payload?.name === "string" && payload.name.trim() ? payload.name : candidate.name ?? `${candidate.vendor ?? candidate.deviceClass ?? "Discovered device"} ${candidate.address}`,

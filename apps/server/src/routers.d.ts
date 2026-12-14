@@ -114,7 +114,11 @@ declare module "@porchlight/social" {
     /** PORCH-047: the real-time event surface (subscribe/catch-up/revoke). */
     /** PORCH-186: owner-controlled Home/Security entry-point visibility. */
     surfaceVisibilityService: unknown;
-    realtimeService: unknown;
+    /** PORCH-047: the realtime surface — control-plane publishes are live-only. */
+    realtimeService: {
+      /** Ephemeral control-plane events share the live origin channel but never enter the content replay log. */
+      broadcastControl(networkId: string, envelope: Record<string, unknown>): Promise<void>;
+    };
     /** PORCH-079: the OG unfurl composer (images + the og: tag resolver). */
     ogService: {
       image(input: { kind: "post" | "invite"; id: string }): Promise<{ bytes: Buffer; key: string; composed: boolean }>;
@@ -515,6 +519,14 @@ declare module "@porchlight/home" {
       discoveries?: DeviceDiscoveries;
       /** PORCH-185: hub-side Matter commissioning and device adapter. */
       matterAdapter?: MatterAdapter;
+      /** PORCH-185: the hub's commissioning progress publisher (the live event
+       *  channel): each phase of the hub-side operation, never the code. */
+      matterProgress?: ((progress: {
+        homeId?: string;
+        candidate?: { _id?: string; name?: string | null; vendor?: string | null };
+        phase: string;
+        at?: string;
+      }) => void | Promise<void>) | null;
       /** PORCH-160: the camera-class scan pipeline; absent fails closed. */
       cameraDiscoveries?: {
         size: number;

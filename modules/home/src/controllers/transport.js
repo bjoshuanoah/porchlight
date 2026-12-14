@@ -55,6 +55,16 @@ const STATUS_BY_CODE = {
   E_STORAGE_REFUSED: 422,
   E_STORAGE_UNAVAILABLE: 503,
   E_AUDIT_REQUIRED: 400,
+  // PORCH-185: the Matter path's typed failures (the plain-language
+  // commissioning vocabulary the app renders as earned failure classes).
+  E_MATTER_UNAVAILABLE: 503,
+  E_MATTER_VENDOR_ID_REQUIRED: 503,
+  E_MATTER_INVALID_CODE: 400,
+  E_MATTER_WRONG_CODE: 400,
+  E_MATTER_WINDOW_CLOSED: 410,
+  E_MATTER_ALREADY_COMMISSIONED: 409,
+  E_MATTER_UNSUPPORTED: 422,
+  E_MATTER_INVALID_PEER: 400,
 };
 
 /** Map one typed domain error onto its member-facing HTTP answer. */

@@ -33,6 +33,7 @@ import { mediaFileName } from "./media-rung.js";
 import { waitUntilHubHealthy } from "./update.js";
 import { applyEvent, readEventCursor, saveEventCursor, catchUpSince } from "./live.js";
 import { openEventStream } from "./realtime.js";
+import { publishMatterProgress } from "./matter-progress.js";
 // PORCH-165: the member agent's conversation transport — one app-scope
 // socket; views subscribe through the actions seam, never open sockets.
 import { openConversationStream } from "./agent-chat.js";
@@ -780,6 +781,13 @@ function App() {
       void request(connection, "social/console/surface-visibility").then((result) => {
         setOwner((current) => ({ ...current, surfaceVisibility: result.surfaceVisibility }));
       }).catch(() => {});
+      return;
+    }
+    // PORCH-185: the hub's commissioning progress rides the same live
+    // channel; the add-device dialog subscribes to the carrier, the rest of
+    // the timeline ignores these envelopes (they are never feed content).
+    if (envelope?.type === "matter.commission.progress") {
+      publishMatterProgress(envelope.content);
       return;
     }
     if (membershipEndedRef.current) return;

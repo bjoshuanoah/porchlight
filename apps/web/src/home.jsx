@@ -41,6 +41,9 @@ import { narrowingPayload, providerClassLabel } from "./agent-model.js";
 // PORCH-159: the standard add-user picker, the explained empty state, and
 // the shared did→name resolver — the DID visibility law's client half.
 import { AddUserPicker } from "./picker.jsx";
+// PORCH-185: the hub's commissioning progress carrier (the add-device dialog
+// renders each phase in family language as the hub's own operation runs).
+import { matterPhaseLabel, subscribeMatterProgress } from "./matter-progress.js";
 import { ExplainedEmpty } from "./empty-state.jsx";
 // PORCH-170: the camera engine's family pairing surface — the banner model
 // reads the engine's state in family language, and connect/reconnect plus
@@ -732,6 +735,10 @@ function AddDeviceDialog({
   const [pickedId, setPickedId] = useState(null);
   const [draft, setDraft] = useState({ name: "", areaId: "", capabilities: [], credentials: {} });
   const [confirming, setConfirming] = useState(false);
+  // PORCH-185: the hub's live commissioning phase for the confirmed candidate —
+  // family language mapped from the hub's machine phases; loading, never a
+  // verdict (the confirm call's own outcome answers confirmed / failed).
+  const [phase, setPhase] = useState(null);
   const [outcome, setOutcome] = useState(null);
   const [error, setError] = useState("");
   const [manual, setManual] = useState(false);
@@ -741,9 +748,29 @@ function AddDeviceDialog({
 
   const candidate = (scan.candidates ?? []).find((row) => row._id === pickedId) ?? null;
 
+  // The subscription rides the open dialog + picked candidate; a phase for
+  // another home or candidate is never this dialog's business.
+  useEffect(() => {
+    if (!open || !pickedId) {
+      setPhase(null);
+      return undefined;
+    }
+    return subscribeMatterProgress((event) => {
+      if (event.homeId !== home?._id || event.candidateId !== pickedId) return;
+      if (event.phase === "confirmed") {
+        // The hub finished the exchange — the confirm call's read-back
+        // outcome lands right after; the row stays loading until then.
+        setPhase(null);
+        return;
+      }
+      setPhase(matterPhaseLabel(event.phase));
+    });
+  }, [open, pickedId, home?._id]);
+
   const runScan = async () => {
     setScan({ loading: true, error: "", candidates: [], scans: [] });
     setPickedId(null);
+    setPhase(null);
     setOutcome(null);
     setError("");
     try {
@@ -760,6 +787,7 @@ function AddDeviceDialog({
     setScan({ loading: false, error: "", candidates: [], scans: [] });
     setPickedId(null);
     setDraft({ name: "", areaId: "", capabilities: [], credentials: {} });
+    setPhase(null);
     setOutcome(null);
     setError("");
     setManual(false);
@@ -770,6 +798,7 @@ function AddDeviceDialog({
 
   const pick = (row) => {
     setPickedId((_current) => (_current === row._id ? null : row._id));
+    setPhase(null);
     setOutcome(null);
     setError("");
     setDraft({
@@ -937,12 +966,22 @@ function AddDeviceDialog({
                       : `Added — it hasn't reported its state yet (${outcome.reason ?? "unreachable"}), so it shows as stale until it answers.`}
                   </Alert>
                 )}
+                {confirming && (
+                  // The hub's own phase, in family language — loading until the
+                  // confirm call answers; never a verdict by itself.
+                  <Stack direction="row" spacing={1.25} alignItems="center" sx={{ mt: 1.5 }}>
+                    <CircularProgress size={16} />
+                    <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                      {phase ?? "Confirming with the device…"}
+                    </Typography>
+                  </Stack>
+                )}
                 <Button
-                  variant="contained" fullWidth sx={{ mt: 1.5 }}
+                  variant="contained" fullWidth sx={{ mt: confirming ? 1 : 1.5 }}
                   disabled={busy || !draft.areaId}
                   onClick={submitConfirm}
                 >
-                  {busy ? <CircularProgress size={18} /> : outcome?.outcome === "confirmed" ? "Closed — Add another" : "Confirm device"}
+                  {confirming ? "Confirming…" : outcome?.outcome === "confirmed" ? "Closed — Add another" : "Confirm device"}
                 </Button>
               </Paper>
             )}
