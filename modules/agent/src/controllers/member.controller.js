@@ -7,6 +7,7 @@
  * that rides the ONE assignment path.
  */
 import { delegate, memberError } from "./transport.js";
+import { jobProjection } from "../services/jobs.service.js";
 
 
 export class MemberController {
@@ -29,10 +30,14 @@ export class MemberController {
    *   workspace?: import("../services/workspace-member.service.js").MemberWorkspaceService,
    *     PORCH-190: the member workspace vertical — intake, the session
    *     mirror, and member-scoped serving. Always wired by the assembly.
+   *   jobs?: import("../services/jobs.service.js").JobsService,
+   *     PORCH-194: the scheduled-jobs machinery — the member's jobs tab
+   *     (list, pause, edit, delete) rides it; member-scoped throughout.
+   *     Always wired by the assembly.
    *   verifySession: (token: string | null) => Promise<{ did: string, deviceId?: string } | null>,
    * }} deps
    */
-  constructor({ profiles, assignments, resolution, provenance, agents, conversations, memory, personality, workspace, verifySession }) {
+  constructor({ profiles, assignments, resolution, provenance, agents, conversations, memory, personality, workspace, jobs, verifySession }) {
     this.profiles = profiles;
     this.assignments = assignments;
     this.resolution = resolution;
@@ -46,6 +51,8 @@ export class MemberController {
     this.personality = personality ?? null;
     // PORCH-190: the member workspace vertical (intake, mirror, serving).
     this.workspace = workspace ?? null;
+    // PORCH-194: the scheduled-jobs machinery (the member's jobs tab).
+    this.jobs = jobs ?? null;
     this.verifySession = verifySession;
   }
 
@@ -290,4 +297,49 @@ export class MemberController {
     res.setHeader("Cache-Control", "no-store");
     res.send(bytes);
   };
+
+  /** GET /me/jobs — the member's jobs of record (what, when, next run), the jobs tab's list. Member-scoped throughout. */
+  listMyJobs = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#memberDid(req);
+      this.#requireJobs();
+      return { jobs: await this.jobs.list(did), serverNow: this.jobs.now() };
+    });
+  };
+
+  /** PUT /me/jobs/:jobId — the management write of record: pause/resume (active) and edit (prompt, schedule, timezone). A cross-member reference resolves nothing. */
+  editMyJob = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#memberDid(req);
+      this.#requireJobs();
+      const body = typeof req.body === "object" && req.body !== null ? req.body : {};
+      const updated = await this.jobs.update({
+        actorDid: did,
+        jobId: req.params?.jobId,
+        active: typeof body.active === "boolean" ? body.active : null,
+        prompt: typeof body.prompt === "string" ? body.prompt : null,
+        schedule: typeof body.schedule === "string" ? body.schedule : null,
+        timezone: typeof body.timezone === "string" ? body.timezone : null,
+      });
+      return { job: jobProjection(updated.job) };
+    });
+  };
+
+  /** DELETE /me/jobs/:jobId — the delete of record: audited, gone for good; a cross-member reference resolves nothing. */
+  deleteMyJob = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#memberDid(req);
+      this.#requireJobs();
+      await this.jobs.remove({ actorDid: did, jobId: req.params?.jobId });
+      return { deleted: true };
+    });
+  };
+
+  #requireJobs() {
+    if (!this.jobs) {
+      const error = new Error("The jobs surface is not wired on this hub.");
+      error.code = "E_STORE_NOT_CONFIGURED";
+      throw error;
+    }
+  }
 }

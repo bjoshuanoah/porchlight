@@ -41,7 +41,7 @@ export interface AgentChatGatewayOptions {
    * `stop` aborts the member's live turn through the conversation's abort
    * seam. Both verify the SAME device-bound identity token.
    */
-  send?: (input: { did: string; text: string; session?: string | null; guided?: boolean; attachment?: { path: string } | null }) => Promise<unknown>;
+  send?: (input: { did: string; text: string; session?: string | null; guided?: boolean; attachment?: { path: string } | null; timezone?: string | null }) => Promise<unknown>;
   stop?: (did: string) => Promise<unknown> | unknown;
 }
 
@@ -151,7 +151,7 @@ export function attachRealtimeGateway(httpServer: HttpServer, deps: RealtimeGate
     // send, opens the turn through the send seam, and acks only
     // acceptance (or the steer fact when a turn already runs) — never a
     // settled turn body.
-    socket.on("conversation:send", async (message: { token?: unknown; text?: unknown; session?: unknown; guided?: unknown; attachment?: unknown } = {}, ack?: (result: Record<string, unknown>) => void) => {
+    socket.on("conversation:send", async (message: { token?: unknown; text?: unknown; session?: unknown; guided?: unknown; attachment?: unknown; timezone?: unknown } = {}, ack?: (result: Record<string, unknown>) => void) => {
       if (!deps.agentChat?.send) {
         ack?.({ ok: false, code: "E_AGENT_CHAT_UNAVAILABLE", message: "The agent conversation is not available on this hub." });
         return;
@@ -181,6 +181,10 @@ export function attachRealtimeGateway(httpServer: HttpServer, deps: RealtimeGate
             message?.attachment && typeof message.attachment === "object" && "path" in message.attachment && typeof message.attachment.path === "string" && message.attachment.path.trim().length > 0
               ? { path: message.attachment.path }
               : null,
+          // PORCH-194: the member's browser timezone rides every send (the
+          // client sends its own Intl zone) — the scheduled-job seam
+          // interprets job schedules in this zone, never a hub guess.
+          timezone: typeof message?.timezone === "string" && message.timezone.trim().length > 0 ? message.timezone.trim() : null,
         });
         // The seam's own ack (acceptance, the steer fact, or the named
         // refusal) rides; anything else is plain acceptance — never a

@@ -42,6 +42,8 @@ import type { KeyValueBackend } from "@porchlight/agent-runtime";
 export interface ExpressWithRealtime extends Express {
   realtime?: RealtimeEndpointLike;
   agentChat?: AgentChatGatewayOptions;
+  /** PORCH-194: the in-process jobs machine of record — start()/stop() by the boot and its graceful shutdown. */
+  agentJobsScheduler?: { start: () => void; stop: () => void };
 }
 
 export interface ServerOptions {
@@ -198,7 +200,7 @@ export interface OgTagSet {
  * module routers so bootstrap progress is recorded without any module
  * depending on the system layer.
  */
-export function createServerRouter(options: ServerOptions): { api: Router; wellKnown: Router | null; realtime: unknown; ogTags: ((path: string) => Promise<OgTagSet | null>) | null; agentChat: AgentChatGatewayOptions | null } {
+export function createServerRouter(options: ServerOptions): { api: Router; wellKnown: Router | null; realtime: unknown; ogTags: ((path: string) => Promise<OgTagSet | null>) | null; agentChat: AgentChatGatewayOptions | null; jobsScheduler: { start: () => void; stop: () => void } | null } {
   const router: Router = Router();
   // PORCH-170: the assembled home module reference the front door's
   // machine-local engine connect route reads (null when home serving is off).
@@ -296,6 +298,10 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
   // agent module assembles, carried out by createServerRouter for the boot
   // to hand to the gateway.
   let agentChat: AgentChatGatewayOptions | null = null;
+  // PORCH-194: the scheduled-jobs machine of record — the holder the agent
+  // assembly fills; the return exposes it (the boot starts it, the graceful
+  // shutdown stops it).
+  let jobsScheduler: { start: () => void; stop: () => void } | null = null;
   // PORCH-070: the member avatar plane — identity stores its rendition bytes
   // through the media pipeline's content-addressed blob store (same root,
   // same re-point) and SERVES to a member token of this hub; social
@@ -728,7 +734,7 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
     // PORCH-181: the send/stop seams reference the conversation service the
     // assemble below builds — a late-bound holder (the gateway options are
     // built before the module's services exist).
-    const conversationSeam: { converse?: (input: { did: string; text: string; session?: string | null; guided?: boolean; attachment?: { path: string } | null }) => Promise<object>; stopTurn?: (did: string) => object } = {};
+    const conversationSeam: { converse?: (input: { did: string; text: string; session?: string | null; guided?: boolean; attachment?: { path: string } | null; timezone?: string | null }) => Promise<object>; stopTurn?: (did: string) => object } = {};
     agentChat = {
       subscribe: async (token: string | null) => {
         const session = await identityAuth!.verifyAccessTokenWithDevice(token ?? "");
@@ -740,11 +746,11 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       // (or queues a pending-steer when a turn runs); the ack carries only
       // acceptance or the steer fact — the settled turn NEVER rides the
       // ack, never an HTTP response body.
-      send: async ({ did, text, session, guided, attachment }: { did: string; text: string; session?: string | null; guided?: boolean; attachment?: { path: string } | null }) => {
+      send: async ({ did, text, session, guided, attachment, timezone }: { did: string; text: string; session?: string | null; guided?: boolean; attachment?: { path: string } | null; timezone?: string | null }) => {
         if (typeof conversationSeam.converse !== "function") {
           return { ok: false, code: "E_AGENT_CHAT_UNAVAILABLE", message: "The agent conversation is not available on this hub." };
         }
-        const result = await conversationSeam.converse({ did, text, session, guided, attachment });
+        const result = await conversationSeam.converse({ did, text, session, guided, attachment, timezone });
         // A service fail object (E_VALIDATION, E_AGENT_REQUIRED, the named
         // degradation) acks as the named refusal — the transport maps it,
         // never a silent drop.
@@ -844,9 +850,12 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
     });
     // PORCH-181: the conversation service of record binds into the
     // gateway's send/stop seams (built above, before this assemble ran).
-    conversationSeam.converse = (input: { did: string; text: string; session?: string | null; guided?: boolean; attachment?: { path: string } | null }) =>
+    conversationSeam.converse = (input: { did: string; text: string; session?: string | null; guided?: boolean; attachment?: { path: string } | null; timezone?: string | null }) =>
       agentModule.conversationService.converse(input);
     conversationSeam.stopTurn = (did: string) => agentModule.conversationService.stopTurn(did);
+    // PORCH-194: the scheduled-jobs machine of record (the in-process
+    // scheduler, never a sidecar).
+    jobsScheduler = agentModule.jobsService;
     router.use("/agent", agentModule.api);
     // PORCH-140: the overwatch REST plane mounts under the hub's JSON /api
     // prefix riding the SAME identity+home perimeter — the bearer token
@@ -1006,7 +1015,17 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
     });
     router.use("/", frontDoor);
   }
-  return { api: router, wellKnown, realtime: socialModule?.realtimeService ?? null, ogTags, agentChat };
+  return {
+    api: router,
+    wellKnown,
+    realtime: socialModule?.realtimeService ?? null,
+    ogTags,
+    agentChat,
+    // PORCH-194: the scheduled-jobs machine of record (the in-process
+    // scheduler, never a sidecar) — the boot starts it after wiring and
+    // the graceful shutdown stops it. Null without the agent assembly.
+    jobsScheduler,
+  };
 }
 
 function readTunnelUrl(options: ServerOptions): () => string | null {
@@ -1070,6 +1089,11 @@ export function createServer(options: ServerOptions) {
   // PORCH-165: the member conversation's socket seam rides the app the same
   // way — the boot passes it to the gateway with the realtime surface.
   app.agentChat = routers.agentChat ?? undefined;
+  // PORCH-194: the in-process jobs scheduler rides the app the same way —
+  // the boot calls start() after wiring (its first beat applies the
+  // missed-run skip-forward on a hub resume) and the graceful shutdown
+  // calls stop().
+  app.agentJobsScheduler = routers.jobsScheduler ?? undefined;
   if (routers.wellKnown) {
     // RFC-style discovery paths live at the host root, not under /api.
     app.use("/", routers.wellKnown);

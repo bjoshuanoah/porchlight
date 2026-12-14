@@ -19,11 +19,19 @@ import MenuRounded from "@mui/icons-material/MenuRounded";
 // icon (the swap-back affordance whenever the workspace panel holds).
 import FolderOpenOutlined from "@mui/icons-material/FolderOpenOutlined";
 import ForumOutlined from "@mui/icons-material/ForumOutlined";
+// PORCH-194: the jobs panel's swap icon (the calendar — the build-time
+// design call of record from the ruled candidates) in its reserved slot
+// beside the conversations hamburger, and the conversations icon as the
+// swap-back affordance whenever the jobs panel holds.
+import CalendarMonthOutlined from "@mui/icons-material/CalendarMonthOutlined";
 import ConversationSidebar from "./agent-chat-sidebar.jsx";
 import MessageList from "./agent-chat-list.jsx";
 // PORCH-190: the workspace browser panel — the swapped side panel of
 // record (the conversations panel's own family, its content swapped).
 import WorkspaceBrowser from "./agent-workspace-panel.jsx";
+// PORCH-194: the jobs panel — the swapped panel content of record (the
+// same panel family; the one-at-a-time rule lives in the entry).
+import JobsPanel from "./agent-jobs-panel.jsx";
 import ChatComposer from "./agent-chat-composer.jsx";
 import TopicSelector from "./agent-chat-topics.jsx";
 import { STALE_RECOVERY_MAX_ATTEMPTS } from "./stale-recovery.js";
@@ -52,14 +60,13 @@ export function topicRowsFor(entries, topicStore) {
   });
 }
 
-/** The sticky header row: the exit icon (the way out of chat — chat mode
- * ends and the app's main navigation restores), the hamburger (the
- * conversations drawer only — it carries no exit role), the workspace
- * icon (PORCH-190 — the workspace panel's swap control, riding the
- * conversations panel family; the jobs icon rides this row beside it as
- * its own ruled slot), the agent's name with the member's label beside
- * it, and the topics selector. */
-function SurfaceHeader({ agent, memberLabel, topicRows, busy, onPickTopic, onCurate, onExit, onOpenConversations, workspace = null }) {
+/** The sticky header row (the chrome of record — Brian, Dec 14, 2026):
+ * back button, hamburger menu, jobs icon, workspace icon, agent's name,
+ * topics list, left to right, BOTH the mobile and desktop forms. The
+ * hamburger is conversations (the swap-back affordance whenever the jobs
+ * or workspace panel holds the slot), the jobs icon is the jobs panel's
+ * swap control, and the workspace icon is the workspace panel's. */
+function SurfaceHeader({ agent, memberLabel, topicRows, busy, onPickTopic, onCurate, onExit, onOpenConversations, workspace = null, jobs = null }) {
   return (
     <Box data-testid="chat-conversation-header" sx={{
       position: "sticky", top: 0, zIndex: 2, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1,
@@ -71,14 +78,19 @@ function SurfaceHeader({ agent, memberLabel, topicRows, busy, onPickTopic, onCur
           sx={{ flexShrink: 0 }}>
           <ArrowBack fontSize="small" />
         </IconButton>
-        <Box sx={{ display: { lg: "none" } }}>
-          <IconButton size="small" data-testid="chat-hamburger" aria-label="Conversations" onClick={onOpenConversations}>
-            <MenuRounded fontSize="small" />
-          </IconButton>
-        </Box>
-        {/* PORCH-190: the workspace icon — the panel swap control, after
-            the hamburger slot. The jobs icon is a later ruled addition;
-            its slot rides before the workspace icon. */}
+        <IconButton size="small" data-testid="chat-hamburger" aria-label="Conversations" onClick={onOpenConversations}>
+          <MenuRounded fontSize="small" />
+        </IconButton>
+        <IconButton
+          size="small"
+          data-testid="chat-jobs"
+          aria-label={jobs?.open ? "Back to the conversation stream" : "Jobs"}
+          onClick={jobs?.onToggle}
+          sx={{ flexShrink: 0 }}
+        >
+          {jobs?.open ? <ForumOutlined fontSize="small" /> : <CalendarMonthOutlined fontSize="small" />}
+        </IconButton>
+        {/* PORCH-190: the workspace icon — the panel swap control. */}
         <IconButton
           size="small"
           data-testid="chat-workspace"
@@ -109,7 +121,7 @@ function SurfaceHeader({ agent, memberLabel, topicRows, busy, onPickTopic, onCur
  * component. The whole height is the real viewport (dvh): the composer is
  * never scrolled out of view.
  */
-export function AgentChatSurface({ agent, memberLabel = null, conversation, conversations, topics = [], streamState, degraded = null, paneError = "", profilesCount = null, sendBusy = false, pendingSteers = [], unreadIds = null, respondingIds = null, curateBusy = false, workspace = null, onDraftAction = null, onSelect, onStart, onRename, onSend, onStop, onLoadEarlier, onManageTopic, onExit }) {
+export function AgentChatSurface({ agent, memberLabel = null, conversation, conversations, topics = [], streamState, degraded = null, paneError = "", profilesCount = null, sendBusy = false, pendingSteers = [], unreadIds = null, respondingIds = null, curateBusy = false, workspace = null, jobs = null, onDraftAction = null, onSelect, onStart, onRename, onSend, onStop, onLoadEarlier, onManageTopic, onExit }) {
   const mobile = useMediaQuery("(max-width:768px)");
   const [replyTo, setReplyTo] = useState(null);
   const [scrollToTopicId, setScrollToTopicId] = useState(null);
@@ -169,13 +181,23 @@ export function AgentChatSurface({ agent, memberLabel = null, conversation, conv
     onMobileClose: () => setDrawerOpen(false),
   };
 
-  // PORCH-190: the panel family of record — the same panel slot the
-  // conversation sidebar owns, its CONTENT swapped. The conversation
-  // stream is the home base: workspaceOpen swaps the browser in (desktop:
-  // the sidebar slot; mobile: the workspace drawer), and the workspace
-  // icon (or the conversations affordance) swaps it back. The chat's
-  // header row never moves — the swap changes nothing above the stream.
+  // PORCH-190/194: the panel family of record — the same panel slot the
+  // conversation sidebar owns, its CONTENT swapped between the three ruled
+  // panels (conversations, jobs, workspace), one at a time, the
+  // conversation stream the home base. The chat's header row never moves
+  // — the swap changes nothing above the stream. The hamburger is the
+  // swap-back affordance (conversations) on both forms.
   const workspaceOpen = Boolean(workspace?.open);
+  const jobsOpen = Boolean(jobs?.open);
+
+  // The hamburger: conversations on both forms — on a mobile floor it
+  // opens the conversations drawer; when the jobs or workspace panel
+  // holds the slot it swaps back to conversations first.
+  const openConversations = () => {
+    if (jobsOpen) jobs?.onClose?.();
+    if (workspaceOpen) workspace?.onToggle?.();
+    if (!jobsOpen && !workspaceOpen && mobile) setDrawerOpen(true);
+  };
 
   return (
     <Box data-testid="agent-chat-surface" sx={{
@@ -210,6 +232,19 @@ export function AgentChatSurface({ agent, memberLabel = null, conversation, conv
               onFileAction={workspace?.onFileAction}
             />
           </Box>
+        ) : jobsOpen && !mobile ? (
+          <Box data-testid="jobs-panel-slot" sx={{ width: 280, flexShrink: 0, borderRight: "1px solid", borderColor: "divider", overflowY: "auto" }}>
+            <JobsPanel
+              jobs={jobs?.rows ?? null}
+              loading={Boolean(jobs?.loading)}
+              error={jobs?.error ?? ""}
+              busy={jobs?.busy ?? null}
+              onReload={jobs?.onReload}
+              onToggle={jobs?.onToggleJob}
+              onEdit={jobs?.onEdit}
+              onDelete={jobs?.onDelete}
+            />
+          </Box>
         ) : (
           <ConversationSidebar {...sidebarProps} />
         )}
@@ -231,10 +266,31 @@ export function AgentChatSurface({ agent, memberLabel = null, conversation, conv
             />
           </Drawer>
         )}
+        {mobile && (
+          <Drawer data-testid="jobs-drawer" anchor="left" open={jobsOpen} onClose={() => jobs?.onClose?.()}
+            PaperProps={{ sx: { width: 300, maxWidth: "92vw" } }}>
+            <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", p: 1.5, borderBottom: "1px solid", borderColor: "divider" }}>
+              <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>Jobs</Typography>
+              <IconButton size="small" aria-label="Close jobs panel" onClick={() => jobs?.onClose?.()}>
+                <Close fontSize="small" />
+              </IconButton>
+            </Box>
+            <JobsPanel
+              jobs={jobs?.rows ?? null}
+              loading={Boolean(jobs?.loading)}
+              error={jobs?.error ?? ""}
+              busy={jobs?.busy ?? null}
+              onReload={jobs?.onReload}
+              onToggle={jobs?.onToggleJob}
+              onEdit={jobs?.onEdit}
+              onDelete={jobs?.onDelete}
+            />
+          </Drawer>
+        )}
         <Box data-testid="conversation-column" sx={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0, overflowX: "hidden", bgcolor: "background.paper", position: "relative" }}>
           <SurfaceHeader agent={agent} memberLabel={memberLabel} topicRows={topicRows} busy={curateBusy}
             onPickTopic={pickTopic} onCurate={(row) => onManageTopic?.(row)} onExit={onExit}
-            onOpenConversations={() => setDrawerOpen(true)} workspace={workspace} />
+            onOpenConversations={openConversations} workspace={workspace} jobs={jobs} />
           <MessageList agent={agent} conversation={conversation} topics={topics} showModelLine={showModelLine}
             onLoadEarlier={onLoadEarlier} onReply={onReply} onFileAction={workspace?.onFileAction ?? null} onDraftAction={onDraftAction} scrollToTopicId={scrollToTopicId} />
           <ChatComposer

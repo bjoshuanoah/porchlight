@@ -408,10 +408,10 @@ test("wiring ac: the nav names the member's own agent once loaded, 'Agent' befor
     "exactly one app-scope conversation stream exists");
   assert.match(mainSource, /subscribeConversation: \(listener\)/,
     "views subscribe through the actions seam");
-  assert.match(mainSource, /else if \(route === "\/agent" \|\| route\.startsWith\("\/agent\/workspace"\)\) page = <MemberAgentEntry actions=\{actions\} navigate=\{navigate\} memberLabel=\{identity\?\.name \?\? null\} workspaceActive=\{route\.startsWith\("\/agent\/workspace"\)\}/,
-    "the pane rides the existing top-level agent surface — the /agent/workspace deep link enters the SAME surface with the workspace panel active (PORCH-190)");
-  assert.match(mainSource, /const chatSurface = \(route === "\/agent" \|\| route\.startsWith\("\/agent\/workspace"\)\) && agentChatActive;/,
-    "the workspace deep link keeps the chat chrome (the main-nav-drop ruling — the deep link is never a product-nav destination)");
+  assert.match(mainSource, /route === "\/agent" \|\| route\.startsWith\("\/agent\/workspace"\) \|\| route\.startsWith\("\/agent\/jobs"\)/,
+    "the pane rides the existing top-level agent surface — the deep links of the header-panel family (the workspace: PORCH-190; the jobs: PORCH-194) enter the SAME surface");
+  assert.match(mainSource, /const chatSurface =\s*\(route === "\/agent" \|\| route\.startsWith\("\/agent\/workspace"\) \|\| route\.startsWith\("\/agent\/jobs"\)\) && agentChatActive;/,
+    "the deep links keep the chat chrome (the main-nav-drop ruling — a header panel is never a product-nav destination)");
   // The wire file carries the contract routes exactly.
   assert.match(actionsSource, /"agent\/me\/conversations"/);
   assert.match(actionsSource, /`agent\/me\/conversations\/\$\{enc\(conversationId\)\}\/entries/);

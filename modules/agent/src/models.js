@@ -279,6 +279,40 @@ export const agentModels = {
       updatedAt: { type: "string" },
     },
   },
+
+  /**
+   * AgentJob — PORCH-194's scheduled-job document of record (TS 6): one
+   * member-scoped row in the agent store; {_id, memberId, kind
+   * reminder|recurring, prompt, schedule (interval or time-of-week
+   * expression; a reminder carries its time), timezone (the member's
+   * browser zone, client-sent at creation), active, nextRunAt,
+   * lastRunAt, missedAt, createdAt, updatedAt}. The schedule interprets
+   * in the job's own timezone; the missed-run law rides nextRunAt.
+   */
+  agentJob: {
+    type: "object",
+    required: ["_id", "memberId", "kind", "prompt", "schedule", "active", "nextRunAt", "createdAt"],
+    properties: {
+      _id: { type: "string" },
+      /** The owning member — jobs are member-scoped, like every per-member store. */
+      memberId: { type: "string" },
+      kind: { type: "string", enum: ["reminder", "recurring"] },
+      /** What the agent runs when the job fires (the turn's composition input). */
+      prompt: { type: "string" },
+      /** The schedule expression of record (the service's grammar). */
+      schedule: { type: "string" },
+      /** The member's browser timezone (client-sent; null = UTC). */
+      timezone: { type: ["string", "null"] },
+      active: { type: "boolean" },
+      /** The next fire instant of record (UTC ISO); null when spent or paused. */
+      nextRunAt: { type: ["string", "null"] },
+      lastRunAt: { type: ["string", "null"] },
+      /** A missed (never-caught-up) occurrence's consumption stamp. */
+      missedAt: { type: ["string", "null"] },
+      createdAt: { type: "string" },
+      updatedAt: { type: "string" },
+    },
+  },
 };
 
 export default agentModels;

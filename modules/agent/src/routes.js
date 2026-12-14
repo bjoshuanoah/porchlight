@@ -94,6 +94,15 @@ export function createAgentRouter({ governance, member }) {
   router.get("/workspace-governance", governance.workspaceGovernance);
   router.put("/workspace-governance/:memberId/quota", governance.setWorkspaceQuota);
 
+  // PORCH-194: the scheduled jobs — the member's jobs tab (the chat-header
+  // panel) rides these member-scoped routes: the list (what, when, next
+  // run) and the management writes (pause, edit, delete). Creation is the
+  // agent's ruled seam (job_schedule in conversation); a cross-member
+  // reference resolves nothing.
+  router.get("/me/jobs", member.listMyJobs);
+  router.put("/me/jobs/:jobId", member.editMyJob);
+  router.delete("/me/jobs/:jobId", member.deleteMyJob);
+
   // The member surface: the running model read, the selectable list, and the
   // self-selection attempt. Withheld profiles are invisible throughout.
   router.get("/me/model", member.myModel);
