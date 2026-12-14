@@ -168,6 +168,94 @@ export class MemberAgentService {
     const wanted = (memberIds ?? []).filter((id) => typeof id === "string" && id.length > 0);
     return Promise.all(wanted.map((id) => this.forMember(id)));
   }
+
+  /**
+   * PORCH-199 (pair 9): the member's description write of record — the
+   * settings surface's plain editor (via="settings") and the agent's
+   * update_my_description registry tool (via="agent-tool") both ride it.
+   * The write lands on the member agent entity of record
+   * ({description, descriptionUpdatedAt}), applies from the next turn (the
+   * turn-composition seam re-reads the entity every turn — never a cached
+   * copy), never rewrites history, and never writes a personality version.
+   * The member's own edit always wins: a later member write simply replaces
+   * whatever rode before, and the next turn composes the new document.
+   * @returns {Promise<object|null>} the updated member view (or a failure)
+   */
+  async saveMyDescription({ actorDid, description, via = "settings" } = {}) {
+    if (!actorDid) {
+      return fail("E_MUST_SIGN_IN", "Sign in first.");
+    }
+    const text = typeof description === "string" ? description.trim() : "";
+    if (!text) {
+      return fail("E_VALIDATION", "Write the description in plain words — an empty one is not an edit.");
+    }
+    if (text.length > DESCRIPTION_MAX) {
+      return fail("E_VALIDATION", `Keep the description plain and brief — it takes up to ${DESCRIPTION_MAX} characters.`);
+    }
+    if (!["settings", "agent-tool"].includes(via)) {
+      return fail("E_VALIDATION", "A description write rides the member's editor or the agent's tool — nothing else.");
+    }
+    const existing = await this.memberAgents.findOne({ memberId: actorDid });
+    if (!existing) {
+      return fail("E_AGENT_REQUIRED", "Name your agent first — the description rides its standing context.");
+    }
+    if (text === (existing.description ?? "").trim()) {
+      return memberAgentView(existing);
+    }
+    const update = { description: text, descriptionUpdatedAt: this.now() };
+    const result = await this.memberAgents.updateOne({ memberId: actorDid }, { $set: update });
+    const saved = result?.matchedCount > 0
+      ? { ...existing, ...update }
+      : await this.memberAgents.findOne({ memberId: actorDid });
+    if (!saved || saved.description !== text) {
+      return fail("E_INTERNAL", "The description could not be written. Nothing was changed.");
+    }
+    await this.audit.record({
+      type: "agent-description-updated",
+      actorIdentityRef: actorDid,
+      detail: { agentId: saved._id, memberId: actorDid, via, source: via === "agent-tool" ? "agent" : "member" },
+      outcome: "recorded",
+    });
+    return memberAgentView(saved);
+  }
+
+  /**
+   * PORCH-199 (pair 9): the migration seeding path — the ingestion head's
+   * user-description material lands as the member's starting description.
+   * Unattributable (or over-long) material blocks nothing: it simply does
+   * not land. A populated description is never overwritten — the seed only
+   * fills an empty document (the member's own words always win).
+   * @returns {Promise<{ seeded: boolean, existing?: boolean }>}
+   */
+  async seedDescription({ memberId, description, at = null } = {}) {
+    const text = typeof description === "string" ? description.trim() : "";
+    if (!text || text.length > DESCRIPTION_MAX) return { seeded: false };
+    const existing = await this.memberAgents.findOne({ memberId });
+    if (!existing) return { seeded: false };
+    if (typeof existing.description === "string" && existing.description.trim()) return { seeded: false, existing: true };
+    const update = { description: text, descriptionUpdatedAt: at ?? this.now() };
+    await this.memberAgents.updateOne({ memberId }, { $set: update });
+    await this.audit.record({
+      type: "agent-description-seeded",
+      actorIdentityRef: memberId,
+      detail: { agentId: existing._id, memberId, origin: "migration" },
+      outcome: "recorded",
+    });
+    return { seeded: true };
+  }
+
+  /**
+   * PORCH-199 (pair 9, privacy): the owner-invisibility refusal of record —
+   * there is no owner read path for the description, and an owner read
+   * attempt through an owner surface refuses plainly. Member-scoped, hub-local.
+   * @returns {object} the refusal
+   */
+  ownerDescriptionRefusal() {
+    return fail(
+      "E_NOT_PERMITTED",
+      "An agent's description of their member is the member's own store — the hub owner never reads it.",
+    );
+  }
 }
 
 /** The member-facing projection of a MemberAgent — no member identity strings beyond the name's owner. */
@@ -175,6 +263,25 @@ export function agentProjection(row) {
   if (!row) return null;
   return { agentId: row._id, name: row.name, createdAt: row.createdAt };
 }
+
+/** The member-facing view on the member's OWN surface: the entity
+ * projection plus the description document ({description,
+ * descriptionUpdatedAt}). Owner surfaces carry the plain projection only —
+ * the description never rides it (the privacy posture). */
+export function memberAgentView(row) {
+  if (!row) return null;
+  return {
+    ...agentProjection(row),
+    description: typeof row.description === "string" ? row.description : null,
+    descriptionUpdatedAt: row.descriptionUpdatedAt ?? null,
+  };
+}
+
+/**
+ * PORCH-199 (pair 9): the member-facing bounds of record — plain prose,
+ * bounded, nothing structured.
+ */
+const DESCRIPTION_MAX = 4000;
 
 function defaultNow() {
   return new Date().toISOString();

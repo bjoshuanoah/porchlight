@@ -33,7 +33,9 @@ export const MIGRATION_FORMAT = "porchlight-agent-migration/1";
 /** Source runtimes accepted by the owner workspace ingestion head. */
 export const MIGRATION_SOURCES = ["nanobot-class", "nanobot", "hermes", "openclaw"];
 
-const ARTIFACT_KEYS = new Set(["format", "source", "sourceRuntime", "memberId", "exportId", "exportedAt", "config", "memory", "sessions", "topics", "files"]);
+const ARTIFACT_KEYS = new Set(["format", "source", "sourceRuntime", "memberId", "exportId", "exportedAt", "config", "memory", "sessions", "topics", "files", "userDescription"]);
+const DESCRIPTION_KEYS = new Set(["text", "at", "origin"]);
+const USER_DESCRIPTION_MAX = 4000;
 const CONFIG_KEYS = new Set(["soul", "keyset"]);
 const ENTRY_ROLES = new Set(["user", "agent", "tool"]);
 const MEMORY_KEYS = new Set(["entries"]);
@@ -236,7 +238,30 @@ export function validateExport(doc) {
     return fail("E_MIGRATION_REJECTED", "The export's file material exceeds 5000 files — split the migration or trim the workspace zip.");
   }
 
-  return { memberId: doc.memberId, exportId: doc.exportId, source: doc.source, sourceRuntime: doc.sourceRuntime ?? null, exportedAt: doc.exportedAt, soul, keyset, entries, sessions, hasSessions: Array.isArray(doc.sessions), topics, files: doc.files ?? [] };
+  // PORCH-199 (pair 9): the user-description material of record — optional;
+  // validated when present (one plain-language document, the source
+  // runtime's user.md material). Absent → nothing lands, nothing blocks.
+  let userDescription = null;
+  if (doc.userDescription !== undefined && doc.userDescription !== null) {
+    const ud = doc.userDescription;
+    if (!ud || typeof ud !== "object" || Array.isArray(ud)) {
+      return fail("E_MIGRATION_REJECTED", "The export's userDescription must be an object {text, at?, origin?}.");
+    }
+    const bad = Object.keys(ud).filter((k) => !DESCRIPTION_KEYS.has(k));
+    if (bad.length) return fail("E_MIGRATION_REJECTED", `Unknown field(s) in userDescription: ${plainKeys(bad)}.`);
+    if (typeof ud.text !== "string" || ud.text.trim().length === 0) {
+      return fail("E_MIGRATION_REJECTED", "The export's userDescription.text must be the plain-language document (non-empty).");
+    }
+    if (ud.at !== undefined && !isIso(ud.at)) {
+      return fail("E_MIGRATION_REJECTED", "The export's userDescription.at must be an ISO-8601 timestamp when present.");
+    }
+    if (ud.origin !== undefined && (typeof ud.origin !== "string" || ud.origin.trim().length === 0)) {
+      return fail("E_MIGRATION_REJECTED", "The export's userDescription.origin must name the source document when present.");
+    }
+    userDescription = { text: ud.text.trim(), ...(ud.at ? { at: ud.at } : {}), ...(ud.origin ? { origin: ud.origin } : {}) };
+  }
+
+  return { memberId: doc.memberId, exportId: doc.exportId, source: doc.source, sourceRuntime: doc.sourceRuntime ?? null, exportedAt: doc.exportedAt, soul, keyset, entries, sessions, hasSessions: Array.isArray(doc.sessions), topics, files: doc.files ?? [], userDescription: userDescription ?? (doc.userDescription === undefined ? undefined : null) };
 }
 
 /**
@@ -263,7 +288,7 @@ export class MigrationService {
   /**
    * @param {{
    *   backend: (import("@porchlight/agent-runtime").KeyValueBackend) | null,
-   *     The per-member storage seam backend the import writes through
+   *     The per-member storage-seam backend the import writes through
    *     (createMemberStores member:<id>:<scope> keying). Null → migration
    *     fails closed with an explicit not-configured state.
    *   migrations: import("@porchlight/shared").CollectionLike,
@@ -275,14 +300,19 @@ export class MigrationService {
    *     through (the SAME jailed path, quota-accounted). Absent → the
    *     artifact's file material is refused before any write (nothing
    *     lands, the migration stays retryable).
+   *   agents?: import("./agents.service.js").MemberAgentService | null,
+   *     PORCH-199 (pair 9): the member agent entity service — the
+   *     user-description material seeds the member's starting description
+   *     through it. Absent → the material does not land (nothing blocks).
    *   now?: () => string,
    * }} deps
    */
-  constructor({ backend, migrations, audit, workspace = null, now = defaultNow }) {
+  constructor({ backend, migrations, audit, workspace = null, agents = null, now = defaultNow }) {
     this.backend = backend ?? null;
     this.migrations = migrations;
     this.audit = audit;
     this.workspace = workspace;
+    this.agents = agents ?? null;
     this.now = now;
   }
   async stateFor(memberId) {
@@ -579,6 +609,24 @@ export class MigrationService {
       );
     }
 
+    // PORCH-199 (pair 9): the migration seed — the artifact's
+    // user-description material (the source runtime's user.md document and
+    // its persona-of-the-user equivalents) lands as the member's starting
+    // description through the MemberAgentService's seeding path. A seed
+    // failure never fails a landed migration (the import row is the
+    // migration of record, and the first-chat predicate keys on it);
+    // unattributable material blocks nothing and never lands.
+    let descriptionSeeded = 0;
+    if (this.agents && typeof this.agents.seedDescription === "function" && shape.userDescription?.text) {
+      try {
+        const seed = await this.agents.seedDescription({ memberId: shape.memberId, description: shape.userDescription.text, at: this.now() });
+        descriptionSeeded = seed?.seeded ? 1 : 0;
+      } catch {
+        // The land is whole; the seed's miss rides the counts.
+        descriptionSeeded = 0;
+      }
+    }
+
     // The imported-state read-back the admin surface renders (ac-2): the
     // member's own stores, read through the runtime's own views.
     const landedTopics = await topics.list();
@@ -590,6 +638,7 @@ export class MigrationService {
       entries: landedEntries.length,
       soul: shape.soul ? 1 : 0,
       keys: shape.keyset ? Object.keys(shape.keyset).length : 0,
+      ...(shape.userDescription !== undefined ? { descriptionSeeded } : {}),
     };
     const row = {
       _id: `agmig_${crypto.randomUUID()}`,

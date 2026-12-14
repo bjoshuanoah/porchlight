@@ -47,6 +47,11 @@ export function createAgentRouter({ governance, member }) {
   router.get("/me/agent", member.myAgent);
   router.post("/me/agent", member.createMyAgent);
   router.put("/me/agent", member.renameMyAgent);
+  // PORCH-199 (pair 9): the description write of record — the settings
+  // agent block's plain editor saves {description} onto the member agent
+  // entity (prose only), applies from the next turn, and never rewrites
+  // history or personality instances. Member-scoped throughout.
+  router.put("/me/agent/description", member.myDescriptionSave);
   router.post("/agents", governance.createMemberAgent);
 
   // Inference service discovery (PORCH-162): the scan that powers the

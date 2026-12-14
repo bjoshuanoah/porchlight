@@ -269,6 +269,15 @@ export class GovernanceController {
   rosterList = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#actor(req);
+      // PORCH-199 (pair 9, privacy): no owner read path exists for a
+      // member's description — an owner read attempt through the roster
+      // surface refuses plainly (the MemberAgentService's refusal of
+      // record); the roster projection carries no description field of
+      // its own either way.
+      const requested = typeof req.query?.include === "string" ? req.query.include : (typeof req.query?.fields === "string" ? req.query.fields : null);
+      if (requested && requested.split(",").some((field) => field.trim().toLowerCase() === "description")) {
+        throw this.agents.ownerDescriptionRefusal();
+      }
       return this.roster.list({ actorDid: did, isAdmin: await this.assignments.resolvesAdmin(did) });
     });
   };
