@@ -1,0 +1,49 @@
+// browser-engine.js — the headless browser engine's shared seams (PORCH-192).
+//
+// The engine is the ONE rendering engine of record: runtime setup installs
+// it (playwright-core's chrome-headless-shell from the runtime package's
+// install closure, the npm-only law), the tooldeps manifest carries its
+// state, and no sidecar process ships anywhere. Both reader-side consumers
+// (the page reader, PORCH-191) and artifact-side consumers (the PDF
+// composition print path, PORCH-192) resolve the same binary through this
+// module — one probe, one launch, never a second engine or a stale copy.
+import { existsSync } from "node:fs";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+
+/**
+ * The provisioned engine binary of record, re-probed at every use (never a
+ * stale copy). Throws the family's own plain-language refusal when the
+ * engine is not provisioned — the family label names whose capability is
+ * missing.
+ * @param {unknown} manifest the tooldeps manifest of record
+ * @param {{ family: string }} labels
+ * @returns {string} the engine executable path
+ */
+export function engineExecutable(manifest, { family }) {
+	const engine = manifest && typeof manifest === "object" ? manifest.engine : null;
+	if (!engine || engine.state !== "ok" || typeof engine.path !== "string" || engine.path.length === 0 || !existsSync(engine.path)) {
+		throw new Error(
+			`${family} isn't available on this hub: the headless browser engine is not provisioned. Run \`porchlight setup\` to install it, then try again.`,
+		);
+	}
+	return engine.path;
+}
+
+/**
+ * The engine's npm seam: playwright-core resolves from the runtime
+ * package's install closure — the hub's runtime setup provisions the
+ * binary beside it, and the module carries no parallel install path.
+ * @returns {Promise<object | null>} the playwright chromium seam (null when the package is absent)
+ */
+export async function loadChromium() {
+	try {
+		const requireFromRuntime = createRequire(
+			fileURLToPath(createRequire(import.meta.url).resolve("@porchlight/agent-runtime/package.json")),
+		);
+		const playwright = requireFromRuntime("playwright-core");
+		return playwright.chromium ?? null;
+	} catch {
+		return null;
+	}
+}

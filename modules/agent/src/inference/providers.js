@@ -328,11 +328,24 @@ function parseArguments(raw) {
 function openAIResponse(doc, call) {
   const message = doc?.choices?.[0]?.message ?? {};
   const toolCalls = toolCallsFromOpenAI(message.tool_calls);
+  const images = imagePayloadsOf(message);
   return {
     text: typeof message.content === "string" ? message.content : "",
     modelId: typeof doc?.model === "string" && doc.model.length > 0 ? doc.model : call?.modelId,
     ...(toolCalls ? { toolCalls } : {}),
+    ...(images ? { images } : {}),
   };
+}
+
+/**
+ * A multimodal model's own emitted-file carrier, as the wire carried it
+ * (PORCH-192 shape 2): the response's `images` array surfaces RAW — the
+ * decode point is the image family's sole seam (image-bytes.js). Never
+ * fetched, never a screenshot proxy: bytes only.
+ */
+function imagePayloadsOf(message) {
+  const raw = Array.isArray(message?.images) ? message.images : null;
+  return raw && raw.length > 0 ? raw : null;
 }
 
 /**
@@ -412,10 +425,12 @@ function errorReframed() {
 function localServerResponse(doc, call) {
   const message = doc?.message ?? {};
   const toolCalls = toolCallsFromOpenAI(message.tool_calls ?? doc?.tool_calls);
+  const images = imagePayloadsOf(message);
   return {
     text: typeof message.content === "string" ? message.content : "",
     modelId: call?.modelId,
     ...(toolCalls ? { toolCalls } : {}),
+    ...(images ? { images } : {}),
   };
 }
 
@@ -439,6 +454,7 @@ async function localServerStream(response, call) {
   let full = "";
   let done = false;
   let nextSlotIndex = 0;
+  let emittedImages = null;
   const toolSlots = new Map();
   const forward = (delta) => {
     full += delta;
@@ -484,6 +500,8 @@ async function localServerStream(response, call) {
         const content = doc?.message?.content;
         if (typeof content === "string" && content.length > 0) forward(content);
         collectToolCalls(doc);
+        const chunkImages = imagePayloadsOf(doc?.message ?? {});
+        if (chunkImages) emittedImages = chunkImages; // the latest chunk's carrier wins
         if (doc?.done === true) {
           done = true;
           break;
@@ -509,7 +527,8 @@ async function localServerStream(response, call) {
         name: slot.name,
         args: slot.rawArgs !== undefined ? slot.rawArgs : parseArguments(slot.args.length > 0 ? slot.args : "{}"),
       })),
+      ...(emittedImages ? { images: emittedImages } : {}),
     };
   }
-  return { text: full, modelId: call?.modelId };
+  return { text: full, modelId: call?.modelId, ...(emittedImages ? { images: emittedImages } : {}) };
 }

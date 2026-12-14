@@ -23,6 +23,9 @@ import { WorkspaceService } from "./services/workspace.service.js";
 import { MemberWorkspaceService } from "./services/workspace-member.service.js";
 import { ReaderService } from "./services/reader.service.js";
 import { createWebTools } from "./tools/web-tools.js";
+import { PdfCompositionService } from "./services/pdf-composition.service.js";
+import { ImageGenerationService } from "./services/image-generation.service.js";
+import { createArtifactsTools } from "./tools/artifacts-tools.js";
 import { createDuckDuckGoSearchProvider } from "./tools/search-providers/duckduckgo.js";
 import { ToolRegistry, toolContractImplementation } from "@porchlight/agent-runtime";
 import { createGatedTool } from "./tools/gates.js";
@@ -114,6 +117,14 @@ import { createGatedTool } from "./tools/gates.js";
  *     workspace's OWN storage configuration (independent of the media
  *     root and NVR storage). Absent → every workspace surface fails
  *     closed with the named E_WORKSPACE_UNCONFIGURED state.
+ *   imagesFetch?: typeof fetch,
+ *     PORCH-192: the image family's endpoint transport seam (tests inject;
+ *     the hub's own transport reaches the deployment's own endpoint).
+ *     Absent → the ambient fetch of record.
+ *   pdfLaunch?: () => Promise<object>,
+ *     PORCH-192: the PDF compositor's engine launch seam (tests inject
+ *     their own browser seam). Absent → the provisioned playwright-core
+ *     binary of record.
  *   toolDepsRoot?: string | null,
  *     PORCH-191: the hub state root the tooldeps manifest of record loads
  *     from — the reader's engine state (a missing root refuses the reader's
@@ -176,6 +187,17 @@ export function assembleAgentModule(store, options = {}) {
     ...(options.readerLaunch ? { launch: options.readerLaunch } : {}),
   });
   const webTools = createWebTools({ egress, reader: webReader, searchProvider: createDuckDuckGoSearchProvider({ egress }) });
+  // PORCH-192: the composed-artifacts family's seams of record — the PDF
+  // compositor (the native text/markdown renderer in-process; rich layouts
+  // through the ONE provisioned engine's print-to-PDF path) and the image
+  // generation path (the profile-routed inference machinery — the same
+  // resolution chain the conversation rides; the inference seam rides the
+  // assembly's profile router — the thunk resolves it after the assembly
+  // finishes building it, never a parallel path).
+  const pdfCompositor = new PdfCompositionService({
+    toolDepsRoot: typeof options.toolDepsRoot === "string" && options.toolDepsRoot.length > 0 ? options.toolDepsRoot : null,
+    ...(options.pdfLaunch ? { launch: options.pdfLaunch } : {}),
+  });
   const publishChange = typeof options.onProfileChange === "function" ? options.onProfileChange : null;
   // PORCH-162: the per-member agent entity — the real naming/creation flow.
   // (Constructed ahead of the profile service: the removal guardrail reads
@@ -270,9 +292,26 @@ export function assembleAgentModule(store, options = {}) {
   // register through registerGatedTool.
   // PORCH-190: the workspace family rides the SAME shared registry and its
   // owner gate with or without a wired home surface.
+  // PORCH-192: the image generation path's seam of record — the profile
+  // resolution chain (and agent-type narrowing) EXACTLY as the conversation
+  // rides it, the endpoint/credential stores of record, and the assembly's
+  // own profile-routed inference seam for the model-file-output shape (the
+  // thunk resolves the seam after the assembly finishes building it — never
+  // a parallel inference path).
+  const imageGenerator = new ImageGenerationService({
+    resolve: (input) => resolution.resolve({ ...input, agentType: input.agentType ?? (agentTypeFor ? agentTypeFor(input.memberId) : null) }),
+    agentTypeFor,
+    endpoints: inferenceEndpoints,
+    secrets: inferenceSecrets,
+    inference: () => profileInferenceSeam,
+    ...(options.imagesFetch ? { fetch: options.imagesFetch } : {}),
+  });
   const sharedRegistry = new ToolRegistry();
+  // PORCH-192: the artifacts family's contract implementations over the
+  // PDF compositor, the image generation service, and the workspace seam.
+  const artifactsTools = createArtifactsTools({ pdf: pdfCompositor, images: imageGenerator, workspace });
   const delegation = options.homeSurface
-    ? new ToolDelegationService({ surface: options.homeSurface, audit, now, gates: toolGates, registry: sharedRegistry, workspace, web: webTools })
+    ? new ToolDelegationService({ surface: options.homeSurface, audit, now, gates: toolGates, registry: sharedRegistry, workspace, web: webTools, artifacts: artifactsTools })
     : null;
   if (!delegation) {
     // No home surface wired: the workspace family still registers through
@@ -283,6 +322,11 @@ export function assembleAgentModule(store, options = {}) {
     // PORCH-191: the web family rides the same gate composition — each
     // tool's own contract gateKey (search / fetch / reader) names its gate.
     for (const impl of webTools) {
+      sharedRegistry.register(createGatedTool({ tool: toolContractImplementation(impl), gates: toolGates, audit }));
+    }
+    // PORCH-192: the artifacts family — each tool's own contract gateKey
+    // (pdf / image) names its owner gate.
+    for (const impl of artifactsTools) {
       sharedRegistry.register(createGatedTool({ tool: toolContractImplementation(impl), gates: toolGates, audit }));
     }
   }
@@ -304,6 +348,11 @@ export function assembleAgentModule(store, options = {}) {
       log,
       now,
     });
+  // The assembly's ONE profile-routed inference seam of record: the
+  // conversation's turns ride it and the image family's model-file-output
+  // shape rides the same seam (no parallel inference path anywhere).
+  const conversationProviders = options.inferenceProviders ?? createHubInferenceProviders({ endpoints: inferenceEndpoints, secrets: inferenceSecrets, log: null });
+  const profileInferenceSeam = createProfileInference({ providers: conversationProviders, log: options.log ?? null });
 
   // PORCH-165: the member conversation — ONE runtime session whose
   // inference seam is exactly the profile router over the per-class
@@ -318,9 +367,8 @@ export function assembleAgentModule(store, options = {}) {
   // member workspace vertical is built below; its parse note rides the
   // send path from the conversation's next turn on).
   let memberWorkspace = null;
-  const conversationProviders = options.inferenceProviders ?? createHubInferenceProviders({ endpoints: inferenceEndpoints, secrets: inferenceSecrets, log: null });
   const conversationService = new ConversationService({
-    inference: createProfileInference({ providers: conversationProviders, log: options.log ?? null }),
+    inference: profileInferenceSeam,
     backend: options.memberBackend ?? null,
     agents,
     resolution,
