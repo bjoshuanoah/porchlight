@@ -295,17 +295,19 @@ export class GovernanceController {
     });
   };
 
-  /** POST /roster/:memberId/migrate — owner zip upload into the existing migration service. */
+  /** POST /roster/:memberId/migrate — owner binary zip upload into the existing migration service. */
   migrateRosterAgent = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#actor(req);
       const body = this.#body(req);
+      const binaryUpload = Buffer.isBuffer(req.body) ? req.body : null;
+      const fileName = String(req.get?.("x-workspace-file-name") ?? body.fileName ?? "workspace.zip").slice(0, 255);
       return this.migration.importWorkspace({
         actorDid: did,
         isAdmin: await this.assignments.resolvesAdmin(did),
         memberId: req.params?.memberId,
-        workspaceZip: body.workspaceZip ?? body.zip ?? null,
-        fileName: body.fileName ?? "workspace.zip",
+        workspaceZip: binaryUpload ?? body.workspaceZip ?? body.zip ?? null,
+        fileName,
       });
     });
   };

@@ -41,8 +41,21 @@ function runtimeFromValue(value) {
   const candidate = String(value.runtime ?? value.runtimeName ?? value.sourceRuntime ?? value.engine ?? "").toLowerCase();
   return RUNTIMES.find((runtime) => candidate.includes(runtime)) ?? null;
 }
+function normalizeZipLayout(entries) {
+  const names = entries.map((entry) => entry.name.replaceAll("\\", "/").replace(/^\/+/, ""));
+  const roots = names.map((name) => name.split("/")[0]).filter(Boolean);
+  const root = roots.length > 0 && roots.every((candidate) => candidate === roots[0]) && names.every((name) => name.includes("/")) ? roots[0] : null;
+  if (!root) return { entries: entries.map((entry, index) => ({ ...entry, name: names[index] })), layoutRoot: null };
+  const prefix = `${root}/`;
+  return {
+    entries: entries.map((entry, index) => ({ ...entry, name: names[index].startsWith(prefix) ? names[index].slice(prefix.length) : names[index] })),
+    layoutRoot: root,
+  };
+}
 
-function detectRuntime(files, parsed) {
+function detectRuntime(files, parsed, layoutRoot = null) {
+  const rootRuntime = runtimeFromValue({ runtime: layoutRoot });
+  if (rootRuntime) return rootRuntime;
   const names = files.map(({ name }) => name.toLowerCase());
   for (const runtime of RUNTIMES) {
     if (names.some((name) => name.split(/[\\/]/).includes(runtime) || name.includes(`${runtime}-workspace`) || name.includes(`${runtime}_workspace`))) return runtime;
@@ -208,10 +221,14 @@ export function ingestWorkspaceZip(input, { memberId } = {}) {
   } catch (error) {
     throw new Error(`The workspace upload is not a readable zip: ${error.message}`);
   }
-  const zipEntries = zip.getEntries()
+  const rawZipEntries = zip.getEntries()
     .filter((entry) => !entry.isDirectory)
     .map((entry) => ({ name: entry.entryName, text: entry.getData().toString("utf8"), bytes: entry.getData(), at: entry.header?.time ?? null }));
-  if (!zipEntries.length) throw new Error("The workspace zip contains no files; nothing was imported.");
+  if (!rawZipEntries.length) throw new Error("The workspace zip contains no files; nothing was imported.");
+  // Normalize the two owner-produced layouts before runtime detection:
+  // either the workspace folder itself or its contents may be at zip root.
+  const { entries: zipEntries, layoutRoot } = normalizeZipLayout(rawZipEntries);
+  const rawFiles = rawZipEntries.map(({ bytes: _bytes, at: _at, ...rest }) => rest);
   const files = zipEntries.map(({ bytes: _bytes, at: _at, ...rest }) => rest);
   // PORCH-190: the zip's file material — every entry that is not the
   // runtime's JSON/JSONL conversation record — lands in the member's
@@ -231,7 +248,7 @@ export function ingestWorkspaceZip(input, { memberId } = {}) {
     }
     return [{ name: file.name, value: parseJson(file.text, file.name) }];
   });
-  const runtime = detectRuntime(files, parsed);
+  const runtime = detectRuntime(files, parsed, layoutRoot);
   const source = "nanobot-class";
   const sources = sourceSessions(parsed);
   if (!sources.length) throw new Error(`The ${runtime} workspace contains no recognizable conversation sessions; nothing was imported.`);
@@ -273,7 +290,7 @@ export function ingestWorkspaceZip(input, { memberId } = {}) {
     // equivalents) mapped into the member's starting description at the
     // landing. Absent → the key never rides (unattributable material
     // blocks nothing).
-    ...(userDescriptionOf(files, parsed) ? { userDescription: userDescriptionOf(files, parsed) } : {}),
+    ...(userDescriptionOf(rawFiles, parsed) ? { userDescription: userDescriptionOf(rawFiles, parsed) } : {}),
   };
 }
 

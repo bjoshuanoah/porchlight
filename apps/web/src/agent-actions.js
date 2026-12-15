@@ -44,6 +44,7 @@ async function authorizedBlob(connection, path) {
   return response.blob();
 }
 
+
 function base64Of(bytes) {
   let binary = "";
   const view = new Uint8Array(bytes);
@@ -53,7 +54,6 @@ function base64Of(bytes) {
   }
   return btoa(binary);
 }
-
 export function createAgentActions({ active } = {}) {
   const connection = () => identityConnection(active);
 
@@ -260,7 +260,11 @@ export function createAgentActions({ active } = {}) {
       if (!file || typeof file.arrayBuffer !== "function") throw new Error("Choose a workspace zip first.");
       return request(connection(), `agent/roster/${enc(memberId)}/migrate`, {
         method: "POST",
-        body: JSON.stringify({ fileName: file.name || "workspace.zip", workspaceZip: base64Of(await file.arrayBuffer()) }),
+        headers: {
+          "content-type": "application/zip",
+          "x-workspace-file-name": file.name || "workspace.zip",
+        },
+        body: await file.arrayBuffer(),
       });
     },
     createRosterAgent: (memberId, name) => request(connection(), "agent/agents", {

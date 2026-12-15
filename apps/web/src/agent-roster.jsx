@@ -13,7 +13,7 @@ function migrationCopy(state) {
 }
 
 /** Owner-only roster projection and its per-agent actions. IDs stay in state and request paths; family copy renders names only. */
-export function OwnerAgentRoster({ rows = [], profiles = [], error = "", busy = false, onRefresh, onCreate, onAssign, onRename, onMigrate }) {
+export function OwnerAgentRoster({ rows = [], profiles = [], error = "", migrationErrors = {}, busy = false, onRefresh, onCreate, onAssign, onRename, onMigrate }) {
   const [names, setNames] = useState({});
   const [selected, setSelected] = useState({});
   return (
@@ -23,7 +23,7 @@ export function OwnerAgentRoster({ rows = [], profiles = [], error = "", busy = 
         <Button size="small" onClick={onRefresh} disabled={busy}>Refresh</Button>
       </Stack>
       <Typography variant="body2" sx={{ color: "text.secondary", mb: 1.5 }}>
-        Manage each family member's personal agent. Workspace migration accepts one zip per member: nanobot, hermes, or openclaw.
+        Zip the member's entire nanobot, hermes, or openclaw workspace folder and drop it here. Either zip the folder itself or zip everything inside it; both layouts are accepted. The zip is used once and is not retained.
       </Typography>
       {error && <Alert severity="warning" sx={{ mb: 1.5 }}>{error}</Alert>}
       {!error && rows.length === 0 && <Typography color="text.secondary">No family members are available to this owner.</Typography>}
@@ -46,6 +46,11 @@ export function OwnerAgentRoster({ rows = [], profiles = [], error = "", busy = 
                 {migrationCopy(row.migrationState)}
               </Typography>
             </Stack>
+            {migrationErrors[row.memberId] && (
+              <Alert severity="warning" sx={{ mt: 1 }}>
+                {migrationErrors[row.memberId]} Choose the zip again with Retry migration.
+              </Alert>
+            )}
             <Stack direction={{ xs: "column", md: "row" }} spacing={1} sx={{ mt: 1.25 }}>
               <TextField size="small" label={row.agentName ? "Agent name" : "New agent name"} value={draftName}
                 onChange={(event) => setNames((current) => ({ ...current, [row.memberId]: event.target.value }))} />

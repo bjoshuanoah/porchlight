@@ -178,6 +178,9 @@ export const DEFAULT_CONFIG = Object.freeze({
    */
   workspace: {
     root: null,
+    // PORCH-187: raw owner-agent workspace uploads use their own cap,
+    // separate from the JSON body parser.
+    uploadLimitBytes: 64 * 1024 * 1024,
   },
   /**
    * The engine connection of record (PORCH-139, TS 2). The camera/NVR
@@ -229,6 +232,9 @@ export function normalizeConfig(raw) {
     if (typeof merged.workspace.root !== "string" || !isAbsolute(merged.workspace.root)) {
       throw new Error("config workspace.root must be an absolute path (or null for the hub data directory default)");
     }
+  }
+  if (!Number.isSafeInteger(merged.workspace.uploadLimitBytes) || merged.workspace.uploadLimitBytes <= 0) {
+    throw new Error("config workspace.uploadLimitBytes must be a positive safe integer");
   }
   // PORCH-139: the engine connection of record — string-or-null fields,
   // validated below.
