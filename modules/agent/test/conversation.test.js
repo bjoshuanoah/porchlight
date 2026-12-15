@@ -478,6 +478,59 @@ test("ac-1 (PORCH-168): home questions through chat ride the registry — real s
   assertMemberVisible(settled, sessions.flatMap((s) => s.map((r) => r.event)));
 });
 
+test("turn rendering (Brian, Dec 15, 2026): every agent entry the loop appends fans out AS it lands — narration beside its tool rows mid-turn; the settle re-emits nothing", async () => {
+  // A two-round acting turn whose narration says something: the per-round
+  // narration rows and the final answer each ride ONE conversation.entry
+  // as the loop appends them (the pane renders the turn's real sequence
+  // live — message / tool rows / message / tool rows / final message).
+  const { surface } = homeSurfaceDouble({
+    homes: [{ homeId: "home_1", name: "Fieldstone", accessClass: "owner-membership" }],
+  });
+  const { provider } = toolScript([
+    { text: "Checking the porch for you.", toolCalls: [{ name: "home_list_devices", args: { homeId: "home_1" } }] },
+    { text: "", toolCalls: [{ name: "home_device_command", args: { deviceId: "dev-1", command: "off", homeId: "home_1" } }] },
+    { text: "The porch light is off." },
+  ]);
+  const hub = makeAgentHub({
+    admins: [ADMIN],
+    memberBackend: new MapBackend(),
+    conversationEmit: multiSessionEmit(),
+    homeSurface: surface,
+    inferenceProviders: { "local-server": provider },
+  });
+  const { mod } = hub;
+  await assignProfile(mod);
+  await mod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
+
+  const settled = await mod.conversationService.send({ did: MEMBER, text: "kill the porch light" });
+  assert.equal(settled.answer.text, "The porch light is off.");
+
+  const rows = sessions[0].map((row) => row.event);
+  const indices = {};
+  rows.forEach((row, at) => { (indices[row.type] ??= []).push(at); });
+  // A tool-call round whose narration says something emits its agent
+  // entry BEFORE its tool rows (the loop appends first); the empty round
+  // emits no entry; the final answer's entry arrives once — the settle
+  // never re-emits it (one emission per entry, the closed vocabulary).
+  assert.deepEqual(indices["conversation.entry"].length, 3, "user + narration + final, one emission each (the empty round emits none)");
+  const narrationAt = indices["conversation.entry"][1];
+  const finalAt = indices["conversation.entry"].at(-1);
+  const firstToolAt = indices["conversation.tool"][0];
+  const stateAt = indices["conversation.state"][0];
+  assert.ok(narrationAt < firstToolAt, "the round's narration rides the fan-out before its tools");
+  assert.ok(finalAt < stateAt, "the final answer's own entry precedes the provenance state (the settle re-emits nothing)");
+  assert.ok(rows[finalAt].entry.text === settled.answer.text, "the settled answer rides its own single entry");
+
+  // The stored stream reads identically to the live fan-out: the real
+  // sequence user / narration / tool / tool / final from the one store.
+  const stream = await mod.conversationService.surface(MEMBER);
+  assert.deepEqual(
+    stream.entries.map((entry) => [entry.role, entry.tool ?? null]),
+    [["user", null], ["agent", null], ["tool", "home_list_devices"], ["tool", "home_device_command"], ["agent", null]],
+  );
+  assertMemberVisible(settled, sessions.flatMap((s) => s.map((r) => r.event)));
+});
+
 test("ac-2 (PORCH-168): a tool call beyond the member's scopes refuses hub-side and renders plain-language inline — never fabricated success, never a silent drop", async () => {
   // The member holds home_1 only; the scripted turn reaches for a home
   // their authorizations never name.

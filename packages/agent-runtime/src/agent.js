@@ -300,6 +300,16 @@ export class AgentEntity {
 	 * Memory tools report the same way: they are the agent's own stream
 	 * operations (PORCH-178), never registry/delegation/audit traffic.
 	 *
+	 * PORCH-165 reopen (Brian, Dec 15, 2026 — the turn rendering of record):
+	 * an optional `onAgentEntry(entry)` callback reports every agent entry
+	 * the turn appends AS it appends it — the per-round narration rows and
+	 * the final answer alike — so the live surface renders the turn's real
+	 * sequence (message / tool rows / message / tool rows / final message)
+	 * instead of only the last message. The loop appends first, reports
+	 * second; the callback is observational only. The turn renders prior
+	 * in-turn messages for the whole turn and they persist in history
+	 * afterward — nothing evaporates mid-turn or on settle.
+	 *
 	 * PORCH-181 — the loop contract of record:
 	 *  - The cap is 50 tool-call iterations (DEFAULT_MAX_TOOL_TURNS), never
 	 *    the shipped 6-iteration throw. At the cap the turn composes an
@@ -345,7 +355,7 @@ export class AgentEntity {
 	 * @param {{ text: string, topic?: string, session?: string, maxToolTurns?: number, onToken?: (delta: string) => void, onTool?: (event: { tool: string, ok: boolean, error: string | null, entry: object }) => void, onSteer?: () => Promise<Array<string | { text: string }>>, onSteered?: (entry: object) => void, onEvent?: (event: object) => void, signal?: AbortSignal, notes?: string[] }} input
 	 * @returns {Promise<{ text: string, provenance: object, toolsUsed: string[], stopped?: boolean, stopReason?: string, capped?: boolean }>}
 	 */
-	async runTurn({ text, topic = null, session, maxToolTurns = DEFAULT_MAX_TOOL_TURNS, onToken, onTool, onSteer, onSteered, onEvent, signal, notes }) {
+	async runTurn({ text, topic = null, session, maxToolTurns = DEFAULT_MAX_TOOL_TURNS, onToken, onTool, onAgentEntry, onSteer, onSteered, onEvent, signal, notes }) {
 		if (typeof text !== "string" || text.length === 0) {
 			throw new TypeError("AgentEntity.runTurn: text required");
 		}
@@ -365,6 +375,12 @@ export class AgentEntity {
 		await this.topics.ensure(activeTopic);
 		await this.memory.append({ role: "user", text, topic: activeTopic, session: sid });
 		const toolsUsed = [];
+		// PORCH-165 reopen (Dec 15, 2026): every agent entry reports as the
+		// loop appends it (observational only) — the caller renders the
+		// turn's real sequence live, nothing evaporates on settle.
+		const reportAgentEntry = (entry) => {
+			if (entry && typeof onAgentEntry === "function") onAgentEntry(entry);
+		};
 		// The activity family of record: every event collected across the
 		// turn, emitted live through `onEvent` as it lands and persisted on
 		// the turn's final agent entry.
@@ -382,7 +398,8 @@ export class AgentEntity {
 			const carried = typeof partial === "string" && partial.trim().length > 0 ? partial : "";
 			emit({ type: "turn_end", reason: "member" });
 			if (carried) {
-				await this.memory.append({ role: "agent", text: carried, topic: activeTopic, session: sid, events: [...events] });
+				const entry = await this.memory.append({ role: "agent", text: carried, topic: activeTopic, session: sid, events: [...events] });
+				reportAgentEntry(entry);
 			}
 			this.#postTurn(sid);
 			return { text: carried, provenance: this.lastProvenance, toolsUsed, stopped: true, stopReason: "member" };
@@ -441,7 +458,8 @@ export class AgentEntity {
 					? answer
 					: `I reached my tool-call cap for this turn (${maxToolTurns}) and stopped using tools rather than guessing — everything above stands as recorded.`;
 				emit({ type: "turn_end", reason: "cap", capped: true, cap: maxToolTurns });
-				await this.memory.append({ role: "agent", text: carried, topic: activeTopic, session: sid, events: [...events] });
+				const cappedEntry = await this.memory.append({ role: "agent", text: carried, topic: activeTopic, session: sid, events: [...events] });
+				reportAgentEntry(cappedEntry);
 				this.#postTurn(sid);
 				return { text: carried, provenance: this.lastProvenance, toolsUsed: [...toolsUsed], capped: true };
 			}
@@ -478,7 +496,8 @@ export class AgentEntity {
 				const answerText = String(response?.text ?? "");
 				if (answerText.trim().length > 0) {
 					emit({ type: "turn_end", reason: "settled" });
-					await this.memory.append({ role: "agent", text: answerText, topic: activeTopic, session: sid, events: [...events] });
+					const finalEntry = await this.memory.append({ role: "agent", text: answerText, topic: activeTopic, session: sid, events: [...events] });
+					reportAgentEntry(finalEntry);
 				} else {
 					// An empty final composition stores no assistant row —
 					// the member's stream never carries an empty agent row.
@@ -491,7 +510,8 @@ export class AgentEntity {
 			// something — the empty agent rows the live defect stored are
 			// retired with the fixed round.
 			if (String(response?.text ?? "").trim().length > 0) {
-				await this.memory.append({ role: "agent", text: String(response.text), topic: activeTopic, session: sid });
+				const narration = await this.memory.append({ role: "agent", text: String(response.text), topic: activeTopic, session: sid });
+				reportAgentEntry(narration);
 			}
 			for (const call of calls) {
 				if (signal?.aborted) {
