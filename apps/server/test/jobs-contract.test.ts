@@ -195,6 +195,10 @@ async function setupWorld(t: { after(fn: () => unknown): unknown }, ledger = { d
 		memberBackend: new MapBackend(),
 		homeSurface: homeModule.toolSurface,
 		inferenceProviders: { "local-server": jobsProvider(ledger) },
+		// The pinned clock of record: the scripted provider's schedule rows
+		// (the Dec 14 wall clocks) are fixture data — the live clock reads
+		// them as past and the past-time refusal kills the driving turn.
+		now: () => "2026-12-14T14:00:00.000Z",
 		egressResolve: async () => [{ address: "93.184.216.34", family: 4 }],
 		// PORCH-191: the deterministic web-search transport (the DuckDuckGo
 		// HTML provider shape) — the recurring job's live tool leg rides it.

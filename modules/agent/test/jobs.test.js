@@ -23,6 +23,11 @@ import {
 import { createJobsTools } from "../src/tools/jobs-tools.js";
 
 const NOW = () => "2026-12-14T18:00:00.000Z";
+// The pinned-hub clock: the hub-assembled tests create reminders whose
+// schedule instants land later in the fixture day (17:30Z and 18:30Z, then
+// the next morning's 12:00Z) — the live clock would read every pinned
+// schedule as past and trip the past-time refusal.
+const EARLY_NOW = () => "2026-12-14T14:00:00.000Z";
 // Monday, Dec 14 2026, 18:00 UTC.
 const T0 = Date.UTC(2026, 11, 14, 18, 0);
 
@@ -270,7 +275,7 @@ test("job_schedule registers through the contract + gate composition (both assem
 
   // The no-home-surface assembly path: the family is declared when the
   // gate is on and the run creates the member's job.
-  const hub = makeAgentHub({ admins: ["did:porch:admin"] });
+  const hub = makeAgentHub({ admins: ["did:porch:admin"], now: EARLY_NOW });
   const token = hub.sign("did:porch:alice");
   const context = { memberId: "did:porch:alice" };
   const declared = (await hub.mod.toolRegistry.list(context)).map((tool) => tool.name);
@@ -305,7 +310,7 @@ test("job_schedule registers through the contract + gate composition (both assem
 });
 
 test("the member jobs vertical rides the real REST surface, member-scoped throughout", async () => {
-  const hub = makeAgentHub({ admins: ["did:porch:admin"] });
+  const hub = makeAgentHub({ admins: ["did:porch:admin"], now: EARLY_NOW });
   const app = express();
   app.use(express.json());
   app.use("/agent", hub.mod.api);
@@ -370,7 +375,7 @@ test("the member jobs vertical rides the real REST surface, member-scoped throug
 });
 
 test("the browser-timezone creation seam resolves the job's schedule in the member's zone", async () => {
-  const hub = makeAgentHub({ admins: ["did:porch:admin"] });
+  const hub = makeAgentHub({ admins: ["did:porch:admin"], now: EARLY_NOW });
   hub.mod.jobsService.bindFire(async () => ({ settled: true }));
   await hub.mod.jobsService.create({
     actorDid: "did:porch:alice",
