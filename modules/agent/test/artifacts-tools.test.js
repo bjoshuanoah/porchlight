@@ -370,3 +370,168 @@ test("the artifacts tools are member-scoped: member A's tool never names member 
 	assert.equal(w.workspace.list(MEMBER_B).files.length, 0);
 	assert.equal(w.workspace.list(MEMBER).files.filter((row) => row.name === "for-a.pdf").length, 1);
 });
+
+/** The fidelity probe of record: pdf.js extraction items — per-glyph runs, widths, and baseline levels (not merely parsed bytes). */
+const ART = ["  o   o   o", " o  ooo  o", "    o      .", "  1+1=2"].join("\n");
+
+function artContent(fence) {
+	return ["# Circle Cross Bear", "", "A first paragraph of prose about the shapes.", "", fence, ""].join("\n");
+}
+
+async function glyphsOf(bytes) {
+	const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+	const doc = await pdfjs.getDocument({ data: new Uint8Array(bytes), isEvalSupported: false }).promise;
+	const page = await doc.getPage(1);
+	try {
+		const content = await page.getTextContent({ disableNormalization: true });
+		return content.items.filter((item) => typeof item.str === "string" && item.str.length > 0).map((item) => ({
+			str: item.str,
+			x: item.transform[4],
+			y: Math.round(item.transform[5]),
+			w: item.width,
+		}));
+	} finally {
+		await doc.destroy();
+	}
+}
+
+/** Rebuild the extracted lines: on the fixed-pitch face every glyph run's width is len(str) × advance (0.6 × size) and merged space runs keep str " " with width N × advance — the extraction round-trip reconstructs the source rows exactly. */
+function reconstructMonoLines(items, size) {
+	const advance = 0.6 * size;
+	const near = (value) => Math.abs(value - Math.round(value)) <= 0.3;
+	const levels = new Map();
+	for (const item of items) {
+		if (!levels.has(item.y)) levels.set(item.y, []);
+		levels.get(item.y).push(item);
+	}
+	const lines = [];
+	for (const [y, runs] of [...levels].sort((a, b) => b[0] - a[0])) {
+		let text = "";
+		let col = null;
+		let mono = true;
+		for (const run of runs.sort((a, b) => a.x - b.x)) {
+			const startCol = (run.x - 54) / advance;
+			const runCols = Math.round(run.w / advance);
+			if (!near(startCol - (col ?? Math.round(startCol))) || !near(run.w / advance - runCols) || runCols === 0) {
+				mono = false;
+				break;
+			}
+			// The pitch of record: every glyph advances 0.6 × size — a
+			// proportional face's runs never do (space runs ride the width N).
+			if (run.str !== " " && Math.abs(run.w / Math.max(run.str.length, 1) / advance - 1) > 0.02) {
+				mono = false;
+				break;
+			}
+			text += " ".repeat(col === null ? Math.round(startCol) : 0) + (run.str === " " ? " ".repeat(runCols) : run.str);
+			col = startCol + runCols;
+		}
+		if (mono && text.length > 0) lines.push({ y, text });
+	}
+	return lines;
+}
+
+test("ac-4 pdf_render native fidelity: the extraction round-trip ASSERTS the content classes — monospace rows read as produced (uniform per-glyph advance, preserved leading whitespace, no mid-line wrap), prose renders proportionally", async () => {
+	const w = world();
+	const answer = await w.registry.execute("pdf_render", { content: artContent("```\n" + ART + "\n```"), format: "markdown", filename: "shapes" }, authority());
+	assert.equal(answer.rendered, true);
+	const { bytes } = w.workspace.read(MEMBER, "shapes.pdf");
+
+	// The extraction round-trip, not a parse check: every preformatted row
+	// reconstructs EXACTLY — leading whitespace runs, inner aligned runs,
+	// one row per source row (a mid-line wrap would split a row across
+	// baseline levels).
+	const items = await glyphsOf(bytes);
+	const codeMaxLen = Math.max(...ART.split("\n").map((row) => row.length));
+	const usedSizes = [...bytes.toString("latin1").matchAll(/\/F3 ([\d.]+) Tf/g)].map((m) => Number(m[1]));
+	assert.ok(usedSizes.length > 0, "the monospace face renders the code block");
+	const codeSize = Math.min(...usedSizes);
+	assert.equal(codeSize, Math.min(10, 504 / (codeMaxLen * 0.6)), "the block is sized to fit the page width");
+	assert.equal(reconstructMonoLines(items, 10).map((row) => row.text).filter((text) => text.length > 0).join("\n"), ART, "the preformatted rows read as produced");
+
+	// The prose class rides proportionally: PDFParse's own text extraction
+	// reads the heading and paragraph back (parse + text round-trip).
+	const { PDFParse } = await import("pdf-parse");
+	const parser = new PDFParse({ data: bytes });
+	const extracted = await parser.getText();
+	await parser.destroy?.();
+	assert.match(extracted.text, /Circle Cross Bear/);
+	assert.match(extracted.text, /first paragraph of prose/);
+});
+
+test("ac-4 pdf_render primitives: a shape-class ask composes real vector graphics — on the native path, engine or not", async () => {
+	const w = world(); // the default world's PDF service has NO engine wiring — the native path alone
+	const shape = ["```shape", "canvas 200 120", "circle 60 60 40", "cross 140 60 30", "line 0 119 200 119", "rect 10 10 40 30", "```"].join("\n");
+	const answer = await w.registry.execute("pdf_render", { content: artContent(shape), format: "markdown", filename: "circle cross bear" }, authority());
+	assert.equal(answer.rendered, true);
+	assert.equal(answer.via, "native");
+	const { bytes } = w.workspace.read(MEMBER, "circle cross bear.pdf");
+	const stream = bytes.toString("latin1");
+	// Real vector operators of record: the group opens, the rect/line/cross
+	// strokes and the circle's bézier arcs are in the page's content stream.
+	assert.match(stream, /q 0\.75 w 0 0 0 RG\n/);
+	assert.match(stream, /[\d.]+ [\d.]+ [\d.]+ [\d.]+ re S/); // rect
+	assert.match(stream, /m [\d.]+ [\d.]+ l S/); // line + cross strokes
+	assert.match(stream, / c [^E]*c S/); // the four bézier arcs
+	const { PDFParse } = await import("pdf-parse");
+	const parser = new PDFParse({ data: bytes });
+	const extracted = await parser.getText();
+	await parser.destroy?.();
+	assert.match(extracted.text, /Circle Cross Bear/, "the document still parses and the prose rides");
+});
+
+test("ac-4 pdf_render markdown's own preformatted class: 4-space-indented rows compose monospace with their leading whitespace kept", async () => {
+	const w = world();
+	const answer = await w.registry.execute("pdf_render", {
+		// The 4-space indent IS the preformatted markup (markdown's own code
+		// class); the rows' deeper indentation is the content of record.
+		content: "Intro note.\n\n        return alpha\n          beta gamma",
+		format: "markdown",
+		filename: "pre",
+	}, authority());
+	assert.equal(answer.rendered, true);
+	const { bytes } = w.workspace.read(MEMBER, "pre.pdf");
+	const lines = reconstructMonoLines(await glyphsOf(bytes), 10).map((row) => row.text);
+	assert.ok(lines.includes("    return alpha"), `indentation preserved: ${JSON.stringify(lines)}`);
+	assert.ok(lines.includes("      beta gamma"), "the relative indent of the second row survives");
+});
+
+test("ac-5 degraded posture: a monospace row that fits no readable size refuses — the honest limit, and NOTHING lands", async () => {
+	const w = world();
+	await assert.rejects(
+		() => w.registry.execute("pdf_render", { content: `\`\`\`\n${"x".repeat(160)}\n\`\`\``, format: "markdown", filename: "too wide" }, authority()),
+		(error) => {
+			assert.equal(error.code, "E_PDF_FIDELITY");
+			assert.match(String(error.message), /can't honor this composition at readable fidelity/);
+			assert.match(String(error.message), /nothing lands/);
+			return true;
+		},
+	);
+	assert.equal(w.workspace.list(MEMBER).files.length, 0, "the degraded artifact never lands");
+});
+
+test("ac-5 degraded posture: a shape composition the native path can't draw refuses plainly — nothing lands", async () => {
+	const w = world();
+	const shapeless = artContent([ "```shape", "circle 60 60 40", "```" ].join("\n"));
+	await assert.rejects(
+		() => w.registry.execute("pdf_render", { content: shapeless, format: "markdown", filename: "broken shape" }, authority()),
+		(error) => {
+			assert.equal(error.code, "E_PDF_SHAPE");
+			assert.match(String(error.message), /isn't one the native render can draw/);
+			assert.match(String(error.message), /canvas <width> <height>/);
+			return true;
+		},
+	);
+	assert.equal(w.workspace.list(MEMBER).files.length, 0, "the refusable composition lands nothing");
+});
+
+test("ac-5 degraded posture: carrying the honest limit never suppresses a clean native composition — the next clean ask lands normally", async () => {
+	const w = world();
+	await assert.rejects(() => w.registry.execute("pdf_render", { content: `\`\`\`\n${"x".repeat(160)}\n\`\`\``, format: "markdown", filename: "degraded" }, authority()));
+	assert.equal(w.workspace.list(MEMBER).files.length, 0);
+	const answer = await w.registry.execute("pdf_render", { content: artContent("```\n  o   o   o\n```"), format: "markdown", filename: "clean" }, authority());
+	assert.equal(answer.rendered, true);
+	assert.equal(answer.via, "native");
+	assert.equal(w.workspace.list(MEMBER).files.length, 1, "the clean composition lands normally after a refusal");
+	const { bytes } = w.workspace.read(MEMBER, "clean.pdf");
+	assert.equal(reconstructMonoLines(await glyphsOf(bytes), 10).filter((row) => row.text.length > 0).length >= 1, true);
+});

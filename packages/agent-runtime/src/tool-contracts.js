@@ -175,7 +175,7 @@ export const ARTIFACTS_TOOL_CONTRACT = Object.freeze({
 			parameters: Object.freeze({
 				type: "object",
 				properties: {
-					content: { type: "string", description: "The document content: text, markdown, or a rich-layout document." },
+					content: { type: "string", description: 'The document content: text, markdown, or a rich-layout document. Markdown composes natively: headings, lists, paragraphs, and ```code fences render in a fit-the-page monospace face (leading spaces preserved, never wrapped mid-line; overlong monospace rows refuse rather than degrade). A ```shape fence draws real vector graphics on any hub: a `canvas <width> <height>` row, then `circle cx cy r`, `cross cx cy r`, `line x1 y1 x2 y2`, `rect x y w h` rows inside it — use it for shape-class asks (simple graphics); engine-class content stays honest: rich layouts ride format "layout" and need the provisioned engine.' },
 					format: { type: "string", enum: ["text", "markdown", "layout"], description: "How the content renders (default markdown)." },
 					filename: { type: "string", description: "The workspace file name for the rendered PDF." },
 				},
