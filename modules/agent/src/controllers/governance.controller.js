@@ -23,7 +23,7 @@ export class GovernanceController {
    *   verifySession: (token: string | null) => Promise<{ did: string, deviceId?: string } | null>,
    * }} deps
    */
-  constructor({ profiles, assignments, provenance, migration, discovery, agents, roster, toolGates, workspace, verifySession }) {
+  constructor({ profiles, assignments, provenance, migration, discovery, agents, roster, toolGates, toolProvision, workspace, verifySession }) {
     this.profiles = profiles;
     this.assignments = assignments;
     this.provenance = provenance;
@@ -32,6 +32,9 @@ export class GovernanceController {
     this.agents = agents;
     this.roster = roster;
     this.toolGates = toolGates ?? null;
+    // PORCH-200: the owner Tools surface's provisioning trigger (the ONE
+    // wiring surface over the hub's runtime-setup provisioning functions).
+    this.toolProvision = toolProvision ?? null;
     // PORCH-190: the owner-side workspace governance seam (quotas + usage).
     this.workspace = workspace ?? null;
     this.verifySession = verifySession;
@@ -52,10 +55,10 @@ export class GovernanceController {
     return session.did;
   }
 
-  async #requireAdmin(req) {
+  async #requireAdmin(req, refusals = "Only the hub admin can manage model profiles.") {
     const did = await this.#actor(req);
     if (!(await this.assignments.resolvesAdmin(did))) {
-      const error = new Error("Only the hub admin can manage model profiles.");
+      const error = new Error(refusals);
       error.code = "E_NOT_PERMITTED";
       throw error;
     }
@@ -361,11 +364,11 @@ export class GovernanceController {
     });
   };
 
-  /** GET /tool-gates — the owner's tool-gate surface: every family's gate of record with its dependency state and its flip history (PORCH-189). */
+  /** GET /tool-gates — the owner's tool surface: every family's gate of record with its capability line, dependency state, recent activity, and the provisioning-run status (PORCH-189 + PORCH-200). */
   listToolGates = async (req, res) => {
     return delegate(res, async () => {
-      await this.#requireAdmin(req);
-      return this.toolGates.surface();
+      await this.#requireAdmin(req, "Only the hub admin can see the owner tool surface.");
+      return { ...(await this.toolGates.surface()), provision: this.toolProvision?.status() ?? null };
     });
   };
 
@@ -379,6 +382,15 @@ export class GovernanceController {
         toolKey: req.params?.toolKey,
         enabled: this.#body(req).enabled,
       });
+    });
+  };
+
+  /** POST /tool-gates/provision — the owner provisions one tool dependency: the hub's own runtime-setup provisioning functions, one run per hub, audited, live manifest flip (PORCH-200). Returns the acceptance; the run settles in the background (the surface's poll reads family states + run status). */
+  provisionToolDependency = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#requireAdmin(req, "Only the hub admin can provision tool dependencies.");
+      const accepted = this.toolProvision.run({ actorDid: did, dependency: this.#body(req).dependency });
+      return { accepted: true, ...accepted };
     });
   };
 

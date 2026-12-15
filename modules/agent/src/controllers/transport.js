@@ -66,6 +66,13 @@ const STATUS_BY_CODE = {
   E_JOB_SCHEDULE_INVALID: 400,
   E_JOB_TIMEZONE_INVALID: 400,
   E_JOB_BODY: 400,
+  // PORCH-200: the owner Tools surface's provisioning vocabulary — an
+  // unknown dependency is a 400 in plain language, a run already in
+  // flight is a 409 (single flight, the running run completes), and the
+  // hub with no provisioning seam wired is a 503 named state.
+  E_TOOL_DEPENDENCY_UNKNOWN: 400,
+  E_PROVISION_IN_FLIGHT: 409,
+  E_PROVISION_UNAVAILABLE: 503,
 };
 
 export function memberError(res, error) {

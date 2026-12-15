@@ -17,6 +17,7 @@ import { HouseholdContextService } from "./services/household.service.js";
 import { MemberMemoryService } from "./services/memory.service.js";
 import { MemberPersonalityService } from "./services/personality.service.js";
 import { ToolGateService } from "./services/tool-gates.service.js";
+import { ToolProvisionService } from "./services/tool-provision.service.js";
 import { ManagedEgressService } from "./services/egress.service.js";
 import { ToolDelegationService } from "./tools/delegation.service.js";
 import { createWorkspaceTools } from "./tools/workspace-tools.js";
@@ -135,6 +136,12 @@ import { createIdentityTools } from "./tools/identity-tools.js";
  *     from — the reader's engine state (a missing root refuses the reader's
  *     calls plainly; the owner gate surface already renders the
  *     dependency-down state beside the family).
+ *   provisionToolDependency?: (dependency: string) => Promise<{ state: string, reason?: string | null, path?: string | null, at?: string }>,
+ *     PORCH-200: the hub's runtime-setup provisioning seam of record (the
+ *     shared ensureToolDependency — the SAME functions `porchlight setup`
+ *     runs). Present → the owner Tools surface carries the provision
+ *     trigger (one run per hub; audit rows; live manifest flips). Absent →
+ *     the trigger refuses with the named E_PROVISION_UNAVAILABLE state.
  *   now?: () => string,
  * }} [options]
  */
@@ -169,6 +176,16 @@ export function assembleAgentModule(store, options = {}) {
     isAdmin: options.adminFacts?.isAdmin ?? null,
     dependencies: typeof options.toolDependencies === "function" ? options.toolDependencies : null,
   }, now);
+  // PORCH-200: the owner Tools surface's provisioning trigger — the ONE
+  // wiring surface over the hub's own runtime-setup provisioning functions
+  // (single-flight, audited). No seam wired → the trigger refuses with the
+  // named E_PROVISION_UNAVAILABLE state; `porchlight setup` stays the CLI
+  // entrance to the same functions.
+  const toolProvision = new ToolProvisionService({
+    provision: typeof options.provisionToolDependency === "function" ? options.provisionToolDependency : null,
+    audit,
+    now,
+  });
   const egress = new ManagedEgressService({
     audit,
     selfOrigins: Array.isArray(options.egressSelfOrigins) ? options.egressSelfOrigins : [],
@@ -512,7 +529,7 @@ export function assembleAgentModule(store, options = {}) {
   );
 
   const controllers = {
-    governance: new GovernanceController({ profiles, assignments, provenance, migration, discovery, agents, roster, toolGates, workspace, verifySession: options.verifySession }),
+    governance: new GovernanceController({ profiles, assignments, provenance, migration, discovery, agents, roster, toolGates, toolProvision, workspace, verifySession: options.verifySession }),
     member: new MemberController({ profiles, assignments, resolution, provenance, agents, conversations: conversationService, memory: memberMemory, personality: memberPersonality, workspace: memberWorkspace, jobs, verifySession: options.verifySession }),
   };
 
@@ -550,6 +567,8 @@ export function assembleAgentModule(store, options = {}) {
     delegationService: delegation,
     /** PORCH-189: the owner tool gates of record (one document per family; flips audited, live). */
     toolGateService: toolGates,
+    /** PORCH-200: the owner Tools surface's provisioning trigger (single-flight, audited). */
+    toolProvisionService: toolProvision,
     /** PORCH-190: the workspace storage seam of record (jail, quota, audit provenance, mirror projection). */
     workspaceService: workspace,
     /** PORCH-189: the single managed egress path (guards, ceilings, hub-local audit). */

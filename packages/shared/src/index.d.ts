@@ -111,6 +111,39 @@ export declare function saveToolDependencyManifest(root: string, dependencies: R
 export declare function loadToolDependencyManifest(root: string): ToolDependencyManifest | null;
 /** Dependency → consuming owner-gate tool families (the disabled-with-reason mapping). */
 export declare const TOOL_DEPENDENCY_CONSUMERS: Readonly<Record<"engine" | "parsers" | "scheduler", readonly string[]>>;
+/** The tool dependencies of record (one manifest row each; PORCH-200). */
+export declare const TOOL_DEPENDENCY_NAMES: readonly ("engine" | "parsers" | "scheduler")[];
+
+/**
+ * One dependency's ensure step (PORCH-200): bring the named dependency to
+ * provisioned state and record its manifest row. Never throws for a failed
+ * install — the failed row + reason carry it (nothing half-lands); the
+ * PORCHLIGHT setup law rides ensureToolDependencies below.
+ */
+export declare function ensureToolDependency(
+  root: string,
+  dependency: string,
+  seams?: {
+    resolveFrom?: string | null;
+    resolveRuntime?: (from: string) => string;
+    resolveCore?: (from: string) => string;
+    resolveParser?: (from: string, pkg: string) => string;
+    run?: (file: string, args: string[], options: object) => Promise<{ status: number; stderr?: string }>;
+    logger?: (message: string) => void;
+    now?: () => string;
+    env?: Record<string, string | undefined>;
+  },
+): Promise<ToolDependencyState>;
+
+/** The full-entrance provisioning `porchlight setup` runs (all dependencies; setup law throws on engine failure). */
+export declare function ensureToolDependencies(
+  root: string,
+  logger?: (message: string) => void,
+  seams?: { resolveFrom?: string | null; env?: Record<string, string | undefined> },
+): Promise<ToolDependencyManifest>;
+
+/** The manifest state rows for `porchlight status`. */
+export declare function toolDependencyStatus(root?: string): Array<{ name: string } & ToolDependencyState> | null;
 
 export declare function configPath(root: string): string;
 

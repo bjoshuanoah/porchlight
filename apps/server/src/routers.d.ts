@@ -829,7 +829,9 @@ declare module "@porchlight/agent" {
       /** PORCH-189: the hub's own origins the managed egress path refuses (hub-origin guard). */
       egressSelfOrigins?: string[];
       /** PORCH-189: the tool-dependency state provider of record (runtime setup's provisioning manifest, re-probed at read). */
-      toolDependencies?: () => Promise<Array<{ toolKey: string; dependency: string; state: "ok" | "down"; reason: string | null }>>;
+      toolDependencies?: () => Promise<Array<{ toolKey: string; dependency: string; state: "provisioned" | "missing" | "failed"; reason: string | null; installedAt: string | null }>>;
+      /** PORCH-200: the hub's runtime-setup provisioning seam of record (the shared ensureToolDependency, one dependency at a time). */
+      provisionToolDependency?: (dependency: string) => Promise<{ state: "ok" | "missing" | "failed"; path?: string | null; reason?: string | null; at?: string | null }>;
       /** PORCH-189: egress ceiling seams (tests). */
       egressTimeoutMs?: number;
       egressMaxBytes?: number;
@@ -903,7 +905,13 @@ declare module "@porchlight/agent" {
     toolGateService: {
       enabled(toolKey: string): Promise<boolean>;
       set(input: { actorDid: string; toolKey: string; enabled: boolean }): Promise<{ toolKey: string; enabled: boolean }>;
-      surface(): Promise<{ families: Array<{ toolKey: string; enabled: boolean; runnable: boolean; dependency: { dependency: string; state: string; reason: string | null } | null }>; history: Array<Record<string, unknown>> }>;
+      surface(): Promise<{ families: Array<{ toolKey: string; enabled: boolean; runnable: boolean; capabilityLine: string | null; dependency: { dependency: string; state: string; reason: string | null; installedAt: string | null } | null; recentActivity: Array<{ type: string; by: string | null; at: string; outcome: string | null }>; }>; history: Array<Record<string, unknown>> }>;
+    };
+    /** PORCH-200: the owner Tools surface's provisioning trigger (single-flight, audited). */
+    toolProvisionService: {
+      run(input: { actorDid: string; dependency: string }): { dependency: string; startedAt: string };
+      status(): { dependency: string; startedAt: string; finishedAt?: string; state?: string; reason?: string | null; running: boolean } | null;
+      settling: Promise<{ dependency: string; state: string; reason: string | null; startedAt: string; finishedAt: string }> | null;
     };
     /** PORCH-189: the single managed egress path (guards, ceilings, hub-local audit). */
     egressService: unknown;

@@ -20,7 +20,7 @@ import { assembleHomeModule, createHttpEngineAdapter, createMqttEngineConsumer, 
 import type { EngineAdapter, EngineSeamConfig, HomeModule } from "@porchlight/home";
 import { TRACKED_CLASSES, extendTrackedVocabulary } from "@porchlight/overwatch";
 import mqtt from "mqtt";
-import { loadConfig, saveConfig, loadToolDependencyManifest, TOOL_DEPENDENCY_CONSUMERS } from "@porchlight/shared";
+import { loadConfig, saveConfig, loadToolDependencyManifest, ensureToolDependency, TOOL_DEPENDENCY_CONSUMERS } from "@porchlight/shared";
 import { HealthService } from "./services/health.service.js";
 import { UpdateService, npmInstaller, npmRegistry } from "./services/update.service.js";
 import { spawnMigrator } from "./services/migration.service.js";
@@ -45,6 +45,11 @@ export interface ExpressWithRealtime extends Express {
   agentChat?: AgentChatGatewayOptions;
   /** PORCH-194: the in-process jobs machine of record — start()/stop() by the boot and its graceful shutdown. */
   agentJobsScheduler?: { start: () => void; stop: () => void };
+  /** PORCH-200: the hub's own provision trigger service (tests observe the route-level run's status/settling). */
+  agentToolProvisionService?: {
+    status(): { dependency: string; startedAt: string; finishedAt?: string; state?: string; reason?: string | null; running: boolean } | null;
+    settling: Promise<{ dependency: string; state: string; reason: string | null; startedAt: string; finishedAt: string }> | null;
+  };
 }
 
 export interface ServerOptions {
@@ -201,7 +206,7 @@ export interface OgTagSet {
  * module routers so bootstrap progress is recorded without any module
  * depending on the system layer.
  */
-export function createServerRouter(options: ServerOptions): { api: Router; wellKnown: Router | null; realtime: unknown; ogTags: ((path: string) => Promise<OgTagSet | null>) | null; agentChat: AgentChatGatewayOptions | null; jobsScheduler: { start: () => void; stop: () => void } | null } {
+export function createServerRouter(options: ServerOptions): { api: Router; wellKnown: Router | null; realtime: unknown; ogTags: ((path: string) => Promise<OgTagSet | null>) | null; agentChat: AgentChatGatewayOptions | null; jobsScheduler: { start: () => void; stop: () => void } | null; agentToolProvisionService: ExpressWithRealtime["agentToolProvisionService"] } {
   const router: Router = Router();
   // PORCH-170: the assembled home module reference the front door's
   // machine-local engine connect route reads (null when home serving is off).
@@ -303,6 +308,9 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
   // assembly fills; the return exposes it (the boot starts it, the graceful
   // shutdown stops it).
   let jobsScheduler: { start: () => void; stop: () => void } | null = null;
+  // PORCH-200: the route-level provision trigger's service of record — the
+  // boot/tests observe the ONE run. Null without the agent assembly.
+  let agentToolProvisionService: ExpressWithRealtime["agentToolProvisionService"];
   // PORCH-070: the member avatar plane — identity stores its rendition bytes
   // through the media pipeline's content-addressed blob store (same root,
   // same re-point) and SERVES to a member token of this hub; social
@@ -773,18 +781,30 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
     // PORCH-189: the tool-dependency state provider of record — runtime
     // setup's provisioning manifest, re-probed at read time (each dependency's
     // file path must still exist: a removed binary renders its families'
-    // disabled states with the plain reason, never a stale copy).
-    const toolDependencyStates = async (): Promise<Array<{ toolKey: string; dependency: string; state: "ok" | "down"; reason: string | null }>> => {
-      const manifest = loadToolDependencyManifest(options.bootstrap.configDir);
-      if (!manifest) return [];
-      const rows: Array<{ toolKey: string; dependency: string; state: "ok" | "down"; reason: string | null }> = [];
-      for (const [dependency, raw] of Object.entries(manifest as Record<string, { state?: string; path?: string; reason?: string | null }>)) {
-        const state = raw?.state === "ok" && (!raw.path || existsSync(raw.path)) ? "ok" : "down";
-        const reason = state === "down"
-          ? raw?.reason ?? (raw?.path ? `The provisioned ${dependency} is not present where runtime setup installed it — re-run \`porchlight setup\`.` : null)
-          : null;
-        for (const toolKey of TOOL_DEPENDENCY_CONSUMERS[dependency as keyof typeof TOOL_DEPENDENCY_CONSUMERS] ?? []) {
-          rows.push({ toolKey, dependency, state, reason });
+    // disabled states with the plain reason, never a stale copy). PORCH-200:
+    // the pair-7 read vocabulary — provisioned | missing | failed with the
+    // reason and the provisioned-at stamp; a hub whose runtime setup never
+    // landed a manifest reports every dependency of record missing (the
+    // honest not-yet-provisioned state the Tools surface renders with the
+    // Install affordance).
+    const toolDependencyStates = async (): Promise<Array<{ toolKey: string; dependency: string; state: "provisioned" | "missing" | "failed"; reason: string | null; installedAt: string | null }>> => {
+      const manifest = loadToolDependencyManifest(options.bootstrap.configDir) ?? {};
+      const rows: Array<{ toolKey: string; dependency: string; state: "provisioned" | "missing" | "failed"; reason: string | null; installedAt: string | null }> = [];
+      // Every dependency of record reports — a dependency with no manifest
+      // row yet is the honest not-yet-provisioned state, never a
+      // provisioned-by-absence claim.
+      for (const [dependency, toolKeys] of Object.entries(TOOL_DEPENDENCY_CONSUMERS)) {
+        const raw = (manifest as Record<string, { state?: string; path?: string; reason?: string | null; at?: string | null }>)[dependency];
+        const provisioned = raw?.state === "ok" && (!raw.path || existsSync(raw.path));
+        const state: "provisioned" | "missing" | "failed" = provisioned ? "provisioned" : raw?.state === "failed" ? "failed" : "missing";
+        const reason = provisioned ? null
+          : raw?.state === "failed"
+            ? raw?.reason ?? `${JSON.stringify(dependency)} provisioning failed — use the Install button to retry.`
+            : raw?.path
+              ? `The provisioned ${dependency} is not present where runtime setup installed it — use the Install button to re-provision, or re-run \`porchlight setup\`.`
+              : `${JSON.stringify(dependency)} has not been provisioned yet — run \`porchlight setup\`, or use the Install button on the Tools surface.`;
+        for (const toolKey of toolKeys) {
+          rows.push({ toolKey, dependency, state, reason, installedAt: provisioned ? raw?.at ?? null : null });
         }
       }
       return rows;
@@ -839,6 +859,16 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       // setup's provisioning manifest, re-probed at read time (the owner
       // gate never claims a tool that cannot run).
       toolDependencies: toolDependencyStates,
+      // PORCH-200: the owner Tools surface's provisioning trigger — the hub's
+      // own runtime-setup provisioning functions (the SAME functions
+      // `porchlight setup` runs from shared), invoked in-process for ONE
+      // dependency at a time. Resolution rides this hub's own install
+      // closure; the module adds the single-flight guard and the audit rows.
+      provisionToolDependency: (dependency: string) =>
+        ensureToolDependency(options.bootstrap.configDir, dependency, {
+          resolveFrom: import.meta.url,
+          logger: (message: string) => process.stdout.write(`${message}\n`),
+        }),
       // PORCH-193: the social connector family rides the social module's
       // OWN agent connector surface (its service verticals under the
       // acting member's perimeter; audit lands in the social module's
@@ -862,6 +892,9 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
     // PORCH-194: the scheduled-jobs machine of record (the in-process
     // scheduler, never a sidecar).
     jobsScheduler = agentModule.jobsService;
+    // PORCH-200: the route-level provision trigger's service of record rides
+    // the router factory's seam (the boot/tests observe the ONE run).
+    agentToolProvisionService = agentModule.toolProvisionService;
     router.use("/agent", agentModule.api);
     // PORCH-140: the overwatch REST plane mounts under the hub's JSON /api
     // prefix riding the SAME identity+home perimeter — the bearer token
@@ -1031,6 +1064,9 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
     // scheduler, never a sidecar) — the boot starts it after wiring and
     // the graceful shutdown stops it. Null without the agent assembly.
     jobsScheduler,
+    // PORCH-200: the route-level provision trigger's service of record —
+    // the boot/tests observe the ONE run.
+    agentToolProvisionService,
   };
 }
 
@@ -1109,6 +1145,9 @@ export function createServer(options: ServerOptions) {
   // missed-run skip-forward on a hub resume) and the graceful shutdown
   // calls stop().
   app.agentJobsScheduler = routers.jobsScheduler ?? undefined;
+  // PORCH-200: the route-level provision trigger rides the app seam too —
+  // the boot/tests observe the ONE run of record.
+  app.agentToolProvisionService = routers.agentToolProvisionService ?? undefined;
   if (routers.wellKnown) {
     // RFC-style discovery paths live at the host root, not under /api.
     app.use("/", routers.wellKnown);
