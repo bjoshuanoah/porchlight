@@ -289,9 +289,10 @@ test("pane ac: the history renders chronologically with the agent name as the su
   const userAt = html.indexOf("What cameras light up tonight?");
   const answerAt = html.indexOf("Two: the front gate floodlight");
   assert.ok(userAt >= 0 && answerAt > userAt, "user and agent rows render in the record's order");
-  assert.ok(html.includes("used a home tool"), "tool activity is named");
-  assert.ok(!html.includes("overwatch.query") && !html.includes("private-endpoint"),
-    "a tool row's text is omitted — the row is one compact muted line, never narration");
+  assert.ok(html.includes("overwatch.query — executed"),
+    "the tool row names its call and its outcome (Brian, Dec 15, 2026 — the anonymous line retired)");
+  assert.ok(!html.includes("private-endpoint") && !html.includes("http"),
+    "a tool row's settled result text still never renders — the row names its call, never narrates its outcome payload");
   assert.ok(html.includes("glm-5.3"), "the running-model line names the model (multiple options available)");
   assert.ok(!html.includes("did:porchlight"), "no DID renders anywhere on the surface");
 });
@@ -632,8 +633,13 @@ test("tool ac (PORCH-168): a refused tool call renders its plain language INLINE
   }));
   assert.ok(html.includes("The agent can&#x27;t act in that home — no access for this member is on record there."),
     "the hub's plain-language refusal renders inline");
-  assert.ok(html.includes("used a home tool"), "successful tool activity stays the compact muted line");
-  assert.ok(!html.includes("home_list_devices") && !html.includes("Porch light&#x27;"),
+  assert.ok(html.includes("home_list_devices — executed"),
+    "the executed call names its tool and its outcome — never the anonymous 'used a home tool' line");
+  assert.ok(html.includes("home_status — failed"),
+    "the refused call names its tool and its failed outcome");
+  assert.ok(!html.includes("used a home tool") && !html.includes("Rosie used"),
+    "the anonymous activity line is retired as the defect class of record");
+  assert.ok(!html.includes("Porch light"),
     "tool results are never narrated — the record stays in the stream");
   assert.ok(!html.includes('{"ok"'), "no raw JSON renders on the surface");
   // The refusal renders between the agent's own rows — inline in the
@@ -653,6 +659,123 @@ test("tool ac (PORCH-168): the refusal copy helper returns the plain-language er
   assert.equal(toolRefusalCopy({ role: "tool", text: "not json at all" }), null, "unparseable rows never invent copy");
   assert.equal(toolRefusalCopy({ role: "agent", text: JSON.stringify({ ok: false, error: "x" }) }), null, "non-tool rows never narrate");
   assert.equal(toolRefusalCopy({ role: "tool", text: JSON.stringify({ ok: false, error: "" }) }), null, "an empty refusal never renders as an empty bubble");
+});
+
+/* ---- PORCH-165 reopen (Brian, Dec 15, 2026): the turn rendering of record */
+
+// The multi-round turn's STORED sequence of record (message / tool rows /
+// message / tool rows / final message) — the same shape the live fan-out
+// now emits as each entry lands.
+const TURN_SEQUENCE = [
+  { id: "e_u", role: "user", text: "Turn off the porch light please.", topic: "general", at: "2026-12-15T10:00:00.000Z" },
+  { id: "e_m1", role: "agent", text: "Checking the porch for you.", topic: "general", at: "2026-12-15T10:00:01.000Z" },
+  { id: "e_t1", role: "tool", text: JSON.stringify({ ok: true, result: { lights: 2 } }), topic: "general", at: "2026-12-15T10:00:02.000Z", tool: "home_list_devices" },
+  { id: "e_t2", role: "tool", text: JSON.stringify({ ok: true, result: { off: true } }), topic: "general", at: "2026-12-15T10:00:03.000Z", tool: "home_device_command" },
+  {
+    id: "e_final", role: "agent", text: "The porch light is off.", topic: "general", at: "2026-12-15T10:00:05.000Z",
+    events: [{ type: "tool_call_start", tool: "home_list_devices", at: "2026-12-15T10:00:01.500Z" }, { type: "tool_call_end", tool: "home_list_devices", durationMs: 420, ok: true, at: "2026-12-15T10:00:02.000Z" }, { type: "turn_end", reason: "settled", at: "2026-12-15T10:00:05.000Z" }],
+  },
+];
+const turnEntryEvent = (id) => ({ type: "conversation.entry", did: "did:porchlight:member", session: "default", entry: TURN_SEQUENCE.find((row) => row.id === id) });
+
+test("turn rendering ac (Dec 15): the anonymous activity line is retired everywhere — source pin", async () => {
+  const listSource = await src("agent-chat-list.jsx");
+  assert.ok(!listSource.includes("used a home tool"),
+    "the anonymous 'used a home tool' line renders nowhere from any source surface (retired as the defect class of record)");
+});
+
+test("turn rendering ac (Dec 15): the live path renders the real sequence — message / tool rows / message / tool rows / final message — nothing evaporates on settle, in-turn messages look like final messages", async () => {
+  const { AgentChatSurface } = await paneSurface();
+  let state = emptyConversationState();
+  const push = (envelope) => { state = applyConversationEvent(state, envelope); };
+  const userEcho = echoMessage(
+    emptyConversationState(),
+    "Turn off the porch light please.",
+    "2026-12-15T10:00:00.000Z",
+  );
+  state = userEcho;
+  // The echo reconciles in place when the live user entry lands (the echo
+  // of record), then the turn runs: thinking opens the round, the
+  // narration streams and lands AS the loop appends it, its tool rows ride
+  // beside it, and each later round does the same before the final
+  // settles.
+  push({ type: "conversation.entry", did: "did:porchlight:member", session: "default", entry: TURN_SEQUENCE.find((row) => row.id === "e_u") });
+  push({ type: "conversation.thinking", did: "did:porchlight:member", turnId: "turn_x" });
+  push(token("Checking the porch ", "turn_x"));
+  push(token("for you.", "turn_x"));
+  push(turnEntryEvent("e_m1"));
+  push({ type: "conversation.tool", did: "did:porchlight:member", session: "default", entry: TURN_SEQUENCE.find((row) => row.id === "e_t1") });
+  push({ type: "conversation.thinking", did: "did:porchlight:member", turnId: "turn_x", round: 2 });
+  push(token("Done — ", "turn_x"));
+  push({ type: "conversation.tool", did: "did:porchlight:member", session: "default", entry: TURN_SEQUENCE.find((row) => row.id === "e_t2") });
+  push({ type: "conversation.thinking", did: "did:porchlight:member", turnId: "turn_x", round: 3 });
+  push(token("The porch light is off.", "turn_x"));
+  push(turnEntryEvent("e_final"));
+  push({ type: "conversation.state", did: "did:porchlight:member", session: "default", turnId: "turn_x", provenance: { provider: "Ollama", providerClass: "local-server", modelId: "glm-5.3", at: "2026-12-15T10:00:05.000Z" } });
+
+  assert.deepEqual(
+    state.entries.map((row) => row.entry.id),
+    ["e_u", "e_m1", "e_t1", "e_t2", "e_final"],
+    "the turn's real sequence persists in order through settle — nothing evaporates",
+  );
+  assert.equal(state.pendingOrder.length, 0, "the streaming bubble folded cleanly into the settled rows");
+  const provenanceRow = state.entries.find((row) => row.entry.id === "e_final");
+  assert.ok(provenanceRow.provenance?.modelId === "glm-5.3", "the provenance backfills the settled turn");
+
+  const html = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: state, conversations: [], degraded: null, onSend: () => {},
+  }));
+  const userAt = html.indexOf("Turn off the porch light please.");
+  const m1At = html.indexOf("Checking the porch for you.");
+  const t1At = html.indexOf("home_list_devices — executed");
+  const t2At = html.indexOf("home_device_command — executed");
+  const finalAt = html.indexOf("The porch light is off.");
+  assert.ok(t1At < t2At, "every tool row carries its tool name and its executed outcome");
+  assert.ok(userAt < m1At && m1At < t1At && t1At < t2At && t2At < finalAt,
+    "the rendered sequence is the real turn: message / tool calls / message / tool calls / final message");
+  const agentBubbles = html.split('data-testid="agent-message-row"').length - 1;
+  assert.equal(agentBubbles, 2, "the in-turn narration and the final answer render as agent messages");
+  assert.ok(html.split("chat-bubble--assistant").length - 1 >= 2,
+    "in-turn messages render with the same assistant bubble presentation as the final message (no muted working class)");
+  assert.ok(!html.includes("Porch light") && !html.includes('{"ok"'),
+    "tool result payloads never narrate on the surface");
+});
+
+test("turn rendering ac (Dec 15): a mid-turn render shows the prior in-turn messages while the turn still runs — the member sees the acting chain as it happens", async () => {
+  const { AgentChatSurface } = await paneSurface();
+  let state = emptyConversationState();
+  const push = (envelope) => { state = applyConversationEvent(state, envelope); };
+  push(token("Checking the porch ", "turn_x"));
+  push(token("for you.", "turn_x"));
+  push(turnEntryEvent("e_m1"));
+  push({ type: "conversation.tool", did: "did:porchlight:member", session: "default", entry: TURN_SEQUENCE.find((row) => row.id === "e_t1") });
+  push({ type: "conversation.thinking", did: "did:porchlight:member", turnId: "turn_x", round: 2 });
+
+  const html = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: state, conversations: [], degraded: null, onSend: () => {},
+  }));
+  assert.ok(html.includes("Checking the porch for you."), "the first in-turn message is on the pane mid-turn");
+  assert.ok(html.includes("home_list_devices — executed"), "the executed tool row carries its name mid-turn");
+  assert.ok(html.includes('data-testid="thinking-row"'), "the running round still composes live");
+});
+
+test("persistence e2e (Dec 15): reload renders the SAME full sequence from the store — nothing dropped or reordered between live and history", async () => {
+  const { AgentChatSurface } = await paneSurface();
+  const history = conversationFromEntriesPage({ entries: TURN_SEQUENCE, hasMore: false, session: { id: "default", label: null } }, "default");
+  const html = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: history, conversations: [], degraded: null, onSend: () => {},
+  }));
+  const userAt = html.indexOf("Turn off the porch light please.");
+  const m1At = html.indexOf("Checking the porch for you.");
+  const t1At = html.indexOf("home_list_devices — executed");
+  const t2At = html.indexOf("home_device_command — executed");
+  const finalAt = html.indexOf("The porch light is off.");
+  assert.ok(userAt >= 0 && userAt < m1At && m1At < t1At && t1At < t2At && t2At < finalAt,
+    "history replays the real turn structure in the record's order");
+  const agentBubbles = html.split('data-testid="agent-message-row"').length - 1;
+  assert.equal(agentBubbles, 2, "the stored narrations and the final answer all render as agent messages");
+  assert.ok(html.split("chat-bubble--assistant").length - 1 >= 2,
+    "stored in-turn messages render with the assistant presentation (history and live render identically)");
 });
 
 /* ---- PORCH-172: sessions and forks, the full conversation model ---------- */

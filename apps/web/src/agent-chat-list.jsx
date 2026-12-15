@@ -200,7 +200,7 @@ function TurnTimeline({ events }) {
  * social_draft_post call is the share-card handoff of record — it renders
  * as a HANDOFF ROW (the drafted text's preview and the compose-surface
  * affordance riding the row; the member's finger does the posting). */
-function ToolRow({ entry, agentName, onFileAction = null, onDraftAction = null }) {
+function ToolRow({ entry, onFileAction = null, onDraftAction = null }) {
   const delivery = workspaceDeliveryFile(entry);
   if (delivery) {
     return (
@@ -241,19 +241,43 @@ function ToolRow({ entry, agentName, onFileAction = null, onDraftAction = null }
     return (
       <Box data-testid="tool-refusal-row" sx={{ maxWidth: "90%", alignSelf: "flex-start", display: "flex", gap: "4px", alignItems: "flex-start" }}>
         <GavelGlyph />
-        <Typography variant="body2" sx={{ whiteSpace: "pre-wrap", color: "text.secondary" }}>{refusal}</Typography>
+        <Box sx={{ minWidth: 0 }}>
+          {/* The named call and its failed outcome head the refusal (Dec 15:
+              every tool row carries the tool name and its outcome). */}
+          <Typography variant="caption" sx={{ display: "block", color: "text.secondary" }}>{`${entry.tool ?? "tool"} — failed`}</Typography>
+          <Typography variant="body2" sx={{ whiteSpace: "pre-wrap", color: "text.secondary" }}>{refusal}</Typography>
+        </Box>
       </Box>
     );
   }
   // PORCH-191: a web call's row names its own call (the query, the URL,
   // the result count / status / size ride the row) — the activity is
   // named, never narrated; every other tool stays the generic line.
+  // PORCH-165 reopen (Brian, Dec 15, 2026): every tool row names its own
+  // call and its outcome (executed / failed) — the anonymous agent-name
+  // activity line retired as the named defect class of record
+  // (two real calls rendered anonymously, never a render duplication).
+  // The call's result payload never narrates: the row's text stays
+  // unrendered, the refusal's plain language carries the failed story.
+  const failed = toolOutcomeFailed(entry);
   const webLine = webActivityLine(entry);
   return (
     <Typography data-testid="tool-row" variant="caption" sx={{ color: "text.secondary", display: "inline-flex", alignItems: "center", gap: "4px", maxWidth: "90%" }}>
-      <BuildOutlined sx={{ fontSize: "0.875rem" }} /> {webLine ?? `${agentName} used a home tool`}
+      <BuildOutlined sx={{ fontSize: "0.875rem" }} /> {webLine ?? `${entry.tool ?? "home tool"} — ${failed ? "failed" : "executed"}`}
     </Typography>
   );
+}
+
+/** The tool row's outcome flag of record: the entry's settled JSON
+ * outcome ({ ok, result } / { ok, error }) read field-by-field — true is
+ * an executed call, false a failed one, null unparseable (the entry.text
+ * itself never renders: results are named, never narrated). */
+function toolOutcomeFailed(entry) {
+  if (typeof entry?.text !== "string") return false;
+  try {
+    const outcome = JSON.parse(entry.text);
+    return outcome && typeof outcome === "object" && outcome.ok === false;
+  } catch { return false; }
 }
 
 const GavelGlyph = () => (
@@ -313,7 +337,7 @@ function MessageRow({ row, agent, showModelLine, onReply, onFileAction = null, o
   const entry = row.entry;
   // Tool rows and steered context rows carry their own anatomy (the
   // compact muted line / the dashed added-context treatment).
-  if (entry.role === "tool") return <ToolRow entry={entry} agentName={agent?.name ?? "Your agent"} onFileAction={onFileAction} onDraftAction={onDraftAction} />;
+  if (entry.role === "tool") return <ToolRow entry={entry} onFileAction={onFileAction} onDraftAction={onDraftAction} />;
   if (entry.role === "user" && entry.steered) return <SteerRow text={entry.text} at={entry.at ?? null} />;
   // PORCH-199 (pair 9): the brief in-conversation notice — the agent's
   // audited description write announces itself in the pane the turn it

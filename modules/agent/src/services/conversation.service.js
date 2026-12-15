@@ -661,6 +661,15 @@ export class ConversationService {
         // successes and hub-side refusals alike — so the pane renders the
         // turn's real tool activity live and a refusal never sits silent.
         onTool: ({ entry }) => sink({ type: "conversation.tool", did, session, turnId, entry }),
+        // PORCH-165 reopen (Brian, Dec 15, 2026 — the turn rendering of
+        // record): EVERY agent entry the loop appends reports AS it
+        // appends — the per-round narration rows and the final answer
+        // alike — so the pane renders the turn's real sequence live
+        // (message / tool rows / message / tool rows / final message) and
+        // the in-turn content persists through settle. The settle's own
+        // answer emission below rides for the send-session contract and
+        // dedupes by entry id.
+        onAgentEntry: (entry) => sink({ type: "conversation.entry", did, session, entry }),
         onEvent: liveEvent,
         onSteer: drainSteer,
         onSteered: (entry) => sink({ type: "conversation.entry", did, session, entry, steered: true }),
@@ -731,7 +740,10 @@ export class ConversationService {
     // PORCH-174: the guided exchange completes when its draft lands — the
     // law stops riding and the conversation returns to normal.
     if (guided && answer && personalityDraftOf(answer.text) && guidedKey) this.#guidedFlows.delete(guidedKey);
-    if (answer) sink({ type: "conversation.entry", did, session, entry: answer });
+    // PORCH-165 reopen (Dec 15, 2026): the turn's agent entries fan out AS
+    // the loop appends them (onAgentEntry above) — the settle no longer
+    // re-emits the answer (one emission per entry; the closed vocabulary).
+    // The answer still rides the returned settle for the send path.
     sink({ type: "conversation.state", did, session, turnId, provenance: settled.provenance });
     // PORCH-176: the turn's topic arrived (created or counted on the member's
     // stream) — the topic event rides the fan-out beside the turn's session

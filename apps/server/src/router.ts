@@ -1142,7 +1142,13 @@ export function createServer(options: ServerOptions) {
 
   // The build copies the private web workspace's output next to dist/router.js.
   // No web package is needed at runtime: published server/dist contains it.
-  const webRoot = options.webRoot ?? fileURLToPath(new URL("./web/", import.meta.url));
+  // The src dev entry (`turbo run dev` → --watch src/index.ts) runs this file
+  // from src/, where no static web copy is checked in — fall back to the web
+  // workspace's built copy so the hub's SPA surface stays live in dev too.
+  const moduleWebRoot = fileURLToPath(new URL("./web/", import.meta.url));
+  const webWorkspaceRoot = fileURLToPath(new URL("../../web/dist/", import.meta.url));
+  const webRoot =
+    options.webRoot ?? (existsSync(join(moduleWebRoot, "index.html")) ? moduleWebRoot : webWorkspaceRoot);
   // The first-paint boot icon is tiny and stable across routine visits.
   // Reuse it without a round trip, but let replaced installs refresh within
   // an hour (the public filename is not content-addressed).

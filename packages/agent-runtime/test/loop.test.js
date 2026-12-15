@@ -248,6 +248,48 @@ test("runTurn reports every tool entry through onTool — successes and refusals
 	assert.equal(JSON.parse(refusedReport.entry.text).ok, false, "the stream of record carries the refusal");
 });
 
+// PORCH-165 reopen (Brian, Dec 15, 2026 — the turn rendering of record):
+// onAgentEntry reports EVERY agent entry as the loop appends it — the
+// per-round narration and the final answer alike — so the live surface
+// renders the turn's real sequence (message / tool rows / message / tool
+// rows / final message) and nothing evaporates on settle. Observational
+// only: record first, report second, no write path.
+test("runTurn reports every agent entry through onAgentEntry — narration per round and the final answer, record first", async () => {
+	const registry = new ToolRegistry();
+	registry.register({ name: "reach_home", run: async () => ({ devices: 2 }) });
+	let phase = 0;
+	const reports = [];
+	const runtime = new AgentRuntime({
+		inference: {
+			name: "test",
+			providerClass: "openai-spec",
+			complete: async () => {
+				phase++;
+				return phase === 1
+					? { text: "checking the porch for you", toolCalls: [{ name: "reach_home" }] }
+					: { text: "all set" };
+			},
+		},
+		tools: registry,
+		authority: async (memberId) => ({ memberId, scopes: ["home:home_1:owner-membership"] }),
+	});
+	const entity = runtime.agentFor("alice");
+	const result = await entity.runTurn({
+		text: "look out",
+		onAgentEntry: (entry) => reports.push(entry),
+	});
+	const entries = await entity.memory.all();
+	assert.deepEqual(
+		entries.map((entry) => entry.role),
+		["user", "agent", "tool", "agent"],
+		"the turn's stored sequence is message / tool / message",
+	);
+	assert.deepEqual(reports, [entries[1], entries[3]], "each agent entry reported exactly once, in append order");
+	assert.ok(reports[0].text === "checking the porch for you", "the in-turn narration reports as the loop appends it");
+	assert.ok(reports[1].text === result.text, "the final answer reports too");
+	assert.ok(typeof reports[1].id === "string" && typeof reports[1].at === "string", "the reports carry the settled rows of record");
+});
+
 test("runTurn rides the caller's standing laws on the system message — the loop invents none", async () => {
 	const seen = [];
 	const runtime = new AgentRuntime({
