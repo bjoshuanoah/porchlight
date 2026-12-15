@@ -864,7 +864,7 @@ declare module "@porchlight/agent" {
     /** PORCH-165/181: the member conversation service (surface read; the socket-plane send/stop seams). */
     conversationService: {
       surface(did: string): Promise<{ agent: { agentId: string; name: string; createdAt: string } | null; model: object; entries: Array<object> }>;
-      send(input: { did: string; text: string; onEvent?: (event: object) => void }): Promise<{ turnId: string; user: object; answer: object | null; provenance: { provider: string; providerClass: string; modelId: string | null; at: string }; toolsUsed: string[]; toolEntries: Array<{ id?: string; text?: string; tool?: string }>; stopped?: boolean; stopReason?: string; capped?: boolean; session?: string }>;
+      send(input: { did: string; text: string; session?: string | null; onEvent?: (event: object) => void; guided?: boolean; timezone?: string | null }): Promise<{ turnId: string; user: object; answer: object | null; provenance: { provider: string; providerClass: string; modelId: string | null; at: string }; toolsUsed: string[]; toolEntries: Array<{ id?: string; text?: string; tool?: string }>; stopped?: boolean; stopReason?: string; capped?: boolean; session?: string }>;
       /**
        * PORCH-181: the steer-aware send seam the socket plane rides — a
        * send during an active turn queues as pending-steer and acks only
@@ -874,6 +874,15 @@ declare module "@porchlight/agent" {
       converse(input: { did: string; text: string; session?: string | null; guided?: boolean; timezone?: string | null }): Promise<{ steered?: boolean; turnId?: string; session?: string; code?: string; message?: string }>;
       /** PORCH-181: the member's stop through the abort seam. */
       stopTurn(did: string): { stopped: boolean; turnId?: string; session?: string };
+      /** PORCH-172: the member's conversations of record. */
+      conversations(did: string): Promise<{ agent: unknown; conversations: Array<{ id: string; label: string | null; updatedAt: string }> }>;
+      /** PORCH-172: one conversation's history (page-bounded). */
+      conversationEntries(did: string, sessionId: string, options?: { before?: string | null; limit?: number }): Promise<{ session: unknown; entries: Array<{ id?: string; role?: string; text?: string; [key: string]: unknown }>; hasMore: boolean }>;
+      /** PORCH-172: a fresh conversation of record. */
+      createConversation(did: string, options?: { label?: string | null }): Promise<{ agent: unknown; conversation: { id: string; label: string | null; updatedAt: string } }>;
+      renameConversation(did: string, sessionId: string, label: string): Promise<{ agent: unknown; conversation: { id: string; label: string | null; updatedAt: string } }>;
+      /** PORCH-194: the scheduled-fire seam of record (the trigger envelope — never a member message; the reply lands in the originating conversation). */
+      scheduledTurn(input: { did: string; jobId: string; conversationId?: string | null; instruction: string; firedAt?: string | null }): Promise<{ turnId: string; session: string; user: null; answer: object | null; provenance: { provider: string; providerClass: string; modelId: string | null; at: string }; toolsUsed: string[]; toolEntries: Array<object>; trigger: object }>;
     };
     /** PORCH-194: the scheduled-jobs machinery (the in-process scheduler + the member's jobs of record). */
     jobsService: {

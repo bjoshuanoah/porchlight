@@ -33,6 +33,32 @@ export const DEFAULT_MAX_TOOL_TURNS = 50;
 /** The cap's compose law: the final tool-free round is told to close the turn honestly. */
 const CAP_LAW = (cap) => `The tool-call cap for this turn (${cap}) is reached. Stop using tools now: compose your answer in plain words, and tell the member plainly that you reached your tool-use limit for this turn and stopped there.`;
 
+/**
+ * PORCH-194 ac-6: the trigger envelope of record. A scheduled fire
+ * arrives as structured, invisible-to-user turn context carrying its
+ * provenance (the job id and the originating conversation id) — never a
+ * member message: no user entry is appended for the trigger, and the
+ * instruction renders nowhere in the transcript. The treated turn reads
+ * as the agent's own scheduled work, provenance-bound so disownment has
+ * no room.
+ * @param {{ source?: string, jobId: string, conversationId: string | null, instruction: string, firedAt?: string }} trigger
+ * @returns {string}
+ */
+export function triggerEnvelopeNote(trigger) {
+	const envelope = {
+		kind: "scheduled-job",
+		source: typeof trigger.source === "string" && trigger.source.trim() ? trigger.source.trim() : "hub-scheduler",
+		jobId: trigger.jobId,
+		conversationId: trigger.conversationId ?? null,
+		...(typeof trigger.firedAt === "string" && trigger.firedAt.trim() ? { firedAt: trigger.firedAt.trim() } : {}),
+	};
+	return [
+		`Scheduled-job trigger envelope (system context — invisible to the member, it renders nowhere in the transcript, and it is never a member message): ${JSON.stringify(envelope)}`,
+		`Provenance of record: this turn is the scheduled firing of job ${trigger.jobId}, bound to the conversation it was scheduled from (${trigger.conversationId ?? "this one"}). The work below is YOUR OWN scheduled work — never disown it, never attribute it to a member request.`,
+		`Work this turn (the job's instruction): ${trigger.instruction}`,
+	].join("\n");
+}
+
 export class AgentEntity {
 	#runtime;
 	#stores;
@@ -343,6 +369,15 @@ export class AgentEntity {
 	 * caller's standing family laws — the loop invents none); the memory
 	 * ride itself is the engine's.
 	 *
+	 * PORCH-194 ac-6: a `trigger` option carries a scheduled fire as the
+	 * trigger envelope (structured, invisible turn context — job id +
+	 * originating conversation id as provenance). A trigger turn appends
+	 * NO user entry: the instruction and its provenance ride the system
+	 * composition only (`triggerEnvelopeNote`), so the transcript carries
+	 * the trigger nowhere and the treated turn reads as the agent's own
+	 * scheduled work. `text` and `trigger` are mutually exclusive —
+	 * exactly one of them names the turn's work.
+	 *
 	 * PORCH-178 topics: an explicit `topic` that differs from the
 	 * conversation's active topic is a manual new topic (the runtime's
 	 * internal topic-boundary flow; the outgoing topic enters the
@@ -355,9 +390,26 @@ export class AgentEntity {
 	 * @param {{ text: string, topic?: string, session?: string, maxToolTurns?: number, onToken?: (delta: string) => void, onTool?: (event: { tool: string, ok: boolean, error: string | null, entry: object }) => void, onSteer?: () => Promise<Array<string | { text: string }>>, onSteered?: (entry: object) => void, onEvent?: (event: object) => void, signal?: AbortSignal, notes?: string[] }} input
 	 * @returns {Promise<{ text: string, provenance: object, toolsUsed: string[], stopped?: boolean, stopReason?: string, capped?: boolean }>}
 	 */
-	async runTurn({ text, topic = null, session, maxToolTurns = DEFAULT_MAX_TOOL_TURNS, onToken, onTool, onAgentEntry, onSteer, onSteered, onEvent, signal, notes }) {
-		if (typeof text !== "string" || text.length === 0) {
+	async runTurn({ text, topic = null, session, maxToolTurns = DEFAULT_MAX_TOOL_TURNS, onToken, onTool, onAgentEntry, onSteer, onSteered, onEvent, signal, notes, trigger }) {
+		if ((text === undefined || text === null) && trigger == null) {
+			throw new TypeError("AgentEntity.runTurn: text required (or a structured trigger envelope)");
+		}
+		if (text != null && trigger != null) {
+			throw new TypeError("AgentEntity.runTurn: text and trigger are mutually exclusive — a turn rides one or the other, never both");
+		}
+		if (text != null && (typeof text !== "string" || text.length === 0)) {
 			throw new TypeError("AgentEntity.runTurn: text required");
+		}
+		if (trigger != null) {
+			if (typeof trigger !== "object" || typeof trigger.jobId !== "string" || !trigger.jobId.trim()) {
+				throw new TypeError("AgentEntity.runTurn: a trigger carries its jobId (the firing job of record)");
+			}
+			if (typeof trigger.instruction !== "string" || !trigger.instruction.trim()) {
+				throw new TypeError("AgentEntity.runTurn: a trigger carries its instruction (the job's work of record)");
+			}
+			if (trigger.conversationId != null && (typeof trigger.conversationId !== "string" || !trigger.conversationId.trim())) {
+				throw new TypeError("AgentEntity.runTurn: a trigger's provenance names its originating conversation (or carries null)");
+			}
 		}
 		if ((topic !== null && topic !== undefined) && (typeof topic !== "string" || topic.trim().length === 0)) {
 			throw new TypeError("AgentEntity.runTurn: topic must be a non-empty string when given");
@@ -373,7 +425,14 @@ export class AgentEntity {
 		const resolved = await this.engine.resolveTopic({ session: sid, explicitTopic: topic ?? undefined });
 		const activeTopic = resolved.topic;
 		await this.topics.ensure(activeTopic);
-		await this.memory.append({ role: "user", text, topic: activeTopic, session: sid });
+		// PORCH-194 ac-6: a trigger turn appends NO user entry — the
+		// trigger envelope rides the system composition invisibly (its
+		// instruction renders nowhere in the transcript). A text turn
+		// appends the member's input as always.
+		const triggerNote = trigger != null ? triggerEnvelopeNote(trigger) : null;
+		if (trigger == null) {
+			await this.memory.append({ role: "user", text, topic: activeTopic, session: sid });
+		}
 		const toolsUsed = [];
 		// PORCH-165 reopen (Dec 15, 2026): every agent entry reports as the
 		// loop appends it (observational only) — the caller renders the
@@ -428,7 +487,7 @@ export class AgentEntity {
 				// that cannot answer, the deterministic line stands. Never
 				// a throw, never a silent truncation.
 				emit({ type: "thinking", round: turn + 1, capped: true });
-				const assembly = await this.engine.assemble({ session: sid, notes });
+				const assembly = await this.engine.assemble({ session: sid, notes: triggerNote ? [...(notes ?? []), triggerNote] : notes });
 				const messages = [
 					{ role: "system", content: `${assembly.system}\n\n${CAP_LAW(maxToolTurns)}` },
 					...assembly.window,
@@ -470,7 +529,7 @@ export class AgentEntity {
 			// active window in full. The prefix never carries raw full
 			// history; the one store keeps every word retrievable.
 			emit({ type: "thinking", round: turn + 1 });
-			const assembly = await this.engine.assemble({ session: sid, notes });
+			const assembly = await this.engine.assemble({ session: sid, notes: triggerNote ? [...(notes ?? []), triggerNote] : notes });
 			const messages = [{ role: "system", content: assembly.system }, ...assembly.window];
 			const response = await this.#runtime.inference.complete({
 				memberId: this.member.id,

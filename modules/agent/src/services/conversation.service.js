@@ -527,6 +527,52 @@ export class ConversationService {
   }
 
   /**
+   * The member's scheduled-fire seam of record (PORCH-194, the reopened
+   * trigger-envelope law). ONE agent turn per firing, riding the runtime's
+   * trigger envelope — structured, invisible-to-user turn context carrying
+   * its provenance (job id, originating conversation id) — so the job's
+   * prompt never rides a member message and renders nowhere in the
+   * transcript, and the agent's reply lands as its own run-time message in
+   * the conversation the job was scheduled from (ac-7: a job created in
+   * conversation A while the member stands in B replies in A; B receives
+   * nothing). The turn queues behind the member's own turn pipeline (the
+   * ONE turn-at-a-time machine — a fire during a live member turn waits
+   * its beat, never steers, never races).
+   * A scheduled fire of a job whose originating conversation no longer
+   * exists refuses closed (E_CONVERSATION_NOT_FOUND) — nothing invented,
+   * the hold lands the scheduler's own audited failure row.
+   * @returns {Promise<{turnId: string, session: string, answer: object | null, user: null, provenance: object, toolsUsed: string[], toolEntries: object[], trigger: object}>}
+   */
+  async scheduledTurn({ did, jobId, conversationId = null, instruction, firedAt = null } = {}) {
+    if (typeof did !== "string" || did.length === 0) {
+      return fail("E_VALIDATION", "Every scheduled fire names its member.");
+    }
+    if (typeof jobId !== "string" || jobId.trim().length === 0) {
+      return fail("E_VALIDATION", "Every scheduled fire carries its job of record.");
+    }
+    if (typeof instruction !== "string" || instruction.trim().length === 0) {
+      return fail("E_VALIDATION", "A scheduled fire carries the job's instruction — the work the agent runs.");
+    }
+    const agent = await this.agents.forMember(did);
+    if (!agent) {
+      return fail("E_AGENT_REQUIRED", "Name your agent first — the conversation opens once it exists.");
+    }
+    this.#requireStore();
+    const sid = await this.#resolveSession(did, conversationId ?? undefined);
+    const trigger = {
+      source: "member-jobs-scheduler",
+      jobId: jobId.trim(),
+      conversationId: sid,
+      instruction: instruction.trim(),
+      ...(typeof firedAt === "string" && firedAt.trim() ? { firedAt: firedAt.trim() } : {}),
+    };
+    const pending = (this.#pending.get(did) ?? Promise.resolve()).catch(() => {});
+    const result = pending.then(() => this.#runTurn({ did, session: sid, onEvent: null, trigger }));
+    this.#pending.set(did, result.catch(() => {}));
+    return result;
+  }
+
+  /**
    * One conversation's history (PORCH-172), page-bounded. `before` (a
    * memory entry id) pages back through the stream; the served window is
    * the newest `limit` entries not newer than it. `hasMore` names whether
@@ -617,7 +663,7 @@ export class ConversationService {
     this.#emit(did, session, { type: "conversation.topic", topic });
   }
 
-  async #runTurn({ did, text, session, onEvent, guided = false, guidedKey = null, attachmentNotes = [], timezone = null, firstChat = false }) {
+  async #runTurn({ did, text, session, onEvent, guided = false, guidedKey = null, attachmentNotes = [], timezone = null, firstChat = false, trigger = null }) {
     const turnId = randomUUID();
     const entity = this.#runtime.agentFor(did);
     // PORCH-184: the identity line resolves the agent's name from the
@@ -653,7 +699,10 @@ export class ConversationService {
     let result;
     try {
       result = await entity.runTurn({
-        text,
+        // PORCH-194 ac-6: a trigger turn rides the structured trigger
+        // envelope (no user entry appended; the instruction rides the
+        // invisible system composition). A member turn rides its text.
+        ...(trigger != null ? { trigger } : { text }),
         session,
         signal: controller.signal,
         onToken: (delta) => sink({ type: "conversation.token", did, session, turnId, delta }),
@@ -736,7 +785,12 @@ export class ConversationService {
     const fresh = (await entity.memory.bySession(session)).slice(before);
     const answer = [...fresh].reverse().find((entry) => entry.role === "agent") ?? null;
     const user = fresh.find((entry) => entry.role === "user") ?? null;
-    const settled = { turnId, session, user, answer, provenance: { provider: result.provenance.provider, providerClass: result.provenance.providerClass, modelId: result.provenance.modelId, at: result.provenance.at }, toolsUsed: Array.isArray(result.toolsUsed) ? result.toolsUsed : [], toolEntries: fresh.filter((entry) => entry.role === "tool"), ...(result.stopped ? { stopped: true, stopReason: result.stopReason ?? "member" } : {}), ...(result.capped ? { capped: true } : {}) };
+    const settled = { turnId, session, user, answer, provenance: { provider: result.provenance.provider, providerClass: result.provenance.providerClass, modelId: result.provenance.modelId, at: result.provenance.at }, toolsUsed: Array.isArray(result.toolsUsed) ? result.toolsUsed : [], toolEntries: fresh.filter((entry) => entry.role === "tool"), ...(result.stopped ? { stopped: true, stopReason: result.stopReason ?? "member" } : {}), ...(result.capped ? { capped: true } : {}), ...(trigger != null ? { trigger } : {}) };
+    // The topic this turn actually rode: a member turn's own entry, or —
+    // for a trigger turn (no user entry, PORCH-194) — the conversation's
+    // own topic as the settled entries carried it. "general" only when
+    // nothing resolved (a trigger turn with no settled entries).
+    const turnTopic = user?.topic ?? fresh[fresh.length - 1]?.topic ?? "general";
     // PORCH-174: the guided exchange completes when its draft lands — the
     // law stops riding and the conversation returns to normal.
     if (guided && answer && personalityDraftOf(answer.text) && guidedKey) this.#guidedFlows.delete(guidedKey);
@@ -748,7 +802,7 @@ export class ConversationService {
     // PORCH-176: the turn's topic arrived (created or counted on the member's
     // stream) — the topic event rides the fan-out beside the turn's session
     // so the member's topics render live from the one store.
-    this.emitTopic(did, { topic: user?.topic ?? "general", session });
+    this.emitTopic(did, { topic: turnTopic, session });
     // The conversation's own activity stamps the list position (the
     // recent-first list is a projection over the session index).
     const record = await entity.sessions.touch(session);
@@ -758,7 +812,7 @@ export class ConversationService {
     // true — never silent, never an error on a settled turn).
     if (this.#curate) {
       try {
-        await this.#curate({ did, topic: user?.topic ?? "general" });
+        await this.#curate({ did, topic: turnTopic });
       } catch (failure) {
         // The curation seam itself failing is an environment failure, never
         // a reason to error a settled turn: the turn stands honestly. The
@@ -768,15 +822,17 @@ export class ConversationService {
         this.#runtime.logRefusal({
           kind: "curation",
           memberId: did,
-          topic: user?.topic ?? "general",
+          topic: turnTopic,
           reason: `post-turn curation could not complete: ${failure?.message ?? "unknown failure"}`,
         });
       }
     }
     // PORCH-172: the agent names the conversation from its first exchange —
     // only while no label of record exists; a member-set label is never
-    // overridden (the pair-7 protection law applied to the name).
-    if (before === 0 && record && record.label === null) {
+    // overridden (the pair-7 protection law applied to the name). A
+    // trigger turn never names: its work is a scheduled firing, not an
+    // opening exchange (PORCH-194).
+    if (before === 0 && record && record.label === null && trigger == null) {
       const label = await this.#nameFromFirstExchange(entity, record.id, user, answer);
       if (label) {
         const named = await entity.sessions.rename(record.id, label);

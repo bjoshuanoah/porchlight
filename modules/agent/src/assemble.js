@@ -496,11 +496,19 @@ export function assembleAgentModule(store, options = {}) {
   });
 
   // PORCH-194: the jobs fire path wires here — the scheduler's turn rides
-  // the ONE send seam (one member turn at a time per member, the member's
-  // standing conversation, the same fan-out family): never a parallel
-  // turn path.
+  // the ONE conversation machine through the scheduled-fire seam (the
+  // trigger envelope: structured, invisible turn context with job +
+  // originating-conversation provenance, never a member message; the reply
+  // lands in the conversation the job was scheduled from). One fire, one
+  // execution; never a parallel turn path.
   jobs.bindFire((job) =>
-    conversationService.send({ did: job.memberId, text: fireComposition(job) }),
+    conversationService.scheduledTurn({
+      did: job.memberId,
+      jobId: job._id,
+      conversationId: job.conversationId ?? null,
+      instruction: fireComposition(job),
+      firedAt: job.lastRunAt ?? null,
+    }),
   );
 
   const controllers = {

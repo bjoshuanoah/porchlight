@@ -111,6 +111,49 @@ test("the default loop cap is 50 tool-call iterations", async () => {
 	assert.equal(rounds, 50 + 1, "50 tool rounds then the tool-free compose round");
 });
 
+test("the trigger envelope rides invisibly — no member entry, provenance bound, the reply is the agent's own (PORCH-194 ac-6)", async () => {
+	let sawSystem = null;
+	const runtime = new AgentRuntime({
+		inference: {
+			name: "test",
+			providerClass: "openai-spec",
+			complete: async ({ messages }) => {
+				sawSystem = String(messages[0]?.content ?? "");
+				return { text: "the bins reminder, delivered" };
+			},
+		},
+	});
+	const entity = runtime.agentFor("alice");
+	const result = await entity.runTurn({
+		trigger: {
+			source: "member-jobs-scheduler",
+			jobId: "job_test-1",
+			conversationId: "cv_evening",
+			instruction: "Deliver the member's scheduled bins reminder plainly",
+		},
+		session: "cv_evening",
+	});
+	assert.equal(result.text, "the bins reminder, delivered");
+	const entries = await entity.memory.bySession("cv_evening");
+	// Never a member message: no user entry exists for the trigger, and the
+	// instruction renders nowhere in the transcript — the only row is the
+	// agent's own reply.
+	assert.deepEqual(
+		entries.map((e) => e.role),
+		["agent"],
+	);
+	assert.ok(!entries.some((e) => String(e.text).includes("Deliver the member's scheduled bins reminder")), "the instruction renders nowhere");
+	// The structured envelope rode the invisible system composition with
+	// its provenance of record (job id + originating conversation id).
+	assert.match(sawSystem, /Scheduled-job trigger envelope/);
+	assert.match(sawSystem, /job_test-1/);
+	assert.match(sawSystem, /cv_evening/);
+	// text and trigger never ride one turn; one of them is required.
+	await assert.rejects(() => entity.runTurn({ text: "hi", trigger: { jobId: "j", instruction: "x" }, session: "cv_evening" }), /mutually exclusive/);
+	await assert.rejects(() => entity.runTurn({ session: "cv_evening" }), /text required/);
+	await assert.rejects(() => entity.runTurn({ trigger: { instruction: "without a job id" }, session: "cv_evening" }), /jobId/);
+});
+
 test("a tool error lands as the refused tool outcome, and the loop settles", async () => {
 	const registry = new ToolRegistry();
 	registry.register({
