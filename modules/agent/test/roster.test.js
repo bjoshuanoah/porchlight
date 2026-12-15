@@ -12,18 +12,29 @@ const BOB = "did:porch:bob";
 function workspaceZip(runtime = "openclaw", sessions = [{ id: "main", messages: [
   { role: "user", content: "plan the garden", topic: "garden", timestamp: "2026-12-13T10:00:00.000Z" },
   { role: "assistant", content: "The garden plan is ready.", topic: "garden", timestamp: "2026-12-13T10:00:01.000Z" },
-] }]) {
+] }], layout = "folder") {
   const zip = new AdmZip();
-  zip.addFile(`${runtime}/runtime.json`, Buffer.from(JSON.stringify({ runtime })));
-  zip.addFile(`${runtime}/sessions.json`, Buffer.from(JSON.stringify({ sessions })));
-  zip.addFile(`${runtime}/config.json`, Buffer.from(JSON.stringify({ soul: { identity: "A personal family agent" } })));
+  const prefix = layout === "contents" ? "" : `${runtime}/`;
+  zip.addFile(`${prefix}runtime.json`, Buffer.from(JSON.stringify({ runtime })));
+  zip.addFile(`${prefix}sessions.json`, Buffer.from(JSON.stringify({ sessions })));
+  zip.addFile(`${prefix}config.json`, Buffer.from(JSON.stringify({ soul: { identity: "A personal family agent" } })));
   return zip.toBuffer().toString("base64");
 }
 
-async function serverFor(hub) {
+async function serverFor(hub, uploadLimit = 64 * 1024 * 1024) {
   const app = express();
+  app.use("/agent/roster/:memberId/migrate", express.raw({
+    type: ["application/zip", "application/octet-stream", "application/x-zip-compressed"],
+    limit: uploadLimit,
+  }));
   app.use(express.json());
   app.use("/agent", hub.mod.api);
+  app.use((error, req, res, next) => {
+    if (req.path.endsWith("/migrate") && error?.type === "entity.too.large") {
+      return res.status(413).json({ error: "This workspace zip is larger than the hub upload limit — nothing was imported. Choose a smaller zip and retry.", code: "E_MIGRATION_UPLOAD_TOO_LARGE" });
+    }
+    return next(error);
+  });
   const server = app.listen(0);
   await new Promise((resolve) => server.once("listening", resolve));
   return { server, port: server.address().port };
@@ -108,13 +119,14 @@ test("owner zip migration detects runtime, maps sessions, lands topic analysis, 
     const token = hub.sign(ADMIN);
     const migrated = await call(port, token, `/roster/${encodeURIComponent(ALICE)}/migrate`, {
       method: "POST",
-      body: JSON.stringify({ fileName: "alice-openclaw.zip", workspaceZip: workspaceZip("openclaw", [
+      headers: { "content-type": "application/zip", "x-workspace-file-name": "alice-openclaw.zip" },
+      body: Buffer.from(workspaceZip("openclaw", [
         { id: "morning", messages: [
           { role: "user", content: "school plan", topic: "school", timestamp: "2026-12-13T10:00:00.000Z" },
           { role: "user", content: "home plan", topic: "home", timestamp: "2026-12-13T10:30:00.000Z" },
         ] },
         { id: "evening", messages: [{ role: "user", content: "bedtime plan", topic: "home", timestamp: "2026-12-13T11:00:00.000Z" }] },
-      ]) }),
+      ]), "base64"),
     });
     assert.equal(migrated.status, 200);
     assert.equal(migrated.body.state, "imported");
@@ -135,13 +147,15 @@ test("owner zip migration detects runtime, maps sessions, lands topic analysis, 
     unknownZip.addFile("mystery/data.json", Buffer.from(JSON.stringify({ messages: [{ role: "user", content: "unknown" }] })));
     const bad = await call(port, token, `/roster/${encodeURIComponent(BOB)}/migrate`, {
       method: "POST",
-      body: JSON.stringify({ workspaceZip: unknownZip.toBuffer().toString("base64") }),
+      headers: { "content-type": "application/zip", "x-workspace-file-name": "unknown.zip" },
+      body: unknownZip.toBuffer(),
     });
     assert.equal(bad.status, 400);
     assert.match(bad.body.error, /could not be attributed|known runtime/i);
     const already = await call(port, token, `/roster/${encodeURIComponent(ALICE)}/migrate`, {
       method: "POST",
-      body: JSON.stringify({ workspaceZip: workspaceZip("openclaw") }),
+      headers: { "content-type": "application/zip", "x-workspace-file-name": "alice-openclaw.zip" },
+      body: Buffer.from(workspaceZip("openclaw"), "base64"),
     });
     assert.equal(already.status, 409);
     assert.match(already.body.error, /already migrated/i);
@@ -151,7 +165,25 @@ test("owner zip migration detects runtime, maps sessions, lands topic analysis, 
 
   const singleBackend = new MapBackend();
   const singleHub = makeAgentHub({ admins: [ADMIN], migrationBackend: singleBackend });
-  await singleHub.mod.migrationService.importWorkspace({ actorDid: ADMIN, isAdmin: true, memberId: BOB, workspaceZip: workspaceZip("hermes") });
+  await singleHub.mod.migrationService.importWorkspace({ actorDid: ADMIN, isAdmin: true, memberId: BOB, workspaceZip: workspaceZip("hermes", undefined, "contents") });
   const runtime = new AgentRuntime({ backend: singleBackend, inference: { name: "stub", providerClass: PROVIDER_CLASSES[0], complete: async () => ({ text: "ok" }) } });
   assert.deepEqual((await runtime.agentFor(BOB).sessions.list()).map((session) => session.id), ["default"]);
+});
+test("binary roster uploads use a separate cap and return an earned JSON refusal", async () => {
+  const hub = makeAgentHub({ admins: [ADMIN], migrationBackend: new MapBackend() });
+  const { server, port } = await serverFor(hub, 1024);
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/agent/roster/${encodeURIComponent(ALICE)}/migrate`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${hub.sign(ADMIN)}`, "content-type": "application/zip", "x-workspace-file-name": "large.zip" },
+      body: Buffer.alloc(2048, 0x61),
+    });
+    assert.equal(response.status, 413);
+    assert.equal(response.headers.get("content-type")?.split(";")[0], "application/json");
+    const body = await response.json();
+    assert.equal(body.code, "E_MIGRATION_UPLOAD_TOO_LARGE");
+    assert.match(body.error, /larger than.*upload limit|nothing was imported/i);
+  } finally {
+    server.close();
+  }
 });

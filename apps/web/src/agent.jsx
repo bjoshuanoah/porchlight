@@ -1753,6 +1753,7 @@ export function Agent({ data = null, actions, scope = "all" }) {
   const [memberNames, setMemberNames] = useState(null);
   const [roster, setRoster] = useState(null);
   const [rosterError, setRosterError] = useState("");
+  const [migrationErrors, setMigrationErrors] = useState({});
   // PORCH-190: the owner's workspace governance numbers — the per-member
   // usage-against-quota rows of record (GET workspace-governance) and the
   // ONE quota write.
@@ -2067,11 +2068,17 @@ export function Agent({ data = null, actions, scope = "all" }) {
   const migrateRosterAgent = async (row, file) => {
     setAdminBusy(true);
     setRosterError("");
+    setMigrationErrors((current) => ({ ...current, [row.memberId]: null }));
     try {
       await actions.migrateRosterAgent(row.memberId, file);
       await reloadRoster();
     } catch (failure) {
-      setRosterError(messageOf(failure));
+      const message = failure?.code === "E_HUB_UNREACHABLE"
+        ? "The hub connection dropped during migration. Nothing was confirmed as imported."
+        : failure?.status === 413 || failure?.code === "E_MIGRATION_UPLOAD_TOO_LARGE"
+          ? "This workspace zip is too large for the hub's upload limit. Nothing was imported."
+          : messageOf(failure);
+      setMigrationErrors((current) => ({ ...current, [row.memberId]: message }));
       await reloadRoster();
     } finally {
       setAdminBusy(false);
@@ -2127,6 +2134,7 @@ export function Agent({ data = null, actions, scope = "all" }) {
             rows={roster ?? []}
             profiles={adminProfiles ?? []}
             error={rosterError}
+            migrationErrors={migrationErrors}
             busy={adminBusy}
             onRefresh={reloadRoster}
             onCreate={createRosterAgent}

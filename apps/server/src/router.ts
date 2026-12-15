@@ -1,4 +1,5 @@
 import express, { Router } from "express";
+import type { NextFunction, Request, Response } from "express";
 import type { Express } from "express-serve-static-core";
 import { existsSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -1086,6 +1087,15 @@ export function createServer(options: ServerOptions) {
   // the hypothesized 8 MiB express.raw). This parser mounts BEFORE it;
   // body-parser skips an already-parsed request (`req._body`).
   app.use("/api/recognition", express.json({ limit: RECOGNITION_BODY_LIMIT }));
+  // PORCH-187: the owner roster's workspace upload is a binary stream with
+  // its own configurable cap. It must be parsed before the app-wide JSON
+  // parser, otherwise a real workspace is base64-expanded and 413'd before
+  // the migration route can render an earned state.
+  const workspaceUploadLimit = options.config.workspace?.uploadLimitBytes ?? (64 * 1024 * 1024);
+  app.use("/api/agent/roster/:memberId/migrate", express.raw({
+    type: ["application/zip", "application/octet-stream", "application/x-zip-compressed"],
+    limit: workspaceUploadLimit,
+  }));
   app.use(express.json());
   const routers = createServerRouter(options);
   // PORCH-047: the assembled real-time surface rides the app so the boot
@@ -1104,6 +1114,25 @@ export function createServer(options: ServerOptions) {
     app.use("/", routers.wellKnown);
   }
   app.use("/api", routers.api);
+  // A parser failure happens before the controller, so Express's default
+  // handler would otherwise return an HTML error page and the roster would
+  // have no earned failure to render.
+  app.use((error: unknown, req: Request, res: Response, next: NextFunction) => {
+    const path = req.path ?? "";
+    const isWorkspaceUpload = /^\/api\/agent\/roster\/[^/]+\/migrate$/.test(path);
+    if (isWorkspaceUpload) {
+      const typed = error as { type?: string; message?: string };
+      const tooLarge = typed?.type === "entity.too.large";
+      const limitMiB = Math.ceil(workspaceUploadLimit / (1024 * 1024));
+      return res.status(tooLarge ? 413 : 400).json({
+        error: tooLarge
+          ? `This workspace zip is larger than the hub upload limit of ${limitMiB} MiB — nothing was imported. Choose a smaller zip and retry.`
+          : "The workspace upload could not be read. Nothing was imported; choose the zip again and retry.",
+        code: tooLarge ? "E_MIGRATION_UPLOAD_TOO_LARGE" : "E_MIGRATION_UPLOAD_READ_FAILED",
+      });
+    }
+    return next(error);
+  });
   // Legacy bring-up URL (PORCH-020): the old server-rendered bootstrap page
   // is gone; every owner surfaces lands in the SPA's setup wizard. Keeping
   // the redirect preserves pre-printed instructions and old tunnel copy.
