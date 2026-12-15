@@ -64,20 +64,22 @@ export const JOBS_DISABLED_COPY =
 	"Scheduled jobs are switched off by the household's owner right now — nothing can be scheduled and nothing fires.";
 
 /**
- * The fire-path composition of record: the prompt composes the turn (the
- * honest send of record — the pane renders it as the turn's own opening).
- * A reminder delivers its message at the time; a recurring job runs fresh
- * work composed at run time — live context and the member's tools, never
- * a stored snapshot.
+ * The fire-path composition of record (superseded shape, Dec 15, 2026 —
+ * the trigger-envelope law): the prompt composes the job INSTRUCTION that
+ * rides the runtime's trigger envelope — invisible turn context, never a
+ * member message, rendered nowhere in the transcript. A reminder
+ * delivers its message at the time; a recurring job runs fresh work
+ * composed at run time — live context and the member's tools, never a
+ * stored snapshot.
  */
 export function fireComposition(job) {
 	if (!job || typeof job !== "object") {
 		fail("E_JOB_BODY", "A job fire composes its turn from the job of record — nothing else fires an agent turn.");
 	}
 	if (job.kind === "reminder") {
-		return `A reminder you scheduled is going off now. Deliver it to me plainly: “${job.prompt}”.`;
+		return `The reminder the member scheduled is going off now. Deliver it to the member plainly, as your own message in this conversation: “${job.prompt}”.`;
 	}
-	return `Your scheduled job is running now. Do its work fresh from the live context and your tools — never a stored copy — then write the result to me. The job's instruction: “${job.prompt}”.`;
+	return `Your scheduled job is running now. Do its work fresh from the live context and your tools — never a stored copy — then deliver the result to the member as your own message in this conversation. The job's instruction: “${job.prompt}”.`;
 }
 
 /**
@@ -280,7 +282,11 @@ export class JobsService {
 	 *   fire?: ((job: object) => Promise<object>) | null,
 	 *     The fire seam: the agent-initiated turn of record (bound once the
 	 *     assembly finishes building the conversation service — a lazy wire,
-	 *     never a parallel path). Absent → the scheduler holds (a hub that
+	 *     never a parallel path). The job row carries its provenance of
+	 *     record (jobId, conversationId — the conversation it was scheduled
+	 *     from, PORCH-194 ac-7); the seam rides the conversation's
+	 *     scheduled-fire path (the trigger envelope), never a member send.
+	 *     Absent → the scheduler holds (a hub that
 	 *     never wires the seam records the hold, never a fake fire).
 	 *   now?: () => string,
 	 * }} deps
@@ -356,9 +362,12 @@ export class JobsService {
 	/**
 	 * The creation path of record — the agent tool surface and the member
 	 * surface both ride it. Member-scoped: the job carries ONLY its actor's
-	 * member id. A disabled family refuses plainly and stores nothing.
+	 * member id, and the conversation it was scheduled from (its fire's
+	 * provenance of record, PORCH-194 ac-7 — the tool authority's session;
+	 * null only where no session context ever existed). A disabled family
+	 * refuses plainly and stores nothing.
 	 */
-	async create({ actorDid, kind, prompt, schedule, timezone = null }) {
+	async create({ actorDid, kind, prompt, schedule, timezone = null, conversationId = null }) {
 		if (typeof actorDid !== "string" || !actorDid) {
 			fail("E_VALIDATION", "Every job names its member.");
 		}
@@ -369,6 +378,9 @@ export class JobsService {
 			fail("E_JOB_BODY", "A job carries what the agent runs when it fires — the prompt is required.");
 		}
 		const tz = this.#assertTimezone(timezone);
+		if (conversationId != null && (typeof conversationId !== "string" || !conversationId.trim())) {
+			fail("E_JOB_BODY", "A job's originating conversation names a real conversation id (or carries none).");
+		}
 		const nowMs = new Date(this.now()).getTime();
 		const first = this.#assertSchedule({ kind, schedule, timezone: tz }, nowMs);
 		const at = this.now();
@@ -379,6 +391,7 @@ export class JobsService {
 			prompt: prompt.trim(),
 			schedule: schedule.trim(),
 			timezone: tz,
+			conversationId: conversationId != null ? conversationId.trim() : null,
 			active: true,
 			nextRunAt: new Date(first).toISOString(),
 			lastRunAt: null,
@@ -390,7 +403,7 @@ export class JobsService {
 		await this.audit.record({
 			type: "job-created",
 			actorIdentityRef: actorDid,
-			detail: { jobId: row._id, kind, schedule: row.schedule, timezone: tz, via: "schedule-job" },
+			detail: { jobId: row._id, kind, schedule: row.schedule, timezone: tz, conversationId: row.conversationId, via: "schedule-job" },
 			outcome: "recorded",
 		});
 		return { job: row };

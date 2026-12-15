@@ -285,19 +285,24 @@ test("job_schedule registers through the contract + gate composition (both assem
   assert.equal(impl.length, 1);
   assert.equal(impl[0].name, "job_schedule");
 
-  // A direct call through the gate seam creates an audited member-scoped job.
+  // A direct call through the gate seam creates an audited member-scoped job,
+  // its provenance of record the conversation it was scheduled from
+  // (PORCH-194 ac-7 — the tool authority's session).
   const created = await hub.mod.toolRegistry.execute("job_schedule", {
     kind: "reminder",
     prompt: "call mom",
     schedule: "2026-12-14T13:30",
     timezone: "America/New_York",
-  }, { memberId: "did:porch:alice", scopes: [] });
+  }, { memberId: "did:porch:alice", scopes: [], sessionId: "cv_evening" });
   const answer = await created;
   assert.equal(answer?.job?.memberId, undefined, "the registry's answer carries the family projection");
   const listed = await hub.mod.jobsService.list("did:porch:alice");
   assert.equal(listed.length, 1);
   assert.equal(listed[0].prompt, "call mom");
   assert.equal(listed[0].timezone, "America/New_York");
+  // The fire targets this originating conversation (the envelope law).
+  const storeRow = await hub.mod.jobsService.jobs.findOne({ _id: listed[0].jobId });
+  assert.equal(storeRow.conversationId, "cv_evening");
   assert.ok(token, "the vertical's token seam rides the fixture");
 
   // A bad schedule refuses plainly (nothing stores).

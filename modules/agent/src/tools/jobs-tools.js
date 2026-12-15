@@ -39,6 +39,11 @@ export function createJobsTools({ jobs }) {
 					prompt: args.prompt,
 					schedule: args.schedule,
 					timezone: args.timezone ?? null,
+					// The job's provenance of record (PORCH-194 ac-7): the
+					// conversation the schedule call was made in — the tool
+					// authority carries the acting turn's session — so the fire
+					// lands its reply in the originating conversation.
+					conversationId: authority?.sessionId ?? null,
 				});
 				return { job: jobProjection(created.job) };
 			},

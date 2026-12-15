@@ -100,8 +100,11 @@ async function memberSession(hub: { db: { collection: (name: string) => { insert
 
 /** The jobs conversation provider of record: the scripted provider injected
  * through the SAME public assemble options the hub owns — it declares the
- * recorded tool set per call and branches on the turn's live composition. */
-function jobsProvider(ledger: { declared: string[][]; served: string[] }) {
+ * recorded tool set per call and branches on the turn's live composition.
+ * The fire turns are detected by their trigger envelope (it rides the
+ * system composition; no member message ever carries the fire), and the
+ * envelope is captured for the provenance assertions (ac-6). */
+function jobsProvider(ledger: { declared: string[][]; served: string[]; triggered: string[] }) {
 	let expectRecap = false;
 	return {
 		name: "jobs-scripted",
@@ -109,6 +112,7 @@ function jobsProvider(ledger: { declared: string[][]; served: string[] }) {
 		complete: async (request: { messages?: Array<Json>; tools?: Array<{ name: string }>; modelId?: string }) => {
 			ledger.declared.push((request.tools ?? []).map((tool) => tool.name));
 			const messages = request.messages ?? [];
+			const system = String((messages[0] ?? {}).content ?? "");
 			const last = String((messages[messages.length - 1] ?? {}).content ?? "");
 			if (expectRecap) {
 				// The follow-up composition after the fire's tool call answered:
@@ -122,16 +126,25 @@ function jobsProvider(ledger: { declared: string[][]; served: string[] }) {
 				ledger.served.push(`recap:${line}`);
 				return { text: `Live recap from this very run: ${line}`, modelId: request.modelId };
 			}
-			if (/A reminder you scheduled is going off now/.test(last)) {
-				ledger.served.push("reminder");
-				return { text: "Bins go out Sunday night — don't forget.", modelId: request.modelId };
-			}
-			if (/Your scheduled job is running now/.test(last)) {
-				// The recurring fire's own fresh work: live tool use, composed
-				// at run time (never a stored snapshot).
-				ledger.served.push("fire-tools");
-				expectRecap = true;
-				return { text: "", toolCalls: [{ name: "web_search", args: { query: "sunday bins schedule" } }], modelId: request.modelId };
+			// The trigger-envelope branch (PORCH-194): the fire arrives as the
+			// invisible system composition — the structured envelope carries
+			// job id + originating conversation id.
+			const envelope = /Scheduled-job trigger envelope/.test(system) ? (system.match(/\{"kind":"scheduled-job".*\}/)?.[0] ?? null) : null;
+			if (envelope) {
+				ledger.triggered.push(envelope);
+				if (/The reminder the member scheduled is going off now/.test(system)) {
+					ledger.served.push("reminder");
+					return { text: "Bins go out Sunday night — don't forget.", modelId: request.modelId };
+				}
+				if (/Your scheduled job is running now/.test(system)) {
+					// The recurring fire's own fresh work: live tool use, composed
+					// at run time (never a stored snapshot).
+					ledger.served.push("fire-tools");
+					expectRecap = true;
+					return { text: "", toolCalls: [{ name: "web_search", args: { query: "sunday bins schedule" } }], modelId: request.modelId };
+				}
+				ledger.served.push("plain");
+				return { text: "settled", modelId: request.modelId };
 			}
 			if (/schedule a reminder about bins/i.test(last)) {
 				ledger.served.push("schedule");
@@ -161,7 +174,7 @@ function jobsProvider(ledger: { declared: string[][]; served: string[] }) {
 	};
 }
 
-async function setupWorld(t: { after(fn: () => unknown): unknown }, ledger = { declared: [] as string[][], served: [] as string[] }) {
+async function setupWorld(t: { after(fn: () => unknown): unknown }, ledger = { declared: [] as string[][], served: [] as string[], triggered: [] as string[] }) {
 	const hub = testHub();
 	t.after(hub.close);
 	const port = await hub.port;
@@ -245,9 +258,10 @@ async function setupWorld(t: { after(fn: () => unknown): unknown }, ledger = { d
 	const jobsStore = hub.db as unknown as {
 		collection(name: string): {
 			updateOne(filter: object, update: object): Promise<unknown>;
+			findOne(filter: object): Promise<unknown>;
 		} & { insertOne(row: object): Promise<unknown> };
 	};
-	return { hub, port, owner, member, call, callAs, agentModule, jobsStore };
+	return { hub, port, owner, member, call, callAs, agentModule, jobsStore, ledger };
 }
 
 test("PORCH-194 ac-1: a reminder set in conversation lands as an agent message at its time, interpreted in the member's browser timezone", async (t) => {
@@ -272,7 +286,9 @@ test("PORCH-194 ac-1: a reminder set in conversation lands as an agent message a
 	assert.deepEqual(await jobs.tick(Date.UTC(2026, 11, 14, 18, 29)), { fired: 0, skipped: 0, held: null });
 
 	// At the time: the fire lands the agent message in the member's
-	// standing conversation (the same send seam and fan-out family).
+	// originating conversation (the standing one here) through the trigger
+	// envelope — never a member send.
+	const userCountBeforeFire = ((await world.agentModule.conversationService.surface(member.did)).entries as Array<Json>).filter((entry) => entry.role === "user").length;
 	const beat = await jobs.tick(Date.UTC(2026, 11, 14, 18, 30, 10));
 	assert.equal(beat.fired, 1, "the reminder fired at its time");
 
@@ -281,8 +297,12 @@ test("PORCH-194 ac-1: a reminder set in conversation lands as an agent message a
 	const entries = surface.entries as Array<Json>;
 	const agentRows = entries.filter((entry) => entry.role === "agent").map((entry) => String(entry.text));
 	assert.ok(agentRows.some((text) => /Bins go out Sunday night/.test(text)), `the reminder's agent message lands: ${JSON.stringify(agentRows)}`);
-	const userRows = entries.filter((entry) => entry.role === "user").map((entry) => String(entry.text));
-	assert.ok(userRows.some((text) => text.includes("A reminder you scheduled is going off now")), "the fire's own composition is the turn of record");
+	// The trigger envelope law: the fire never rides a member message — the
+	// fire-time window appended zero user entries, and the instruction
+	// copy renders nowhere in the transcript.
+	const userCountAfterFire = entries.filter((entry) => entry.role === "user").length;
+	assert.equal(userCountAfterFire, userCountBeforeFire, "the fire appended zero user entries");
+	assert.ok(!entries.some((entry) => typeof entry.text === "string" && (/reminder the member scheduled|Your scheduled job is running|Bins out Sunday night/.test(String(entry.text)) && entry.role === "user")), "the fire's instruction renders nowhere as a member message");
 
 	// The one-shot reminder is consumed; the audit row of record stands.
 	const after = (await jobs.list(member.did))[0];
@@ -290,6 +310,15 @@ test("PORCH-194 ac-1: a reminder set in conversation lands as an agent message a
 	assert.equal(after.nextRunAt, null);
 	const rows = (await world.agentModule.auditService.list({ limit: 100 })).rows;
 	assert.ok(rows.some((row: Json) => row.type === "job-fired" && (row.detail as Json).jobId === job.jobId));
+	// The structured trigger envelope of record: exactly one captured
+	// firing, provenance-bound to the job and the conversation it was
+	// scheduled from (ac-6).
+	assert.equal(world.ledger.triggered.length, 1, "exactly one firing rode the envelope");
+	const envelope = JSON.parse(world.ledger.triggered[0]) as Json;
+	assert.equal(envelope.kind, "scheduled-job");
+	assert.equal(envelope.jobId, job.jobId);
+	assert.equal(envelope.conversationId, "default", "the originating conversation rides the provenance");
+	assert.ok(world.ledger.served.includes("reminder"));
 	// The late beat never re-fires (no catch-up).
 	assert.deepEqual(await jobs.tick(Date.UTC(2026, 11, 14, 19, 0)), { fired: 0, skipped: 0, held: null });
 });
@@ -308,10 +337,6 @@ test("PORCH-194 ac-2: a recurring job fires fresh work with live tool use under 
 
 	// The scheduler's beat on the fire time: fresh work composed at run
 	// time, tools live under the member's profile and the delegation law.
-	const ledger = { declared: [] as string[][], served: [] as string[] };
-	void ledger;
-	const servedBefore = (world.agentModule.jobsService ? null : null);
-	void servedBefore;
 	const beat = await jobs.tick(Date.UTC(2026, 11, 18, 23, 0, 5));
 	assert.equal(beat.fired, 1);
 
@@ -324,6 +349,10 @@ test("PORCH-194 ac-2: a recurring job fires fresh work with live tool use under 
 	assert.equal(outcome.ok, true, "the live web search executed");
 	const answer = [...entries].reverse().find((entry) => entry.role === "agent");
 	assert.match(String(answer?.text), /Live recap from this very run: Bins go out Sunday night \(week 51\)/, "the answer reflects run-time context, not a stored draft");
+	// The trigger envelope law (ac-6): the recurring fire never rides a
+	// member message — the reply is the agent's own run-time message.
+	assert.ok(!entries.some((entry) => entry.role === "user" && /Your scheduled job is running/.test(String(entry.text))), "the fire's instruction is nowhere a member message");
+	assert.equal(world.ledger.triggered.length, 1, "exactly one firing rode the envelope");
 
 	// The row advanced: lastRunAt set, the next Friday computed from the
 	// resume moment; the audit row of record stands.
@@ -334,6 +363,60 @@ test("PORCH-194 ac-2: a recurring job fires fresh work with live tool use under 
 	assert.ok(rows.some((row: Json) => row.type === "job-fired" && (row.detail as Json).jobId === job.jobId));
 	// A second beat at the same occurrence never re-fires it.
 	assert.deepEqual(await jobs.tick(Date.UTC(2026, 11, 18, 23, 0, 6)), { fired: 0, skipped: 0, held: null });
+});
+
+test("PORCH-194 ac-6 + ac-7 + ac-8: the trigger envelope is invisible and provenance-bound, the reply lands in the originating conversation, and one fire is one execution", async (t) => {
+	const world = await setupWorld(t);
+	const jobs = world.agentModule.jobsService;
+	const member = world.member;
+
+	// A second conversation of record (C1); the member's standing
+	// conversation stays the home base (C2 = the default).
+	const created = await world.agentModule.conversationService.createConversation(member.did, { label: "Errands" });
+	const cv = ((created.conversation as Json).id as string);
+	assert.notEqual(cv, "default");
+
+	// The reminder is created IN C1 (the driving schedule call happens
+	// there); the job's provenance of record binds it to C1.
+	await world.agentModule.conversationService.send({ did: member.did, text: "Remind me — schedule a reminder about bins.", session: cv });
+	const job = (await jobs.list(member.did))[0];
+	assert.ok(job, "the driving turn created the job of record");
+	const storeRow = (await world.jobsStore.collection("member_jobs").findOne({ _id: `job_${String(job.jobId).replace(/^job_/, "")}` })) as Json;
+	assert.equal(storeRow.conversationId, cv, "the job carries the conversation it was scheduled from");
+
+	// The member is meanwhile exchanging in their standing conversation
+	// C2 — from the fire, C2 must receive nothing.
+	await world.agentModule.conversationService.send({ did: member.did, text: "What is on my agenda?" });
+	const c2Before = ((await world.agentModule.conversationService.surface(member.did)).entries as Array<Json>).length;
+	const c1Before = ((await world.agentModule.conversationService.conversationEntries(member.did, cv)).entries as Array<Json>).length;
+
+	// Fire time.
+	const beat = await jobs.tick(Date.UTC(2026, 11, 14, 18, 30, 10));
+	assert.equal(beat.fired, 1, "the reminder fired");
+
+	// ac-7: the agent's reply lands in C1 as a normal run-time agent
+	// message; C2 received nothing.
+	const c1 = ((await world.agentModule.conversationService.conversationEntries(member.did, cv)).entries as Array<Json>).slice(c1Before);
+	assert.ok(c1.some((entry) => entry.role === "agent" && /Bins go out Sunday night/.test(String(entry.text))), "the reply landed in the originating conversation");
+	assert.ok(!c1.some((entry) => entry.role === "user"), "the trigger never rode a member message");
+	const c2After = ((await world.agentModule.conversationService.surface(member.did)).entries as Array<Json>).length;
+	assert.equal(c2After, c2Before, "the standing conversation received nothing from the fire");
+
+	// ac-8: one fire, one execution — exactly one agent entry appended
+	// (one treated turn for this occurrence), exactly one job-fired audit
+	// row, and a second beat never re-fires.
+	assert.equal(c1.filter((entry) => entry.role === "agent").length, 1, "exactly one agent turn treated the occurrence");
+	const fired = (await world.agentModule.auditService.list({ limit: 100 })).rows.filter((row: Json) => row.type === "job-fired" && (row.detail as Json).jobId === job.jobId);
+	assert.equal(fired.length, 1, "exactly one job-fired audit row");
+	assert.deepEqual(await jobs.tick(Date.UTC(2026, 11, 14, 18, 31)), { fired: 0, skipped: 0, held: null });
+
+	// ac-6: the trigger envelope of record — structured, provenance-bound
+	// (job id + originating conversation id), served exactly once.
+	assert.equal(world.ledger.triggered.length, 1);
+	const envelope = JSON.parse(world.ledger.triggered[0]) as Json;
+	assert.equal(envelope.kind, "scheduled-job");
+	assert.equal(envelope.jobId, job.jobId);
+	assert.equal(envelope.conversationId, cv, "the provenance binds the firing to its originating conversation");
 });
 
 test("PORCH-194 ac-4: a downtime spanning a fire time skips forward — zero catch-up messages, the next future occurrence stands", async (t) => {
