@@ -113,3 +113,15 @@ test("the publisher surface of record exposes the live TXT without the announcer
 	assert.deepEqual(announcer.publisher.txt(), { id: "engine-1", name: "Back door", v: "0.5.3" });
 	announcer.stop();
 });
+
+// The default (non-injected) path regression pin (live defect of record,
+// PORCH-170): the engine never announced because announce.js's default import
+// of bonjour-service binds the package NAMESPACE — `new Bonjour()` died with
+// "Bonjour is not a constructor", the state rode only the daemon log, and the
+// hub's scan found nothing. The class of record is the named export; this pin
+// keeps the default path constructible without ever touching real multicast.
+import { bonjourOfRecord } from "../src/announce.js";
+
+test("the default bonjour path builds a constructor — the package namespace never leaks in", () => {
+	assert.equal(typeof bonjourOfRecord, "function", "bonjourOfRecord must be the constructible named export, not the package namespace");
+});

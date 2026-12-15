@@ -6,7 +6,15 @@
 // not LAN presence. Every mDNS failure is stated on the log and swallowed:
 // discovery degrades, the engine never stops.
 
-import Bonjour from "bonjour-service";
+// The class of record is the NAMED export: bonjour-service's default export
+// resolves to the package namespace, not a constructor, so `new Bonjour()`
+// dies with "Bonjour is not a constructor" — announced nowhere, and the hub's
+// scan finds nothing. bonjourOfRecord is exported so the default (non-injected)
+// path has a regression pin (the tests never touch real multicast).
+import { Bonjour } from "bonjour-service";
+
+/** The real, constructible bonjour class the default path builds. */
+export const bonjourOfRecord = Bonjour;
 
 /**
  * Create the engine announcer. The bonjour instance (and its publish/unpublish
