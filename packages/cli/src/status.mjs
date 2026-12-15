@@ -5,7 +5,7 @@ import { join, dirname } from "node:path";
 import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
 import { supervisorRunningState, readChildStateByPaths, hubFallbackState, serverEntryPath } from "./supervisor.mjs";
-import { toolDependencyStatus } from "./tooldeps.mjs";
+import { toolDependencyStatus } from "@porchlight/shared";
 import { home, readJson } from "./state.mjs";
 import { loadHomeConfig, hubJson } from "./httpx.mjs";
 
@@ -106,7 +106,7 @@ export async function run(args = {}) {
 
   // PORCH-189: the tools' dependencies and their states (the tooldeps
   // manifest runtime setup landed; absent = setup has not provisioned yet).
-  const toolDeps = toolDependencyStatus(paths);
+  const toolDeps = toolDependencyStatus(paths.root);
   if (toolDeps) {
     for (const dep of toolDeps) {
       process.stdout.write(

@@ -1,0 +1,117 @@
+// PORCH-200: the owner Tools surface — the pure model exercised directly
+// (row state, dependency lines, activity lines, provisioning status copy),
+// and the wiring contracts as source pins (the settings-shell case, the
+// actions' one read/one flip/one provision, the ruled Tools item). The hub
+// owns every rule; these tests pin honest presentation and the ONE write
+// path per concern.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { join, dirname } from "node:path";
+import {
+	activityLine,
+	dependencyLine,
+	installDependencyOf,
+	provisionStatusLine,
+	toolRowState,
+	familyTimeCopy,
+} from "../src/tools-settings.js";
+
+const webRoot = join(dirname(fileURLToPath(new URL(import.meta.url))), "..");
+const src = async (file) => await readFile(join(webRoot, file), "utf8");
+
+const provisionedRow = (extra = {}) => ({
+	toolKey: "jobs",
+	enabled: true,
+	runnable: true,
+	capabilityLine: "Reminders and recurring agent turns on schedules the member manages.",
+	dependency: { dependency: "scheduler", state: "provisioned", reason: null, installedAt: "2026-12-15T13:00:00.000Z" },
+	recentActivity: [{ type: "gate-flip", by: "did:porch:owner", at: "2026-12-15T10:00:00.000Z", outcome: "recorded" }],
+	...extra,
+});
+
+const missingRow = (extra = {}) => ({
+	toolKey: "pdf",
+	enabled: true,
+	runnable: false,
+	capabilityLine: "Composes text and rich-layout documents as PDFs into the workspace.",
+	dependency: { dependency: "engine", state: "missing", reason: "the headless browser engine has not been provisioned yet — run `porchlight setup`, or use the Install button on the Tools surface.", installedAt: null },
+	recentActivity: [],
+	...extra,
+});
+
+test("the row state rides the dependency of record: failed and missing render warning/error, no state renders nothing", () => {
+	assert.deepEqual(toolRowState(provisionedRow()), { runnable: true, gateEnabled: true, severity: "default", state: "provisioned" });
+	assert.equal(toolRowState(missingRow()).severity, "warning");
+	assert.equal(toolRowState(missingRow({ dependency: { dependency: "engine", state: "failed", reason: "the engine could not install" } })).severity, "error");
+	assert.equal(toolRowState({ toolKey: "search", dependency: null }).state, "none");
+	assert.equal(toolRowState(null).state, "none");
+});
+
+test("the dependency line is the hub's own reason verbatim; provisioned rows carry the stamp; no line is invented", () => {
+	const missing = missingRow();
+	assert.equal(dependencyLine(missing), missing.dependency.reason, "the hub's plain language rides verbatim");
+	assert.equal(dependencyLine(provisionedRow()), "Provisioned 2026-12-15 13:00 UTC.");
+	assert.equal(dependencyLine({ dependency: { state: "provisioned", reason: null, installedAt: null } }), "Provisioned.");
+	// A failed row with a hub reason keeps it; without one, the line names
+	// the retry affordance instead of staying silent.
+	assert.equal(dependencyLine({ dependency: { state: "failed", reason: "the engine could not install: unreachable" } }), "the engine could not install: unreachable");
+	assert.match(dependencyLine({ dependency: { state: "failed", reason: null } }), /Install to try again/);
+	assert.match(dependencyLine({ dependency: null }), /No dependency of record/);
+	// The member-facing fix path is the owner at every turn: a missing
+	// family's line never says "broken", it says what stands between the
+	// member and the tool.
+	assert.match(dependencyLine(missingRow({ dependency: { state: "missing", reason: null } })), /Install to provision/);
+});
+
+test("recent-activity lines name the verb, the actor, and the time — never an anonymous change", () => {
+	assert.match(activityLine({ type: "gate-flip", by: "did:porch:owner", at: "2026-12-15T10:00:00.000Z", outcome: "recorded" }), /^Gate flipped by did:porch:owner · 2026-12-15 10:00 UTC$/);
+	assert.match(activityLine({ type: "install", by: null, at: "2026-12-15T11:00:00.000Z", outcome: "failed" }), /^Install failed by the owner · 2026-12-15 11:00 UTC$/);
+	assert.match(activityLine({ type: "install", by: "did:porch:owner", at: null, outcome: "succeeded" }), /^Install ran by did:porch:owner$/);
+});
+
+test("the provisioning status copy names the run, the live flip, and the failure's retry", () => {
+	assert.match(provisionStatusLine({ dependency: "engine", running: true }), /Provisioning engine…/);
+	assert.match(provisionStatusLine({ dependency: "engine", running: true, startedAt: "x" }), /flip live when it lands/, "the running line promises the honest no-restart flip");
+	assert.match(provisionStatusLine({ dependency: "engine", running: false, state: "ok", finishedAt: "2026-12-15T13:00:00.000Z" }), /finished|next read/);
+	const failed = provisionStatusLine({ dependency: "engine", running: false, state: "failed", reason: "the engine could not install" });
+	assert.match(failed, /failed/);
+	assert.match(failed, /the engine could not install/);
+	assert.match(failed, /Install again to retry/);
+	assert.equal(provisionStatusLine(null), null, "an idle hub renders no provisioning line");
+});
+
+test("the Install affordance targets the FAMILY'S dependency key, never the family key", () => {
+	assert.equal(installDependencyOf(provisionedRow()), "scheduler");
+	assert.equal(installDependencyOf(missingRow()), "engine");
+	assert.equal(installDependencyOf({ toolKey: "search", dependency: null }), null, "a family with no dependency carries no Install");
+});
+
+test("stamps render in plain UTC form (deterministic across devices); unparsable stamps stay verbatim", () => {
+	assert.equal(familyTimeCopy("2026-12-15T13:00:00.000Z"), "2026-12-15 13:00 UTC");
+	assert.equal(familyTimeCopy("not-a-stamp"), "not-a-stamp");
+	assert.equal(familyTimeCopy(""), "");
+});
+
+test("the component wiring pins: the ONE read, the ONE gate write path, and the provision trigger", async () => {
+	const component = await src("src/tools-settings.jsx");
+	// Nothing renders provisioned at half-landing: the Install button hides
+	// while a run is in flight, and the failed state keeps its line.
+	assert.match(component, /provisionRunning \|\| busy/);
+	// The poll rides the surface's own provision status (the ONE read).
+	assert.match(component, /loadToolSurface/);
+	assert.match(component, /setInterval\(\(\) => void read\(\), 1000\)/);
+	// The gate write and the provision write ride the actions' named paths.
+	assert.match(component, /actions\.setToolGate\(row\.toolKey, checked\)/);
+	assert.match(component, /actions\.provisionToolDependency\(dependency\)/);
+
+	const actions = await src("src/agent-actions.js");
+	assert.match(actions, /loadToolSurface: \(\) => request\(connection\(\), "agent\/tool-gates"\)/);
+	assert.match(actions, /setToolGate: \(toolKey, enabled\) => request\(connection\(\), `agent\/tool-gates\/\$\{enc\(toolKey\)\}`/);
+	assert.match(actions, /provisionToolDependency: \(dependency\) => request\(connection\(\), "agent\/tool-gates\/provision"/);
+
+	const shell = await src("src/settings-shell.jsx");
+	assert.match(shell, /case 'ai\/tools':/);
+	assert.match(shell, /ToolSettingsScreen/);
+});

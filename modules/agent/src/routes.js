@@ -84,9 +84,12 @@ export function createAgentRouter({ governance, member }) {
 
   // Owner tool gates (PORCH-189): every family's gate of record with its
   // dependency state + flip history, and the ONE flip write — admin-gated,
-  // audited, applying on the next resolve with no restart.
+  // audited, applying on the next resolve with no restart. PORCH-200: the
+  // provision trigger — the hub's own runtime-setup provisioning for ONE
+  // dependency, owner-gated, audited, single-flight.
   router.get("/tool-gates", governance.listToolGates);
   router.put("/tool-gates/:toolKey", governance.setToolGate);
+  router.post("/tool-gates/provision", governance.provisionToolDependency);
 
   // PORCH-190: the workspace — the member browser (the session mirror) and
   // intake; the owner's per-member quota governance beside the tool gates

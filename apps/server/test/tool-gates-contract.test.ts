@@ -1,22 +1,28 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { sign, generateKeyPairSync } from "node:crypto";
+import { randomUUID, sign, generateKeyPairSync } from "node:crypto";
 import type { KeyObject } from "node:crypto";
-import { DEFAULT_CONFIG, createMemoryStore, normalizeConfig, canonicalJson } from "@porchlight/shared";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DEFAULT_CONFIG, createMemoryStore, normalizeConfig, canonicalJson, saveToolDependencyManifest } from "@porchlight/shared";
 import { MapBackend } from "@porchlight/agent-runtime";
 import { ConversationService, assembleAgentModule } from "@porchlight/agent";
 import { assembleHomeModule } from "@porchlight/home";
 import { BootstrapService } from "../src/services/bootstrap.service.js";
 import { createServer } from "../src/router.js";
+import type { ExpressWithRealtime } from "../src/router.js";
 import type { Probe } from "../src/dependencies.js";
 
 /**
- * PORCH-189 transport + driving contract: the owner tool gates over the
+ * PORCH-189/200 transport + driving contract: the owner tool gates over the
  * running hub (the AI settings family), the declared-set composition with
  * provider payload inspection, the delegation law composing underneath,
- * and the driving turn executing the REAL loop through the registry with
- * executed-call evidence — the registered-but-never-executed class fails
- * the contract.
+ * the driving turn executing the REAL loop through the registry with
+ * executed-call evidence — and the PORCH-200 owner Tools surface: the
+ * pair-7 read shape (capability lines, dependency states, recent activity),
+ * the provision trigger riding the hub's own provisioning seam (single
+ * flight, audit rows), and the owner-only refusals.
  */
 
 interface Json { [key: string]: unknown }
@@ -30,7 +36,10 @@ function mutableConfig() {
 function testHub() {
 	const db = createMemoryStore();
 	const config = mutableConfig();
-	const bootstrap = new BootstrapService(db, config, "/tmp/porchlight-tool-gates-test");
+	// A per-hub temporary home: the tooldeps manifest of record lives under
+	// it (the dependency reporter re-probes it at read).
+	const configDir = mkdtempSync(join(tmpdir(), "porchlight-gates-hub-"));
+	const bootstrap = new BootstrapService(db, config, configDir);
 	const app = createServer({ store: db, readiness: OK_PROBES, config, bootstrap });
 	const { promise, resolve } = Promise.withResolvers<number>();
 	const listener = app.listen(0, () => {
@@ -38,7 +47,15 @@ function testHub() {
 		const port = typeof address === "object" && address ? address.port : 0;
 		resolve(port);
 	});
-	return { db, port: promise, close: () => { listener.closeIdleConnections(); listener.close(); } };
+	let closed = false;
+	const close = () => {
+		if (closed) return;
+		closed = true;
+		listener.closeIdleConnections();
+		listener.close();
+		rmSync(configDir, { recursive: true, force: true });
+	};
+	return { db, configDir, port: promise, close, provisionService: (app as ExpressWithRealtime).agentToolProvisionService ?? null };
 }
 
 type DevicePair = { deviceId: string; privateKey: KeyObject; publicKeyJwk: Json };
@@ -83,12 +100,44 @@ interface TestAssembly {
 	egressFetch?: FetchLike;
 }
 
+/** The driving `call` over the running hub (module-level helper for seeding flows). */
+const rpc = async (hub: { port: Promise<number> }, path: string, method = "GET", payload: object | null = null, headers: Record<string, string> | null = null): Promise<{ status: number; body: Json }> => {
+	const port = await hub.port;
+	const res = await fetch(`http://127.0.0.1:${port}${path}`, {
+		method,
+		headers: headers ?? { "content-type": "application/json" },
+		...(payload === null ? {} : { body: JSON.stringify(payload) }),
+	});
+	const text = await res.text();
+	const body = (text ? JSON.parse(text) : {}) as Json;
+	return { status: res.status, body };
+};
+
+/** A plain member with her own identity + device (the owner-only surface's refused viewer). */
+async function seedMember(hub: { db: ReturnType<typeof createMemoryStore>; port: Promise<number> }, did: string, pair: DevicePair, name: string): Promise<{ token: string; did: string }> {
+	await (hub.db as { collection(name: string): { insertOne(row: Json): Promise<unknown> } }).collection("identities").insertOne({
+		_id: `ident_${randomUUID()}`, did, actorType: "human", displayName: name, email: null, handle: null,
+		profile: {}, homingStatus: "home", migratedToIssuer: null, createdAt: new Date().toISOString(),
+	});
+	await (hub.db as { collection(name: string): { insertOne(row: Json): Promise<unknown> } }).collection("device_registrations").insertOne({
+		_id: `reg_${randomUUID()}`, did, deviceId: pair.deviceId, label: null, publicKeyJwk: pair.publicKeyJwk, createdBy: "agent", status: "active", revokedAt: null, createdAt: new Date().toISOString(),
+	});
+	const challenge = await rpc(hub, "/api/identity/session/challenge", "POST", { did });
+	const session = await rpc(hub, "/api/identity/session", "POST", {
+		did, deviceId: pair.deviceId, nonce: challenge.body.nonce, signature: sign(null, Buffer.from(challenge.body.nonce as string, "utf8"), pair.privateKey).toString("base64url"),
+	});
+	assert.equal(session.status, 201, `member session failed: ${JSON.stringify(session.body)}`);
+	return { token: session.body.accessToken as string, did };
+}
+
 async function setupWorld(t: { after(fn: () => unknown): unknown }, assembly: TestAssembly = {}) {
 	const hub = testHub();
 	t.after(hub.close);
 	const port = await hub.port;
 	const pair = homePair("gates-dev-1");
 	const owner = await homeSession(hub, pair);
+	const memberPair = homePair("gates-dev-2");
+	const member = await seedMember(hub, "did:porch:june", memberPair, "June");
 	const auth = { "content-type": "application/json", authorization: `Bearer ${owner.token}` };
 
 	// The owner's home with one device (the home tool family of record).
@@ -132,7 +181,7 @@ async function setupWorld(t: { after(fn: () => unknown): unknown }, assembly: Te
 		return { status: res.status, body };
 	};
 
-	return { hub, port, owner, call, homeId, agentModule };
+	return { hub, port, owner, member, call, homeId, agentModule };
 }
 
 /** A capturing scripted provider: records the declared tool set the loop handed it for each scripted response (provider payload inspection). */
@@ -162,7 +211,13 @@ test("PORCH-189 ac-1: the owner's tool-gate surface renders every family, the fl
 		families.map((f) => f.toolKey as string).sort(),
 		["fetch", "image", "jobs", "pdf", "reader", "search", "social", "workspace"],
 	);
-	assert.equal(families.every((f) => f.enabled === true && f.runnable === true), true, "defaults: every family enabled and runnable");
+	// Defaults: every family's gate of record is enabled; every family
+	// carries its plain-language capability line. The dependency states
+	// ride the manifest of record (tested in PORCH-200's surface tests).
+	assert.equal(families.every((f) => f.enabled === true), true, "defaults: every family's gate enabled");
+	assert.equal(families.every((f) => typeof f.capabilityLine === "string" && (f.capabilityLine as string).length > 0), true, "every family names what it does");
+	const noDependency = (f: Json) => f.dependency === null;
+	assert.ok((families.filter(noDependency)).every((f) => f.runnable === true), "a family with no dependency state rides its gate alone");
 
 	const flip = await world.call("/api/agent/tool-gates/search", "PUT", { enabled: false });
 	assert.equal(flip.status, 200);
@@ -279,4 +334,148 @@ test("PORCH-189 ac-1 + ac-6: the driving turn — provider payload inspection, e
 	assert.equal((refusalRows[0].detail as Json).via, "agent-tool");
 	const flipRows = rows.filter((r) => r.type === "tool-gate-flip");
 	assert.equal(flipRows.length, 2, "both flips (off and on) landed their audited rows");
+});
+
+test("PORCH-200 ac-1: an unprovisioned engine renders the pdf + reader (and workspace) rows disabled-with-reason, every row carrying gate + dependency state in plain language", async (t) => {
+	const world = await setupWorld(t);
+	const read = await world.call("/api/agent/tool-gates");
+	assert.equal(read.status, 200);
+	const families = read.body.families as Json[];
+	const byKey = new Map(families.map((f) => [f.toolKey as string, f]));
+
+	// The hub has provisioned nothing (no manifest): the engine-consuming
+	// families render their honest disabled-with-reason state — the Install
+	// affordance's job is exactly this state (provision route below).
+	for (const key of ["pdf", "reader", "workspace"]) {
+		const row = byKey.get(key) as Json;
+		assert.equal(row.runnable, false, `${key} cannot render provisioned here`);
+		const dependency = row.dependency as Json;
+		assert.equal(dependency.state, "missing");
+		assert.match(String(dependency.reason), /has not been provisioned yet/, `${key}'s plain-language reason names the state and the fix`);
+	}
+	// The families with no dependency of record show their gate + no dependency line.
+	for (const key of ["search", "fetch", "image", "social"]) {
+		const row = byKey.get(key) as Json;
+		assert.equal(row.dependency, null);
+		assert.equal(row.runnable, true);
+	}
+	// Every row carries the surface truths: gate fields + capability line +
+	// activity array of record.
+	for (const row of families) {
+		assert.equal(typeof row.enabled, "boolean");
+		assert.equal(typeof row.capabilityLine, "string");
+		assert.ok(Array.isArray(row.recentActivity));
+	}
+
+	// An engine install that FAILED (manifest row of record) renders the
+	// failed-with-reason state — nothing claims provisioned at half-landing.
+	saveToolDependencyManifest(world.hub.configDir, {
+		engine: { state: "failed", reason: "the headless browser engine could not install: the download is unreachable" },
+	});
+	const failedRead = await world.call("/api/agent/tool-gates");
+	const pdf = (((failedRead.body.families as Json[]).find((f) => f.toolKey === "pdf")) ?? {}) as Json;
+	const pdfDependency = pdf.dependency as Json;
+	assert.equal(pdfDependency.state, "failed");
+	assert.match(String(pdfDependency.reason), /could not install/);
+
+	// A provisioned row reads back with its installedAt stamp (no recorded
+	// binary path — the state stands on the manifest row alone; the
+	// path-existence re-probe applies to rows that record a path).
+	saveToolDependencyManifest(world.hub.configDir, {
+		engine: { state: "ok", at: "2026-12-15T13:00:00.000Z" },
+	});
+	const provisionedRead = await world.call("/api/agent/tool-gates");
+	const reader = (((provisionedRead.body.families as Json[]).find((f) => f.toolKey === "reader")) ?? {}) as Json;
+	const readerDependency = reader.dependency as Json;
+	assert.equal(readerDependency.state, "provisioned", "the failed run's retry flipped the state live");
+	assert.equal(readerDependency.installedAt, "2026-12-15T13:00:00.000Z");
+	assert.equal(reader.runnable, true, "the family enables on the next read with no restart");
+});
+
+test("PORCH-200 ac-2: the provision trigger runs the hub's own provisioning for one dependency — live flip + audit rows (and ac-6: an unknown dependency refuses)", async (t) => {
+	const world = await setupWorld(t);
+	// The route seam is the REAL runtime-setup provisioning (shared
+	// ensureToolDependency over this closure): `parsers` resolves locally —
+	// no network, no sidecar.
+	const provision = await world.call("/api/agent/tool-gates/provision", "POST", { dependency: "parsers" });
+	assert.equal(provision.status, 200);
+	assert.equal(provision.body.accepted, true);
+	assert.equal(provision.body.dependency, "parsers");
+	assert.ok(typeof provision.body.startedAt === "string" && provision.body.startedAt.length > 0, "the acceptance carries the started stamp");
+	await world.hub.provisionService!.settling;
+
+	// The dependency state flipped live; the family renders its BLOCKING
+	// dependency of record (the workspace consumes engine AND parsers —
+	// parsers provisioned, the unprovisioned engine still refuses its
+	// provisioned claim).
+	const read = await world.call("/api/agent/tool-gates");
+	const workspace = (((read.body.families as Json[]).find((f) => f.toolKey === "workspace")) ?? {}) as Json;
+	const dependency = workspace.dependency as Json;
+	assert.deepEqual(dependency.dependency, "engine", "the family's blocking dependency of record renders");
+	assert.equal(dependency.state, "missing", "the workspace still rides the unprovisioned engine");
+	assert.ok(dependency.reason && String(dependency.reason).length > 0);
+
+	// The audit rows of record: the attempt lands actor + dependency + outcome.
+	const rows = (await world.agentModule.auditService!.list({ limit: 100 })).rows.filter((r) => r.type === "tool-dependency-install");
+	assert.equal(rows.length, 1);
+	assert.equal(rows[0].actorIdentityRef, world.owner.did);
+	assert.deepEqual(rows[0].detail, { dependency: "parsers", state: "ok" });
+	assert.equal(rows[0].outcome, "succeeded");
+
+	// The manifest of record flipped live (the CLI's `porchlight status`
+	// reads the SAME manifest): re-assert via the module's own provider.
+	const providerRead = await world.agentModule.toolGateService!.surface();
+	const workspaceModule = providerRead.families.find((f) => f.toolKey === "workspace");
+	assert.ok(workspaceModule);
+	// An unknown dependency refuses plainly (the family vocabulary is not
+	// the dependency vocabulary).
+	const unknown = await world.call("/api/agent/tool-gates/provision", "POST", { dependency: "search" });
+	assert.equal(unknown.status, 400);
+	assert.match(String(unknown.body.error), /Unknown tool dependency/);
+});
+
+test("PORCH-200 ac-3: after a failed engine run the failed-with-reason state stands and the Install affordance frees for another run", async (t) => {
+	const world = await setupWorld(t);
+	const provision = await world.call("/api/agent/tool-gates/provision", "POST", { dependency: "scheduler" });
+	assert.equal(provision.status, 200);
+	await world.hub.provisionService!.settling;
+	assert.equal(world.hub.provisionService!.status()!.running, false, "the service is free for retry once nothing runs");
+
+	// The engine manifest row of record says failed (the setup law landed it
+	// in the ac-1 test scenario): the second run (scheduler here) proceeds
+	// despite the engine's failed state — nothing half-landed blocks the
+	// operator, and the failed family keeps its reason.
+	saveToolDependencyManifest(world.hub.configDir, {
+		engine: { state: "failed", reason: "the headless browser engine could not install: the download is unreachable" },
+		scheduler: { state: "ok", at: "2026-12-15T14:00:00.000Z" },
+	});
+	const read = await world.call("/api/agent/tool-gates");
+	const reader = (((read.body.families as Json[]).find((f) => f.toolKey === "reader")) ?? {}) as Json;
+	assert.equal((reader.dependency as Json).state, "failed", "the failed state of record still renders with its reason");
+	const jobs = (((read.body.families as Json[]).find((f) => f.toolKey === "jobs")) ?? {}) as Json;
+	assert.equal((jobs.dependency as Json).state, "provisioned", "the provisioned dependency renders provisioned");
+	assert.equal(jobs.runnable, true);
+});
+
+test("PORCH-200 ac-5: member sessions refuse the surface read, the gate write, and the provision call", async (t) => {
+	const world = await setupWorld(t);
+	const memberAuth = { "content-type": "application/json", authorization: `Bearer ${world.member.token}` };
+	const memberCall = async (path: string, method: string, payload: object | null) => {
+		const res = await fetch(`http://127.0.0.1:${await world.port}${path}`, { method, headers: memberAuth, ...(payload === null ? {} : { body: JSON.stringify(payload) }) });
+		return { status: res.status, body: (await res.json()) as Json };
+	};
+	const refusedRead = await memberCall("/api/agent/tool-gates", "GET", null);
+	assert.equal(refusedRead.status, 403);
+	assert.match(String(refusedRead.body.error), /hub admin/, "the refusal names the owner as the fix path");
+	const refusedFlip = await memberCall("/api/agent/tool-gates/search", "PUT", { enabled: false });
+	assert.equal(refusedFlip.status, 403);
+	assert.match(String(refusedFlip.body.error), /hub admin/);
+	const refusedProvision = await memberCall("/api/agent/tool-gates/provision", "POST", { dependency: "engine" });
+	assert.equal(refusedProvision.status, 403);
+	assert.match(String(refusedProvision.body.error), /hub admin/);
+
+	// Nothing happened: no flip row, no install row, no run in flight.
+	const rows = (await world.agentModule.auditService!.list({ limit: 100 })).rows;
+	assert.equal(rows.filter((r) => r.type === "tool-gate-flip" || r.type === "tool-dependency-install").length, 0);
+	assert.equal(world.hub.provisionService!.status(), null);
 });

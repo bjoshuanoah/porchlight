@@ -28,6 +28,7 @@ import { Overwatch } from "./overwatch.jsx";
 import { Watchlists } from "./watchlists.jsx";
 import { People } from "./people.jsx";
 import { Agent, MemberAgentSettings } from "./agent.jsx";
+import ToolSettingsScreen from "./tools-settings.jsx";
 
 function SurfaceVisibilitySettings({ data, actions }) {
   const [error, setError] = useState("");
@@ -105,6 +106,9 @@ function SettingsItem({ group, item, data, actions, navigate }) {
       return <Agent data={data} actions={actions} navigate={navigate} scope="agents" />;
     case 'ai/llm-settings':
       return <Agent data={data} actions={actions} navigate={navigate} scope="llm" />;
+    case 'ai/tools':
+      // PORCH-200: the owner tool families — gate, dependency, Install.
+      return <ToolSettingsScreen actions={actions} />;
     default:
       return <Typography color="text.secondary">This settings section is not available yet.</Typography>;
   }

@@ -1,4 +1,21 @@
 import { TOOL_GATE_FAMILIES } from "@porchlight/agent-runtime";
+import { TOOL_DEPENDENCY_CONSUMERS } from "@porchlight/shared";
+
+/**
+ * The one-line capability description per owner-gate family (the Tools
+ * surface's plain-language line; the presentation text of record for pair
+ * 7 — the machinery stays pair-1's).
+ */
+export const TOOL_FAMILY_CAPABILITIES = Object.freeze({
+	workspace: "The member agent's own file store — list, read, write, delete, parse, and deliver files.",
+	search: "Web search on a free provider — titles, links, and snippets.",
+	fetch: "Full HTTP requests the agent makes for its member — method, URL, headers, body.",
+	reader: "Loads JavaScript-heavy pages and returns readable text — a reader, never an actor.",
+	pdf: "Composes text and rich-layout documents as PDFs into the workspace.",
+	image: "Generates images locally and lands model file output in the workspace.",
+	social: "Reads what the member can see and drafts posts the member publishes.",
+	jobs: "Reminders and recurring agent turns on schedules the member manages.",
+});
 
 /**
  * The owner tool gates (PORCH-189, PORCH-I-013 pair 1): one ToolGate
@@ -24,11 +41,11 @@ export class ToolGateService {
 	 * @param {import("./audit.service.js").AgentAuditService} audit
 	 * @param {{ isAdmin: (did: string) => Promise<boolean> | boolean, actorDid: string }} flip identity
 	 * @param {() => string} [now]
-	 * @param {(() => Promise<Array<{ toolKey: string, dependency: string, state: "ok" | "down", reason: string | null }>>) | null} [dependencies]
+	 * @param {(() => Promise<Array<{ toolKey: string, dependency: string, state: "provisioned" | "missing" | "failed", reason: string | null, installedAt: string | null }>>) | null} [dependencies]
 	 *   The tool-dependency state provider of record (runtime-setup
-	 *   provisioning reports here): when a family's dependency is down, the
-	 *   gate surface renders that family's disabled-with-reason state — the
-	 *   owner gate never claims a tool that cannot run.
+	 *   provisioning reports here): when a family's dependency is missing or
+	 *   failed, the gate surface renders that family's disabled-with-reason
+	 *   state — the owner gate never claims a tool that cannot run.
 	 */
 	constructor(gates, audit, { isAdmin = null, dependencies = null } = {}, now = defaultNow) {
 		if (!gates || typeof gates.findOne !== "function" || typeof gates.insertOne !== "function") {
@@ -64,7 +81,7 @@ export class ToolGateService {
 		return doc ? !!doc.enabled : true; // no document = the family's enabled default
 	}
 
-	/** The full owner surface: every family's gate of record with its dependency state and its flip history, newest first. */
+	/** The full owner surface: every family's gate of record, its capability line, its dependency state of record, and its recent activity from the audit family — all read live from the pair-1 documents, never a parallel copy. */
 	async surface() {
 		const familyRows = await Promise.all(
 			TOOL_GATE_FAMILIES.map(async (toolKey) => {
@@ -78,29 +95,57 @@ export class ToolGateService {
 			}),
 		);
 		const dependencyRows = (await this.dependencies?.()) ?? [];
-		const byFamily = new Map(dependencyRows.map((row) => [row.toolKey, row]));
+		// A family can consume more than one dependency (the workspace rides
+		// engine AND parsers): the family's rendered dependency of record is
+		// the most BLOCKING one — failed beats missing beats provisioned,
+		// first-seen wins a tie — because that is the state the owner acts on.
+		const BLOCKING_ORDER = { provisioned: 0, missing: 1, failed: 2 };
+		const byFamily = new Map();
+		for (const row of dependencyRows) {
+			const existing = byFamily.get(row.toolKey);
+			if (!existing || (BLOCKING_ORDER[row.state] ?? 0) > (BLOCKING_ORDER[existing.state] ?? 0)) {
+				byFamily.set(row.toolKey, row);
+			}
+		}
+		const auditRows = (await this.audit.list({ limit: 500 })).rows;
+		const isFamilyRow = (row, toolKey) => {
+			if (row.type === "tool-gate-flip") return row.detail?.toolKey === toolKey;
+			if (row.type === "tool-dependency-install") return TOOL_DEPENDENCY_CONSUMERS[row.detail?.dependency]?.includes(toolKey) ?? false;
+			return false;
+		};
 		return {
 			families: familyRows.map((row) => {
 				const dependency = byFamily.get(row.toolKey) ?? null;
 				return {
 					...row,
+					capabilityLine: TOOL_FAMILY_CAPABILITIES[row.toolKey] ?? null,
 					// The owner gate never claims a tool that cannot run: a
-					// dependency-down family renders its disabled state with the
-					// plain reason, enabled or not.
-					runnable: row.enabled && (!dependency || dependency.state === "ok"),
+					// dependency-missing or failed family renders its disabled state
+					// with the plain reason, enabled or not.
+					runnable: row.enabled && (!dependency || dependency.state === "provisioned"),
 					dependency: dependency
-						? { dependency: dependency.dependency, state: dependency.state, reason: dependency.reason }
+						? {
+							dependency: dependency.dependency,
+							state: dependency.state,
+							reason: dependency.reason,
+							installedAt: dependency.installedAt ?? null,
+						}
 						: null,
+					// The recent flips and installs that touch this family, with
+					// their actor and time (the audit family of record; newest first).
+					recentActivity: auditRows
+						.filter((auditRow) => isFamilyRow(auditRow, row.toolKey))
+						.slice(0, 5)
+						.map((auditRow) => ({
+							type: auditRow.type === "tool-gate-flip" ? "gate-flip" : "install",
+							by: auditRow.actorIdentityRef ?? null,
+							at: auditRow.at,
+							outcome: auditRow.outcome ?? null,
+						})),
 				};
 			}),
-			history: await this.flipHistory({ limit: 20 }),
+			history: auditRows.filter((row) => row.type === "tool-gate-flip").slice(0, 20),
 		};
-	}
-
-	/** The recent flip rows of record (the surface's history), newest first. */
-	async flipHistory({ limit = 20 } = {}) {
-		const { rows } = await this.audit.list({ limit: 500 });
-		return rows.filter((row) => row.type === "tool-gate-flip").slice(0, Math.max(1, limit));
 	}
 
 	/** The owner flips one gate: the write of record + its audited flip row. */

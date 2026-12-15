@@ -18,6 +18,7 @@ export { PERSONALITY_GUIDE_LAW, PERSONALITY_DRAFT_OPEN, PERSONALITY_DRAFT_CLOSE,
 export { createHubInferenceProviders } from "./inference/providers.js";
 export { ToolDelegationService, HOME_TOOLS, createHomeTools } from "./tools/delegation.service.js";
 export { ToolGateService } from "./services/tool-gates.service.js";
+export { ToolProvisionService } from "./services/tool-provision.service.js";
 export { ManagedEgressService, DEFAULT_MAX_BYTES, DEFAULT_TIMEOUT_MS } from "./services/egress.service.js";
 export { createGatedTool } from "./tools/gates.js";
 export { SOCIAL_TOOLS, SOCIAL_GATE_KEY, createSocialTools } from "./tools/social-tools.js";

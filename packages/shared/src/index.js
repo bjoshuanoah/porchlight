@@ -4,9 +4,10 @@
  * It does NOT contain identity or social models.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
+import { createRequire } from "node:module";
 
 export const DOMAIN = "porchlight";
 
@@ -422,6 +423,222 @@ export const TOOL_DEPENDENCY_CONSUMERS = Object.freeze({
   parsers: ["workspace"],
   scheduler: ["jobs"],
 });
+
+/* PORCH-200: runtime-setup provisioning of the tools' dependencies — the
+ * same functions `porchlight setup` runs (the CLI stays the full entrance),
+ * moved here so the hub invokes them in-process from the owner tool
+ * surface. One dependency at a time; every run records its row in the
+ * manifest of record (<root>/state/tooldeps.json). A failing install never
+ * half-lands: the row lands `failed` with the plain reason, nothing claims
+ * provisioned, and the owner's Install affordance remains for retry. */
+const ENGINE_BROWSERS_DIRNAME = "playwright";
+const ENGINE_MARKER = "chrome-headless-shell";
+
+/**
+ * The workspace parse seam's parser packages of record (PORCH-190; npm-only,
+ * no sidecars). Resolved as ENTRY specifiers, never `…/package.json`
+ * subpaths: pdf-parse's exports map carries no package.json subpath, so the
+ * manifest-subpath resolution would false-miss a present closure.
+ */
+const PARSER_PACKAGES = ["xlsx", "pdf-parse"];
+
+/** The tool dependencies of record (one manifest row each). */
+export const TOOL_DEPENDENCY_NAMES = Object.freeze([...Object.keys(TOOL_DEPENDENCY_CONSUMERS)]);
+
+/** Recursively find the engine's executable under the browsers directory. */
+function findEngineExecutable(dir) {
+  let found = null;
+  const visit = (path, depth) => {
+    if (found || depth > 8) return;
+    for (const name of readdirSync(path)) {
+      const full = join(path, name);
+      let st;
+      try {
+        st = statSync(full);
+      } catch {
+        continue;
+      }
+      if (st.isDirectory()) visit(full, depth + 1);
+      else if (name.startsWith(ENGINE_MARKER)) found = full;
+    }
+  };
+  visit(dir, 0);
+  return found;
+}
+
+const defaultRunInstall = async (file, args, options) => {
+  const { execFile } = await import("node:child_process");
+  return await new Promise((resolve, reject) => {
+    execFile(file, args, { encoding: "utf8", ...options }, (cause, stdout, stderr) => {
+      if (cause && (typeof cause.code !== "number" || cause.code !== 0)) {
+        cause.stderr = String(stderr ?? "");
+        reject(cause);
+        return;
+      }
+      resolve({ status: typeof cause?.code === "number" ? cause.code : 0, stderr: String(stderr ?? "") });
+    });
+  });
+};
+
+/**
+ * One dependency's ensure step: bring the named dependency to provisioned
+ * state in the hub home and record its manifest row (state, path, reason).
+ * Injected `seams` let tests fake the binary installation and the npm
+ * closure without network or toolchain — the same seams `porchlight setup`
+ * exercises. Returns the manifest row; never throws for a failed install
+ * (the row carries the failed state + reason — nothing half-lands); the
+ * full-entrance wrapper below applies the setup law for `porchlight setup`.
+ *
+ * @param {string} root the porchlight home root (manifest + bin live under it)
+ * @param {"engine" | "parsers" | "scheduler"} dependency
+ * @param {{
+ *   resolveFrom?: string | null,          // resolve base for the runtime's npm closure (the CLI passes the hub server's entry)
+ *   resolveRuntime?: (from: string) => string, // @porchlight/agent-runtime entry
+ *   resolveCore?: (from: string) => string,    // playwright-core/package.json
+ *   resolveParser?: (from: string, pkg: string) => string,
+ *   run?: (file: string, args: string[], options: object) => Promise<{ status: number, stderr?: string }>,
+ *   logger?: (message: string) => void,
+ *   now?: () => string,
+ *   env?: Record<string, string | undefined>,
+ * } } [seams]
+ */
+export async function ensureToolDependency(root, dependency, seams = {}) {
+  if (!TOOL_DEPENDENCY_NAMES.includes(dependency)) {
+    throw new Error(`Unknown tool dependency: ${JSON.stringify(dependency)} — the dependencies of record are ${TOOL_DEPENDENCY_NAMES.join(", ")}.`);
+  }
+  const log = (message) => seams.logger?.(`tooldeps: ${message}`);
+  const now = seams.now ?? (() => new Date().toISOString());
+  const resolveFrom = seams.resolveFrom ?? import.meta.url;
+  const resolveRuntime = seams.resolveRuntime ?? ((from) => createRequire(from).resolve("@porchlight/agent-runtime"));
+  const resolveParser = seams.resolveParser ?? ((from, parserPackage) => createRequire(resolveRuntime(from)).resolve(parserPackage));
+  const manifest = loadToolDependencyManifest(root) ?? {};
+  const record = (row) => {
+    manifest[dependency] = { ...row, at: now() };
+    return manifest[dependency];
+  };
+
+  if (dependency === "scheduler") {
+    // In-process machinery (never a sidecar, nothing to install).
+    log("scheduler: in-process, present");
+    return save(manifest, record, { state: "ok" }, root);
+  }
+
+  // parsers + engine both resolve from the runtime package's npm closure.
+  let runtimeModule = null;
+  try {
+    runtimeModule = resolveRuntime(resolveFrom);
+  } catch {
+    return save(manifest, record, {
+      state: dependency === "engine" ? "failed" : "missing",
+      reason: "the runtime package could not resolve from the hub's install closure — re-run `porchlight setup`",
+      ...(dependency === "engine" ? {} : { path: null }),
+    }, root);
+  }
+
+  if (dependency === "parsers") {
+    const failures = [];
+    for (const parserPackage of PARSER_PACKAGES) {
+      let resolved = null;
+      try {
+        resolved = resolveParser(resolveFrom, parserPackage);
+      } catch {
+        failures.push(parserPackage);
+      }
+      if (resolved && !existsSync(resolved)) failures.push(parserPackage);
+    }
+    if (failures.length) {
+      log(`parsers: ${failures.join(", ")} missing from the runtime install closure`);
+      return save(manifest, record, {
+        state: "missing",
+        reason: "the workspace's parser package(s) of record are missing from the hub's install closure — re-run `porchlight setup`.",
+        path: runtimeModule,
+      }, root);
+    }
+    log(`parsers: runtime parse seam present at ${runtimeModule}`);
+    return save(manifest, record, { state: "ok", path: runtimeModule }, root);
+  }
+
+  // engine — the headless browser engine from the runtime's playwright-core.
+  const browsersDir = join(root, "bin", ENGINE_BROWSERS_DIRNAME);
+  try {
+    const resolveCore = seams.resolveCore ?? ((from) => createRequire(resolveRuntime(from)).resolve("playwright-core/package.json"));
+    const corePkg = resolveCore(resolveFrom);
+    if (!corePkg || !existsSync(corePkg)) {
+      throw new Error("the runtime package's playwright-core is not present in the install closure");
+    }
+    let enginePath = existsSync(browsersDir) ? findEngineExecutable(browsersDir) : null;
+    if (!enginePath) {
+      log("engine: downloading the headless browser engine (one-time install)");
+      const run = seams.run ?? defaultRunInstall;
+      const result = await run(process.execPath, [corePkg.replace(/[\\/]package\.json$/, "") + "/cli.js", "install", "chrome-headless-shell"], {
+        env: { ...(seams.env ?? process.env), PLAYWRIGHT_BROWSERS_PATH: browsersDir },
+      });
+      if (result.status !== 0) {
+        throw new Error(`the headless browser engine could not install (exit ${result.status}): ${String(result.stderr ?? "").slice(0, 400)}`);
+      }
+      enginePath = findEngineExecutable(browsersDir);
+    }
+    if (!enginePath) {
+      throw new Error("the engine download reported success but no engine binary is on disk — provisioning refuses the half-landed state");
+    }
+    log(`engine ready: ${enginePath}`);
+    return save(manifest, record, { state: "ok", path: enginePath }, root);
+  } catch (cause) {
+    return save(manifest, record, { state: "failed", reason: cause?.message ?? "unknown engine install failure" }, root);
+  }
+}
+
+function save(manifest, record, row, root) {
+  const landed = record(row);
+  saveToolDependencyManifest(root, manifest);
+  return landed;
+}
+
+/**
+ * The full-entrance provisioning `porchlight setup` runs: every dependency
+ * of record, in order, and the setup law — a failed engine install blocks
+ * setup completion with the explicit state (the manifest row lands failed;
+ * the throwing refusal names it).
+ *
+ * @param {string} root the porchlight home root
+ * @param {(message: string) => void} [logger]
+ * @param {{ resolveFrom?: string | null, env?: Record<string, string | undefined> }} [seams]
+ */
+export async function ensureToolDependencies(root, logger = () => {}, seams = {}) {
+  const log = (message) => logger(`tooldeps: ${message}`);
+  const resolveFrom = seams.resolveFrom ?? null;
+  // The hub's runtime must exist before the tool dependencies can resolve
+  // from its install closure; `porchlight setup` runs after the npm install
+  // step has laid it down.
+  if (resolveFrom && !existsSync(resolveFrom)) {
+    const manifest = loadToolDependencyManifest(root) ?? {};
+    const now = new Date().toISOString();
+    saveToolDependencyManifest(root, {
+      ...manifest,
+      engine: { state: "failed", reason: "the hub runtime's install closure is not present yet — re-run `porchlight setup` after the hub lands", at: now },
+      parsers: { state: "failed", reason: "the runtime package's parse seam could not resolve — re-run `porchlight setup`", at: now },
+      scheduler: { state: "ok", at: now },
+    });
+    throw new Error("tool dependency provisioning refused: the hub runtime is not installed yet — run `porchlight setup` again after the hub's npm install lands");
+  }
+  await ensureToolDependency(root, "scheduler", { ...seams, resolveFrom, logger: (m) => log(m) });
+  await ensureToolDependency(root, "parsers", { ...seams, resolveFrom, logger: (m) => log(m) });
+  const engine = await ensureToolDependency(root, "engine", { ...seams, resolveFrom, logger: (m) => log(m) });
+  if (engine.state !== "ok") {
+    // The setup law: a dependency install failure blocks completion with
+    // the explicit state — provisioning never half-lands.
+    throw new Error(`tool dependency provisioning failed (engine): ${engine.reason ?? "unknown failure"}`);
+  }
+  log("tool dependencies ready — states recorded in the tooldeps manifest");
+  return loadToolDependencyManifest(root);
+}
+
+/** The manifest state rows for `porchlight status`. */
+export function toolDependencyStatus(root) {
+  const manifest = loadToolDependencyManifest(root ?? homePaths(process.env).root);
+  if (!manifest) return null;
+  return Object.entries(manifest).map(([name, row]) => ({ name, ...row }));
+}
 
 /**
  * In-memory store exposing the mongodb-driver collection surface used by

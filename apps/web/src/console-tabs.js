@@ -51,6 +51,11 @@ export const settingsGroups = [
 		label: 'AI',
 		items: [
 			{ id: 'agents', label: 'Agents', sections: ['Agent assignments'] },
+			// PORCH-200: the owner Tools surface — one row per tool family with
+			// the gate control (the pair-1 gate path), the dependency state +
+			// reason, the one-line capability description, recent activity,
+			// and the Install button on unprovisioned dependencies.
+			{ id: 'tools', label: 'Tools', sections: ['Tools'] },
 			// LLM Settings: the hub admin's LLM endpoints (add/manage, PORCH-164)
 			// and the model profiles the admin defines and keeps available or
 			// withheld.
@@ -114,6 +119,12 @@ export const consoleCapabilities = {
 	addLlmEndpoint: 'ai/llm-settings',
 	editLlmEndpoint: 'ai/llm-settings',
 	removeLlmEndpoint: 'ai/llm-settings',
+	// ai/tools (PORCH-200): the owner tool families' surface — the surface
+	// read, the gate flips (the pair-1 write path), and the provision
+	// trigger over the hub's runtime-setup provisioning.
+	readToolSurface: 'ai/tools',
+	flipToolGate: 'ai/tools',
+	provisionToolDependency: 'ai/tools',
 };
 
 /** Resolve the group/item pair for a deep-linkable settings route fragment
@@ -152,6 +163,9 @@ export const settingsItemGrants = {
 	'home/people': { role: 'owner' },
 	'ai/agents': { role: 'owner' },
 	'ai/llm-settings': { role: 'owner' },
+	// PORCH-200: the Tools surface is an owner act end to end — members
+	// never see the item and the hub refuses their calls.
+	'ai/tools': { role: 'owner' },
 };
 
 /** Pure check: does the viewer's role hold the item's grant? Owner rides

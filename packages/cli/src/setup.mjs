@@ -3,13 +3,8 @@
 // config the server later consumes (no extensive first-use config step),
 // and downloads the installer-managed daemon + tunnel binaries. Every step
 // reports progress; a failed step is re-run without redoing satisfied ones.
-import { loadConfig, saveConfig } from "@porchlight/shared";
-import {
-  ensureCloudflared,
-  ensureMongod,
-  ensureRedis,
-} from "./binaries.mjs";
-import { ensureToolDependencies } from "./tooldeps.mjs";
+import { loadConfig, saveConfig, ensureToolDependencies } from "@porchlight/shared";
+import { ensureCloudflared, ensureMongod, ensureRedis } from "./binaries.mjs";
 import { ensureDirs, home, logsPath } from "./state.mjs";
 import { serverEntryPath } from "./supervisor.mjs";
 import { appendFileSync } from "node:fs";
@@ -42,8 +37,10 @@ export async function run(args = {}) {
 
   // PORCH-189: the tools' dependencies provision beside the daemons (the
   // green-field law — nothing pre-deployed, no sidecars; a failed install
-  // refuses setup completion with its explicit state).
-  ensureToolDependencies(paths, (p, m) => log(p, m), { serverEntryPath });
+  // refuses setup completion with its explicit state). The provisioning
+  // functions of record live in shared since PORCH-200 (the hub's own
+  // provision trigger runs these SAME functions in-process).
+  await ensureToolDependencies(paths.root, (m) => log(paths, m), { resolveFrom: serverEntryPath() });
 
   process.stdout.write(
     `setup complete.\nNext: run \`porchlight start\` — the server starts with this config and prints the hub URL for remote bootstrap.\n` +

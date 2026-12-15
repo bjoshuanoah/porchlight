@@ -271,6 +271,19 @@ export function createAgentActions({ active } = {}) {
       method: "POST", body: JSON.stringify({ memberId, name: String(name ?? "") }),
     }),
 
+    // PORCH-200: the owner Tools surface — the families' read (gate + dependency
+    // state + capability + activity + provisioning status in ONE read off the
+    // pair-1 documents), the ONE gate flip (the existing pair-1 write path —
+    // no new gate semantics), and the provision trigger (the hub's own
+    // runtime-setup provisioning for one dependency; owner-authenticated).
+    loadToolSurface: () => request(connection(), "agent/tool-gates"),
+    setToolGate: (toolKey, enabled) => request(connection(), `agent/tool-gates/${enc(toolKey)}`, {
+      method: "PUT", body: JSON.stringify({ enabled: Boolean(enabled) }),
+    }),
+    provisionToolDependency: (dependency) => request(connection(), "agent/tool-gates/provision", {
+      method: "POST", body: JSON.stringify({ dependency: String(dependency ?? "") }),
+    }),
+
 
     // The family organizer's narrowing surface — the ONE parental write
     // (rendered by FamilyCard in home.jsx via these same actions; no parental
