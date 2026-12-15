@@ -270,3 +270,93 @@ test("PORCH-192 ac-2: an unassigned member's image ask answers honestly — the 
 	assert.match(String(answer.reason), /No model profile is assigned|no image-generation path/);
 	assert.equal((await (world.agentModule.auditService as AuditView).list({ limit: 100 })).rows.filter((row) => row.type === "workspace-write").length, 0, "nothing landed for a fabricated nothing");
 });
+
+test("PORCH-192 ac-4: the driving turn composes a shape-class ask into a real vector-graphics PDF — engine or not — and delivers it member-scoped", async (t) => {
+	const world = await setupWorld(t);
+	const registry = world.agentModule.toolRegistry;
+	const emitted = "# Circle Cross Bear\n\n```shape\ncanvas 200 120\ncircle 60 60 40\ncross 140 60 30\n```";
+	const provider = {
+		name: "shapes-plan",
+		providerClass: "local-server" as const,
+		complete: async (request: Json) => {
+			const sawToolRows = ((request.messages ?? []) as Array<Json>).filter((m) => m.role === "tool");
+			if (sawToolRows.length === 0) {
+				return { text: "", toolCalls: [{ name: "pdf_render", args: { content: emitted, format: "markdown", filename: "circle cross bear" } }] };
+			}
+			const settledRow = (JSON.parse(String(sawToolRows.at(-1)?.content)) as Json) ?? {};
+			const rendered = (settledRow.result as Json | undefined) ?? settledRow;
+			if (rendered.rendered) {
+				return { text: "", toolCalls: [{ name: "workspace_deliver", args: { path: rendered.path, note: "Your circle and cross." } }] };
+			}
+			return { text: "Your shape PDF is ready." };
+		},
+	};
+	const conversation = new ConversationService({
+		inference: provider as never,
+		backend: new MapBackend(),
+		agents: world.agentModule.memberAgentService,
+		resolution: world.agentModule.resolutionService,
+		provenance: world.agentModule.provenanceService,
+		tools: registry,
+		authority: (memberId: string) => world.agentModule.authorityResolver!(memberId),
+		emit: () => {},
+	});
+	const settled = await conversation.send({ did: world.owner.did, text: "Draw me a circle and a cross as a PDF." });
+	assert.deepEqual(settled.toolsUsed, ["pdf_render", "workspace_deliver"], "executed-call evidence: the native shape composition landed and delivered on the engine-less path");
+	const toolRows = (settled.toolEntries as Json[]).map((entry) => {
+		const parsed = JSON.parse(String(entry.text)) as Json;
+		return (parsed.result as Json | undefined) ?? parsed;
+	});
+	const renderedRow = toolRows[0];
+	assert.equal(renderedRow.rendered, true);
+	assert.equal(renderedRow.via, "native");
+
+	// The served bytes are the real artifact — the page's content stream
+	// carries the vector operators (grouped q/Q strokes and bézier arcs),
+	// not an ASCII stand-in.
+	const serve = await fetch(`http://127.0.0.1:${world.port}/api/agent/me/workspace/file?path=${encodeURIComponent(String(renderedRow.path))}&mode=view`, {
+		headers: { authorization: `Bearer ${world.owner.token}` },
+	});
+	assert.equal(serve.status, 200);
+	const bytes = Buffer.from(await serve.arrayBuffer());
+	const stream = bytes.toString("latin1");
+	assert.match(stream, /q 0\.75 w 0 0 0 RG\n/, "the vector group opens");
+	assert.match(stream, / c /, "the circle rides bézier arcs");
+	assert.match(stream, /m [\d.]+ [\d.]+ l S/, "the cross strokes ride line operators");
+});
+
+test("PORCH-192 ac-5: a degraded composition lands NOTHING — the tool row carries the honest limit statement and the turn replies it", async (t) => {
+	const world = await setupWorld(t);
+	// The only available render path would fail the fidelity bar: a
+	// monospace row that fits no readable size on the native path.
+	const degraded = "```" + "\n" + "x".repeat(160) + "\n" + "```";
+	const provider = {
+		name: "degraded-plan",
+		providerClass: "local-server" as const,
+		complete: async (request: Json) => {
+			const sawToolRows = ((request.messages ?? []) as Array<Json>).filter((m) => m.role === "tool");
+			if (sawToolRows.length === 0) {
+				return { text: "", toolCalls: [{ name: "pdf_render", args: { content: degraded, format: "markdown", filename: "degraded" } }] };
+			}
+			return { text: "I couldn't compose that PDF at readable fidelity — nothing was saved. The monospace content can't fit the page." };
+		},
+	};
+	const conversation = new ConversationService({
+		inference: provider as never,
+		backend: new MapBackend(),
+		agents: world.agentModule.memberAgentService,
+		resolution: world.agentModule.resolutionService,
+		provenance: world.agentModule.provenanceService,
+		tools: world.agentModule.toolRegistry,
+		authority: (memberId: string) => world.agentModule.authorityResolver!(memberId),
+		emit: () => {},
+	});
+	const settled = await conversation.send({ did: world.owner.did, text: "Render this wide mono block." });
+	assert.deepEqual(settled.toolsUsed, [], "the failed render never counts as executed work");
+	const entries = (settled.toolEntries as Json[]).map((entry) => JSON.parse(String(entry.text)) as Json);
+	assert.equal(entries.length, 1);
+	assert.equal(entries[0].ok, false, "the degraded render refuses in its own tool row");
+	assert.match(String(entries[0].error), /can't honor this composition at readable fidelity/, "the honest limit statement rides the row");
+	assert.match(String((settled.answer as Json | null)?.text), /readable fidelity|couldn't compose/);
+	assert.equal((await (world.agentModule.auditService as AuditView).list({ limit: 100 })).rows.filter((row) => row.type === "workspace-write").length, 0, "nothing landed — earned degradation lands nothing");
+});
