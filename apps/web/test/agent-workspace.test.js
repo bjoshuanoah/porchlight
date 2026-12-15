@@ -313,8 +313,9 @@ test("wire ac: the actions seam rides the hub's JSON prefix with the identity be
     "the view/download bytes ride the authorized rest route");
   assert.match(actionsSource, /authorization: `Bearer \$\{connection\.token\}`/,
     "the serving route fetch carries the identity bearer in its header");
-  assert.match(actionsSource, /"workspace-governance"/);
-  assert.match(actionsSource, /`workspace-governance\/\$\{enc\(memberId\)\}\/quota`/
+  assert.match(actionsSource, /"agent\/workspace-governance"/,
+    "the governance read rides the agent module's mount (/api/agent/workspace-governance, never the bare path)");
+  assert.match(actionsSource, /`agent\/workspace-governance\/\$\{enc\(memberId\)\}\/quota`/
     , "the quota write rides its own route with { quotaBytes }");
   // The intake upload rides the same one-connection JSON body pattern.
   assert.doesNotMatch(actionsSource, /FormData/);

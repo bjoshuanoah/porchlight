@@ -132,8 +132,8 @@ export function createAgentActions({ active } = {}) {
 
     // The owner workspace governance: the per-member numbers of record and
     // the ONE quota write (positive bytes or a clear with null).
-    loadWorkspaceGovernance: () => request(connection(), "workspace-governance"),
-    setWorkspaceQuota: (memberId, quotaBytes) => request(connection(), `workspace-governance/${enc(memberId)}/quota`, {
+    loadWorkspaceGovernance: () => request(connection(), "agent/workspace-governance"),
+    setWorkspaceQuota: (memberId, quotaBytes) => request(connection(), `agent/workspace-governance/${enc(memberId)}/quota`, {
       method: "PUT", body: JSON.stringify({ quotaBytes }),
     }),
 
