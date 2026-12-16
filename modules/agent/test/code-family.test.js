@@ -410,7 +410,7 @@ test("a memory kill rides the hub-side RSS poll's killReason — the read-back a
   await landScript(world);
   const readback = JSON.parse(await world.code.run(MEMBER, { script: "tools/fortune.py" }));
   assert.equal(readback.ok, false);
-  assert.match(readback.note, /memory ceiling/);
+  assert.match(readback.note, /memory ceiling/, `memory note missed: ${JSON.stringify(readback).slice(0, 1200)}`);
   const row = world.auditor.rows.find((r) => r.type === "code-run" && r.detail?.ceiling === "memory");
   assert.ok(row);
 });
@@ -656,7 +656,7 @@ test("REAL run: a workspace script executes through the default runner and the r
     via: "agent-tool",
   });
   const readback = JSON.parse(await world.code.run(MEMBER, { script: "tools/real_tool.py", args: [world.workspace.memberRoot(MEMBER)] }));
-  assert.equal(readback.ok, true, readback.note ?? "");
+  assert.equal(readback.ok, true, `REAL run failed: ${JSON.stringify(readback).slice(0, 1200)}`);
   assert.equal(readback.exitCode, 0);
   assert.match(readback.stdout, /ok from the jailed run/);
   const landed = join(world.workspace.memberRoot(MEMBER), "real-out.txt");
@@ -686,7 +686,7 @@ test("REAL memory ceiling: a script allocating past the hub's RSS ceiling is SIG
     via: "agent-tool",
   });
   const readback = JSON.parse(await world.code.run(MEMBER, { script: "tools/hoard.py" }));
-  assert.equal(readback.ok, false, "an over-ceiling run never claims success");
+  assert.equal(readback.ok, false, `REAL memory run claimed success: ${JSON.stringify(readback).slice(0, 1200)}`);
   assert.match(readback.note, /memory ceiling/);
   assert.equal(readback.exitCode, null, "the SIGKILL leaves no script exit code to fake");
   assert.ok(!readback.stdout.includes("should never print"), "the over-ceiling script never rendered success");
