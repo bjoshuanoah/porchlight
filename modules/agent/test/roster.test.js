@@ -2,6 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import express from "express";
 import AdmZip from "adm-zip";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { AgentRuntime, MapBackend, PROVIDER_CLASSES } from "@porchlight/agent-runtime";
 import { makeAgentHub } from "./helpers/fixture.js";
 
@@ -19,6 +21,27 @@ function workspaceZip(runtime = "openclaw", sessions = [{ id: "main", messages: 
   zip.addFile(`${prefix}sessions.json`, Buffer.from(JSON.stringify({ sessions })));
   zip.addFile(`${prefix}config.json`, Buffer.from(JSON.stringify({ soul: { identity: "A personal family agent" } })));
   return zip.toBuffer().toString("base64");
+}
+function nanobotWorkspaceZip(layout = "folder", sessions = 2) {
+  const zip = new AdmZip();
+  const prefix = layout === "contents" ? "" : "pepper/";
+  zip.addFile(`${prefix}config.json`, Buffer.from(JSON.stringify({ agents: { defaults: { model: "local" } } })));
+  zip.addFile(`${prefix}workspace/SOUL.md`, Buffer.from("# Soul\n\nI am Pepper, a personal AI assistant.\n\n## Core Principles\n\n- Be helpful.\n- Be honest.\n"));
+  zip.addFile(`${prefix}workspace/USER.md`, Buffer.from("# User Profile\n\nSarah likes gardening.\n"));
+  zip.addFile(`${prefix}workspace/memory/history.jsonl`, Buffer.from(`${JSON.stringify({ cursor: 1, timestamp: "2026-12-16 10:00", content: "- Likes gardening" })}\n`));
+  const sessionRoot = `${prefix}sessions/09d0653ecdf9f1503dd7c1df625b7583/`;
+  const rows = [
+    { file: "main.jsonl", text: "plan the garden", reply: "The garden plan is ready." },
+    { file: "evening.jsonl", text: "plan dinner", reply: "Dinner plan is ready." },
+  ];
+  for (const [index, row] of rows.slice(0, sessions).entries()) {
+    zip.addFile(`${sessionRoot}${row.file}`, Buffer.from([
+      JSON.stringify({ _type: "metadata", key: `web:${row.file}`, created_at: `2026-12-16T${String(10 + index).padStart(2, "0")}:00:00.000Z` }),
+      JSON.stringify({ role: "user", content: row.text, timestamp: `2026-12-16T${String(10 + index).padStart(2, "0")}:00:01.000Z` }),
+      JSON.stringify({ role: "assistant", content: row.reply, timestamp: `2026-12-16T${String(10 + index).padStart(2, "0")}:00:02.000Z` }),
+    ].join("\n") + "\n"));
+  }
+  return zip.toBuffer();
 }
 
 async function serverFor(hub, uploadLimit = 64 * 1024 * 1024) {
@@ -168,6 +191,49 @@ test("owner zip migration detects runtime, maps sessions, lands topic analysis, 
   await singleHub.mod.migrationService.importWorkspace({ actorDid: ADMIN, isAdmin: true, memberId: BOB, workspaceZip: workspaceZip("hermes", undefined, "contents") });
   const runtime = new AgentRuntime({ backend: singleBackend, inference: { name: "stub", providerClass: PROVIDER_CLASSES[0], complete: async () => ({ text: "ok" }) } });
   assert.deepEqual((await runtime.agentFor(BOB).sessions.list()).map((session) => session.id), ["default"]);
+});
+test("real nanobot workspaces detect authored layout and map session JSONL in both zip layouts", async () => {
+  const backend = new MapBackend();
+  const workspaceRoot = await mkdtemp(`${tmpdir()}/porch-187-`);
+  const hub = makeAgentHub({
+    admins: [ADMIN],
+    migrationBackend: backend,
+    workspaceRoot,
+    memberRoster: async () => [
+      { memberId: ALICE, memberName: "Alice" },
+      { memberId: BOB, memberName: "Bob" },
+    ],
+  });
+  const { server, port } = await serverFor(hub);
+  try {
+    const token = hub.sign(ADMIN);
+    const folderRoot = await call(port, token, `/roster/${encodeURIComponent(ALICE)}/migrate`, {
+      method: "POST",
+      headers: { "content-type": "application/zip", "x-workspace-file-name": "pepper.zip" },
+      body: nanobotWorkspaceZip("folder", 2),
+    });
+    assert.equal(folderRoot.status, 200);
+    assert.equal(folderRoot.body.sourceRuntime, "nanobot");
+    assert.equal(folderRoot.body.sessions.length, 2);
+    assert.equal(folderRoot.body.soulIdentity, "Pepper, a personal AI assistant.");
+    assert.ok(folderRoot.body.topics.every((topic) => topic.title && topic.summary));
+
+    const landed = await backend.list(`member:${ALICE}:memory:`);
+    assert.ok(landed.some((row) => row.value?.text === "plan the garden"));
+    assert.ok(landed.some((row) => row.value?.text === "The garden plan is ready."));
+
+    const contentsRoot = await call(port, token, `/roster/${encodeURIComponent(BOB)}/migrate`, {
+      method: "POST",
+      headers: { "content-type": "application/zip", "x-workspace-file-name": "pepper-contents.zip" },
+      body: nanobotWorkspaceZip("contents", 1),
+    });
+    assert.equal(contentsRoot.status, 200);
+    assert.equal(contentsRoot.body.sourceRuntime, "nanobot");
+    assert.deepEqual(contentsRoot.body.sessions.map((session) => session.id), ["default"]);
+  } finally {
+    server.close();
+    await rm(workspaceRoot, { recursive: true, force: true });
+  }
 });
 test("binary roster uploads use a separate cap and return an earned JSON refusal", async () => {
   const hub = makeAgentHub({ admins: [ADMIN], migrationBackend: new MapBackend() });
