@@ -56,7 +56,12 @@ function normalizeZipLayout(entries) {
 function detectRuntime(files, parsed, layoutRoot = null) {
   const rootRuntime = runtimeFromValue({ runtime: layoutRoot });
   if (rootRuntime) return rootRuntime;
-  const names = files.map(({ name }) => name.toLowerCase());
+  const names = files.map(({ name }) => name.toLowerCase().replaceAll("\\", "/"));
+  const hasNanobotMarkers = names.some((name) => /(?:^|\/)soul\.md$/i.test(name))
+    && names.some((name) => /(?:^|\/)user\.md$/i.test(name))
+    && names.some((name) => /(?:^|\/)memory\/history\.jsonl$/i.test(name))
+    && names.some((name) => /(?:^|\/)sessions\/[^/]+\/[^/]+\.jsonl$/i.test(name));
+  if (hasNanobotMarkers) return "nanobot";
   for (const runtime of RUNTIMES) {
     if (names.some((name) => name.split(/[\\/]/).includes(runtime) || name.includes(`${runtime}-workspace`) || name.includes(`${runtime}_workspace`))) return runtime;
   }
@@ -117,23 +122,59 @@ function sourceSessions(parsed) {
     }
   }
   if (found.length) return found;
+
+  // Nanobot stores one conversation per JSONL file under
+  // sessions/<workspace-id>/<session>.jsonl. The metadata line is not a
+  // message; every subsequent role-bearing line is the source entry.
+  const files = new Map();
+  for (const { value, name } of parsed) {
+    const normalizedName = name.replaceAll("\\", "/");
+    if (!/(?:^|\/)sessions\/[^/]+\/[^/]+\.jsonl$/i.test(normalizedName) || !roleOf(value)) continue;
+    const current = files.get(normalizedName) ?? {
+      id: safeId(normalizedName.replace(/\.jsonl$/i, ""), `source-${files.size + 1}`),
+      label: null,
+      messages: [],
+    };
+    current.messages.push(value);
+    files.set(normalizedName, current);
+  }
+  if (files.size) return [...files.values()];
+
   const messages = parsed.flatMap(({ value }) => messageArray(value));
   return messages.length ? [{ id: "source-main", label: null, messages }] : [];
 }
-
-function configOf(parsed) {
+function soulOf(files) {
+  const file = files.find(({ name }) => /(?:^|\/)soul\.md$/i.test(name.replaceAll("\\", "/")));
+  if (!file) return null;
+  const lines = String(file.text ?? "").split(/\r?\n/);
+  const identityLine = lines.find((line) => {
+    const text = line.trim();
+    return text && !/^#+\s/.test(text) && !/^[-*]\s+/.test(text);
+  });
+  const identity = identityLine?.trim().replace(/^I am\s+/i, "").trim();
+  if (!identity) return null;
+  const law = lines
+    .map((line) => line.trim())
+    .filter((line) => /^[-*]\s+/.test(line))
+    .map((line) => line.replace(/^[-*]\s+/, "").trim())
+    .filter(Boolean);
+  return { identity, ...(law.length ? { law } : {}) };
+}
+function configOf(parsed, files = []) {
+  const result = {};
   for (const { value } of parsed) {
     const candidate = value?.config ?? value?.settings ?? value;
     if (!candidate || typeof candidate !== "object") continue;
     const soul = candidate.soul ?? candidate.persona ?? candidate.personality;
     const keyset = candidate.keyset ?? candidate.secrets ?? candidate.credentials;
-    const result = {};
-    if (soul !== undefined && soul !== null) result.soul = soul;
-    if (keyset !== undefined && keyset !== null) result.keyset = keyset;
-    if (Object.keys(result).length) return result;
+    if (result.soul === undefined && soul !== undefined && soul !== null) result.soul = soul;
+    if (result.keyset === undefined && keyset !== undefined && keyset !== null) result.keyset = keyset;
   }
-  return {};
+  const authoredSoul = soulOf(files);
+  if (authoredSoul) result.soul = authoredSoul;
+  return result;
 }
+
 function topicRows(entries) {
   const rows = new Map();
   const previousTopicBySession = new Map();
@@ -274,7 +315,7 @@ export function ingestWorkspaceZip(input, { memberId } = {}) {
     memberId,
     exportId: `workspace-${runtime}-${Date.now()}`,
     exportedAt: now,
-    config: configOf(parsed),
+    config: configOf(parsed, files),
     sessions: sessionRows.map((session, index) => ({
       id: single ? "default" : `migrated-${safeId(session.id, `session-${index + 1}`)}`,
       label: session.label ?? (single ? "Main conversation" : null),
