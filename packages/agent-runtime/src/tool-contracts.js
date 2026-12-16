@@ -211,7 +211,7 @@ export const ARTIFACTS_TOOL_CONTRACT = Object.freeze({
 export const JOBS_TOOL_CONTRACT = Object.freeze({
 	family: "jobs",
 	gateKey: "jobs",
-	methods: Object.freeze(["schedule", "complete"]),
+	methods: Object.freeze(["schedule", "complete", "read"]),
 	tools: Object.freeze({
 		job_schedule: Object.freeze({
 			name: "job_schedule",
@@ -252,6 +252,17 @@ export const JOBS_TOOL_CONTRACT = Object.freeze({
 					log: { type: "string", description: "A short log of what happened on the run." },
 				},
 				required: ["outcome"],
+				additionalProperties: SCHEMA_ADDITIONAL,
+			}),
+		}),
+		job_read: Object.freeze({
+			name: "job_read",
+			description: "Read your assigned scheduled jobs live from the engine, never memory: with no arguments, list every job assigned to you (title, plain-language schedule, status, next run); with a jobId, read that job's full contract (title, instructions, schedule spec, action, delivery, status, provenance) and its run history. Use it to answer what is on the list, what a job's contract is after an edit, and what a job last did — the same reads the jobs panel serves.",
+			parameters: Object.freeze({
+				type: "object",
+				properties: {
+					jobId: { type: "string", description: "A specific job to read (its full contract and run history). Omit to list the jobs assigned to you." },
+				},
 				additionalProperties: SCHEMA_ADDITIONAL,
 			}),
 		}),

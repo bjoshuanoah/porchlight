@@ -512,6 +512,22 @@ export class JobEngineService {
 	}
 
 	/**
+	 * The agent-side read's audited row of record (the job_read tool): ONE
+	 * row per executed read over the GET verticals (the list, the contract,
+	 * the runs) — the jobs module's own family audit stays the writer
+	 * (no new collection, no second store), the row carries the acting
+	 * member's attribution and the verticals the read touched.
+	 */
+	async auditRead({ actorDid, jobId = null, detail = {} }) {
+		await this.audit.record({
+			type: "job-read",
+			actorIdentityRef: actorDid,
+			detail: jobId != null ? { jobId: `job_${rawId(jobId)}`, ...detail } : detail,
+			outcome: "recorded",
+		});
+	}
+
+	/**
 	 * The agent's completion surface of record: the running agent marks the
 	 * run complete through its dedicated tool (job_complete). The run
 	 * record gains its outcome; the recurring day view renders from these
