@@ -167,8 +167,11 @@ function TitleEditor({ initial, busy, onCommit, onCancel }) {
  * (collapsed → the 56px strip with its floating menu — the list is never
  * more than one click away). Mobile: the floating conversations icon plus
  * the shared drawer conversation floor. All mobile gates live here.
+ * PORCH-212: in `panel` mode the sidebar renders as the left panel's
+ * home-base content inside the ruled tab surface (the tabs are the panel's
+ * chrome; the sidebar carries no drawer or floating icon of its own).
  */
-export function ConversationSidebar({ conversations, selectedId = null, unreadIds = null, respondingIds = null, onOpen, onStart, onRename, mobileOpen = undefined, onMobileClose = null }) {
+export function ConversationSidebar({ conversations, selectedId = null, unreadIds = null, respondingIds = null, onOpen, onStart, onRename, mobileOpen = undefined, onMobileClose = null, panel = false }) {
   const [collapsed, setCollapsed] = useState(false);
   const [mobileAnchor, setMobileAnchor] = useState(null); // {id, anchorEl}
   const [menuAnchor, setMenuAnchor] = useState(null); // collapsed strip's floating menu
@@ -191,7 +194,10 @@ export function ConversationSidebar({ conversations, selectedId = null, unreadId
     }
   };
 
-  if (mobile) {
+  // PORCH-212: the panel mode is the ruled tab surface's home-base
+  // content — the tabs are the panel's chrome on both forms, so this
+  // component carries no drawer and no floating icon of its own there.
+  if (mobile && !panel) {
     const controlled = typeof mobileOpen === "boolean";
     const open = controlled ? mobileOpen : drawerOpen;
     return (

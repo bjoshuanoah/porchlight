@@ -464,7 +464,7 @@ test("pane ac: the two delivery switches are independent — notify names its re
 
 /* ---- the surface swap ------------------------------------------------------- */
 
-test("pane ac: the jobs panel swaps into the sidebar slot while the header row (hamburger, jobs icon, workspace icon) never moves; the conversation stream stays the home base", async () => {
+test("pane ac: the jobs tab swaps the panel content while the header row never moves; the conversation stream stays the home base", async () => {
   const { AgentChatSurface } = await jobsSurface();
   const state = {
     sessionId: "s2", pending: {}, pendingOrder: [], thinking: {}, entries: [
@@ -472,10 +472,9 @@ test("pane ac: the jobs panel swaps into the sidebar slot while the header row (
     ],
   };
   const jobsProps = {
-    open: true,
     rows: jobsRowsFromRead(JOB_READ),
     loading: false, error: "", busy: null,
-    onToggle: () => {}, onClose: () => {}, onReload: () => {},
+    onReload: () => {},
     onToggleJob: () => {}, onEdit: () => {}, onDelete: () => {},
   };
   const html = renderToString(React.createElement(AgentChatSurface, {
@@ -484,53 +483,77 @@ test("pane ac: the jobs panel swaps into the sidebar slot while the header row (
     conversations: [],
     streamState: { connected: true, established: true, attempts: 0 },
     sendBusy: false,
-    workspace: { open: false },
+    workspace: {},
     jobs: jobsProps,
+    panel: "jobs",
+    onPanelSelect: () => {},
     onSend: () => {},
   }));
-  assert.match(html, /data-testid="jobs-panel-slot"/, "the jobs panel occupies the swapped sidebar slot");
-  assert.match(html, /data-testid="jobs-panel"/);
-  assert.match(html, /Bins out Sunday night/, "the jobs list renders what/when/next run in the slot");
+  // The left panel of record (PORCH-212): the icon tabs at the panel's
+  // top, the ACTIVE tab's content below — the jobs tab swaps the panel's
+  // content, one at a time, and the header row never moves.
+  assert.match(html, /data-testid="jobs-panel"/, "the jobs panel occupies the ruled left panel");
+  assert.match(html, /Bins out Sunday night/, "the jobs list renders what/when/next run in the panel");
   assert.match(html, /data-testid="chat-conversation-header"/, "the chat header row stays visible through the swap");
-  assert.match(html, /data-testid="chat-jobs"/, "the jobs icon rides the header (the ruled slot beside the hamburger)");
-  assert.match(html, /data-testid="chat-hamburger"/, "the hamburger rides the header on the desktop form too (the chrome of record)");
-  assert.match(html, /data-testid="chat-workspace"/, "the workspace icon rides the header");
+  assert.doesNotMatch(html, /data-testid="chat-jobs"/, "no jobs icon renders in the header row (the Dec 15 amendment)");
+  assert.doesNotMatch(html, /data-testid="chat-hamburger"/, "no hamburger renders in the header row (the Dec 15 amendment)");
+  assert.doesNotMatch(html, /data-testid="chat-workspace"/, "no workspace icon renders in the header row (the Dec 15 amendment)");
+  assert.match(html, /data-testid="panel-tab-jobs"/, "the jobs tab rides the panel (the ruled icon tabs)");
+  assert.match(html, /data-testid="panel-tab-conversations"/, "the conversations tab rides the panel (home base)");
+  assert.match(html, /data-testid="panel-tab-workspace"/, "the workspace tab rides the panel");
+  assert.match(html, /data-testid="panel-tab-projects"/, "the projects tab rides the panel (the ruled projects concept)");
+  assert.match(html, /aria-pressed="true"/, "the active tab carries its pressed state");
   assert.match(html, /Message Rosie/, "the conversation stream + composer is the home base the swap never moves");
 
-  // The home base: with no panel open the conversations sidebar holds the slot.
+  // The home base: with the conversations tab active the conversations
+  // sidebar holds the panel content.
   const home = renderToString(React.createElement(AgentChatSurface, {
     agent: { agentId: "a_1", name: "Rosie" },
     conversation: state,
     conversations: [],
     streamState: { connected: true, established: true, attempts: 0 },
     sendBusy: false,
-    workspace: { open: false },
-    jobs: { ...jobsProps, open: false },
+    workspace: {},
+    jobs: { ...jobsProps },
+    panel: "conversations",
+    onPanelSelect: () => {},
     onSend: () => {},
   }));
   assert.doesNotMatch(home, /data-testid="jobs-panel"/);
   assert.match(home, /data-testid="conversation-sidebar-expanded"/, "the home base holds the conversations panel");
 
-  // The one-at-a-time law is the entry's own state machine: the jobs
-  // toggle closes the workspace panel and vice versa (the source pins).
-  assert.match(agentSource, /if \(next\) setJobsOpen\(false\)/, "opening the workspace panel closes the jobs panel");
-  assert.match(agentSource, /if \(next\) setWorkspaceOpen\(false\)/, "opening the jobs panel closes the workspace panel");
-  assert.match(agentSource, /if \(workspaceActive\) setJobsOpen\(false\)/, "the deep links keep the family one-at-a-time on arrival");
+  // The one-at-a-time law is the tab model's own shape (PORCH-212): one
+  // tab active, the URL per tab, the deep links keeping it consistent.
+  assert.match(agentSource, /const \[panel, setPanel\] = useState\(/, "the panel rides ONE tab state (the one-at-a-time law by construction)");
+  assert.match(agentSource, /if \(typeof navigate === "function"\) navigate\(tab === "conversations" \? "\/agent" : `\/agent\/\$\{tab\}`\);/, "one URL per tab (the URL is the tab's state of record)");
+  assert.match(agentSource, /setPanel\(workspaceActive \? "workspace" : jobsActive \? "jobs" : projectsActive \? "projects" : "conversations"\)/, "the deep links keep the family one-at-a-time on arrival");
 });
 
 /* ---- the header glyph of record --------------------------------------------- */
 
-test("chrome ac: the header composition of record — back button, hamburger, jobs icon, workspace icon, agent name, topics; the jobs glyph is the calendar design call", () => {
+test("chrome ac: the amended header composition of record — exit affordance, agent's name, topics; no hamburger, jobs, or workspace icon rides the header row", () => {
   const icons = surfaceSource.match(/import \w+ from "@mui\/icons-material\/[^"]+"/g) ?? [];
   assert.ok(icons.some((line) => line.includes("CalendarMonthOutlined")), "the jobs glyph is the calendar (the build-time design call of record from the ruled candidates)");
   const headerIndex = surfaceSource.indexOf('data-testid="chat-conversation-header"');
-  const hamburger = surfaceSource.indexOf('data-testid="chat-hamburger"');
-  const jobsIcon = surfaceSource.indexOf('data-testid="chat-jobs"');
-  const workspaceIcon = surfaceSource.indexOf('data-testid="chat-workspace"');
+  const exit = surfaceSource.indexOf('data-testid="chat-exit"');
+  const name = surfaceSource.indexOf('{agent?.name ?? "Agent"}');
   const topics = surfaceSource.indexOf("<TopicSelector");
-  assert.ok(headerIndex > -1 && hamburger > headerIndex && jobsIcon > hamburger && workspaceIcon > jobsIcon && topics > workspaceIcon,
-    "left to right: back button, hamburger menu, jobs icon, workspace icon, agent's name, topics list — both forms");
-  assert.match(surfaceSource, /aria-label=\{jobs\?\.open \? "Back to the conversation stream" : "Jobs"\}/);
+  assert.ok(headerIndex > -1 && exit > -1 && exit > headerIndex && name > exit && topics > name,
+    "left to right: the exit affordance, the agent's name, the topics list — both forms");
+  // The exit affordance's forms of record: the back button on mobile, the
+  // porchlight brand icon on desktop (the ruled form; a home icon is the
+  // acceptable alternate) — a form change, never a function change.
+  assert.match(surfaceSource, /mobile \? <ArrowBack fontSize="small" \/> : <LampMark size=\{18\} sx=\{\{ display: "block" \}\} \/>/,
+    "the exit affordance is the back button on mobile and the porchlight icon on desktop");
+  // The header row carries NO hamburger, jobs icon, or workspace icon —
+  // the Dec 15 amendment moved them into the ruled panel tabs.
+  const headerBlock = surfaceSource.slice(headerIndex, surfaceSource.indexOf("</TopicSelector" , topics) + 2);
+  assert.ok(!headerBlock.includes('data-testid="chat-hamburger"'), "no hamburger menu in the header row");
+  assert.ok(!headerBlock.includes('data-testid="chat-jobs"'), "no jobs icon in the header row");
+  assert.ok(!headerBlock.includes('data-testid="chat-workspace"'), "no workspace icon in the header row");
+  assert.ok(!headerBlock.includes("memberLabel"), "no member or owner label beside the agent's name (the Dec 15 identity law)");
+  assert.match(surfaceSource, /data-testid="panel-hamburger"/,
+    "the hamburger's one job opens the left panel on mobile (never header chrome, never content)");
 });
 
 /* ---- the actions seam --------------------------------------------------------- */
@@ -554,9 +577,9 @@ test("actions ac: the jobs tab's wire seam — the list read and the three manag
   assert.match(actionsSource, /active: false/, "pause rides the active flag");
   assert.match(actionsSource, /active: true, \.\.\.\(timezone \? \{ timezone \} : \{\}\)/, "resume re-sends the browser timezone (the member's browser is the zone of record)");
   // The surface carries the picker's identity read and the preview through
-  // BOTH panel slots (the desktop slot and the mobile drawer).
-  assert.equal((surfaceSource.match(/actions=\{jobs\?\.actions \?\? null\}/g) ?? []).length, 2, "the recipients picker rides the hub's identity read through both panel slots");
-  assert.equal((surfaceSource.match(/onPreviewSchedule=\{jobs\?\.onPreviewSchedule \?\? null\}/g) ?? []).length, 2, "the pre-save preview rides both panel slots");
+  // the ONE ruled panel content (the tabs swap it; no second slot exists).
+  assert.equal((surfaceSource.match(/actions=\{jobs\?\.actions \?\? null\}/g) ?? []).length, 1, "the recipients picker rides the hub's identity read through the ruled panel content");
+  assert.equal((surfaceSource.match(/onPreviewSchedule=\{jobs\?\.onPreviewSchedule \?\? null\}/g) ?? []).length, 1, "the pre-save preview rides the ruled panel content");
 });
 
 /* ---- the pure live-envelope application ------------------------------------ */
@@ -652,12 +675,15 @@ test("wire ac: the conversation:send pass-through — the browser timezone rides
 
 /* ---- the entry state machine ------------------------------------------------------ */
 
-test("wire ac: the deep link of record — /agent/jobs seeds the jobs panel and every refresh keeps it; the toggles ride the history", () => {
+test("wire ac: the deep link of record — /agent/jobs seeds the jobs panel and every refresh keeps it; the tab swaps ride the history", () => {
   assert.match(mainSource, /jobsActive=\{route\.startsWith\("\/agent\/jobs"\)\}/,
     "the deep link seeds the jobs panel (the URL is the panel's state of record)");
-  assert.match(agentSource, /const \[jobsOpen, setJobsOpen\] = useState\(Boolean\(jobsActive\)\)/);
-  assert.match(agentSource, /navigate\(next \? "\/agent\/jobs" : "\/agent"\)/,
-    "the jobs toggle rides the surface's own history");
+  assert.match(mainSource, /projectsActive=\{route\.startsWith\("\/agent\/projects"\)\}/,
+    "the projects deep link seeds the projects tab (the same route family, PORCH-212)");
+  assert.match(agentSource, /setPanel\(workspaceActive \? "workspace" : jobsActive \? "jobs" : projectsActive \? "projects" : "conversations"\)/,
+    "the deep links seed the ONE tab state on arrival");
+  assert.match(agentSource, /navigate\(tab === "conversations" \? "\/agent" : `\/agent\/\$\{tab\}`\)/,
+    "the tab swaps ride the surface's own history");
   // The browser timezone rides every send (the creation seam).
   assert.match(agentSource, /timezone: browserTimezone\(\)/,
     "the send carries the member's browser timezone — the hub interprets the job's schedule in this zone");

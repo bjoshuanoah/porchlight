@@ -106,6 +106,20 @@ export function createAgentActions({ active } = {}) {
       method: "PUT", body: JSON.stringify({ label: String(label ?? "") }),
     }),
     loadTopics: () => request(connection(), "agent/me/topics"),
+    // PORCH-212: the member projects vertical — the panel's list of
+    // record, the create, and the membership writes (the conversations
+    // ride the sessions model's real ids). Every write is member-scoped
+    // and additive to the conversation envelope family; the hub's
+    // refusals render verbatim.
+    loadProjects: () => request(connection(), "agent/me/projects"),
+    createProject: (name) => request(connection(), "agent/me/projects", {
+      method: "POST", body: JSON.stringify({ name: String(name ?? "") }),
+    }),
+    addProjectConversation: (projectId, conversationId) => request(connection(), `agent/me/projects/${enc(projectId)}/conversations`, {
+      method: "POST", body: JSON.stringify({ conversationId }),
+    }),
+    removeProjectConversation: (projectId, conversationId) =>
+      request(connection(), `agent/me/projects/${enc(projectId)}/conversations/${enc(conversationId)}`, { method: "DELETE" }),
     // PORCH-181: the REST message-send action retired from the wire — the
     // pane's sends ride the socket plane (the conversationSend /
     // conversationStop seam the app-scope stream exposes), never an HTTP

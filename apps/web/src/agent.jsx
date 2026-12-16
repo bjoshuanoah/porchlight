@@ -57,8 +57,10 @@ import { browserTimezone, jobsRowsFromRead, jobsRowsAfterEnvelope } from "./agen
 import { SOCIAL_DRAFT_TOOL, draftHandoff } from "./agent-social.js";
 import { AgentWorkspaceGovernance } from "./agent-workspace-governance.jsx";
 // PORCH-182: the rebuilt member agent chat surface — the driftless parity
-// surface and its sidebar/streams/composer/topics components.
-import { AgentChatSurface } from "./agent-chat-surface.jsx";
+// surface and its sidebar/streams/composer/topics components. PORCH-212:
+// the ruled panel tabs (the left panel's chrome) ride the surface's own
+// module; the entry validates tab keys against their vocabulary.
+import { AgentChatSurface, PANEL_TABS } from "./agent-chat-surface.jsx";
 import { OwnerAgentRoster } from "./agent-roster.jsx";
 import { viewerRole } from "./member-directory.js";
 import {
@@ -851,7 +853,7 @@ export function AssignForm({ profiles, busy, error, onAssign, loadCandidates = n
  * copy never render for an agent that does not exist. `initial` seeds the
  * entity/model the surface renders at first paint (the mount read then
  * refreshes both). */
-export function MemberAgentEntry({ actions, navigate, memberLabel = null, initial = null, workspaceActive = false, jobsActive = false, onSurfaceMode = null, onDraftHandoff = null, openSession = null, onOpenSessionConsumed = null }) {
+export function MemberAgentEntry({ actions, navigate, initial = null, workspaceActive = false, jobsActive = false, projectsActive = false, onSurfaceMode = null, onDraftHandoff = null, openSession = null, onOpenSessionConsumed = null }) {
   const [agent, setAgent] = useState(initial ? initial.agent : undefined); // undefined = still reading; null = none exists yet
   const [model, setModel] = useState(initial ? initial.model : null);
   // ac-7's gate source: the member's selectable profiles (the availability
@@ -896,27 +898,33 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
   // exactly once; the row's affordance stays for anything re-opened
   // (history, refresh) and the member's own tap.
   const handedOffEntryIds = useRef(new Set());
-  // PORCH-190: the member workspace — the panel's open fact (the deep link
-  // seeds it: /agent/workspace opens the surface with the panel active and
-  // every refresh keeps it), the session mirror of record, and the intake
-  // state (the pending attachment the NEXT send composes, its upload's
-  // busy fact, and a refusal's plain language near the composer).
-  const [workspaceOpen, setWorkspaceOpen] = useState(Boolean(workspaceActive));
+  // PORCH-190: the member workspace — the session mirror of record and the
+  // intake state (the pending attachment the NEXT send composes, its
+  // upload's busy fact, and a refusal's plain language near the composer).
   const [workspaceMirror, setWorkspaceMirror] = useState(null);
   const [workspaceLoading, setWorkspaceLoading] = useState(false);
   const [workspaceError, setWorkspaceError] = useState("");
   const [workspaceAttachment, setWorkspaceAttachment] = useState(null);
   const [intakeBusy, setIntakeBusy] = useState(false);
   const [intakeError, setIntakeError] = useState("");
-  // PORCH-194: the member jobs — the jobs tab's open fact (the deep link
-  // seeds it: /agent/jobs opens the surface with the panel active and
-  // every refresh keeps it), the jobs list of record, and the management
-  // state (one action at a time; the row editor's busy fact).
-  const [jobsOpen, setJobsOpen] = useState(Boolean(jobsActive));
+  // PORCH-212: the left panel's tab of record — conversations, jobs, or
+  // workspace (projects renders beside the three; its tab rides the same
+  // one-at-a-time tab state). The deep links seed it (/agent/workspace,
+  // /agent/jobs, /agent/projects open the surface with that tab active
+  // and every refresh keeps it; the URL is the tab's state of record).
+  const [panel, setPanel] = useState(() => (workspaceActive ? "workspace" : jobsActive ? "jobs" : projectsActive ? "projects" : "conversations"));
+  // PORCH-194: the member jobs — the jobs list of record and the
+  // management state (one action at a time; the row editor's busy fact).
   const [jobsRows, setJobsRows] = useState(null);
   const [jobsLoading, setJobsLoading] = useState(false);
   const [jobsError, setJobsError] = useState("");
   const [jobsBusy, setJobsBusy] = useState(null); // { action: "toggle"|"edit"|"delete", jobId, editing? }
+  // PORCH-212: the member projects — the panel's list of record and the
+  // membership management state (one write at a time).
+  const [projectsRows, setProjectsRows] = useState(null);
+  const [projectsLoading, setProjectsLoading] = useState(false);
+  const [projectsError, setProjectsError] = useState("");
+  const [projectsBusy, setProjectsBusy] = useState(null); // { projectId }
 
   const refreshTopics = async () => {
     try {
@@ -946,36 +954,23 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
     }
   };
 
-  // The deep link of record: /agent/workspace opens the surface with the
-  // panel active and every refresh preserves it; leaving the deep link
-  // closes the panel. The URL rides the surface's own history.
+  // The deep links of record: /agent/workspace, /agent/jobs, and
+  // /agent/projects open the surface with that tab active and every
+  // refresh preserves it; leaving the deep link returns the home base
+  // (conversations). The URL rides the surface's own history, and PORCH-
+  // 212's tab model keeps the one-at-a-time law by construction — exactly
+  // one tab is active, the conversation stream is home base.
   useEffect(() => {
-    setWorkspaceOpen(Boolean(workspaceActive));
-  }, [workspaceActive]);
+    setPanel(workspaceActive ? "workspace" : jobsActive ? "jobs" : projectsActive ? "projects" : "conversations");
+  }, [workspaceActive, jobsActive, projectsActive]);
 
-  // PORCH-194: the jobs tab's deep link of record (/agent/jobs) and the
-  // panel family's one-at-a-time law — a panel swap moves the sidebar slot
-  // between conversations, jobs, and workspace: opening one closes the
-  // other, and the conversation stream is the home base both toggles
-  // return to.
-  useEffect(() => {
-    setJobsOpen(Boolean(jobsActive));
-  }, [jobsActive]);
-  useEffect(() => {
-    if (workspaceActive) setJobsOpen(false);
-  }, [workspaceActive]);
-  useEffect(() => {
-    if (jobsActive) setWorkspaceOpen(false);
-  }, [jobsActive]);
-
-  const toggleWorkspace = () => {
-    const next = !workspaceOpen;
-    setWorkspaceOpen(next);
-    // The panel family's one-at-a-time law (PORCH-194): the sidebar slot
-    // holds conversations, jobs, or workspace — opening one closes the
-    // other, and the swap never moves the header row.
-    if (next) setJobsOpen(false);
-    if (typeof navigate === "function") navigate(next ? "/agent/workspace" : "/agent");
+  // The tab select of record: one URL per tab (the URL is the tab's state
+  // of record); the tab's content swaps inside the same panel — the header
+  // row never moves.
+  const selectPanel = (tab) => {
+    if (!PANEL_TABS.some((row) => row.key === tab)) return;
+    setPanel(tab);
+    if (typeof navigate === "function") navigate(tab === "conversations" ? "/agent" : `/agent/${tab}`);
   };
 
   // ─────────────── PORCH-194: the member jobs ───────────────
@@ -1046,11 +1041,67 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
     });
   }, [agent?.agentId, typeof actions?.subscribeWorkspace]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const toggleJobs = () => {
-    const next = !jobsOpen;
-    setJobsOpen(next);
-    if (next) setWorkspaceOpen(false);
-    if (typeof navigate === "function") navigate(next ? "/agent/jobs" : "/agent");
+  // ─────────────── PORCH-212: the member projects ───────────────
+
+  // The projects list of record: the tab re-reads on the surface's landing
+  // (and on the panel's explicit refresh); the member's membership writes
+  // ride the additive serving routes, each refusal rendered verbatim.
+  const reloadProjects = async () => {
+    if (typeof actions?.loadProjects !== "function") return;
+    setProjectsError("");
+    setProjectsLoading(true);
+    try {
+      const read = await actions.loadProjects();
+      setProjectsRows(Array.isArray(read?.projects) ? read.projects : []);
+    } catch (failure) {
+      setProjectsError(messageOf(failure));
+    } finally {
+      setProjectsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!agent || typeof actions?.loadProjects !== "function") return undefined;
+    void reloadProjects();
+    return undefined;
+  }, [agent?.agentId, typeof actions?.loadProjects]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** Create a project: the member names it; the refusal renders verbatim
+   * beside the pane and the editor stays put (the draft preserved). */
+  const createProjectRow = async (name) => {
+    setProjectsError("");
+    try {
+      await actions.createProject?.(name);
+      await reloadProjects();
+    } catch (failure) {
+      setProjectsError(messageOf(failure));
+    }
+  };
+
+  const addProjectConversation = async (projectId, conversationId) => {
+    if (!projectId || !conversationId) return;
+    setProjectsBusy({ projectId });
+    try {
+      await actions.addProjectConversation?.(projectId, conversationId);
+      await reloadProjects();
+    } catch (failure) {
+      setProjectsError(messageOf(failure));
+    } finally {
+      setProjectsBusy(null);
+    }
+  };
+
+  const removeProjectConversation = async (projectId, conversationId) => {
+    if (!projectId || !conversationId) return;
+    setProjectsBusy({ projectId });
+    try {
+      await actions.removeProjectConversation?.(projectId, conversationId);
+      await reloadProjects();
+    } catch (failure) {
+      setProjectsError(messageOf(failure));
+    } finally {
+      setProjectsBusy(null);
+    }
   };
 
   // The management writes of record: create, pause/resume (one toggle),
@@ -1486,35 +1537,30 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
       <Alert severity="warning">{readError}</Alert>
     </Paper>;
   }
-  // The workspace panel's wiring of record: the open fact, the mirror,
-  // the intake state, and the four actions the surface rides (the swap,
-  // the refresh, the file view/download, the attach/clear).
+  // The workspace panel's wiring of record: the mirror, the intake state,
+  // and the actions the panel rides (the refresh, the file view/download,
+  // the attach/clear).
   const workspace = {
-    open: workspaceOpen,
     mirror: workspaceMirror,
     loading: workspaceLoading,
     error: workspaceError,
     attachment: workspaceAttachment,
     intakeBusy,
     intakeError,
-    onToggle: toggleWorkspace,
     onReload: () => void reloadWorkspaceMirror(),
     onFileAction: (path, mode, name) => void workspaceFileAction(path, mode, name),
     onAttach: (file) => void intakeWorkspaceFile(file),
     onClearAttachment: () => { setWorkspaceAttachment(null); setIntakeError(""); },
   };
 
-  // PORCH-194: the jobs panel's wiring of record — the swap (the jobs icon
-  // in the chat header; the hamburger swaps back to conversations), the
-  // list, and the three management affordances the rows ride.
+  // PORCH-194: the jobs panel's wiring of record — the list and the three
+  // management affordances the rows ride (the jobs TAB in the ruled panel
+  // carries the swap; the panel object carries the content's actions).
   const jobs = {
-    open: jobsOpen,
     rows: jobsRows,
     loading: jobsLoading,
     error: jobsError,
     busy: jobsBusy,
-    onToggle: toggleJobs,
-    onClose: () => { setJobsOpen(false); if (typeof navigate === "function") navigate("/agent"); },
     onReload: () => void reloadJobs(),
     onCreate: (draft) => createJobRow(draft),
     onToggleJob: (row) => void toggleJob(row),
@@ -1528,10 +1574,24 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
     actions,
   };
 
+  // PORCH-212: the projects panel's wiring of record — the list, the
+  // member's conversations (the add picker's candidates), and the create +
+  // membership affordances.
+  const projects = {
+    rows: projectsRows,
+    conversations: conversations ?? [],
+    loading: projectsLoading,
+    error: projectsError,
+    busy: projectsBusy,
+    onCreate: (name) => createProjectRow(name),
+    onAddConversation: (projectId, conversationId) => addProjectConversation(projectId, conversationId),
+    onRemoveConversation: (projectId, conversationId) => removeProjectConversation(projectId, conversationId),
+    onReload: () => void reloadProjects(),
+  };
+
   return agent ? (
     <AgentChatSurface
       agent={agent}
-      memberLabel={memberLabel}
       conversation={conversation}
       conversations={conversations ?? []}
       topics={topics}
@@ -1546,6 +1606,9 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
       curateBusy={curateBusy}
       workspace={workspace}
       jobs={jobs}
+      projects={projects}
+      panel={panel}
+      onPanelSelect={selectPanel}
       onDraftAction={onDraftHandoff}
       onSelect={selectConversation}
       onStart={() => void startConversation()}

@@ -497,12 +497,13 @@ export function MessageList({ agent, conversation, topics = null, showModelLine 
           </Typography>
         </Box>
       ) : (
-        <Box data-testid="message-list-content">
+        <Box data-testid="message-list-content" sx={{ display: "flex", flexDirection: "column" }}>
           {groups.map((group, groupIndex) => {
             const title = topicTitleFor(group.topic);
             const groupGap = groupIndex === groups.length - 1 ? "8px" : "16px";
             return (
-              <Box key={group.topic || `group-${groupIndex}`} data-topic-anchor={group.topic || undefined} sx={{ mb: groupGap }}>
+              <Box key={group.topic || `group-${groupIndex}`} data-topic-anchor={group.topic || undefined}
+                sx={{ mb: groupGap, display: "flex", flexDirection: "column" }}>
                 <TopicHeader title={title} active={groupIndex === groups.length - 1} />
                 {group.rows.map((row) => (
                   <MessageRow key={row.entry.id} row={row} agent={agent} showModelLine={showModelLine} onReply={onReply} onFileAction={onFileAction} onDraftAction={onDraftAction} />

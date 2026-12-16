@@ -29,10 +29,13 @@ export class MemberController {
    *   workspace?: import("../services/workspace-member.service.js").MemberWorkspaceService,
    *     PORCH-190: the member workspace vertical — intake, the session
    *     mirror, and member-scoped serving. Always wired by the assembly.
+   *   projects?: import("../services/projects.service.js").MemberProjectsService,
+   *     PORCH-212: the member projects vertical — create, the member-added
+   *     conversations, the panel's read of record. Additive, member-scoped.
    *   verifySession: (token: string | null) => Promise<{ did: string, deviceId?: string } | null>,
    * }} deps
    */
-  constructor({ profiles, assignments, resolution, provenance, agents, conversations, memory, personality, workspace, verifySession }) {
+  constructor({ profiles, assignments, resolution, provenance, agents, conversations, memory, personality, workspace, projects, verifySession }) {
     this.profiles = profiles;
     this.assignments = assignments;
     this.resolution = resolution;
@@ -46,6 +49,8 @@ export class MemberController {
     this.personality = personality ?? null;
     // PORCH-190: the member workspace vertical (intake, mirror, serving).
     this.workspace = workspace ?? null;
+    // PORCH-212: the member projects vertical (create, list, membership).
+    this.projects = projects ?? null;
     this.verifySession = verifySession;
   }
 
@@ -318,5 +323,44 @@ export class MemberController {
     res.setHeader("Content-Disposition", `${view ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(name ?? "file")}`);
     res.setHeader("Cache-Control", "no-store");
     res.send(bytes);
+  };
+
+  // ─────────────────────── PORCH-212: the member projects ───────────────────────
+
+  /** GET /me/projects — the member's projects of record: recent-first, each row carrying its member-added conversations through the conversation list's own projections. Additive, member-scoped, never a rewrite of conversation serving. */
+  listMemberProjects = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#memberDid(req);
+      return this.projects.list(did);
+    });
+  };
+
+  /** POST /me/projects {name} — the member creates a project (the ruled projects concept: the member creates, the left panel renders). */
+  createMemberProject = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#memberDid(req);
+      const body = typeof req.body === "object" && req.body !== null ? req.body : {};
+      const created = await this.projects.create({ memberId: did, name: body.name });
+      return { project: created };
+    });
+  };
+
+  /** POST /me/projects/:projectId/conversations {conversationId} — the member adds one of their own conversations to the project (the membership rides the sessions model's real ids). */
+  addProjectConversation = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#memberDid(req);
+      const body = typeof req.body === "object" && req.body !== null ? req.body : {};
+      const project = await this.projects.addConversation({ memberId: did, projectId: req.params?.projectId, conversationId: body.conversationId });
+      return { project, added: true };
+    });
+  };
+
+  /** DELETE /me/projects/:projectId/conversations/:conversationId — the member removes the conversation from the project (the conversation and its history stay). */
+  removeProjectConversation = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#memberDid(req);
+      const project = await this.projects.removeConversation({ memberId: did, projectId: req.params?.projectId, conversationId: req.params?.conversationId });
+      return { project, removed: true };
+    });
   };
 }

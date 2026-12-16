@@ -61,12 +61,13 @@ export const WORKSPACE_TOOL_CONTRACT = Object.freeze({
 		}),
 		workspace_write: Object.freeze({
 			name: "workspace_write",
-			description: "Create or update one file in the member's workspace (create and update are the writing half).",
+			description: "Create or update one file in the member's workspace (create and update are the writing half). The optional project names one of the member's projects — material filed there renders under that project.",
 			parameters: Object.freeze({
 				type: "object",
 				properties: {
 					path: { type: "string", description: "The workspace file's path of record." },
 					content: { type: "string", description: "The file content to write." },
+					project: { type: "string", description: "The member project's name of record to file this material under, when one applies." },
 				},
 				required: ["path", "content"],
 				additionalProperties: SCHEMA_ADDITIONAL,
@@ -98,12 +99,13 @@ export const WORKSPACE_TOOL_CONTRACT = Object.freeze({
 		}),
 		workspace_deliver: Object.freeze({
 			name: "workspace_deliver",
-			description: "Deliver one workspace file to the member in conversation: it renders as a file row with view and download. Files always live in the workspace — delivery never copies.",
+			description: "Deliver one workspace file to the member in conversation: it renders as a file row with view and download. Files always live in the workspace — delivery never copies. The optional project files the delivery under one of the member's projects of record.",
 			parameters: Object.freeze({
 				type: "object",
 				properties: {
 					path: { type: "string", description: "The workspace file's path of record." },
 					note: { type: "string", description: "An optional note rendered beside the file row." },
+					project: { type: "string", description: "The member project's name of record to file this delivery under, when one applies." },
 				},
 				required: ["path"],
 				additionalProperties: SCHEMA_ADDITIONAL,

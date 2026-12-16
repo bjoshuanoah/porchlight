@@ -2363,8 +2363,11 @@ function App() {
   // PORCH-194: the /agent/jobs deep link — the chat surface entered with
   // the jobs panel active, the same route family and the same refresh
   // law (the URL is the panel's state of record).
-  else if (route === "/agent" || route.startsWith("/agent/workspace") || route.startsWith("/agent/jobs")) {
-    page = <MemberAgentEntry actions={actions} navigate={navigate} memberLabel={identity?.name ?? null} workspaceActive={route.startsWith("/agent/workspace")} jobsActive={route.startsWith("/agent/jobs")} onSurfaceMode={setAgentChatActive} onDraftHandoff={openDraftHandoffCompose} openSession={agentSessionOpen} onOpenSessionConsumed={() => setAgentSessionOpen(null)} />;
+  // PORCH-212: the /agent/projects deep link — the ruled projects tab's
+  // entry, the same route family (the URL is the tab's state of record;
+  // the exit affordance still exits to the main app).
+  else if (route === "/agent" || route.startsWith("/agent/workspace") || route.startsWith("/agent/jobs") || route.startsWith("/agent/projects")) {
+    page = <MemberAgentEntry actions={actions} navigate={navigate} workspaceActive={route.startsWith("/agent/workspace")} jobsActive={route.startsWith("/agent/jobs")} projectsActive={route.startsWith("/agent/projects")} onSurfaceMode={setAgentChatActive} onDraftHandoff={openDraftHandoffCompose} openSession={agentSessionOpen} onOpenSessionConsumed={() => setAgentSessionOpen(null)} />;
   }
   else if (!connections.length) page = <Join {...props} />;
   else page = <Timeline {...props} />;
@@ -2424,7 +2427,7 @@ function App() {
   // /agent/jobs deep link rides the same surface the same way (the jobs
   // panel is the jobs icon's panel in the chrome of record).
   const chatSurface =
-    (route === "/agent" || route.startsWith("/agent/workspace") || route.startsWith("/agent/jobs")) && agentChatActive;
+    (route === "/agent" || route.startsWith("/agent/workspace") || route.startsWith("/agent/jobs") || route.startsWith("/agent/projects")) && agentChatActive;
 
   return <ThemeProvider theme={muiTheme}><CssBaseline />
         {/* PORCH-095: the boot surface — the app's first paint, before route
