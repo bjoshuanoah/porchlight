@@ -835,3 +835,103 @@ test("ac-1: a tool-call turn persists the call's argument payload on the tool en
   const stored = stream.entries.find((entry) => entry.id === toolEntry.id);
   assert.deepEqual(stored.args, { homeId: "home_1" }, "the one-store row carries the argument payload too");
 });
+
+/* ---- PORCH-207: the settled agent-entry notification seam ------------------ */
+
+test("PORCH-207 ac-1: every settled agent reply reports once through the notify seam — the one emission point", async () => {
+  const reported = [];
+  const hub = makeAgentHub({
+    admins: [ADMIN],
+    memberBackend: new MapBackend(),
+    conversationEmit: multiSessionEmit(),
+    notifyAgentEntry: (report) => reported.push(report),
+    inferenceProviders: { "local-server": streamingStub().provider },
+  });
+  const { mod } = hub;
+  await assignProfile(mod);
+  await mod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
+
+  const settled = await mod.conversationService.send({ did: MEMBER, text: "hello agent" });
+  assert.equal(reported.length, 1, "ONE emission per settled reply (the settled entry, never per token)");
+  const report = reported[0];
+  assert.equal(report.did, MEMBER);
+  assert.equal(report.sessionId, settled.session);
+  assert.equal(report.turnId, settled.turnId);
+  assert.equal(report.entryId, settled.answer.id, "the settled entry's id is the emission idempotency key of record");
+  assert.equal(report.source, null, "a conversational reply carries no job provenance");
+  assert.equal(report.jobId, null);
+  assert.equal(report.text, "Hello from your agent", "the reply text rides (the copy's excerpt slot reads it)");
+});
+
+test("PORCH-207 ac-3: a scheduled job's reply lands through the SAME seam with its job provenance — no special path", async () => {
+  const reported = [];
+  const hub = makeAgentHub({
+    admins: [ADMIN],
+    memberBackend: new MapBackend(),
+    conversationEmit: multiSessionEmit(),
+    notifyAgentEntry: (report) => reported.push(report),
+    inferenceProviders: { "local-server": streamingStub().provider },
+  });
+  const { mod } = hub;
+  await assignProfile(mod);
+  await mod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
+
+  const settled = await mod.conversationService.scheduledTurn({
+    did: MEMBER,
+    jobId: "job_207",
+    conversationId: null,
+    instruction: "Run the nightly check.",
+    jobKind: "scheduled",
+    action: { type: "agent-check", payload: { check: "porch lights" } },
+  });
+  assert.equal(reported.length, 1, "the fired turn's settled reply reports through the SAME seam");
+  const report = reported[0];
+  assert.equal(report.source, "jobs-engine", "the trigger envelope's provenance rides the report");
+  assert.equal(report.jobId, "job_207");
+  assert.equal(report.sessionId, settled.session);
+  assert.equal(report.entryId, settled.answer.id);
+  assert.equal(typeof report.text, "string");
+});
+
+test("PORCH-207 ac-1: a turn that never settles a reply notifies nothing — and a seam failure never errors the settled turn", async () => {
+  // A failing provider: the turn names the degradation, never invents an
+  // answer — and NO notification reports (nothing settled as a reply).
+  const failed = [];
+  const failingHub = makeAgentHub({
+    admins: [ADMIN],
+    memberBackend: new MapBackend(),
+    conversationEmit: multiSessionEmit(),
+    notifyAgentEntry: (report) => failed.push(report),
+    inferenceProviders: { "local-server": failingStub("provider unreachable") },
+  });
+  const failedMod = failingHub.mod;
+  await assignProfile(failedMod);
+  await failedMod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
+
+  await assert.rejects(
+    () => failedMod.conversationService.send({ did: MEMBER, text: "hello" }),
+    /provider unreachable|This profile's provider/,
+  );
+  assert.deepEqual(failed, [], "a turn that never settles an agent reply never notifies");
+
+  // A seam that throws: the settled turn stands (fire-and-forget; the
+  // refusal lands on the runtime's own trail) — the call returns the settle.
+  const throwingHub = makeAgentHub({
+    admins: [ADMIN],
+    memberBackend: new MapBackend(),
+    conversationEmit: multiSessionEmit(),
+    notifyAgentEntry: () => { throw new Error("sink down"); },
+    inferenceProviders: { "local-server": streamingStub().provider },
+  });
+  const mod = throwingHub.mod;
+  await assignProfile(mod);
+  await mod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
+  const settled = await mod.conversationService.send({ did: MEMBER, text: "say hi" });
+  assert.equal(settled.answer.role, "agent", "the settled reply rides, the seam failure never errors the turn");
+});
+
+test("PORCH-207 ac-1: no notify dep wired → the hub sits honestly silent, never an invented emission", async () => {
+  const { mod } = await setupHub();
+  const settled = await mod.conversationService.send({ did: MEMBER, text: "quiet hub" });
+  assert.equal(settled.answer.role, "agent", "the turn settles normally with no seam");
+});

@@ -638,6 +638,10 @@ export const socialModels = {
           groupPost: { type: "boolean" },
           joined: { type: "boolean" },
           deviceLink: { type: "boolean" },
+          // PORCH-204: the delivery law's plain-notification route.
+          jobResult: { type: "boolean" },
+          // PORCH-207: the agent-message event class (the general law).
+          agentMessage: { type: "boolean" },
         },
       },
       /** Per-network mutes: origin network ids the member pushed a stop to. */
@@ -683,6 +687,27 @@ export const socialModels = {
       /** Last add time; the tie-break beneath count (most recent first). */
       lastUsedAt: { type: "string" },
       createdAt: { type: "string" },
+    },
+  },
+  /**
+   * Push notice-key claims (PORCH-207): one row per fired notice key
+   * behind the agent-message emission's idempotency — a repeated
+   * evaluation of the same settled entry never re-fires. The _id IS the
+   * claim (`<type>:<key>`); the row carries no notification content of any
+   * kind (no member, no message text, no reference payload) — only the
+   * claim stamp for the best-effort 7-day retention sweep. Not a parallel
+   * notification store: a bookkeeping row of the Device Notifications
+   * machinery's send pipeline.
+   */
+  pushNoticeKey: {
+    type: "object",
+    required: ["_id", "at"],
+    properties: {
+      /** The claim of record: `<type>:<key>`. Mongo's _id uniqueness is
+       *  the concurrent-evaluation arbiter. */
+      _id: { type: "string" },
+      /** ISO 8601 stamp of the claim; the retention sweep's ordering key. */
+      at: { type: "string" },
     },
   },
 };

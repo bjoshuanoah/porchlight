@@ -87,7 +87,7 @@ import { InstallCta } from "./install.jsx";
 // PORCH-060: the notification settings card rides the Profile settings
 // shell; the push subscription flow (explicit Enable tap → VAPID-scoped
 // subscribe → hub-side registration) rides the pure module's injected flow.
-import { enablePush } from "./notifications.js";
+import { enablePush, deepLinkedSession } from "./notifications.js";
 // PORCH-109: the installed-context turn-on-notifications banner rides the
 // shell's content surface; its tap is the same walked enable flow.
 import { NotificationsBanner } from "./notifications.jsx";
@@ -191,6 +191,14 @@ function UpdateBanner({ onRefresh }) {
 
 function App() {
   const [route, setRoute] = useState(routeOf);
+  // PORCH-207: the agent-message class's deep link — the conversation
+  // holding the message. The cold open carries it in the surface's own
+  // query ("?session=…"; the boot route resolves the pathname, the query
+  // rides); a focused client receives the porchlight-open-agent-session
+  // message and seeds the same state. The surface resolves it member-scoped
+  // against the open identity's conversations of record and clears it once
+  // consumed — a foreign or stale id falls through to the entry law.
+  const [agentSessionOpen, setAgentSessionOpen] = useState(() => deepLinkedSession(window.location.search));
   // PORCH-042: mode is a device-level display setting held in this origin's
   // browser-local storage (never a server write); System follows the device's
   // prefers-color-scheme live, so the resolved mode re-renders in place —
@@ -2208,12 +2216,22 @@ function App() {
     // speaking, exactly as any other open does.
     if (!navigator.serviceWorker) return undefined;
     const onWorkerMessage = (event) => {
+      // PORCH-207: the agent-message class's tap-through — seed the holding
+      // conversation and land on the agent surface under the open identity.
+      if (event?.data?.type === "porchlight-open-agent-session") {
+        const sessionId = typeof event.data.sessionId === "string" && event.data.sessionId ? event.data.sessionId : null;
+        if (sessionId && identity) {
+          setAgentSessionOpen(sessionId);
+          if (route !== "/agent" && !route.startsWith("/agent/")) navigate("/agent");
+        }
+        return;
+      }
       const postId = event?.data?.type === "porchlight-open-post" ? event.data.postId : null;
       if (postId && identity) navigate(`/posts/${encodeURIComponent(String(postId))}`);
     };
     navigator.serviceWorker.addEventListener("message", onWorkerMessage);
     return () => navigator.serviceWorker.removeEventListener("message", onWorkerMessage);
-  }, [identity, navigate]);
+  }, [identity, navigate, route]);
   useEffect(() => {
     // PORCH-034 second round, once per app open: every device-connected
     // identity re-credentials quietly and its stored name heals to the
@@ -2346,7 +2364,7 @@ function App() {
   // the jobs panel active, the same route family and the same refresh
   // law (the URL is the panel's state of record).
   else if (route === "/agent" || route.startsWith("/agent/workspace") || route.startsWith("/agent/jobs")) {
-    page = <MemberAgentEntry actions={actions} navigate={navigate} memberLabel={identity?.name ?? null} workspaceActive={route.startsWith("/agent/workspace")} jobsActive={route.startsWith("/agent/jobs")} onSurfaceMode={setAgentChatActive} onDraftHandoff={openDraftHandoffCompose} />;
+    page = <MemberAgentEntry actions={actions} navigate={navigate} memberLabel={identity?.name ?? null} workspaceActive={route.startsWith("/agent/workspace")} jobsActive={route.startsWith("/agent/jobs")} onSurfaceMode={setAgentChatActive} onDraftHandoff={openDraftHandoffCompose} openSession={agentSessionOpen} onOpenSessionConsumed={() => setAgentSessionOpen(null)} />;
   }
   else if (!connections.length) page = <Join {...props} />;
   else page = <Timeline {...props} />;

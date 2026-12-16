@@ -256,10 +256,10 @@ export function NotificationSettings({ data, actions }) {
         }>
           <ListItemText primary={rowLabel} primaryTypographyProps={{ fontWeight: 600 }} secondary={statusLine} />
         </ListItem>
-        {expanded && EVENT_ROWS.map(({ key, label }) => <ListItem key={key} divider secondaryAction={
+        {expanded && EVENT_ROWS.map(({ key, label, secondary }) => <ListItem key={key} divider secondaryAction={
           <Switch checked={Boolean(settings.events?.[key])} disabled={disabled} slotProps={{ input: { "aria-label": label } }}
             onChange={(event) => void toggleEvent(key, event.target.checked)} />
-        }><ListItemText primary={label} secondary={key === "groupPost" ? "Posts in your groups also reach you as notifications." : null} /></ListItem>)}
+        }><ListItemText primary={label} secondary={secondary ?? (key === "groupPost" ? "Posts in your groups also reach you as notifications." : null)} /></ListItem>)}
         {expanded && receivesOwnerEvents(role) && <ListItem divider secondaryAction={
           <Switch checked={OWNER_EVENT_KEYS.every((key) => Boolean(settings.events?.[key]))} disabled={disabled}
             slotProps={{ input: { "aria-label": OWNER_EVENT_LABEL } }}

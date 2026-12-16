@@ -804,3 +804,63 @@ test("socket stop (PORCH-181): the member's stop is real — the live turn abort
   const entries = await api(hub, "/agent/me/conversation", { token: owner.token });
   assert.deepEqual((entries.body.entries as Json[]).map((row) => row.role), ["user", "agent"], "the one store carried the partial as the honest record");
 });
+
+test("PORCH-207: the active-view guard evaluates at the emission seam — a conversational reply suppresses while the conversation channel is live, a quiet hub (no channel) notifies, and the claim keys the settled entry", async (t) => {
+  const hub = conversationHub({ memberKvBackend: memoryKvBackend() });
+  t.after(hub.close);
+  // The origin network of record (the single social network the real hub
+  // bootstraps; the conversation world skips the social bootstrap).
+  await hub.db.collection("networks").insertOne({
+    _id: "net_207", name: "Family", ownerDid: "did:porchlight:notif-dev-1",
+    ownerAccountId: null, quota: { storageCeilingMb: null, retentionDays: null }, createdAt: new Date().toISOString(),
+  });
+  const owner = await identitySession(hub, homePair("notif-dev-1"));
+  const channel = await openConversationChannel(hub, owner.token, t);
+  await api(hub, "/agent/me/agent", { method: "POST", token: owner.token, body: { name: "Jarvis" } });
+  const profile = await api(hub, "/agent/profiles", {
+    method: "POST",
+    token: owner.token,
+    body: { name: "Family GLM", providerClass: "local-server", modelId: "glm-5.3", endpointRef: SECRET_REF },
+  });
+  const profileId = ((profile.body.profile ?? profile.body) as Json)._id as string;
+  await api(hub, "/agent/assignments", { method: "POST", token: owner.token, body: { target: { agentType: "household-member" }, profileId } });
+
+  const claimsCol = () => hub.db.collection("push_notice_keys") as unknown as { find(filter?: Json): Promise<Json[]> };
+
+  // ACTIVE USE (the ac-6 face): the member's conversation channel is live —
+  // the app-scope socket — and the conversational reply suppresses at the
+  // seam. No emission, no claim row.
+  const sent = await sendTurn(channel, owner.token, "hello while active");
+  assert.deepEqual(sent, { ok: true });
+  await channel.received(7);
+  assert.deepEqual(await claimsCol().find({}), [], "a conversational reply never notifies under active use");
+
+  // INACTIVITY: the member left the app — the live channel drops (the
+  // registry cleans up on disconnect), re-arming the law. A turn that
+  // sends without any subscribed conversation channel settles into an
+  // emission — ONE claim keyed by the settled entry's id.
+  channel.socket.disconnect();
+  // Deterministic release: the socket's disconnect event is the cleanup
+  // signal; the settled ack of the quiet turn below is the real barrier
+  // (claim arrival is already polled below — no fixed waits here).
+  await new Promise<void>((resolve) => {
+    channel.socket.once("disconnect", resolve);
+    setTimeout(resolve, 100); // socket.io client delivers 'disconnect' locally; bounded fallback only
+  });
+  const quiet = ioClient(`http://127.0.0.1:${await hub.port}`, { transports: ["websocket"] });
+  t.after(() => quiet.disconnect());
+  await new Promise<void>((resolve) => quiet.on("connect", resolve));
+  const ack = await new Promise<Json>((resolve) => {
+    quiet.emit("conversation:send", { token: owner.token, text: "hello while away" }, (result: Json) => resolve(result));
+  });
+  assert.deepEqual(ack, { ok: true });
+  // Poll briefly for the fire-and-forget emission (never a fixed sleep as
+  // the assertion itself).
+  let claims: Json[] = [];
+  for (let i = 0; i < 50 && !claims.length; i += 1) {
+    claims = await claimsCol().find({});
+    if (!claims.length) await new Promise((wait) => setTimeout(wait, 20));
+  }
+  assert.equal(claims.length, 1, "exactly one emission rode the settled reply");
+  assert.equal(String((claims[0] as Json)._id).startsWith("agentMessage:"), true, "the claim keys the settled entry id — a repeated evaluation never re-fires");
+});

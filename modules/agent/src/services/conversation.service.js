@@ -306,9 +306,17 @@ export class ConversationService {
   *     PORCH-199 (pair 9): the migration-row resolver behind the first-chat
   *     predicate — a migrated member never rides the first-chat law. Absent
   *     → the predicate rests on the description alone.
+  *   notifyAgentEntry?: ((input: { did: string, sessionId: string, turnId: string, entryId: string | null, source: string | null, jobId: string | null, text: string }) => void | Promise<void>) | null,
+  *     PORCH-207: the settled agent-entry notification seam — ONE emission
+  *     point for the general agent-message law. Called once per settled
+  *     turn that produced an agent reply, carrying the settled entry's
+  *     identity (entryId — the emission idempotency key of record) and its
+  *     provenance (source/jobId from the trigger envelope when the turn
+  *     rode one). Absent → nothing notifies (a hub that never wires the
+  *     seam sits honestly silent); the call never errors the settled turn.
   * }} deps
   */
-  constructor({ inference, backend, agents, resolution, provenance, tools = null, authority = null, emit = null, curate = null, loopCap = null, memberNames = null, attachmentNotes = null, household = null, migrated = null, backbone = null }) {
+  constructor({ inference, backend, agents, resolution, provenance, tools = null, authority = null, emit = null, curate = null, loopCap = null, memberNames = null, attachmentNotes = null, household = null, migrated = null, backbone = null, notifyAgentEntry = null }) {
     if (!agents || typeof agents.forMember !== "function") {
       throw new TypeError("ConversationService: the member agent entity service is required — creation gates the conversation");
     }
@@ -345,6 +353,9 @@ export class ConversationService {
     // refresh it within the turn, and the /goal-class directive writes
     // through it. Absent → none of the three ride (nothing invented).
     this.#backbone = typeof backbone?.standingNotes === "function" ? backbone : null;
+    // PORCH-207: the settled agent-entry notification seam (the general
+    // agent-message law) — one emission point per settled reply.
+    this.#notifyAgentEntry = typeof notifyAgentEntry === "function" ? notifyAgentEntry : null;
     // The user-entry emission rides the first inference call of the turn —
     // the runtime appends the member's input itself (the loop of record),
     // and by the time the seam opens, the honest entry (its own id, time,
@@ -423,6 +434,9 @@ export class ConversationService {
 
   /** PORCH-205 (pair 10): the todo/goal backbone service (absent → nothing rides). */
   #backbone;
+
+  /** PORCH-207: the settled agent-entry notification seam (absent → nothing notifies). */
+  #notifyAgentEntry;
 
   /** The workspace intake's turn hand-off note builder (PORCH-190). */
   #attachmentNotes;
@@ -1019,6 +1033,36 @@ export class ConversationService {
     // re-emits the answer (one emission per entry; the closed vocabulary).
     // The answer still rides the returned settle for the send path.
     sink({ type: "conversation.state", did, session, turnId, provenance: settled.provenance });
+    // PORCH-207: the general agent-message law's ONE emission point. Every
+    // settled turn that produced an agent reply reports here — conversation
+    // replies, a scheduled job's reply landing in its originating
+    // conversation (the trigger envelope law), and delivery-law turns that
+    // ride the same scheduled-turn machinery. Job provenance never creates
+    // a special fire path: the trigger envelope's provenance rides the
+    // report, and the active-view ruling is evaluated by the receiving
+    // seam (the hub), never here. entryId is the emission idempotency key
+    // of record — a repeated evaluation of the same settled entry never
+    // re-fires. Fire-and-forget: the notification never gates a settled
+    // turn, and a missing seam sits honestly silent.
+    if (answer && this.#notifyAgentEntry) {
+      const report = {
+        did,
+        sessionId: session,
+        turnId,
+        entryId: typeof answer.id === "string" && answer.id ? answer.id : null,
+        source: typeof settled.trigger?.source === "string" ? settled.trigger.source : null,
+        jobId: typeof settled.trigger?.jobId === "string" && settled.trigger.jobId ? settled.trigger.jobId : null,
+        text: typeof answer.text === "string" ? answer.text : "",
+      };
+      try {
+        const riding = this.#notifyAgentEntry(report);
+        if (riding && typeof riding.catch === "function") {
+          riding.catch((failure) => this.#runtime.logLine(did, `agent-entry notification skipped: ${failure?.message ?? "unknown failure"}`));
+        }
+      } catch (failure) {
+        this.#runtime.logLine(did, `agent-entry notification skipped: ${failure?.message ?? "unknown failure"}`);
+      }
+    }
     // PORCH-176: the turn's topic arrived (created or counted on the member's
     // stream) — the topic event rides the fan-out beside the turn's session
     // so the member's topics render live from the one store.

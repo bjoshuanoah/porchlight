@@ -256,6 +256,7 @@ test("ac-2: reply and mention triggers resolve through the hub-enforced settings
     type: "mention",
     postId: post._id,
     commentId: mention.plaintext.commentId,
+    sessionId: null,
     title: "Family",
     body: "Bob Mills: mentioned you\nBeautiful evening!",
   });
@@ -264,6 +265,7 @@ test("ac-2: reply and mention triggers resolve through the hub-enforced settings
     type: "reply",
     postId: post._id,
     commentId: reply.plaintext.commentId,
+    sessionId: null,
     title: "Family",
     // The reply excerpt is the responder's own reply text (Brian, Oct 20,
     // 2026), never the parent post's text.
@@ -286,6 +288,7 @@ test("ac-2: reactions to your post deliver with the post text as the excerpt", a
     type: "reaction",
     postId: post._id,
     commentId: null,
+    sessionId: null,
     title: "Family",
     body: "Bob Mills: 🎉\nFirst dance",
   });
@@ -333,6 +336,7 @@ test("PORCH-115 ac-2: a group post whose display name does not resolve composes 
     type: "groupPost",
     postId: "p_gone",
     commentId: null,
+    sessionId: null,
     title: "Family",
     body: "Bob Mills: posted\nWhere has everyone gone",
   });
@@ -353,6 +357,7 @@ test("PORCH-204: the jobResult class composes platform-voiced with no actor memb
     type: "jobResult",
     postId: null,
     commentId: null,
+    sessionId: null,
     title: "Family",
     body: "delivered a job result\nCheck guest house — the job failed. Result: lights still on.",
   });
@@ -589,6 +594,7 @@ test("ac-2: new member joined notifies owner and delegates at the admission writ
     type: "joined",
     postId: null,
     commentId: null,
+    sessionId: null,
     title: "Family",
     // Owner event, no excerpt; the fixture's joining member carries no
     // display name, so the bare event word composes (never an invented
@@ -612,6 +618,7 @@ test("ac-2: a device-link request notifies the origin's owner", async () => {
     type: "deviceLink",
     postId: null,
     commentId: null,
+    sessionId: null,
     title: "Family",
     body: "Bob Mills: requested to link a device",
   });
@@ -633,6 +640,7 @@ test("ac-2: group posts deliver by default once enabled; the member's toggle gat
     type: "groupPost",
     postId: post1._id,
     commentId: null,
+    sessionId: null,
     title: "Family",
     // The group's display name resolves onto the actor line (PORCH-115).
     body: "Brian Rivers: posted in Picnic\nPicnic planning",
@@ -653,11 +661,12 @@ test("ac-2: group posts deliver by default once enabled; the member's toggle gat
 
 test("ac-3: the plaintext whitelist carries content only; unknown and forbidden fields never ride", () => {
   const plaintext = pushPlaintext({ type: "reply", postId: "p_1", commentId: "c_1", title: "Family", body: "Bob Mills: replied\nSee you there", voteCount: 3, upvotes: 2, extra: "x" });
-  assert.deepEqual(Object.keys(plaintext).sort(), ["body", "commentId", "postId", "title", "type"]);
+  assert.deepEqual(Object.keys(plaintext).sort(), ["body", "commentId", "postId", "sessionId", "title", "type"]);
   assert.deepEqual(plaintext, {
     type: "reply",
     postId: "p_1",
     commentId: "c_1",
+    sessionId: null,
     title: "Family",
     body: "Bob Mills: replied\nSee you there",
   });
@@ -674,7 +683,7 @@ test("ac-3: the plaintext whitelist carries content only; unknown and forbidden 
   assert.equal(pushTitle(" The Noah Family Network "), "The Noah Family Network");
   assert.equal(pushTitle(null), null);
   assert.ok(pushPlaintext({ type: "reply", title: "Family", body: "a\n" + "z".repeat(400) }).body.length <= 301);
-  assert.deepEqual(DEFAULT_EVENT_SWITCHES, { reply: true, reaction: true, mention: true, groupPost: true, joined: true, deviceLink: true, jobResult: true });
+  assert.deepEqual(DEFAULT_EVENT_SWITCHES, { reply: true, reaction: true, mention: true, groupPost: true, joined: true, deviceLink: true, jobResult: true, agentMessage: true });
 });
 
 test("ac-3: a real push decrypts with the subscription's own keys and carries content-only plaintext", { timeout: 15000 }, async (t) => {
@@ -776,6 +785,7 @@ test("ac-3: a real push decrypts with the subscription's own keys and carries co
     type: "reaction",
     postId: post._id,
     commentId: null,
+    sessionId: null,
     title: "Family",
     body: "Bob Mills: 🌅\nLake morning",
   });
@@ -981,7 +991,7 @@ test("ac-5: the settings routes read and update the hub-enforced member controls
     // PORCH-108: groupPost rides the default-ON side.
     assert.deepEqual(freshBody.settings, {
       enabled: false,
-      events: { reply: true, reaction: true, mention: true, groupPost: true, joined: true, deviceLink: true, jobResult: true },
+      events: { reply: true, reaction: true, mention: true, groupPost: true, joined: true, deviceLink: true, jobResult: true, agentMessage: true },
       mutes: [],
       groups: {},
     });
@@ -1123,7 +1133,7 @@ test("PORCH-063 ac-1: a fresh identity and a freshly created row both resolve en
   assert.equal(row.enabled, false, "the created row persists enabled=false");
   // The per-event defaults survive the flip, but they never deliver while
   // the master switch is off.
-  assert.deepEqual(row.events, { reply: true, reaction: true, mention: true, groupPost: true, joined: true, deviceLink: true, jobResult: true });
+  assert.deepEqual(row.events, { reply: true, reaction: true, mention: true, groupPost: true, joined: true, deviceLink: true, jobResult: true, agentMessage: true });
 });
 
 test("PORCH-063 ac-1: an off-state member (default or pre-set) produces no send attempt for any event — no composition, no Web Push", async () => {
@@ -1218,4 +1228,122 @@ test("PORCH-063 ac-4: the master switch enforces first and no backfill flips an 
   assert.equal(sender.sends.length, 1, "the master switch stops the stale subscription's send attempt even with everything else open");
   assert.equal((await subs.find({})).length, 1, "the stale subscription is untouched — the switch alone gates");
   assert.equal((await settings.find({ identityId: ALICE }))[0].enabled, false);
+});
+
+/* ---- PORCH-207: the agent-message event class ------------------------------ */
+
+test("PORCH-207 ac-1: a settled agent message notifies with platform-voiced copy naming the agent", async () => {
+  const sender = senderOf(201);
+  const { mod, tokens } = await pushFixture({ sender });
+  await subscribe(mod, tokens.alice, "https://push.example.com/207", "207");
+  const fired = await mod.pushService.notify({
+    networkId: FAMILY,
+    type: "agentMessage",
+    targetDids: [ALICE],
+    sessionId: "sess_origin",
+    agentName: "Jarvis",
+    excerpt: "Here's the porch update you asked for",
+    noticeKey: "entry_207_a",
+  });
+  assert.equal(fired.sent, 1);
+  assert.deepEqual(sender.sends[0].plaintext, {
+    type: "agentMessage",
+    postId: null,
+    commentId: null,
+    sessionId: "sess_origin",
+    title: "Family",
+    // The composed line names the agent ("Your agent …") — platform-voiced,
+    // never a membership attribution, never agent output as a human member's
+    // message; the agent's words ride the excerpt slot beneath the line.
+    body: "Your agent Jarvis has a new message\nHere's the porch update you asked for",
+  });
+  // An unresolved agent name composes the bare platform line — never an
+  // invented name.
+  const bare = await mod.pushService.notify({
+    networkId: FAMILY,
+    type: "agentMessage",
+    targetDids: [ALICE],
+    agentName: null,
+    excerpt: null,
+    noticeKey: "entry_207_b",
+  });
+  assert.equal(bare.sent, 1);
+  assert.equal(sender.sends[1].plaintext.body, "Your agent has a new message");
+  // The class never reads as a human member's post: no actor member rides
+  // the line even when an actorDid lands in the call.
+  const aliased = await mod.pushService.notify({
+    networkId: FAMILY,
+    type: "agentMessage",
+    targetDids: [ALICE],
+    actorDid: BOB,
+    agentName: "Jarvis",
+    noticeKey: "entry_207_c",
+  });
+  assert.equal(aliased.sent, 1, "the acting member is never excluded from their own agent's message");
+  assert.equal(sender.sends[2].plaintext.body, "Your agent Jarvis has a new message");
+});
+
+test("PORCH-207 ac-1: a repeated evaluation of the same settled entry never re-fires", async () => {
+  const sender = senderOf(201);
+  const { mod, tokens } = await pushFixture({ sender });
+  await subscribe(mod, tokens.alice, "https://push.example.com/207", "207");
+  const first = await mod.pushService.notify({
+    networkId: FAMILY,
+    type: "agentMessage",
+    targetDids: [ALICE],
+    agentName: "Jarvis",
+    excerpt: "settled reply",
+    noticeKey: "entry_207_dedup",
+  });
+  assert.equal(first.sent, 1);
+  const second = await mod.pushService.notify({
+    networkId: FAMILY,
+    type: "agentMessage",
+    targetDids: [ALICE],
+    agentName: "Jarvis",
+    excerpt: "settled reply",
+    noticeKey: "entry_207_dedup",
+  });
+  assert.equal(second.sent, 0, "the same noticeKey evaluates once — no second composition or send");
+  assert.equal(second.duplicate, true);
+  assert.equal(sender.sends.length, 1, "exactly one send rode the settled entry");
+  // A distinct settled entry fires normally.
+  const other = await mod.pushService.notify({
+    networkId: FAMILY,
+    type: "agentMessage",
+    targetDids: [ALICE],
+    agentName: "Jarvis",
+    noticeKey: "entry_207_next",
+  });
+  assert.equal(other.sent, 1);
+  assert.equal(sender.sends.length, 2);
+});
+
+test("PORCH-207 ac-2: the agent-message toggle gates delivery and the full-row-replace reset carries", async () => {
+  const sender = senderOf(201);
+  const { mod, tokens } = await pushFixture({ sender });
+  await subscribe(mod, tokens.alice, "https://push.example.com/207t", "207t");
+  const fire = () => mod.pushService.notify({
+    networkId: FAMILY,
+    type: "agentMessage",
+    targetDids: [ALICE],
+    agentName: "Jarvis",
+    noticeKey: null,
+  });
+  // The member's explicit OFF act suppresses exactly their delivery.
+  await mod.pushService.updateSettings({ accessToken: tokens.alice, enabled: true, events: { agentMessage: false } });
+  let result = await fire();
+  assert.equal(result.sent, 0);
+  assert.ok(result.skipped >= 1, "the toggled-off agent-message class skips");
+  // The full-row-replace semantics (the PORCH-108 pattern): a PUT omitting
+  // the key lands the shipped ON default.
+  await mod.pushService.updateSettings({ accessToken: tokens.alice, enabled: true, events: { reply: false } });
+  result = await fire();
+  assert.equal(result.sent, 1, "the omitted agentMessage key resolved the ON default");
+  // The master-switch opt-in law carries untouched: no enabled row, ever no
+  // delivery.
+  await mod.pushService.updateSettings({ accessToken: tokens.alice, enabled: false });
+  await mod.pushService.registerSubscription({ accessToken: tokens.alice, endpoint: "https://push.example.com/again", keys: { p256dh: "B_ag", auth: "A_ag" } }).catch(() => {});
+  result = await fire();
+  assert.equal(result.sent, 0, "a member who never enabled receives no agent-message notification");
 });

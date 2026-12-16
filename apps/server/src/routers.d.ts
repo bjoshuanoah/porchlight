@@ -949,6 +949,8 @@ declare module "@porchlight/agent" {
       memberBackend?: KeyValueBackend;
       /** PORCH-165: the conversation live fan-out seam (the hub's member channel registry). */
       conversationEmit?: (memberId: string, event: object) => void;
+      /** PORCH-207: the settled agent-entry notification seam — the general agent-message law's ONE emission point. */
+      notifyAgentEntry?: (input: { did: string; sessionId: string; turnId: string; entryId: string | null; source: string | null; jobId: string | null; text: string }) => void | Promise<void>;
       /** PORCH-165: per-class providers overriding the hub's network providers (test seam through the same public options). */
       inferenceProviders?: Record<string, { name: string; providerClass: string; complete(request: object): Promise<{ text?: string; modelId?: string; [key: string]: unknown }> }>;
       /** The member-tagged log sink the profile router rides. */
@@ -993,7 +995,7 @@ declare module "@porchlight/agent" {
       list(input?: { limit?: number; offset?: number }): Promise<{ rows: Array<Record<string, unknown>>; total?: number }>;
     };
     /** PORCH-162: the per-member agent-entity service (the naming/creation flow). */
-    memberAgentService: { create(input: { actorDid: string; name: string }): Promise<unknown> };
+    memberAgentService: { create(input: { actorDid: string; name: string }): Promise<unknown>; forMember(did: string): Promise<{ name?: string | null } | null> };
     /** PORCH-165/181: the member conversation service (surface read; the socket-plane send/stop seams). */
     conversationService: {
       surface(did: string): Promise<{ agent: { agentId: string; name: string; createdAt: string } | null; model: object; entries: Array<object> }>;

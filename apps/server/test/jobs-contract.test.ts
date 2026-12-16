@@ -640,3 +640,51 @@ test("PORCH-201 ac-6: the jobs:subscribe family — verified channels ride jobs-
 	registry.fanoutAll({ type: "jobs.run.settled" });
 	assert.deepEqual(seen, ["all:jobs.run.settled"], "fanoutAll reaches the cross-owner scope everywhere");
 });
+
+test("PORCH-207: the fired job's settled reply notifies through the agent-message class with the member's conversation channel live — the job/delivery exception never suppresses", async (t) => {
+	const world = await setupWorld(t);
+	const port = await world.hub.port;
+
+	// The origin network of record — the delivery/notification surface's
+	// per-origin containment resolves against it (the real hub's single
+	// social network; the jobs world skips the owner's social bootstrap).
+	await world.hub.db.collection("networks").insertOne({
+		_id: "net_207", name: "Family", ownerDid: "did:porchlight:jobs-dev-1",
+		ownerAccountId: null, quota: { storageCeilingMb: null, retentionDays: null }, createdAt: new Date().toISOString(),
+	});
+
+	// The member's live CONVERSATION channel (the active-use fact in the
+	// ac-6 sense): a conversational reply suppresses under this signal;
+	// job traffic never does.
+	const conv = ioClient(`http://127.0.0.1:${port}`, { transports: ["websocket"] });
+	t.after(() => conv.disconnect());
+	await new Promise<void>((resolve) => conv.on("connect", resolve));
+	const subAck = await new Promise<Record<string, unknown>>((resolve) => {
+		conv.emit("conversation:subscribe", { token: world.member.token }, (ack: Record<string, unknown>) => resolve(ack));
+	});
+	assert.equal(subAck.ok, true, JSON.stringify(subAck));
+
+	// The one-shot reminder of record through the drawer's own write path.
+	const created = await world.callAs("/api/jobs", "POST", {
+		title: "Porch light check",
+		instructions: "Remind me about the porch light",
+		action: "reminder",
+		schedule: futureIso(60),
+	});
+	assert.equal(created.status, 200, JSON.stringify(created.body));
+	const listed = (await world.callAs("/api/jobs")).body.jobs as Json[];
+	const job = listed.find((row) => row.title === "Porch light check") as Json;
+	assert.ok(job, JSON.stringify(listed));
+	const due = new Date(job.nextRunAt as string).getTime() + 10_000;
+
+	// The fire: the scheduled turn settles, and the settled reply rides the
+	// agent-message emission seam — with the conversation channel LIVE, the
+	// job provenance (source "jobs-engine") bypasses the active-view guard.
+	const beat = await world.jobs.tick(new Date(due).toISOString());
+	assert.deepEqual(beat, { fired: 1, skipped: 0, held: null });
+	await new Promise((wait) => setTimeout(wait, 50));
+
+	const claims = await (world.hub.db as unknown as { collection(name: string): { find(filter?: Json): Promise<Json[]> } }).collection("push_notice_keys").find({});
+	assert.equal(claims.length, 1, `exactly one agent-message evaluation rode the fire: ${JSON.stringify(String(Object.keys(claims)))}`);
+	assert.equal(String(((claims[0] ?? {}) as Json)._id).startsWith("agentMessage:"), true, "the claim keys the settled entry id — idempotency at the emission seam");
+});

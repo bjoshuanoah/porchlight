@@ -320,7 +320,7 @@ test("device notifications, deployed-hub stage 2: every push route + every send 
     const reactionCaptures = captured.filter((c) => c.endpoint === "/push/ok");
     assert.equal(reactionCaptures.length, 1, "the relay received exactly one real push");
     const reactionPlaintext = decryptRecord(lindaKeys.client, lindaKeys.p256dh, lindaKeys.auth, reactionCaptures[0].body);
-    assert.deepEqual(Object.keys(reactionPlaintext).sort(), ["body", "commentId", "postId", "title", "type"], "content-only envelope");
+    assert.deepEqual(Object.keys(reactionPlaintext).sort(), ["body", "commentId", "postId", "sessionId", "title", "type"], "content-only envelope");
     assert.equal(reactionPlaintext.type, "reaction");
     assert.equal(reactionPlaintext.postId, lindaPost._id);
     // PORCH-115: the composed slots — the network-name main line, the
@@ -381,7 +381,7 @@ test("device notifications, deployed-hub stage 2: every push route + every send 
       // PORCH-115: the group's display name resolves onto the actor line.
       assert.equal(groupPlaintext.title, "Family");
       assert.equal(groupPlaintext.body, "Linda Brown: posted in Picnic\nPicnic planning");
-      assert.deepEqual(Object.keys(groupPlaintext).sort(), ["body", "commentId", "postId", "title", "type"], "content-only envelope, no counts anywhere");
+      assert.deepEqual(Object.keys(groupPlaintext).sort(), ["body", "commentId", "postId", "sessionId", "title", "type"], "content-only envelope, no counts anywhere");
     })());
     await runStep("owner toggles groupPost off", call("/push/settings", ownerToken, { enabled: true, events: { groupPost: false } }, "PUT"));
     await runStep("group post at the toggled-off member", (async () => {

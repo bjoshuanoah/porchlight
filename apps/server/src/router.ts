@@ -1061,6 +1061,48 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       // assemble options (test seam, never a parallel injection path).
       memberBackend: options.memberKvBackend ?? null,
       conversationEmit: (did: string, envelope: unknown) => agentChannels.fanout(did, envelope),
+      // PORCH-207: the settled agent-entry notification seam — the general
+      // agent-message law rides the social module's push pipeline from ONE
+      // emission point (the conversation service's settle), late-bound here
+      // exactly like the device-link mint observer (module law: the agent
+      // module imports nothing social).
+      notifyAgentEntry: async ({ did, sessionId, entryId, source, jobId: _jobId, text }: { did: string; sessionId: string; entryId: string | null; source: string | null; jobId: string | null; text: string }) => {
+        const push = socialModule?.pushService;
+        if (!push) return;
+        // Active-view suppression (Brian, Dec 15, 2026), evaluated AT THE
+        // EMISSION SEAM — never a settings field. The session-active fact of
+        // record hub-side is the member's live conversation channel: the
+        // app-scope conversation socket (subscribed the moment the app opens
+        // with an open identity session, agent-chat.js / main.jsx), cleaned
+        // up on disconnect. While that channel is live, a CONVERSATIONAL
+        // reply raises no notification (live back-and-forth never chimes per
+        // message); leaving the app drops the channel and re-arms the law.
+        // The job/delivery exception never suppresses: a scheduled job's
+        // reply (the trigger envelope law) and a delivery-law result resolve
+        // their row on EVERY settled arrival — source "jobs-engine".
+        if (source !== "jobs-engine" && agentChannels.count(did) > 0) return;
+        const networkId = (await socialModule?.networkService?.get())?._id ?? null;
+        if (!networkId) return;
+        // The copy names the agent (the member's agent entity of record);
+        // an unresolved name composes the bare platform line — never
+        // invented, never a membership attribution ("Your agent …").
+        let agentName: string | null = null;
+        try {
+          const agent = await agentModuleRef?.memberAgentService?.forMember?.(did);
+          agentName = agent?.name ?? null;
+        } catch { agentName = null; }
+        // entryId is the settled entry's id — the emission idempotency key:
+        // a second evaluation of the same settled entry never re-fires.
+        await push.notify({
+          networkId,
+          type: "agentMessage",
+          targetDids: [did],
+          sessionId: sessionId ?? null,
+          agentName,
+          excerpt: typeof text === "string" && text.trim() ? text : null,
+          noticeKey: entryId ?? null,
+        });
+      },
       // PORCH-202: the workspace fan-out — one change envelope per jailed
       // write/delete through the workspace channel registry (the drawer's
       // no-refresh law).

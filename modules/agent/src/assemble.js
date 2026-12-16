@@ -511,6 +511,13 @@ export function assembleAgentModule(store, options = {}) {
     // mutations refresh it within the turn, and the /goal-class directive
     // writes goals through it.
     backbone,
+    // PORCH-207: the settled agent-entry notification seam — the general
+    // agent-message law rides the ONE same conversation settle (conversation
+    // replies, scheduled-job replies in their originating conversation, and
+    // delivery-law turns alike; job provenance never creates a special path).
+    // The hub wires the seam late-bound to the social module's push pipeline
+    // exactly like the device-link mint observer. Absent → nothing notifies.
+    notifyAgentEntry: typeof options.notifyAgentEntry === "function" ? options.notifyAgentEntry : null,
   });
 
   // PORCH-173: member memory management — the history and topic view plus
