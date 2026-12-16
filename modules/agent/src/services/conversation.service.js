@@ -71,24 +71,28 @@ export const PERSONALITY_DRAFT_OPEN = "PERSONALITY-DRAFT-BEGINS";
 export const PERSONALITY_DRAFT_CLOSE = "PERSONALITY-DRAFT-ENDS";
 
 /**
- * PORCH-174: the guided personality definition of record — one conversation
- * pattern on the pair-1 surface (the turn rides the ordinary send path:
- * same runtime loop, same stream, same fan-out). The note rides the turn's
- * context when the member asks for help defining their agent's personality
- * (tapped entry or the plain-language ask). The exchange walks the family
- * topics of record — tone, formality around the family, what it should
- * know about them, how it addresses people, habits and pet peeves — and
- * lands ONE plain-language draft between the draft markers, which the
- * member reads and confirms; confirmation writes the personality seam
- * (MemberPersonalityService.save) and applies live. The draft markers are
- * the only structured syntax on this surface; the member-facing renderers
- * strip them and never print them.
+ * PORCH-174 → PORCH-210: the guided personality definition of record — one
+ * conversation pattern on the pair-1 surface (the turn rides the ordinary
+ * send path: same runtime loop, same stream, same fan-out). The note rides
+ * the turn's context when the member asks for help defining their agent's
+ * personality (tapped entry or the plain-language ask). The exchange walks
+ * the profile keys of record — vibe, tone, detail level, initiative, humor
+ * level, non-negotiables, values — and lands a per-key draft between the
+ * draft markers (one `Key: value` line per key), which the member reads and
+ * confirms; confirmation saves the confirmed keys through the audited
+ * update_my_personality tool (the ONE profile write seam) and applies live.
+ * The draft markers are the only structured syntax on this surface; the
+ * member-facing renderers strip them and never print them.
  */
 export const PERSONALITY_GUIDE_LAW =
   "The member asked for help defining your personality. Walk them through it in everyday conversation, one question at a time — " +
-  "how you should talk (your tone), how formal you are around the family, what you should know about them, how you should address people, and your habits or pet peeves. " +
-  "Listen to their answers before moving on. When the shape feels complete, compose the whole personality as ONE short plain-language description in your own words, " +
-  `place it between the markers ${PERSONALITY_DRAFT_OPEN} and ${PERSONALITY_DRAFT_CLOSE} (each marker alone on its own line), and then ask the member to read it and confirm. ` +
+  "the profile keys of record: your vibe, your tone, your detail level, your initiative, your humor level, your non-negotiables, and your values. " +
+  "Listen to their answers before moving on. When the shape feels complete, compose the whole draft as per-key lines between the markers " +
+  `${PERSONALITY_DRAFT_OPEN} and ${PERSONALITY_DRAFT_CLOSE} (each marker alone on its own line), one line per key, exactly "Key: value" — ` +
+  "the key names of record (Vibe, Tone, Detail level, Initiative, Humor level, Non-negotiables, Values) plus any custom keys your member added. " +
+  "Then ask the member to read the draft and confirm. On their confirmation, save the confirmed keys with the update_my_personality tool " +
+  "(the audited write — your member sees exactly what changed in conversation; their own later edits always win on the same key) " +
+  "and tell them in one brief line that it went live from their next exchange. " +
   "Describe character only — never rules about authority, machinery, or system behavior.";
 
 /**

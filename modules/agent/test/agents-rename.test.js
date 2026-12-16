@@ -122,7 +122,7 @@ test("identity line: every turn's composed context carries the agent's name besi
   const { mod, calls, emits, ready } = makeRenameHub({ memberNames: async (dids) => dids.map((did) => ({ did, displayName: did === MEMBER ? "Alice" : null })) });
   await ready;
   await mod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
-  await mod.memberPersonalityService.save(MEMBER, { description: "Warm, direct, brief sentences." });
+  await mod.memberPersonalityService.save(MEMBER, { keys: [{ key: "Tone", value: "Warm, direct, brief sentences." }] });
   const versionsBefore = (await mod.memberPersonalityService.view(MEMBER)).personality.version;
   const historyBefore = JSON.stringify(await mod.conversationService.memberEntity(MEMBER).memory.all());
 

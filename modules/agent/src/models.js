@@ -39,6 +39,31 @@ export const agentModels = {
       description: { type: "string" },
       /** PORCH-199: the description's last write time (ISO-8601). */
       descriptionUpdatedAt: { type: "string" },
+      /**
+       * PORCH-210 (pair 8): the agent personality profile of record — a
+       * key-value array {key, value, addedBy: member|agent, updatedAt}. The
+       * seven defaults (Vibe; Tone; Detail level; Initiative; Humor level;
+       * Non-negotiables; Values) seed at creation through both creation
+       * paths carrying the Lux persona of record verbatim (the platform's
+       * creation write, never an agent write); customs append; an edit
+       * overwrites by key and the later write wins (the member's own edit
+       * beats the agent's). One profile per member; no tiering, no summary,
+       * no parallel store, no free-prose authoring field. Never rendered to
+       * the hub owner (no owner read path).
+       */
+      personalityKeys: {
+        type: "array",
+        items: {
+          type: "object",
+          required: ["key", "value", "addedBy", "updatedAt"],
+          properties: {
+            key: { type: "string" },
+            value: { type: "string" },
+            addedBy: { type: "string", enum: ["member", "agent"] },
+            updatedAt: { type: "string" },
+          },
+        },
+      },
     },
   },
 

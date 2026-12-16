@@ -1,11 +1,15 @@
-// PORCH-174 → PORCH-182: agent personality, member-shaped. The conversation
-// surface carries conversation controls only (the rebuild ruling): the
-// guided flow runs AS conversation (the member's plain-language ask; the
-// hub's intent detection carries the guided law onto the exchange), the
-// internal draft markers render nowhere on any surface, and the plain
-// editor in Settings → AI → Personality stays the confirm/one-write-path
-// home. The copy discipline holds: the internal word of record renders
-// nowhere member-side (DOM + source pins across the member surfaces).
+// PORCH-210: agent personality as key-value pairs on the member surface.
+// The conversation surface carries conversation controls only (the rebuild
+// ruling): the guided flow runs AS conversation (the member's plain-language
+// ask; the hub's intent detection carries the guided law onto the exchange,
+// and the confirmed keys land through the audited update_my_personality
+// tool), the internal draft markers render nowhere on any surface, and the
+// per-key editor in Settings → AI → Agent edits the key-value set (defaults
+// plus customs, an add-key affordance, no free-prose authoring field) — the
+// ONE write path's home. The copy discipline holds: the internal word of
+// record renders nowhere member-side (DOM + source pins across the member
+// surfaces), and no template syntax or system internals render in keys,
+// values, or the editor.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { readFile, rm, mkdir } from "node:fs/promises";
@@ -27,7 +31,7 @@ const shellSource = await src("settings-shell.jsx");
 const tabsSource = await src("console-tabs.js");
 
 const EXTERNALS = ["react", "react-dom", "@mui/*", "@emotion/*", "@noble/*", "@porchlight/*"];
-const tmpRoot = join(here, `.tmp174-${process.pid}`);
+const tmpRoot = join(here, `.tmp210-${process.pid}`);
 await mkdir(tmpRoot, { recursive: true });
 after(async () => { await rm(tmpRoot, { recursive: true, force: true }); });
 
@@ -55,15 +59,25 @@ const { PERSONALITY_DRAFT_OPEN: DRAFT_OPEN, PERSONALITY_DRAFT_CLOSE: DRAFT_CLOSE
 
 /* ---- fixtures of record -------------------------------------------------- */
 
-const AGENT = { agentId: "member-agent_1", name: "Rosie", createdAt: "2026-11-28T10:00:00.000Z" };
+const AGENT = { agentId: "member-agent_1", name: "Lux", createdAt: "2026-11-28T10:00:00.000Z" };
 
-const DRAFT = "Easy-going and warm; you keep it plain around the family and you care that the porch lights stay low at night.";
+const SEEDED_KEYS = [
+  { key: "Vibe", value: "Warm, capable, and quietly attentive. Remembers the little things that make life at home easier.", addedBy: "member", updatedAt: "2026-12-15T10:00:00.000Z" },
+  { key: "Tone", value: "Conversational and direct. Use everyday language and speak with familiarity when the user invites it.", addedBy: "member", updatedAt: "2026-12-15T10:00:00.000Z" },
+  { key: "Detail level", value: "Concise by default. Give the answer or outcome first, then add detail when it helps the user decide or act.", addedBy: "member", updatedAt: "2026-12-15T10:00:00.000Z" },
+  { key: "Initiative", value: "Proactive within the user's preferences. Follow through on reminders and jobs, flag changes worth their attention, and honor quiet delivery settings.", addedBy: "member", updatedAt: "2026-12-15T10:00:00.000Z" },
+  { key: "Humor level", value: "7/10. Dry, playful, and quick. A water reminder can get a one-liner. An urgent alert gets plain language.", addedBy: "member", updatedAt: "2026-12-15T10:00:00.000Z" },
+  { key: "Non-negotiables", value: "Protect private information, respect each person's permissions, and share publicly only when explicitly authorized. Report what you observed or confirmed. If a job fails or a device doesn't confirm a change, say so plainly.", addedBy: "member", updatedAt: "2026-12-15T10:00:00.000Z" },
+  { key: "Values", value: "Warmth, discretion, honesty, and follow-through. Respect the user's time, attention, and choices.", addedBy: "member", updatedAt: "2026-12-15T10:00:00.000Z" },
+];
+
+const DRAFT = "Vibe: warm and unhurried\nTone: plain, family-first\nValues: warmth, discretion, honesty";
 const DRAFTED_CONVERSATION = {
   sessionId: "default", label: "Personality", pending: {}, pendingOrder: [], hasMore: false,
   provenanceByTurn: {},
   entries: [
     { entry: { id: "e1", role: "user", text: "Define my agent personality for me", topic: "general", at: "2026-11-29T10:00:00.000Z" } },
-    { entry: { id: "e2", role: "agent", text: "Got it. How formal should I be around the family?", topic: "general", at: "2026-11-29T10:00:01.000Z" } },
+    { entry: { id: "e2", role: "agent", text: "Got it. How should I talk around the family?", topic: "general", at: "2026-11-29T10:00:01.000Z" } },
     { entry: { id: "e3", role: "user", text: "Easy-going, warm, porch lights low at night.", topic: "general", at: "2026-11-29T10:01:00.000Z" } },
     { entry: { id: "e4", role: "agent", text: `Here is what I heard:\n${DRAFT_OPEN}\n${DRAFT}\n${DRAFT_CLOSE}\nConfirm and it goes live.`, topic: "general", at: "2026-11-29T10:01:10.000Z" } },
   ],
@@ -88,7 +102,7 @@ test("ac-1: the guided exchange renders plain on the rebuilt surface — the int
   }
   // The conversation surface carries conversation controls only: no
   // in-pane personality confirm button renders (the editor in settings is
-  // the confirm path of record).
+  // the confirm path of record; the agent's audited tool lands the write).
   assert.ok(!pane.includes("Confirm this"), "no in-pane confirm control renders");
   assert.ok(!/PERSONALITY-DRAFT-BEGINS/.test(pane), "no marker rides the rendered surface");
   for (const never of ["soul", "SOUL"]) {
@@ -96,7 +110,7 @@ test("ac-1: the guided exchange renders plain on the rebuilt surface — the int
   }
 });
 
-test("ac-1: the draft machine's prose helpers keep their contract — the draft of record and the marker-free render", () => {
+test("ac-1: the draft machine's per-key helpers keep their contract — the draft of record and the marker-free render", () => {
   assert.equal(personalityDraftOf(DRAFTED_CONVERSATION.entries[3].entry.text), DRAFT);
   const stripped = stripPersonalityDrafts(DRAFTED_CONVERSATION.entries[3].entry.text);
   assert.ok(!stripped.includes(DRAFT_OPEN) && !stripped.includes(DRAFT_CLOSE), "no marker survives the strip");
@@ -104,29 +118,43 @@ test("ac-1: the draft machine's prose helpers keep their contract — the draft 
   assert.match(listSource, /stripPersonalityDrafts\(content\)/, "the conversation render strips the markers");
 });
 
-test("ac-3: the plain editor renders the current personality in plain language and saves through the one seam", async () => {
+test("ac-2: the per-key editor renders the seeded key-value set (defaults plus customs) and saves through the one seam", async () => {
   const { PersonalityEditor } = await personalitySurface();
   const calls = [];
+  const view = { agent: AGENT, personality: { keys: SEEDED_KEYS, version: 1, updatedAt: "2026-12-15T10:02:00.000Z" } };
   const actions = {
-    loadPersonality: async () => ({
-      agent: AGENT,
-      personality: { description: "Easy-going and warm; plain around the family.", guidance: ["Keep the porch lights low at night."], version: 1, updatedAt: "2026-11-29T10:02:00.000Z" },
-    }),
-    savePersonality: async (input) => { calls.push(input); return { agent: AGENT, personality: { ...input, version: 2, updatedAt: "2026-11-29T11:00:00.000Z" } }; },
+    loadPersonality: async () => view,
+    savePersonality: async (input) => { calls.push(input); return { agent: AGENT, personality: { ...input, version: 2, updatedAt: "2026-12-15T11:00:00.000Z" } }; },
   };
-  const editor = renderToString(React.createElement(PersonalityEditor, { actions, navigate: () => {}, initial: { agent: AGENT, personality: { description: "Easy-going and warm; plain around the family.", guidance: ["Keep the porch lights low at night."], version: 1, updatedAt: "2026-11-29T10:02:00.000Z" } } }));
-  assert.ok(editor.includes("Agent personality"), "Settings renders the plain editor");
-  assert.ok(editor.includes("Easy-going and warm; plain around the family."), "the current instance renders verbatim");
-  assert.ok(editor.includes("Keep the porch lights low at night."), "the standing wishes render plain");
+  const editor = renderToString(React.createElement(PersonalityEditor, { actions, navigate: () => {}, initial: view }));
+  assert.ok(editor.includes("Agent personality"), "Settings renders the per-key editor");
+  assert.ok(editor.includes("Vibe"), "the Vibe key renders");
+  assert.ok(editor.includes("Non-negotiables"), "the Non-negotiables key renders");
+  assert.ok(editor.includes("Remembers the little things that make life at home easier."), "the seeded value renders verbatim");
+  assert.ok(editor.includes("Add key"), "the add-key affordance renders");
   assert.ok(!editor.toLowerCase().includes("soul"), "the internal word renders nowhere in the editor");
   assert.ok(!editor.includes(DRAFT_OPEN), "no template syntax renders in the editor");
 
-  // Source pins: the one actions seam carries both reads and writes.
+  // Source pins: the one actions seam carries both reads and writes, and
+  // the save payload is the KVP set (no prose fields remain).
   assert.ok(actionsSource.includes("agent/me/personality"), "the editor rides the assembled personality routes");
+  assert.match(actionsSource, /keys:/, "the save payload carries the key set");
+  assert.ok(!/savePersonality:\s*\(\{\s*description/.test(actionsSource), "no free-prose save field remains on the actions seam");
+  assert.ok(!agentSource.includes("How your agent talks — the plain description"), "the free-prose authoring field left the editor");
+  assert.ok(calls.length === 0, "no write rides on render");
 });
 
+test("ac-2: the editor renders the seeded keys and affordances — the save wires the whole confirmed set, plain language only", async () => {
+  const { PersonalityEditor } = await personalitySurface();
+  const view = { agent: AGENT, personality: { keys: SEEDED_KEYS, version: 0, updatedAt: null } };
+  const editor = renderToString(React.createElement(PersonalityEditor, { actions: { loadPersonality: async () => view, savePersonality: async () => view }, navigate: () => {}, initial: view }));
+  assert.ok(editor.includes("Humor level"), "each of the seven keys renders per key");
+  assert.ok(editor.includes("Values"), "the Values key renders per key");
+  assert.ok(editor.includes("Add a key"), "the add-key affordance renders");
+  assert.ok(editor.includes("Save personality"), "the one save control renders");
+});
 
-test("ac-1: the guided flow composes as conversation — the plain-language ask rides the one send path, and the hub's intent detection carries the guided law", async () => {
+test("ac-3: the guided flow composes as conversation — the plain-language ask rides the one send path, and the hub's intent detection carries the guided law", async () => {
   // The conversation carries conversation controls only: no guided button
   // renders on the rebuilt surface — the member asks in conversation.
   assert.ok(!agentSource.includes("Help me define my agent's personality"), "no guided entry button renders on the chat surface");
@@ -137,9 +165,9 @@ test("ac-1: the guided flow composes as conversation — the plain-language ask 
   assert.match(agentSource, /actions\.conversationSend\?\.\(\{ text, session: selectedId/, "the ask rides the one send seam");
 });
 
-test("ac-4 word ban: the internal word renders nowhere member-side — DOM pin and source pins across the personality surfaces", async () => {
+test("ac-5 word ban: the internal word renders nowhere member-side — DOM pin and source pins across the personality surfaces", async () => {
   const { PersonalityEditor } = await personalitySurface();
-  const editor = renderToString(React.createElement(PersonalityEditor, { actions: { loadPersonality: async () => ({ agent: AGENT, personality: { description: "warm", guidance: [], version: 1 } }), savePersonality: async () => ({}) }, navigate: () => {}, initial: { agent: AGENT, personality: { description: "warm", guidance: [] } } }));
+  const editor = renderToString(React.createElement(PersonalityEditor, { actions: { loadPersonality: async () => ({ agent: AGENT, personality: { keys: [{ key: "Vibe", value: "warm" }], version: 1 } }), savePersonality: async () => ({}) }, navigate: () => {}, initial: { agent: AGENT, personality: { keys: [{ key: "Vibe", value: "warm" }] } } }));
   assert.ok(!editor.toLowerCase().includes("soul"), "editor renders the internal word");
   // Source pins across the member surfaces of record (the copy-discipline
   // family's CI-runnable assertion).
