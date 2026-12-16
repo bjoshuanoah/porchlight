@@ -35,6 +35,8 @@ import { createJobsTools } from "./tools/jobs-tools.js";
 import { ToolRegistry, toolContractImplementation } from "@porchlight/agent-runtime";
 import { createGatedTool } from "./tools/gates.js";
 import { createIdentityTools } from "./tools/identity-tools.js";
+import { createBackboneTools } from "./tools/backbone-tools.js";
+import { BackboneService } from "./services/backbone.service.js";
 
 /**
  * Agent module assembly (PORCH-148). Builds the full route → controller →
@@ -168,6 +170,11 @@ export function assembleAgentModule(store, options = {}) {
   // text lives HERE, rides the probe and the Authorization header, and
   // renders nowhere (member surfaces never touch this collection).
   const inferenceSecrets = collection("inference_secrets");
+  // PORCH-205 (pair 10): the backbone's one collection family of record —
+  // todos and goals on the member agent; no new indexes beyond
+  // memberId+agentId+status (the reads lead with that triple).
+  const backboneTodos = collection("agent_todos");
+  const backboneGoals = collection("agent_goals");
 
   const audit = new AgentAuditService(agentAudit, now);
   // PORCH-189: the owner tool gates (one ToolGate document per family) and
@@ -234,6 +241,10 @@ export function assembleAgentModule(store, options = {}) {
   const agents = new MemberAgentService(memberAgents, audit, now, options.conversationEmit
     ? (memberId, projection) => options.conversationEmit(memberId, { type: "agent.renamed", agent: projection })
     : null);
+  // PORCH-205 (pair 10): the todo/goal backbone — the agent module's own
+  // record family (todos + goals), every mutation audited under the
+  // delegation law.
+  const backbone = new BackboneService(backboneTodos, backboneGoals, audit, agents, now);
   const profiles = new ProfileService(inferenceProfiles, audit, {
     publishChange,
     // PORCH-169: the removal guardrail's reference stores — the assignment
@@ -349,6 +360,14 @@ export function assembleAgentModule(store, options = {}) {
   // whether or not a home surface wired the delegation layer (the
   // delegation service composes onto this same registry).
   for (const impl of createIdentityTools({ agents, emit: options.conversationEmit ?? null })) {
+    sharedRegistry.register(impl);
+  }
+  // PORCH-205 (pair 10): the backbone tool family — todo_create,
+  // todo_update, goal_propose, goal_achieve, goal_abandon ride the registry
+  // verbatim (the agent's own records: always-declared core tooling, never
+  // owner-gated, never egress-class; every mutation audited with the agent
+  // attribution beneath the acting member's identity).
+  for (const impl of createBackboneTools({ backbone })) {
     sharedRegistry.register(impl);
   }
   // PORCH-192: the artifacts family's contract implementations over the
@@ -486,6 +505,11 @@ export function assembleAgentModule(store, options = {}) {
     // workspace vertical built below).
     attachmentNotes: async (memberId, attachment, session) =>
       memberWorkspace ? memberWorkspace.attachmentNote(memberId, { path: attachment?.path ?? "", session }) : null,
+    // PORCH-205 (pair 10): the backbone service — the standing block
+    // composes beside the identity line per turn, the registry tool
+    // mutations refresh it within the turn, and the /goal-class directive
+    // writes goals through it.
+    backbone,
   });
 
   // PORCH-173: member memory management — the history and topic view plus
@@ -564,6 +588,8 @@ export function assembleAgentModule(store, options = {}) {
     memberMemoryService: memberMemory,
     /** PORCH-196: the household standing-context resolver (the per-turn block beside the identity line). */
     householdContextService: householdContext,
+    /** PORCH-205: the todo/goal backbone service (the record family, the standing block, the directive writes). */
+    backboneService: backbone,
     /** PORCH-174: the member personality service (the plain read + the ONE versioned-instance save path). */
     memberPersonalityService: memberPersonality,
     /** PORCH-190: the member workspace vertical (intake, mirror, member-scoped serving). */

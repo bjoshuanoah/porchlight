@@ -288,6 +288,60 @@ export const agentModels = {
       updatedAt: { type: "string" },
     },
   },
+
+  /**
+   * BackboneTodo — PORCH-205 (pair 10) TS 10 verbatim: { memberId, agentId,
+   * title, scope: turn | session | cross-session, status: open | done |
+   * dropped, goalRef?, createdAt, updatedAt }. Session-scoped records carry
+   * sessionId and expire silently when the session closes. Turn-scoped
+   * items never enter the collection: intra-turn todos ride the member's
+   * in-turn working notes exactly as the driftless agent uses them today.
+   */
+  backboneTodo: {
+    type: "object",
+    required: ["_id", "memberId", "agentId", "title", "scope", "status", "createdAt", "updatedAt"],
+    properties: {
+      _id: { type: "string" },
+      memberId: { type: "string" },
+      agentId: { type: "string" },
+      title: { type: "string" },
+      scope: { type: "string", enum: ["turn", "session", "cross-session"] },
+      status: { type: "string", enum: ["open", "done", "dropped"] },
+      /** Session-scoped records only: the conversation they live in. */
+      sessionId: { type: "string" },
+      /** Optional link to a goal of record the todo serves. */
+      goalRef: { type: "string" },
+      createdAt: { type: "string" },
+      updatedAt: { type: "string" },
+    },
+  },
+
+  /**
+   * BackboneGoal — PORCH-205 (pair 10) TS 10 verbatim: { memberId, agentId,
+   * objective, completionCondition, scope: session | cross-session, status:
+   * active | achieved | abandoned, evidenceOfRecord?, createdAt, updatedAt
+   * }. Session-scoped goals carry sessionId. Achieved goals keep their
+   * record (audit trail); abandoned goals keep theirs.
+   */
+  backboneGoal: {
+    type: "object",
+    required: ["_id", "memberId", "agentId", "objective", "completionCondition", "scope", "status", "createdAt", "updatedAt"],
+    properties: {
+      _id: { type: "string" },
+      memberId: { type: "string" },
+      agentId: { type: "string" },
+      objective: { type: "string" },
+      completionCondition: { type: "string" },
+      scope: { type: "string", enum: ["session", "cross-session"] },
+      status: { type: "string", enum: ["active", "achieved", "abandoned"] },
+      /** Session-scoped records only: the conversation they live in. */
+      sessionId: { type: "string" },
+      /** The one-line evidence of record (written when achieved). */
+      evidenceOfRecord: { type: "string" },
+      createdAt: { type: "string" },
+      updatedAt: { type: "string" },
+    },
+  },
 };
 
 export default agentModels;

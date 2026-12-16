@@ -46,6 +46,7 @@ import { randomUUID } from "node:crypto";
 import { AgentRuntime, SESSION_DEFAULT } from "@porchlight/agent-runtime";
 import { fail } from "./errors.js";
 import { agentProjection } from "./agents.service.js";
+import { BACKBONE_TOOL_NAMES } from "../tools/backbone-tools.js";
 
 /**
  * PORCH-168: the honest-capability law of record — the standing context
@@ -107,6 +108,88 @@ export const FIRST_CHAT_LAW =
   "When they share durable facts about themselves, or confirm a summary you composed of what you have learned, save it with the update_my_description tool " +
   "(plain language, composed from what you learned — never a silent wholesale rewrite) and tell them in one brief line that it saved. " +
   "For the personality half, the guided personality definition's markers and flow apply (walk them through it whenever they want it).";
+
+/**
+ * PORCH-205 (pair 10): the goal directive grammar of record — the member
+ * sets goals in conversation via the /goal-class directive, and
+ * turn-composition parses it against the active conversation (one
+ * deterministic detection point, never a model judgment that could
+ * activate a goal the member never asked for). Three conservative forms:
+ * the slash command ("/goal …"), the possessive statement ("my goal is
+ * …"), and the explicit set phrasing ("set a goal …", requiring the set
+ * verb with "goal" as its object). Anything else stays an ordinary
+ * message — the agent may discuss goals, but only these forms create one.
+ */
+export const GOAL_DIRECTIVE = /^\s*(?:\/goal\b|(?:my|our)\s+goal\s+is\b|(?:set|start|create|make)\s+(?:a|an|the)?\s*(?:new\s+)?goal\b)/i;
+
+/**
+ * PORCH-205: the proposal-confirmation grammar of record — a staged agent
+ * proposal activates ONLY on the member's explicit confirmation in the
+ * conversation that carried it (nothing activates unconfirmed). Both the
+ * confirm intent and the word "goal" must ride the same line (near each
+ * other), so an ordinary yes never activates a goal the member was
+ * confirming something else about.
+ */
+export const GOAL_CONFIRM = /\b(?:confirm|confirmed|accept(?:ed)?|adopt(?:ed)?|approve[d]?|go ahead|do it|yes|yep|that works?|sounds good)\b[^\n]{0,120}?\bgoal\b|\bgoal\b[^\n]{0,120}?\b(?:confirm|confirmed|accept(?:ed)?|adopt(?:ed)?|approve[d]?|go ahead|do it|yes|yep)\b/i;
+
+/** The cross-session scope words (the member's own scoping vocabulary). */
+const GOAL_SCOPE_CROSS = /\b(?:cross-?\s?session|every\s+(?:conversation|session|chat)|all\s+(?:conversations|sessions|chats)|from\s+now\s+on|forever|for\s+good|always|long-?term|ongoing)\b/i;
+/** The session scope words (bounded to the active conversation). */
+const GOAL_SCOPE_SESSION = /\b(?:just\s+|only\s+)?(?:(?:this|the\s+current|the\s+whole)\s+(?:conversation|session|chat)|for\s+(?:this|the)\s+(?:conversation|session|chat)|while\s+(?:we(?:'re)?|i(?:'m|\s+am))\s+(?:in|during)\s+(?:this|the)\s+(?:conversation|session|chat))\b/i;
+
+/**
+ * Parse ONE goal directive's words: the objective and completion
+ * condition from the member's own words, the scope from their scoping
+ * vocabulary. [Assumed, per TS 10 "scoped per the member's words"]:
+ * scoping words choose the scope; no scoping words default to
+ * cross-session (Brian's example — "My goal is to get the user to say
+ * 'underwear'" — is named the cross-session example of record);
+ * a completion clause ("until/when …") splits the condition from the
+ * objective, and without one the condition of record is the objective's
+ * own words ("met when <objective>").
+ * @returns {{ objective: string, completionCondition: string, scope: string }}
+ */
+export function parseGoalDirective(text) {
+  const stripped = text
+    .replace(/^\s*\/goal\b/i, "")
+    .replace(/^\s*(?:my|our)\s+goal\s+is\b/i, "")
+    .replace(/^\s*(?:set|start|create|make)\s+(?:a|an|the)?\s*(?:new\s+)?goal\b/i, "")
+    .replace(/^\s*(?:new\s+)?goal\s*[:-]\s*/i, "")
+    .replace(/^\s*(?:\s*(?:is|:|—|-|,))?\s*/, "")
+    .replace(/^to\s+/i, "")
+    .trim();
+  if (!stripped) {
+    throw new Error("Say what the goal is after '/goal' — an empty goal is not a directive.");
+  }
+  const conditionSplit = stripped.match(/\b(?:until|done when|complete when|consider (?:it )?(?:done|achieved|met) when|when)\b\s*(.*)$/i);
+  let objective = stripped;
+  let completionCondition = "";
+  if (conditionSplit) {
+    objective = stripped.slice(0, conditionSplit.index ?? stripped.length).trim();
+    completionCondition = (conditionSplit[1] ?? "").replace(/^[\s,;:—-]+/, "").trim();
+  }
+  if (completionCondition && !objective) {
+    throw new Error("The goal needs its objective before its completion clause — say what you are going for, then the condition.");
+  }
+  if (!completionCondition) {
+    completionCondition = objective.replace(/^\W+/, "").replace(/[.!?]+$/, "");
+  }
+  let scope = "cross-session";
+  for (const re of [GOAL_SCOPE_SESSION, GOAL_SCOPE_CROSS]) {
+    for (const match of stripped.match(new RegExp(re.source, "gi")) ?? []) {
+      scope = re === GOAL_SCOPE_SESSION ? "session" : "cross-session";
+      const escaped = match.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      objective = objective.replace(new RegExp(`[,;]?\\s*${escaped}[.!?]*\\s*`, "i"), " ");
+      completionCondition = completionCondition.replace(new RegExp(`[,;]?\\s*${escaped}[.!?]*\\s*`, "i"), " ");
+    }
+  }
+  objective = objective.replace(/\s{2,}/g, " ").replace(/^[\s,;:—-]+|[\s,;:—-]+$/g, "").replace(/[.!?]+$/, "");
+  completionCondition = completionCondition.replace(/\s{2,}/g, " ").replace(/^[\s,;:—-]+|[\s,;:—-]+$/g, "").replace(/[.!?]+$/, "");
+  if (!objective) {
+    throw new Error("The goal needs its objective — say what you are going for.");
+  }
+  return { objective, completionCondition, scope };
+}
 
 /** Extract the last complete drafted description from a turn's reply. */
 export function personalityDraftOf(text) {
@@ -213,13 +296,19 @@ export class ConversationService {
   *     member's households, roles, stated relationships, and reachable homes
   *     composed fresh per turn beside the identity line. Absent →
   *     no household block composes.
+  *   backbone?: import("./backbone.service.js").BackboneService | null,
+  *     PORCH-205 (pair 10): the todo/goal backbone service — the standing
+  *     block composes from its stored records per turn, the registry tool
+  *     mutations refresh it within the turn, and the /goal-class directive
+  *     writes through it. Absent → no block composes, no directives
+  *     parse, and no registry-execute instrumentation rides.
   *   migrated?: ((memberId: string) => Promise<boolean>) | null,
   *     PORCH-199 (pair 9): the migration-row resolver behind the first-chat
   *     predicate — a migrated member never rides the first-chat law. Absent
   *     → the predicate rests on the description alone.
   * }} deps
   */
-  constructor({ inference, backend, agents, resolution, provenance, tools = null, authority = null, emit = null, curate = null, loopCap = null, memberNames = null, attachmentNotes = null, household = null, migrated = null }) {
+  constructor({ inference, backend, agents, resolution, provenance, tools = null, authority = null, emit = null, curate = null, loopCap = null, memberNames = null, attachmentNotes = null, household = null, migrated = null, backbone = null }) {
     if (!agents || typeof agents.forMember !== "function") {
       throw new TypeError("ConversationService: the member agent entity service is required — creation gates the conversation");
     }
@@ -251,6 +340,11 @@ export class ConversationService {
     // PORCH-199 (pair 9): the migration-row resolver behind the first-chat
     // predicate — a migrated member never fires the guided offer.
     this.#migrated = typeof migrated === "function" ? migrated : null;
+    // PORCH-205 (pair 10): the todo/goal backbone — the standing block
+    // composes from its stored records per turn, registry tool mutations
+    // refresh it within the turn, and the /goal-class directive writes
+    // through it. Absent → none of the three ride (nothing invented).
+    this.#backbone = typeof backbone?.standingNotes === "function" ? backbone : null;
     // The user-entry emission rides the first inference call of the turn —
     // the runtime appends the member's input itself (the loop of record),
     // and by the time the seam opens, the honest entry (its own id, time,
@@ -287,7 +381,7 @@ export class ConversationService {
           return this.#inference.complete(request);
         },
       },
-      ...(tools ? { tools } : {}),
+      ...(tools ? { tools: this.#instrumentedTools(tools) } : {}),
       ...(authority ? { authority } : {}),
       backend: this.backend ?? undefined,
       // PORCH-183: the drift pipeline's topic lifecycle rides the member
@@ -326,6 +420,9 @@ export class ConversationService {
 
   /** PORCH-199 (pair 9): the migration-row resolver behind the first-chat predicate. */
   #migrated;
+
+  /** PORCH-205 (pair 10): the todo/goal backbone service (absent → nothing rides). */
+  #backbone;
 
   /** The workspace intake's turn hand-off note builder (PORCH-190). */
   #attachmentNotes;
@@ -449,8 +546,22 @@ export class ConversationService {
         .agentFor(did)
         .engine.exitSession(previous)
         .catch((failure) => this.#runtime.logLine(did, `session-exit settlement skipped: ${failure?.message ?? "unknown failure"}`));
+      // PORCH-205 (pair 10): the session-exit close also expires the
+      // backbone's session-scoped todos and goals silently
+      // (fire-and-forget, never erroring the member's turn; the
+      // cross-session records are never touched here).
+      if (this.#backbone) {
+        this.#backbone
+          .expireSession({ memberId: did, sessionId: previous })
+          .catch((failure) => this.#runtime.logLine(did, `backbone session expiry skipped: ${failure?.message ?? "unknown failure"}`));
+      }
     }
     this.#lastSession.set(did, sid);
+    // PORCH-205 (pair 10): the member's goal directive rides before the
+    // turn opens — the goal (or the confirmed proposal) is a record of
+    // the store by the time the turn's backbone block composes, and the
+    // activation note rides the turn's context.
+    const directiveNotes = await this.#applyBackboneDirectives(did, text, sid);
     // PORCH-199 (pair 9): the first-chat predicate of record — no
     // description on the entity, no migration row, and an empty stream (the
     // member's own first conversation opening). A populated description or
@@ -490,7 +601,7 @@ export class ConversationService {
       attachmentNotes.push(note);
     }
     const pending = (this.#pending.get(did) ?? Promise.resolve()).catch(() => {});
-    const result = pending.then(() => this.#runTurn({ did, text, session: sid, onEvent, guided: guidedLawRides, guidedKey: key, attachmentNotes, timezone, firstChat: firstChatRide }));
+    const result = pending.then(() => this.#runTurn({ did, text, session: sid, onEvent, guided: guidedLawRides, guidedKey: key, attachmentNotes, timezone, firstChat: firstChatRide, directiveNotes }));
     this.#pending.set(did, result.catch(() => {}));
     return result;
   }
@@ -669,7 +780,7 @@ export class ConversationService {
     this.#emit(did, session, { type: "conversation.topic", topic });
   }
 
-  async #runTurn({ did, text, session, onEvent, guided = false, guidedKey = null, attachmentNotes = [], timezone = null, firstChat = false, trigger = null }) {
+  async #runTurn({ did, text, session, onEvent, guided = false, guidedKey = null, attachmentNotes = [], timezone = null, firstChat = false, trigger = null, directiveNotes = [] }) {
     const turnId = randomUUID();
     const entity = this.#runtime.agentFor(did);
     // PORCH-184: the identity line resolves the agent's name from the
@@ -685,6 +796,60 @@ export class ConversationService {
     const controller = new AbortController();
     const turn = { turnId, sink, userEntryEmitted: false, session, controller };
     this.#active.set(did, turn);
+    // PORCH-205 (pair 10): the turn's note array is the backbone same-turn
+    // invalidation seam's carrier — the block composes once now and any
+    // backbone registry mutation during the loop swaps its element in
+    // place (the loop re-assembles from this same array every round), so
+    // the injected list state is never stale within a turn.
+    // The backbone block rides beside the identity line and the
+    // household/description blocks — open cross-session todos and active
+    // goals composed straight from the stored records (session-scoped
+    // ones while their session is active), refreshed in-place on tool
+    // mutations. An unreachable seam or nothing recorded → no block
+    // (nothing invented, never an error on a turn).
+    let backboneLine = null;
+    try {
+      const block = await this.#backboneBlock(did, session);
+      backboneLine = block[0] ?? null;
+    } catch {
+      backboneLine = null;
+    }
+    const notes = [
+      ...(guided ? [PERSONALITY_GUIDE_LAW] : []),
+      ...(await this.#turnNotes()),
+      ...(await this.#identityLine(did, identity?.name ?? null)),
+      ...(backboneLine ? [backboneLine] : []),
+      // PORCH-196 (pair 3, Brian Dec 13): the household/role block
+      // composes beside the identity line at the same turn-composition
+      // seam, fresh per turn — households, roles, stated
+      // relationships, and reachable homes ride the standing context
+      // by name only; awareness, never permission.
+      ...(await this.#householdBlock(did)),
+      // PORCH-199 (pair 9): the member's description document rides
+      // EVERY turn's composed context beside the identity line and the
+      // household block — full fidelity, never summarized away, re-read
+      // from the entity of record each turn (the member's edit and the
+      // agent's write both carry from the next one).
+      ...this.#descriptionBlock(identity),
+    ];
+    // PORCH-205 (pair 10): record the block's position in the active turn
+    // so the in-loop recomposition can find and swap it.
+    turn.notes = notes;
+    turn.backboneIndex = backboneLine ? notes.indexOf(backboneLine) : null;
+    // PORCH-205 (pair 10): the directive activation note rides the turn's
+    // context (the member's /goal-class directive or the confirmed agent
+    // proposal) so the agent answers from the activation of record.
+    notes.push(...directiveNotes);
+    // PORCH-199 (pair 9): the guided get-to-know offer rides the
+    // member's first conversation only — the first-chat predicate's
+    // law (no description, no migration row, first exchange).
+    if (firstChat) notes.push(FIRST_CHAT_LAW);
+    notes.push(...attachmentNotes);
+    // PORCH-194: the member's browser timezone rides the turn's
+    // context (the client sends it with its messages) — a scheduled
+    // job they ask for interprets its schedule in this zone, never a
+    // hub guess.
+    if (typeof timezone === "string" && timezone.trim()) notes.push(THE_BROWSER_TIMEZONE_NOTE(timezone.trim()));
     // PORCH-181 ac-8: the activity family rides the live envelope fan-out
     // as the loop emits it — thinking, tool_call_start/end,
     // provider_retry, turn_end — each naming its turn.
@@ -730,47 +895,13 @@ export class ConversationService {
         onSteered: (entry) => sink({ type: "conversation.entry", did, session, entry, steered: true }),
         // PORCH-168: the honest-capability law rides every turn's context —
         // capability questions answer from live registry verdicts.
-        // PORCH-184 (pair 3): the identity line rides every turn too — the
-        // agent's own name (from the member agent entity of record) and the
-        // owning member's name from user info of record, recomposed per
-        // turn so a rename carries from the next one.
-        // PORCH-173: the remembered topics of record ride every turn's
-        // context too — the carry-forward law. A fresh conversation's
-        // assembly includes them even though its own session is empty: the
-        // note carries each remembered topic's words full-fidelity (nothing
-        // summarized), member-remembered and agent-curated alike; a
-        // set-down topic is absent from this ride while the full history
-        // keeps every word.
-        // PORCH-174: the guided personality-definition law rides the turn
-        // the member's personality ask rides — one law, one conversation
-        // pattern, no separate mechanism.
-        notes: [
-          ...(guided ? [PERSONALITY_GUIDE_LAW] : []),
-          ...(await this.#turnNotes()),
-          ...(await this.#identityLine(did, identity?.name ?? null)),
-          // PORCH-196 (pair 3, Brian Dec 13): the household/role block
-          // composes beside the identity line at the same turn-composition
-          // seam, fresh per turn — households, roles, stated
-          // relationships, and reachable homes ride the standing context
-          // by name only; awareness, never permission.
-          ...(await this.#householdBlock(did)),
-          // PORCH-199 (pair 9): the member's description document rides
-          // EVERY turn's composed context beside the identity line and the
-          // household block — full fidelity, never summarized away, re-read
-          // from the entity of record each turn (the member's edit and the
-          // agent's write both carry from the next one).
-          ...this.#descriptionBlock(identity),
-          // PORCH-199 (pair 9): the guided get-to-know offer rides the
-          // member's first conversation only — the first-chat predicate's
-          // law (no description, no migration row, first exchange).
-          ...(firstChat ? [FIRST_CHAT_LAW] : []),
-          ...attachmentNotes,
-          // PORCH-194: the member's browser timezone rides the turn's
-          // context (the client sends it with its messages) — a scheduled
-          // job they ask for interprets its schedule in this zone, never a
-          // hub guess.
-          ...(typeof timezone === "string" && timezone.trim() ? [THE_BROWSER_TIMEZONE_NOTE(timezone.trim())] : []),
-        ],
+        // PORCH-184 (pair 3): the identity line rides every turn too —
+        // the agent's own name recomposed per turn so a rename carries
+        // from the next one. PORCH-173: the remembered topics ride the
+        // engine's own assembly. PORCH-205 (pair 10): the notes above are
+        // precomputed into `notes` (with the backbone block's recorded
+        // position for the same-turn invalidation).
+        notes,
         // PORCH-181 ac-4: the cap of record — configurable per member
         // (the option may resolve live); null rides the loop's default 50.
         ...(this.#loopCap !== null ? { maxToolTurns: await this.#loopCap(did) } : this.#loopCapNumber !== null ? { maxToolTurns: this.#loopCapNumber } : {}),
@@ -931,6 +1062,112 @@ export class ConversationService {
     }
     return [
       `Identity of record: your name is “${agentName.trim()}” — the name comes from this agent's own settings and is current as of this turn, never only a label on a screen.` + memberPart,
+    ];
+  }
+
+  /**
+   * PORCH-205 (pair 10): the same-turn invalidation law's seam — the
+   * registry's execute seam wrapped so a backbone tool mutation refreshes
+   * the turn's backbone block before the loop's next assembly, so the
+   * injected list state is never stale within a turn. The `list` surface
+   * passes through verbatim; the wrapper is observational on every
+   * non-backbone call. When no backbone is wired the tools seam returns
+   * unchanged.
+   * @param {{ list: (context?: object) => Promise<unknown[]>, execute: (name: string, args: object, authority: object) => Promise<unknown> }} tools
+   * @returns {object}
+   */
+  #instrumentedTools(tools) {
+    if (!this.#backbone) return tools;
+    return {
+      list: (context) => tools.list(context),
+      execute: async (name, args, authority) => {
+        const result = await tools.execute(name, args, authority);
+        if (BACKBONE_TOOL_NAMES.includes(name)) {
+          await this.#refreshBackboneBlock(authority?.memberId);
+        }
+        return result;
+      },
+    };
+  }
+
+  /**
+   * PORCH-205 (pair 10): recompose the active turn's backbone block after
+   * a registry mutation. The block rides the turn's notes array at its
+   * recorded index — the loop re-assembles from the same array every
+   * round, so swapping the element in place is the invalidation. An empty
+   * recomposition removes the element (nothing invented); a recomposition
+   * failure keeps the previous block (never errors a landed mutation).
+   * @returns {Promise<void>}
+   */
+  async #refreshBackboneBlock(did) {
+    const turn = this.#active.get(did);
+    if (!turn || turn.backboneIndex == null || !Array.isArray(turn.notes)) return;
+    try {
+      const block = await this.#backboneNote(did, turn.session);
+      if (block) {
+        turn.notes[turn.backboneIndex] = block;
+      } else {
+        turn.notes.splice(turn.backboneIndex, 1);
+        turn.backboneIndex = null;
+      }
+    } catch {
+      // An unreachable backbone seam during the recomposition keeps the
+      // previous block — the mutation stands (it was audited at the
+      // service), the note catches up on the next turn.
+    }
+  }
+
+  /**
+   * PORCH-205 (pair 10): the backbone standing block of record — the open
+   * cross-session todos and the active goals (cross-session, plus the
+   * session-scoped ones while their session is active), composed straight
+   * from the stored records per call (title plus one-line status; never a
+   * cached copy, never a summary substitution). Absent service or an
+   * unreachable seam → no block (the graceful pattern the identity line
+   * and household block already carry).
+   * @returns {Promise<string[]>}
+   */
+  async #backboneBlock(did, session) {
+    if (!this.#backbone) return [];
+    const note = await this.#backboneNote(did, session);
+    return note ? [note] : [];
+  }
+
+  async #backboneNote(did, session) {
+    const lines = await this.#backbone.standingNotes({ memberId: did, sessionId: session });
+    return lines.length > 0 ? lines.join("\n") : null;
+  }
+
+  /**
+   * PORCH-205 (pair 10): the member's goal-directive detection point —
+   * turn composition parses the /goal-class directive against the active
+   * conversation and creates the goal record scoped per the member's
+   * words; a staged agent proposal activates only on the member's explicit
+   * confirmation in the conversation that carried it. Both activations
+   * happen BEFORE the turn opens, so the injected backbone block of this
+   * very turn already carries the goal. The returned note rides the turn's
+   * context so the agent answers from the activation of record (never a
+   * second invented write).
+   * @returns {Promise<string[]>} the directive notes the turn rides
+   */
+  async #applyBackboneDirectives(did, text, session) {
+    if (!this.#backbone) return [];
+    const pending = this.#backbone.pendingProposal({ memberId: did, sessionId: session });
+    if (pending && GOAL_CONFIRM.test(text)) {
+      const confirmed = await this.#backbone.confirmProposal({ memberId: did, sessionId: session });
+      if (confirmed) {
+        return [
+          `The member just confirmed the goal you proposed — it is active of record now: “${confirmed.objective}” (${confirmed.scope}; completion: ${confirmed.completionCondition}). ` +
+            "Announce the goal as live and work it through your todo and goal tools.",
+        ];
+      }
+    }
+    if (!GOAL_DIRECTIVE.test(text)) return [];
+    const parsed = parseGoalDirective(text);
+    const record = await this.#backbone.createGoal({ memberId: did, sessionId: session, objective: parsed.objective, completionCondition: parsed.completionCondition, scope: parsed.scope });
+    return [
+      `The member set this goal in their own words just now — it is active of record already: “${record.objective}” (${record.scope}; completion: ${record.completionCondition}). ` +
+        "Acknowledge it plainly; work it through your todo and goal tools, and mark it achieved with its evidence-of-record in the conversation when the condition is met.",
     ];
   }
 
