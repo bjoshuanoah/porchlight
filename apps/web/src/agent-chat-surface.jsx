@@ -27,7 +27,7 @@
 // the ruled family-side addition). Voice and the composer's model picker
 // are the named exclusions and ride nowhere.
 import React, { useEffect, useState } from "react";
-import { Alert, Box, Drawer, IconButton, Stack, Typography, useMediaQuery } from "@mui/material";
+import { Alert, Box, Drawer, IconButton, Snackbar, Stack, Typography, useMediaQuery } from "@mui/material";
 import MenuRounded from "@mui/icons-material/MenuRounded";
 // PORCH-190/194 (their glyphs carry): the ruled panel tabs — conversations,
 // the jobs/todos calendar (the build-time design call of record), the
@@ -60,6 +60,10 @@ import ProjectsPanel from "./agent-projects-panel.jsx";
 import ChatComposer from "./agent-chat-composer.jsx";
 import TopicSelector from "./agent-chat-topics.jsx";
 import { STALE_RECOVERY_MAX_ATTEMPTS } from "./stale-recovery.js";
+// PORCH-228 (pair 1's "Conversation status surfaces of record"): the
+// reconnecting affordance's grace window of record — 20 seconds of
+// unresolved failure before the toast earns its render.
+import { RECONNECT_GRACE_MS, reconnectToastDue } from "./agent-chat-reconnect.js";
 import { memberStateCopy } from "./agent-model.js";
 
 /** The topic rows this conversation renders: the stream's own topic
@@ -256,11 +260,29 @@ export function AgentChatSurface({ agent, conversation, conversations, topics = 
   // and no false "Reconnecting…" ever persists.
   const outaged = Boolean(streamState?.established === true && streamState?.connected === false
     && Number(streamState?.attempts ?? 0) >= STALE_RECOVERY_MAX_ATTEMPTS);
-  // A transient loss renders the muted loading status while the gate is
-  // unspent (never an error, never a false "Reconnecting…" when the
-  // stream never held); only an established-then-lost outage past the
-  // bound earns the named render.
+  // PORCH-228 (pair 1's "Conversation status surfaces of record," Dec 16,
+  // 2026): reconnecting is a toast, never a layout shift. The re-arming
+  // window renders NOTHING for the first 20 seconds of the failure (the
+  // grace window of record — a blip that self-heals inside it renders
+  // nothing at all); past the window the affordance renders as a floating
+  // toast over the surface — it never occupies layout space, never pushes
+  // the page down, and dismisses on recovery with zero reflow (the
+  // Snackbar portal's fixed positioning carries the floating layer). The
+  // earned failure state (below) is never the toast's substitute: the
+  // toast only spans the re-arming window.
   const rearming = Boolean(streamState?.established === true && streamState?.connected === false && !outaged);
+  const [reconnectToast, setReconnectToast] = useState(false);
+  useEffect(() => {
+    if (!rearming) {
+      setReconnectToast(false);
+      return undefined;
+    }
+    const failingSince = Date.now();
+    const timer = setTimeout(() => {
+      if (reconnectToastDue({ failingSince, now: Date.now() })) setReconnectToast(true);
+    }, RECONNECT_GRACE_MS);
+    return () => clearTimeout(timer);
+  }, [rearming]);
 
   // The running-model line rides the multiple-options law: exactly one
   // available option renders nothing; multiple options render the line.
@@ -313,9 +335,18 @@ export function AgentChatSurface({ agent, conversation, conversations, topics = 
           <Typography variant="body2">The hub cannot be re-reached from this device yet — the stream re-arms on its own; sending still works and lands in the record.</Typography>
         </Alert>
       )}
-      {rearming && (
-        <Typography variant="body2" sx={{ color: "text.secondary", px: "12px", pt: "4px" }}>Reconnecting…</Typography>
-      )}
+      {/* PORCH-228: the reconnecting affordance of record — the floating
+          toast, earned only past the 20-second grace window while the
+          stream re-arms. It floats over the surface (the Snackbar portal's
+          fixed positioning): it never occupies layout space, never pushes
+          the page down, never shifts content on appear or dismiss, and
+          disappears on the first recovered frame. */}
+      <Snackbar
+        open={rearming && reconnectToast}
+        data-testid="reconnect-toast"
+        message="Reconnecting…"
+        anchorOrigin={{ vertical: "bottom", horizontal: "center" }}
+      />
       {degraded && (
         <Alert severity={degradedCopy.tone} data-testid="provider-degraded" sx={{ borderRadius: 0 }}>
           <Typography variant="body2" sx={{ fontWeight: 600 }}>{degradedCopy.line}</Typography>
