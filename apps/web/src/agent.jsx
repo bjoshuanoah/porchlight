@@ -1131,6 +1131,12 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
         // Already unfiled: nothing moves, the rows re-read unchanged.
       }
       await reloadProjects();
+      // PORCH-223 (ac-3): the move re-projects its files on the NEXT read —
+      // the move's own read. The per-project workspace browsers (and the
+      // workspace tab's) render from the ONE mirror read of record, so the
+      // move re-reads it: the re-filed files render under their new section
+      // immediately — nothing mints a file row, nothing moves in storage.
+      await reloadWorkspaceMirror();
     } catch (failure) {
       setProjectsError(messageOf(failure));
     } finally {

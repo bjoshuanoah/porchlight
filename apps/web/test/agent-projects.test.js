@@ -206,6 +206,11 @@ test("ac-4: the member drags conversations to projects (and to General); every r
   assert.match(agentSource, /const moveProjectConversation = async \(conversationId, projectId\)/, "the app carries one move handler for drag, menus, and pickers alike");
   assert.match(agentSource, /actions\.addProjectConversation\?\.\(projectId, conversationId\)/, "the move handler rides the hub's move-into route");
   assert.match(agentSource, /actions\.removeProjectConversation\?\.\(current\.id, conversationId\)/, "the unfile move rides the hub's unfile route");
+  // PORCH-223 (ac-3): the move re-reads the ONE mirror read of record —
+  // the per-project browsers re-project the re-filed files on the move's
+  // own read (the same read the workspace tab's browser renders from).
+  assert.match(agentSource, /await reloadProjects\(\);\s*\/\/ PORCH-223[\s\S]*?await reloadWorkspaceMirror\(\);/,
+    "a re-file re-reads the mirror — the per-project browsers re-project on the move's own read");
 });
 
 /* ---- the Dec 16 live-use follow-ups (Brian's four asks) -------------------- */
