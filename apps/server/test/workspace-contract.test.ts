@@ -8,8 +8,8 @@ import { createServer } from "../src/router.js";
 import type { Probe } from "../src/dependencies.js";
 
 /**
- * PORCH-190 transport contract: the member workspace over the running hub
- * — the session-mirror browser and intake (owner-scoped in this hub, the
+ * PORCH-190/213 transport contract: the member workspace over the running hub
+ * — the project-mirror browser and intake (owner-scoped in this hub, the
  * only account a fresh hub carries), view + download serving with the
  * own-workspace-only resolution (a path outside the requesting member's
  * root resolves nothing), and the owner's per-member quota governance.

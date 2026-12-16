@@ -3,15 +3,14 @@
 // no socket, no DOM, no React import — node --test loads it without a
 // loader. The JSX surfaces render these projections anywhere they are fed.
 //
-// Three concerns ride this module: (1) the session mirror of record — the
-// member's files grouped under the conversations their writes and
-// deliveries belong to, following the conversation list's order
-// (newest-first, the server's own sort — nothing re-guessed here), the
-// files within a session ordered by time; (2) the delivery row of record —
-// a role: "tool" memory entry whose tool is workspace_deliver renders as a
-// file row riding the conversation stream; (3) the intake attachment
-// payload — the next conversation:send carries the landed file's path and
-// nothing else.
+// Three concerns ride this module: (1) the project mirror of record — the
+// member's files grouped under their projects, the groups in the server's
+// newest-activity-first order (nothing re-guessed here), the files within
+// a project settling by time; (2) the delivery row of record — a role:
+// "tool" memory entry whose tool is workspace_deliver renders as a file
+// row riding the conversation stream; (3) the intake attachment payload —
+// the next conversation:send carries the landed file's path and nothing
+// else.
 
 /** The one tool whose tool entries render as file rows (delivery window —
  * the pane's generic tool row stays for every other tool). */
@@ -51,8 +50,10 @@ export function workspaceDeliveryFile(entry) {
 }
 
 /** One mirror file row as the surfaces render it: the server's own
- * projection fields only (path, name, at, size, mime) — nothing invented.
- * Rows without a renderable path are dropped, never guessed into shape. */
+ * projection fields only (path, name, at, size, mime, and the attributed
+ * acting conversation's label where the row carries it) — nothing
+ * invented. Rows without a renderable path are dropped, never guessed
+ * into shape. */
 function mirrorFileRow(file) {
   if (!file || typeof file !== "object" || typeof file.path !== "string" || !file.path) return null;
   return {
@@ -61,6 +62,7 @@ function mirrorFileRow(file) {
     at: typeof file.at === "string" ? file.at : null,
     size: Number.isFinite(file.size) ? file.size : null,
     mime: typeof file.mime === "string" ? file.mime : null,
+    sessionLabel: typeof file.sessionLabel === "string" && file.sessionLabel ? file.sessionLabel : null,
   };
 }
 
@@ -72,33 +74,32 @@ function sortedFiles(files) {
 }
 
 /**
- * The session mirror of record (GET /agent/me/workspace/mirror) as the
- * browser's render projection. The server already groups and orders —
- * the sessions render in the conversation list's own order (newest-first)
- * and stay exactly as read; the files within a session settle by time
- * (newest first) so a delivered file lands where the member just looked.
- * Files that no session claims ride the ONE unfiled bucket, in the same
+ * The project mirror of record (GET /agent/me/workspace/mirror, PORCH-213)
+ * as the browser's render projection. The server already groups and
+ * orders — the projects render newest-activity-first and stay exactly as
+ * read; the files within a project settle by time (newest first) so a
+ * delivered file lands where the member just looked. Files whose
+ * attribution cannot resolve ride the ONE unfiled bucket, in the same
  * time order — nothing is dropped, nothing is double-claimed.
- * @returns {{ sessions: Array, unfiled: Array }}
+ * @returns {{ projects: Array, unfiled: Array }}
  */
 export function workspaceMirrorFromRead(read) {
-  const sessions = (Array.isArray(read?.sessions) ? read.sessions : [])
+  const projects = (Array.isArray(read?.projects) ? read.projects : [])
     .filter((row) => row && typeof row === "object" && typeof row.id === "string" && row.id)
     .map((row) => ({
       id: row.id,
-      label: typeof row.label === "string" && row.label ? row.label : null,
-      updatedAt: typeof row.updatedAt === "string" ? row.updatedAt : null,
+      name: typeof row.name === "string" && row.name ? row.name : null,
       files: sortedFiles(row.files),
     }));
   const unfiled = sortedFiles(read?.unfiled);
-  return { sessions, unfiled };
+  return { projects, unfiled };
 }
 
 /** All mirror file rows in one list (the private-eyes sweep: the browser
- * renders view and download on EVERY row — sessions and unfiled alike). */
+ * renders view and download on EVERY row — projects and unfiled alike). */
 export function mirrorFileRows(mirror) {
-  const sessions = Array.isArray(mirror?.sessions) ? mirror.sessions : [];
-  return [...sessions.flatMap((row) => row.files), ...(Array.isArray(mirror?.unfiled) ? mirror.unfiled : [])];
+  const projects = Array.isArray(mirror?.projects) ? mirror.projects : [];
+  return [...projects.flatMap((row) => row.files), ...(Array.isArray(mirror?.unfiled) ? mirror.unfiled : [])];
 }
 
 /** Any empty shape renders the honest empty state (the never-silent law). */

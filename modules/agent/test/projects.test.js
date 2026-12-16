@@ -167,12 +167,12 @@ test("workspace_deliver with a project files the delivery under the member's pro
     workspace.list(FILING_MEMBER).files,
     [],
     await workspace.provenanceFor(FILING_MEMBER),
-    [{ id: created.id, name: "Home" }],
+    [{ id: created.id, name: "Home", conversationIds: [], updatedAt: created.createdAt }],
   );
   const projectGroups = mirror.projects;
   assert.deepEqual(projectGroups.map((group) => group.name), ["Home"]);
   assert.ok(projectGroups[0].files.some((file) => file.path === "reports/summary.md"), "the delivered file renders under its project");
-  assert.ok(mirror.sessions.length === 0 && mirror.unfiled.some((file) => file.path === "reports/extra.md"), "the latest unprojected write's session attribution decides");
+  assert.ok(!("sessions" in mirror) && mirror.unfiled.some((file) => file.path === "reports/extra.md"), "the latest unprojected write's conversation attribution decides — sessions never render as groups");
   // On-disk material is byte-identical — filing moved nothing.
   assert.equal(readFileSync(join(root, rootKeyOf(FILING_MEMBER), "reports", "summary.md"), "utf8"), "# Summary");
 });

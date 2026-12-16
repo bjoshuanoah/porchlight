@@ -1,11 +1,11 @@
-// PORCH-190: the member workspace browser — the side panel of record that
-// swaps with the conversations sidebar (the surface's panel family):
-// the session mirror rendered as the server groups it — files under the
-// conversations their writes and deliveries belong to, in the
-// conversation list's newest-first order, the Unfiled bucket below, and
-// view + download riding EVERY row. The panel browses names and numbers
-// only; the bytes always ride the authorized serving route through the
-// surface's own file actions.
+// PORCH-190/213: the member workspace browser — the side panel of record
+// that swaps with the conversations sidebar (the surface's panel family):
+// the project mirror rendered as the server groups it — files under the
+// member's projects (the grouped by the projects their originating
+// conversations belong to, resolved at read time), the Unfiled bucket
+// below, and view + download riding EVERY row. The panel browses names
+// and numbers only; the bytes always ride the authorized serving route
+// through the surface's own file actions.
 import React from "react";
 import { Alert, Box, Button, Stack, Typography, CircularProgress } from "@mui/material";
 import DescriptionOutlined from "@mui/icons-material/DescriptionOutlined";
@@ -26,9 +26,11 @@ function stampOf(at) {
 }
 
 /** One file row: the name (the path's last segment, the server's own
- * projection), its size, and view + download riding the row — every row
- * carries both, sessions and Unfiled alike. */
+ * projection), its size, the attributed conversation where the row
+ * carries it, and view + download riding the row — every row carries
+ * both, projects and Unfiled alike. */
 function WorkspaceFileRow({ file, onFileAction }) {
+  const conversation = typeof file.sessionLabel === "string" && !isMachineryTitle(file.sessionLabel) ? file.sessionLabel : null;
   return (
     <Stack data-testid="workspace-file" direction="row" spacing={0.5} alignItems="center"
       sx={{ py: "5px", borderBottom: "1px solid", borderColor: "divider", minWidth: 0 }}>
@@ -36,7 +38,7 @@ function WorkspaceFileRow({ file, onFileAction }) {
       <Box sx={{ flex: 1, minWidth: 0 }}>
         <Typography variant="body2" noWrap sx={{ fontWeight: 500 }}>{file.name}</Typography>
         <Typography variant="caption" color="text.secondary">
-          {[bytesCopy(file.size), stampOf(file.at)].filter(Boolean).join(" · ")}
+          {[bytesCopy(file.size), stampOf(file.at), conversation].filter(Boolean).join(" · ")}
         </Typography>
       </Box>
       <Button size="small" data-testid="workspace-file-view" startIcon={<VisibilityOutlined />} disabled={!onFileAction}
@@ -82,12 +84,12 @@ export function WorkspaceBrowser({ mirror = null, loading = false, error = "", o
           </Typography>
         </Box>
       )}
-      {(mirror?.sessions ?? []).map((session) => (
-        <Box key={session.id} data-testid="workspace-session" sx={{ px: 1.5, py: 1 }}>
+      {(mirror?.projects ?? []).map((project) => (
+        <Box key={project.id} data-testid="workspace-project" sx={{ px: 1.5, py: 1 }}>
           <Typography variant="overline" color="text.secondary" sx={{ display: "block", lineHeight: 1.4 }}>
-            {typeof session.label === "string" && !isMachineryTitle(session.label) ? session.label : "Conversation"}
+            {typeof project.name === "string" && !isMachineryTitle(project.name) ? project.name : "Project"}
           </Typography>
-          {session.files.map((file) => (
+          {project.files.map((file) => (
             <WorkspaceFileRow key={file.path} file={file} onFileAction={onFileAction} />
           ))}
         </Box>

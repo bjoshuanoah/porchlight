@@ -1,7 +1,8 @@
 // PORCH-190: the member workspace — the agent's jailed, agent-managed file
 // store. The red-team jail set, the owner quota, the registry tools (list,
-// CRUD, delivery) with their audit provenance, the session mirror, member
-// scoping + serving, intake and parsing, and the migration landing.
+// CRUD, delivery) with their audit provenance, the project mirror (the
+// PORCH-213 grouping re-key), member scoping + serving, intake and
+// parsing, and the migration landing.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -37,7 +38,10 @@ function seamAuditor() {
   return {
     rows,
     record: async (row) => {
-      rows.push(row);
+      // The real service stamps `at` (the mirror's projection sorts by
+      // it); the seam stamps a monotonic zero-padded clock so the same
+      // ordering holds deterministically in the unit tests.
+      rows.push({ at: `t-${String(rows.length).padStart(5, "0")}`, ...row });
       return row;
     },
   };
@@ -235,9 +239,9 @@ test("the member's own workspace is the only one that resolves — cross-member 
   await assert.rejects(async () => hub.mod.memberWorkspaceService.fileForServing(MEMBER_B, "secret.md"), (e) => e.code === "E_WORKSPACE_FILE_NOT_FOUND");
 });
 
-// ═════════════════ the session mirror (ac-3) ═════════════════
+// ═════════════════ the project mirror (PORCH-213 ac-1..ac-3) ═════════════════
 
-test("the session mirror groups files under their sessions in conversation-list order, with the unfiled bucket — read-time, no storage change", async (t) => {
+test("the project mirror keeps every file visible with no store to attribute into — the unfiled bucket, the never-hidden law", async (t) => {
   const hub = workspaceHub();
   t.after(() => rmSync(hub.mod.workspaceService.root, { recursive: true, force: true }));
   const workspace = hub.mod.workspaceService;
@@ -248,36 +252,94 @@ test("the session mirror groups files under their sessions in conversation-list 
   const mirror = await hub.mod.memberWorkspaceService.mirror(MEMBER);
   // This test hub carries no member conversation store, so nothing
   // attributes yet — every file renders unfiled (the never-hidden law,
-  // never an invented session). The dedicated projection test below
-  // covers the grouped mirror over a real conversation-list of record.
+  // never an invented project). The dedicated projection tests below
+  // cover the grouped mirror over real project memberships.
   assert.deepEqual(
     [...mirror.unfiled].map((f) => f.path).sort(),
     ["older.md", "packing.md", "unattributed.md"],
   );
-  assert.deepEqual(mirror.sessions, []);
+  assert.deepEqual(mirror.projects, []);
+  // Sessions stay the provenance substrate, never the rendered grouping:
+  // the payload carries projects and the ONE unfiled bucket only.
+  assert.ok(!("sessions" in mirror), "the session grouping is superseded — the payload renders projects only");
   // The store itself never reorganized: the jailed layout unchanged.
   assert.ok(existsSync(join(workspace.root, memberKey(MEMBER), "packing.md")));
 });
 
-test("the mirror projection: a file written in session A never renders under session B; a deleted path holds no row", async () => {
-  const hub = workspaceHub();
-  const workspace = hub.mod.workspaceService;
+test("the project mirror: a file written in a conversation of project A never renders under project B; a deleted path holds no row; the unfiled bucket widens to unresolvable attribution", async (t) => {
+  const root = freshRoots();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const auditor = seamAuditor();
+  const workspace = new WorkspaceService({ root, quotas: null, now: () => `t-${auditor.rows.length}`, audit: auditor });
   await workspace.write(MEMBER, { path: "a-file.md", content: "x", via: "agent-tool", session: "conv-a" });
   await workspace.write(MEMBER, { path: "b-file.md", content: "x", via: "agent-tool", session: "conv-b" });
+  await workspace.write(MEMBER, { path: "ghost.md", content: "x", via: "agent-tool", session: "ghost-conv" });
+  await workspace.write(MEMBER, { path: "stale-file.md", content: "x", via: "agent-tool", session: "conv-a", project: "memberproject_gone" });
   const sessionRows = [
-    { id: "conv-a", label: null, updatedAt: "2026-01-01T00:00:00Z" },
+    { id: "conv-a", label: "Porch lights", updatedAt: "2026-01-01T00:00:00Z" },
     { id: "conv-b", label: null, updatedAt: "2026-02-01T00:00:00Z" },
   ];
-  const mirror = workspace.mirror(workspace.list(MEMBER).files, sessionRows, await workspace.provenanceFor(MEMBER));
-  const byId = new Map(mirror.sessions.map((group) => [group.id, group]));
-  assert.deepEqual(byId.get("conv-a").files.map((f) => f.path), ["a-file.md"]);
-  assert.deepEqual(byId.get("conv-b").files.map((f) => f.path), ["b-file.md"]);
+  const projectRows = [
+    { id: "memberproject_a", name: "Porch", conversationIds: ["conv-a"], updatedAt: "2026-01-01T00:00:00Z" },
+    { id: "memberproject_b", name: "Garden", conversationIds: ["conv-b"], updatedAt: "2026-02-01T00:00:00Z" },
+  ];
+  const mirror = () => workspace.mirror(workspace.list(MEMBER).files, sessionRows, auditor.rows, projectRows);
+  const now = mirror();
+  const byProject = new Map(now.projects.map((group) => [group.id, group]));
+  // Conversation-membership attribution: each file renders under its
+  // conversation's project, never under the other's project.
+  assert.deepEqual(byProject.get("memberproject_a").files.map((f) => f.path), ["stale-file.md", "a-file.md"], "files within a project settle newest first");
+  assert.deepEqual(byProject.get("memberproject_b").files.map((f) => f.path), ["b-file.md"]);
+  // The row-level conversation label rides the row [assumed, confirmed at
+  // build: the label resolves from the ONE conversation list].
+  const aRow = byProject.get("memberproject_a").files.find((f) => f.path === "a-file.md");
+  assert.equal(aRow.session, "conv-a");
+  assert.equal(aRow.sessionLabel, "Porch lights");
+  assert.equal(byProject.get("memberproject_b").files[0].sessionLabel, null, "an unlabeled conversation carries no label");
+  // The unfiled bucket: unresolvable attribution — the stale project key
+  // falls through to the conversation's membership, the unknown
+  // conversation lands in the ONE unfiled bucket (never hidden, never
+  // invented into a project).
+  assert.deepEqual(now.unfiled.map((f) => f.path), ["ghost.md"]);
+  // Groups render newest-activity-first; files newest first.
+  await workspace.write(MEMBER, { path: "newer.md", content: "x", via: "agent-tool", session: "conv-b" });
+  const after = mirror();
+  assert.deepEqual(after.projects.map((g) => g.id), ["memberproject_b", "memberproject_a"], "newest activity leads");
+  const bGroup = after.projects.find((g) => g.id === "memberproject_b");
+  assert.deepEqual(bGroup.files.map((f) => f.path), ["newer.md", "b-file.md"], "files within a project settle newest first");
   await workspace.delete(MEMBER, { path: "b-file.md" });
-  const after = workspace.mirror(workspace.list(MEMBER).files, sessionRows, await workspace.provenanceFor(MEMBER));
-  const afterById = new Map(after.sessions.map((group) => [group.id, group]));
-  assert.deepEqual(afterById.get("conv-b").files, [], "a deleted path holds no row");
-  // The newest order: conversation-list order (newest-first) carries grouping.
-  assert.deepEqual(after.sessions.map((group) => group.id), ["conv-b", "conv-a"]);
+  await workspace.delete(MEMBER, { path: "newer.md" });
+  const final = mirror();
+  assert.ok(!final.projects.some((g) => g.id === "memberproject_b"), "only non-empty projects render — a deleted path holds no row and an emptied project carries no group");
+  assert.ok(final.projects.some((g) => g.id === "memberproject_a" && g.files.length > 0), "the surviving project keeps its files");
+});
+
+test("re-filing is live: moving a conversation between projects re-projects its files on the next read — nothing moves in storage, no rebuild, and moving back re-projects again", async (t) => {
+  const root = freshRoots();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const auditor = seamAuditor();
+  const workspace = new WorkspaceService({ root, quotas: null, now: () => `t-${auditor.rows.length}`, audit: auditor });
+  await workspace.write(MEMBER, { path: "report.md", content: "# Report", via: "agent-tool", session: "conv-a" });
+  const sessionRows = [{ id: "conv-a", label: "Trip", updatedAt: "2026-01-01T00:00:00Z" }];
+  const provenance = auditor.rows;
+  const projectOf = (projectRows) =>
+    workspace.mirror(workspace.list(MEMBER).files, sessionRows, provenance, projectRows).projects
+      .find((g) => g.files.some((f) => f.path === "report.md"))?.name ?? "unfiled";
+  const membership = (conversationIds, updatedAt, id) => [{ id: id ?? "memberproject_x", name: "Pinned", conversationIds, updatedAt }];
+
+  assert.equal(projectOf(membership(["conv-a"], "2026-05-01T00:00:00Z", "memberproject_b")), "Pinned", "the conversation's membership edit re-projects on the next read");
+  assert.equal(projectOf(membership([], "2026-05-01T00:00:00Z", "memberproject_b")), "unfiled", "removing the membership lands the file in the unfiled bucket");
+  assert.equal(projectOf(membership(["conv-a"], "2026-05-01T00:00:00Z", "memberproject_c")), "Pinned", "moving back re-projects again");
+  // One project per conversation at a time resolves at build: the
+  // member's newest-updated project holding the conversation claims it.
+  assert.equal(
+    projectOf([...membership(["conv-a"], "2026-05-01T00:00:00Z", "memberproject_b"), { id: "memberproject_a", name: "Old", conversationIds: ["conv-a"], updatedAt: "2026-01-01T00:00:00Z" }]),
+    "Pinned",
+    "the newest-updated membership wins",
+  );
+  // The on-disk store never reorganized: the mirror is read-time only.
+  assert.equal(readFileSync(join(root, memberKey(MEMBER), "report.md"), "utf8"), "# Report");
+  assert.deepEqual(workspace.list(MEMBER).files.map((f) => f.path), ["report.md"]);
 });
 
 // ═════════════════ the migration landing (ac-5) ═════════════════
@@ -320,8 +382,26 @@ test("the migration's file material lands through the SAME jailed seam, quota-ac
     (row) => row.type === "workspace-write" && row.detail.via === "migration",
   );
   assert.equal(landingRow.detail.session, "default", "the landing attributes to the member's main session");
-  const mirror = hub.mod.workspaceService.mirror(hub.mod.workspaceService.list(MEMBER).files, [{ id: "default", label: "Main conversation", updatedAt: "2026-01-01T00:00:00Z" }], await hub.mod.workspaceService.provenanceFor(MEMBER));
-  assert.deepEqual(mirror.sessions[0].files.map((f) => f.path), ["migrated/photos/album.txt"]);
+  const mirror = hub.mod.workspaceService.mirror(
+    hub.mod.workspaceService.list(MEMBER).files,
+    [{ id: "default", label: "Main conversation", updatedAt: "2026-01-01T00:00:00Z" }],
+    await hub.mod.workspaceService.provenanceFor(MEMBER),
+    [{ id: "memberproject_move", name: "Move house", conversationIds: ["default"], updatedAt: "2026-01-01T00:00:00Z" }],
+  );
+  // PORCH-213: the landed files mirror under the project of the
+  // conversation the migration landed in (or the unfiled bucket when
+  // that conversation carries no project) — the row-level label rides.
+  const group = mirror.projects.find((g) => g.files.some((f) => f.path === "migrated/photos/album.txt"));
+  assert.equal(group?.name, "Move house");
+  assert.equal(group?.files[0].session, "default");
+  assert.equal(group?.files[0].sessionLabel, "Main conversation");
+  const unprojected = hub.mod.workspaceService.mirror(
+    hub.mod.workspaceService.list(MEMBER).files,
+    [{ id: "default", label: "Main conversation", updatedAt: "2026-01-01T00:00:00Z" }],
+    await hub.mod.workspaceService.provenanceFor(MEMBER),
+  );
+  assert.deepEqual(unprojected.projects, [], "a project-less landing conversation mirrors unfiled");
+  assert.ok(unprojected.unfiled.some((f) => f.path === "migrated/photos/album.txt"));
   // Member B's workspace shows nothing of it (isolation is structural).
   assert.deepEqual(hub.mod.workspaceService.list(MEMBER_B).files, []);
   void workspace;

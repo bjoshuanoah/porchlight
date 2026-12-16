@@ -264,7 +264,7 @@ export class MemberController {
 
   // ─────────────────────── PORCH-190: the workspace ───────────────────────
 
-  /** GET /me/workspace/mirror — the session mirror of record: the member's files grouped under the conversations their writes and deliveries belong to (the conversation list's order, newest-first), view and download riding every file. Read-time over the audit provenance — never a storage change. */
+  /** GET /me/workspace/mirror — the project mirror of record (PORCH-213): the member's files grouped under the member's projects, resolved at read time from the audit provenance's project keys and acting-session context composed with the conversation-membership records; the unresolvable renders in the ONE unfiled bucket, view and download riding every file. Read-time — never a storage change, never a second hierarchy. */
   workspaceMirror = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);

@@ -624,25 +624,29 @@ export function assembleAgentModule(store, options = {}) {
     now,
   });
 
-  // PORCH-190: the member workspace vertical — intake, the session mirror,
-  // and member-scoped serving over the workspace storage seam.
-  memberWorkspace = new MemberWorkspaceService({
-    workspace,
-    conversations: conversationService,
-    // PORCH-212: the member's projects ride the mirror's read-time
-    // projection (the filed material renders under its project).
-    projects: projectsService,
-  });
-
   // PORCH-212: the member's projects of record — the create/list surface,
   // the member-added conversations riding the sessions model, and the
-  // agent's filing seam; every mutation audited.
+  // agent's filing seam; every mutation audited. Built BEFORE the member
+  // workspace service so the mirror's read-time projection carries real
+  // project rows from the served hub (the PORCH-213 wiring of record: a
+  // still-null seam here left every project bucket empty in production).
   projectsService = new MemberProjectsService({
     projects: memberProjects,
     conversations: conversationService,
     agents,
     audit,
     now,
+  });
+
+  // PORCH-190: the member workspace vertical — intake, the project
+  // mirror, and member-scoped serving over the workspace storage seam.
+  memberWorkspace = new MemberWorkspaceService({
+    workspace,
+    conversations: conversationService,
+    // PORCH-212/213: the member's projects ride the mirror's read-time
+    // projection (filed material and membership-attributed material
+    // render under their project).
+    projects: projectsService,
   });
 
   // PORCH-194 → PORCH-201: the jobs fire path wires through the injected
