@@ -63,9 +63,18 @@ export class ToolDelegationService {
 	 *     (job_schedule over the hub scheduler) — registered through
 	 *     registerGatedTool beside the workspace, web, artifacts, and
 	 *     social families; the `jobs` owner gate composes at registration.
+	 *   workspace?: import("./workspace.service.js").WorkspaceService | null,
+	 *     PORCH-190: the workspace storage seam of record — the family's
+	 *     contract implementations compose over it (jail, quota, audit
+	 *     provenance live in the seam; no tool carries a sandbox).
+	 *   projects?: (() => import("./projects.service.js").MemberProjectsService | null) | null,
+	 *     PORCH-212: the member projects service getter behind the
+	 *     workspace family's filing seam (workspace_write /
+	 *     workspace_deliver with a project argument). Absent → a filing
+	 *     project argument refuses plainly.
 	 * }} opts
 	 */
-	constructor({ surface, audit, registry = null, gates = null, workspace = null, web = null, artifacts = null, social = null, jobs = null } = {}) {
+	constructor({ surface, audit, registry = null, gates = null, workspace = null, projects = null, web = null, artifacts = null, social = null, jobs = null } = {}) {
 		if (!surface || typeof surface !== "object") {
 			throw new TypeError("ToolDelegationService: the home tool surface is required (the MCP-for-the-home seams ride the home module's services)");
 		}
@@ -110,7 +119,9 @@ export class ToolDelegationService {
 			if (typeof workspace.write !== "function") {
 				throw new TypeError("ToolDelegationService: workspace must be the workspace storage seam of record (WorkspaceService)");
 			}
-			for (const impl of createWorkspaceTools({ workspace })) {
+			// PORCH-212: the projects getter rides the filing seam (the
+			// workspace_write / workspace_deliver `project` argument).
+			for (const impl of createWorkspaceTools({ workspace, projects })) {
 				this.registerGatedTool(impl);
 			}
 		}

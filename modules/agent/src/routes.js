@@ -139,6 +139,15 @@ export function createAgentRouter({ governance, member }) {
   router.put("/me/conversations/:id", member.renameMemberConversation);
   router.post("/me/conversations/:id/fork", member.retiredFork);
 
+  // PORCH-212: the member's projects — the ruled projects concept served
+  // additively beside the conversation vertical (create, the list, the
+  // member-added conversations riding the sessions model by real ids).
+  // Member-scoped throughout; no admin path exists.
+  router.get("/me/projects", member.listMemberProjects);
+  router.post("/me/projects", member.createMemberProject);
+  router.post("/me/projects/:projectId/conversations", member.addProjectConversation);
+  router.delete("/me/projects/:projectId/conversations/:conversationId", member.removeProjectConversation);
+
   // PORCH-176: the member-visible topics of record — the runtime library's
   // topic model rendered named and live from the one store (read through
   // the memberBackend storage seam; no topic collection invented), per-topic

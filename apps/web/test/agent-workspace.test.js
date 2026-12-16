@@ -337,13 +337,20 @@ test("wire ac: the actions seam rides the hub's JSON prefix with the identity be
 
 /* ---- the pane wiring -------------------------------------------------------- */
 
-test("wire ac: the pane wires the workspace to the surface — the panel swap, the intake, and the file actions", () => {
-  assert.match(surfaceSource, /data-testid="chat-workspace"/, "the workspace icon rides the chat header");
+test("wire ac: the pane wires the workspace to the surface — the ruled panel tab, the intake, and the file actions", () => {
+  // PORCH-212: the workspace rides the ruled left panel's tab (no header
+  // icon; the tab row is the panel's chrome). The ruled tab vocabulary is
+  // the surface's own contract data: conversations home base first, then
+  // jobs, workspace, and the projects tab beside the three.
+  assert.match(surfaceSource, /key: "conversations", label: "Conversations", Icon: ForumOutlined/, "the conversations tab is home base");
+  assert.match(surfaceSource, /key: "jobs", label: "Jobs", Icon: CalendarMonthOutlined/, "the jobs tab carries the ruled glyph");
+  assert.match(surfaceSource, /key: "workspace", label: "Workspace", Icon: FolderOpenOutlined/, "the workspace tab carries the ruled glyph");
+  assert.match(surfaceSource, /key: "projects", label: "Projects", Icon: WorkspacesOutlined/, "the projects tab rides beside the three");
+  assert.doesNotMatch(surfaceSource, /data-testid="chat-workspace"/, "no workspace icon renders in the header row (the Dec 15 amendment)");
   assert.match(panelSource, /data-testid="workspace-panel"/, "the swapped panel carries its DOM name");
-  assert.match(surfaceSource, /data-testid="workspace-panel-slot"/, "the desktop form swaps the sidebar slot's content");
-  assert.match(surfaceSource, /<ConversationSidebar \{\.\.\.sidebarProps\} \/>/, "the conversations sidebar stays the panel's home base");
-  assert.match(surfaceSource, /workspaceOpen && !mobile \?/, "the swap rides the same panel slot (desktop form)");
-  assert.match(surfaceSource, /data-testid="workspace-drawer"/, "the mobile form rides the ruled drawer floor");
+  assert.match(surfaceSource, /data-testid="left-panel-slot"/, "the desktop form carries the ruled left panel slot");
+  assert.match(surfaceSource, /<PanelContent active=\{panel \?\? "conversations"\}/, "the tabs swap the panel's content inside one slot");
+  assert.match(surfaceSource, /data-testid="left-panel-drawer"/, "the mobile form rides the ruled drawer floor (the hamburger's opener)");
   // The header row stays visible through the swap: the swap changes only
   // the side panel, never the header or the stream.
   assert.match(agentSource, /actions\.intakeWorkspaceFile\(file, selectedIdRef\.current \?\? null\)/,
@@ -355,34 +362,33 @@ test("wire ac: the pane wires the workspace to the surface — the panel swap, t
 
 /* ---- the deep link ---------------------------------------------------------- */
 
-test("wire ac: the /agent/workspace deep link enters the chat surface with the panel active; refresh preserves the panel; the back button still exits", () => {
+test("wire ac: the /agent/workspace deep link enters the chat surface with the panel active; refresh preserves the panel; the exit affordance still exits", () => {
   assert.match(mainSource, /route\.startsWith\("\/agent\/workspace"\)/,
     "the /agent workspace prefix matches the existing /agent surface");
   assert.match(mainSource, /workspaceActive=\{route\.startsWith\("\/agent\/workspace"\)\}/,
     "the deep link seeds the panel (refresh preserves it)");
-  // PORCH-194: the jobs deep link joined the same route family — the
-  // chatSurface predicate carries the whole family (/agent, the
-  // workspace deep link, the jobs deep link).
-  assert.match(mainSource, /route === "\/agent" \|\| route\.startsWith\("\/agent\/workspace"\) \|\| route\.startsWith\("\/agent\/jobs"\)/,
+  // PORCH-194's jobs deep link and PORCH-212's projects deep link joined
+  // the same route family — the chatSurface predicate carries the whole
+  // family (/agent, the workspace, jobs, and projects deep links).
+  assert.match(mainSource, /route === "\/agent" \|\| route\.startsWith\("\/agent\/workspace"\) \|\| route\.startsWith\("\/agent\/jobs"\) \|\| route\.startsWith\("\/agent\/projects"\)/,
     "the chat's own chrome carries every deep link of the family");
-  // The back button is the surface's own exit, not a workspace control.
+  // The exit affordance is the surface's own exit, not a workspace control.
   assert.match(surfaceSource, /data-testid="chat-exit"/);
   assert.match(agentSource, /onExit=\{\(\) => navigate\?\.\("\/timeline"\)\}/);
 });
 
 /* ---- the surfaced swap ------------------------------------------------------ */
 
-test("pane ac: the surface swaps the panel — the workspace browser in the sidebar slot while the stream, composer, and header row never move", async () => {
+test("pane ac: the surface swaps the panel — the workspace browser under its ruled tab while the stream, composer, and header row never move", async () => {
   const { AgentChatSurface } = await workspaceSurface();
   const state = conversationFromEntriesPage({ entries: [
     { id: "e_user", role: "user", text: "Send me the report", at: "2026-12-12T09:00:00.000Z" },
     DELIVERY_ENTRY,
   ], hasMore: false, session: { id: "s2", label: "Porch lights" } }, "s2");
   const workspaceProps = {
-    open: true,
     mirror: workspaceMirrorFromRead(MIRROR_READ),
     attachment: null, intakeBusy: false, intakeError: "",
-    onToggle: () => {}, onReload: () => {}, onFileAction: () => {},
+    onReload: () => {}, onFileAction: () => {},
     onAttach: () => {}, onClearAttachment: () => {},
   };
   const html = renderToString(React.createElement(AgentChatSurface, {
@@ -392,11 +398,13 @@ test("pane ac: the surface swaps the panel — the workspace browser in the side
     streamState: { connected: true, established: true, attempts: 0 },
     sendBusy: false,
     workspace: workspaceProps,
+    panel: "workspace",
+    onPanelSelect: () => {},
     onSend: () => {},
   }));
-  assert.match(html, /data-testid="workspace-panel"/, "the workspace browser occupies the swapped panel");
+  assert.match(html, /data-testid="workspace-panel"/, "the workspace browser occupies the ruled panel");
   assert.match(html, /data-testid="chat-conversation-header"/, "the header row stays visible through the swap");
-  assert.match(html, /data-testid="chat-workspace"/, "the workspace icon rides the header");
+  assert.match(html, /data-testid="panel-tab-workspace"/, "the workspace tab rides the panel");
   assert.match(html, /Message Rosie/, "the conversation stream is the panel home base — the composer stays pinned below the stream");
   assert.match(html, /Porch lights/, "the mirror's session renders in the panel");
   const home = renderToString(React.createElement(AgentChatSurface, {
@@ -405,10 +413,12 @@ test("pane ac: the surface swaps the panel — the workspace browser in the side
     conversations: [],
     streamState: { connected: true, established: true, attempts: 0 },
     sendBusy: false,
-    workspace: { ...workspaceProps, open: false },
+    workspace: { ...workspaceProps },
+    panel: "conversations",
+    onPanelSelect: () => {},
     onSend: () => {},
   }));
-  assert.match(home, /data-testid="conversation-sidebar-expanded"/, "the home base holds the conversations panel — the workspace icon swaps back");
+  assert.match(home, /data-testid="conversation-sidebar-expanded"/, "the home base holds the conversations panel — the conversations tab is the swap-back");
   assert.doesNotMatch(home, /data-testid="workspace-panel"/);
 });
 

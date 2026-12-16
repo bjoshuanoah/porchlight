@@ -371,6 +371,31 @@ export const agentModels = {
   },
 
   /**
+   * MemberProject — PORCH-212 (the Dec 15 projects of record): { memberId,
+   * agentId, name, conversationIds[], createdAt, updatedAt }. One document
+   * per member project; conversation membership rides the runtime's real
+   * session ids (the sessions model), never invented ids. No delete in V1
+   * (the conversation-list law carries: nothing here deletes member
+   * material). Agent filing resolves by name through the service's
+   * resolveForFiling seam (workspace_deliver / workspace_write with a
+   * project argument).
+   */
+  memberProject: {
+    type: "object",
+    required: ["_id", "memberId", "agentId", "name", "conversationIds", "createdAt", "updatedAt"],
+    properties: {
+      _id: { type: "string" },
+      memberId: { type: "string" },
+      agentId: { type: "string" },
+      name: { type: "string" },
+      /** The member-added conversations of record (real session ids). */
+      conversationIds: { type: "array", items: { type: "string" } },
+      createdAt: { type: "string" },
+      updatedAt: { type: "string" },
+    },
+  },
+
+  /**
    * BackboneGoal — PORCH-205 (pair 10) TS 10 verbatim: { memberId, agentId,
    * objective, completionCondition, scope: session | cross-session, status:
    * active | achieved | abandoned, evidenceOfRecord?, createdAt, updatedAt

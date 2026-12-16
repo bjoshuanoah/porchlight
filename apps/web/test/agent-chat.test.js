@@ -409,9 +409,9 @@ test("wiring ac: the nav names the member's own agent once loaded, 'Agent' befor
     "exactly one app-scope conversation stream exists");
   assert.match(mainSource, /subscribeConversation: \(listener\)/,
     "views subscribe through the actions seam");
-  assert.match(mainSource, /route === "\/agent" \|\| route\.startsWith\("\/agent\/workspace"\) \|\| route\.startsWith\("\/agent\/jobs"\)/,
-    "the pane rides the existing top-level agent surface — the deep links of the header-panel family (the workspace: PORCH-190; the jobs: PORCH-194) enter the SAME surface");
-  assert.match(mainSource, /const chatSurface =\s*\(route === "\/agent" \|\| route\.startsWith\("\/agent\/workspace"\) \|\| route\.startsWith\("\/agent\/jobs"\)\) && agentChatActive;/,
+  assert.match(mainSource, /route === "\/agent" \|\| route\.startsWith\("\/agent\/workspace"\) \|\| route\.startsWith\("\/agent\/jobs"\) \|\| route\.startsWith\("\/agent\/projects"\)/,
+    "the pane rides the existing top-level agent surface — the deep links of the panel-tab family (the workspace: PORCH-190; the jobs: PORCH-194; the projects: PORCH-212) enter the SAME surface");
+  assert.match(mainSource, /const chatSurface =\s*\(route === "\/agent" \|\| route\.startsWith\("\/agent\/workspace"\) \|\| route\.startsWith\("\/agent\/jobs"\) \|\| route\.startsWith\("\/agent\/projects"\)\) && agentChatActive;/,
     "the deep links keep the chat chrome (the main-nav-drop ruling — a header panel is never a product-nav destination)");
   // The wire file carries the contract routes exactly.
   assert.match(actionsSource, /"agent\/me\/conversations"/);
@@ -504,7 +504,7 @@ const LEAKS = [
   "secret-ref:engine-cred", "sk-live-a1b2c3", "tok-secret-token-value", "endpointRef",
 ];
 
-test("identity ac (PORCH-167): the agent's name heads the surface with the member's label beside it — names, never DIDs", async () => {
+test("identity ac (PORCH-167, amended PORCH-212): the agent's name — alone — heads the surface; ownership labels stay off the conversation header", async () => {
   const { MemberAgentEntry } = await paneSurface();
   const entry = renderToString(React.createElement(MemberAgentEntry, {
     memberLabel: "June",
@@ -512,31 +512,32 @@ test("identity ac (PORCH-167): the agent's name heads the surface with the membe
     actions: { loadConversation: async () => CONVERSATION_READ, loadMyModel: async () => MODEL_VIEW },
   }));
   assert.ok(entry.includes("Rosie"), "the agent's chosen name is the surface identity");
-  assert.ok(entry.includes("June"), "the member's label renders beside the agent name");
+  // The Dec 15 identity law of record: no member or owner label renders
+  // beside the agent's name in the header row — the conversation header
+  // carries the agent name alone; ownership labels stay on roster,
+  // settings, and assignment surfaces.
+  assert.ok(!entry.includes("June"), "no member label renders beside the agent name");
+  assert.ok(!entry.includes("You"), "no ownership self-label renders beside the agent name");
   assert.ok(entry.includes("Conversation") && entry.includes("Message Rosie"),
     "the conversation is the surface the identity heads");
   assert.ok(!entry.includes(LEAK_DID), "a DID riding the agent payload renders nowhere");
-  const unlabeled = renderToString(React.createElement(MemberAgentEntry, {
-    initial: { agent: AGENT, model: MODEL_VIEW }, actions: {
-      loadConversation: async () => CONVERSATION_READ, loadMyModel: async () => MODEL_VIEW,
-    } }));
-  assert.ok(unlabeled.includes("You"), "an unread identity label falls back to the family self-label");
 });
 
-test("identity ac (PORCH-167): the member card carries the member's label beside the agent name — the same identity law", async () => {
+test("identity ac (PORCH-167, amended PORCH-212): the header carries the agent name alone on the pane; the DID sweep holds", async () => {
   const { AgentChatSurface } = await paneSurface();
   // The stream's rows carry no name labels at all (the bubbles' alignment
   // carries the roles, per the reference) — and a DID never renders as a
   // row label anywhere.
   const pane = renderToString(React.createElement(AgentChatSurface, {
     agent: AGENT, conversation: conversationFromEntriesPage(READ_PAGE(), CONVERSATION_DEFAULT_ID), conversations: [],
-    memberLabel: "June", degraded: null, onSend: () => {},
+    degraded: null, onSend: () => {},
   }));
   assert.ok(!pane.includes(LEAK_DID), "the envelope's did key never renders as a row label");
-  assert.ok(pane.includes("June"), "the member's label renders beside the agent name");
-  // The wiring: the label rides the open identity session (identity
-  // services), the agent name rides MemberAgentService's read — no third
-  // identity path exists on the surface.
+  assert.ok(!pane.includes("June"), "no member label renders beside the agent name (the Dec 15 identity law)");
+  assert.ok(pane.includes("Rosie"), "the agent name is the header's own identity line");
+  // The wiring: the settings-class member card keeps its label (the
+  // ownership-label law carries it on roster, settings, and assignment
+  // surfaces) — never the conversation header.
   assert.match(agentSource, /memberLabel=\{data\?\.identity\?\.name \?\? null\}/,
     "the member card's label resolves from the open identity session");
   assert.match(agentSource, /export function MyAgentCard\(\{ agentName, memberLabel = null,/,
@@ -586,11 +587,12 @@ test("single-source ac (PORCH-167): identity and provenance reads resolve the ex
   // The member label rides the ONE identity session read; the agent name
   // rides MemberAgentService (GET /me/agent via loadMyAgent); the model
   // rides the profile schema through loadMyModel. The surfaces gain no
-  // fetch, no name map, no second lookup path.
-  assert.match(mainSource, /memberLabel=\{identity\?\.name \?\? null\}/,
-    "the top-level surface's label comes from the open identity session");
+  // fetch, no name map, no second lookup path. PORCH-212 (the Dec 15
+  // identity law): the chat surface carries NO member label at all.
+  assert.doesNotMatch(mainSource, /memberLabel=\{identity\?\.name \?\? null\}/,
+    "the member agent surface carries no member label (the conversation header is the agent name alone)");
   assert.match(agentSource, /memberLabel=\{data\?\.identity\?\.name \?\? null\}/,
-    "the member card's label comes from the same identity session");
+    "the settings-class member card's label comes from the same identity session");
   const entryBody = agentSource.slice(agentSource.indexOf("function MemberAgentEntry"));
   assert.doesNotMatch(entryBody.slice(0, entryBody.indexOf("export function Agent")), /request\(|fetch\(|loadMemberNames/,
     "the member agent surface performs no identity fetch of its own");

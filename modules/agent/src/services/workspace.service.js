@@ -348,7 +348,7 @@ export class WorkspaceService {
 	 * replace in place (the same path, the same file of record).
 	 * @returns {Promise<{ path: string, name: string, size: number, at: string, created: boolean }>}
 	 */
-	async write(memberId, { path, content, via, session = null }) {
+	async write(memberId, { path, content, via, session = null, project = null }) {
 		const jailed = this.#jail(memberId, path);
 		const bytes = Buffer.isBuffer(content) ? content : Buffer.from(String(content ?? ""), "utf8");
 		const existed = existsSync(jailed.resolved) && statSync(jailed.resolved).isFile();
@@ -368,7 +368,7 @@ export class WorkspaceService {
 		await this.#audit.record({
 			type: "workspace-write",
 			actorIdentityRef: memberId,
-			detail: { via: via ?? "unknown", path: jailed.path, bytes: bytes.byteLength, replaced, session: session ?? null },
+			detail: { via: via ?? "unknown", path: jailed.path, bytes: bytes.byteLength, replaced, session: session ?? null, project: project ?? null },
 			outcome: "recorded",
 		});
 		// The live workspace change (PORCH-202): one envelope per write — a
@@ -453,7 +453,7 @@ export class WorkspaceService {
 	 * home is the workspace; the row references it and one audited row
 	 * carries the provenance (the acting turn's session context).
 	 */
-	async deliver(memberId, { path, note = null, session = null }) {
+	async deliver(memberId, { path, note = null, session = null, project = null }) {
 		const jailed = this.#jail(memberId, path, { mustExist: true });
 		if (!statSync(jailed.resolved).isFile()) {
 			throw failWorkspace("E_WORKSPACE_FILE_NOT_FOUND", `“${describePath(jailed.path)}” is not a file in this workspace — nothing was delivered.`);
@@ -462,7 +462,7 @@ export class WorkspaceService {
 		await this.#audit.record({
 			type: "workspace-deliver",
 			actorIdentityRef: memberId,
-			detail: { path: jailed.path, bytes: row.size, note: note ?? null, session: session ?? null },
+			detail: { path: jailed.path, bytes: row.size, note: note ?? null, session: session ?? null, project: project ?? null },
 			outcome: "recorded",
 		});
 		return { delivered: true, ...row, note: note ?? null };
@@ -483,14 +483,19 @@ export class WorkspaceService {
 	 *   The conversation list of record (the member's sessions).
 	 * @param {Array<{ type: string, detail: object, at: string }>} provenance
 	 *   The member's workspace audit rows (the workspace-* family).
+	 * @param {Array<{ id: string, name: string }>} [projectRows]
+	 *   PORCH-212: the member's projects of record. A file whose newest
+	 *   workspace row carries a project key renders under that project's
+	 *   bucket (the filing of record); the shape rides the same read-time
+	 *   projection, no second hierarchy in storage.
 	 */
-	mirror(files, sessionRows, provenance) {
+	mirror(files, sessionRows, provenance, projectRows = []) {
 		// The newest workspace-touch row per path decides attribution: the
 		// provenance of record is the acting turn's session context. The
 		// mirror lists only files THAT EXIST now (the enumeration is the
 		// store; a deleted path holds no row).
 		const live = new Map((files ?? []).map((file) => [file.path, file]));
-		const attributed = new Map(); // path → { session, at }
+		const attributed = new Map(); // path → { session, project, at }
 		for (const row of [...(provenance ?? [])].sort((a, b) => String(a.at).localeCompare(String(b.at)))) {
 			const path = row?.detail?.path;
 			if (typeof path !== "string" || path.length === 0 || !live.has(path)) continue;
@@ -498,19 +503,32 @@ export class WorkspaceService {
 				attributed.delete(path);
 				continue;
 			}
-			attributed.set(path, { session: row.detail.session ?? null, at: row.at });
+			attributed.set(path, { session: row.detail.session ?? null, project: row.detail.project ?? null, at: row.at });
 		}
+		const projectIds = new Set((projectRows ?? []).map((row) => row.id).filter((id) => typeof id === "string" && id));
+		const projectGroups = (projectRows ?? [])
+			.filter((row) => projectIds.has(row.id))
+			.map((row) => ({ id: row.id, name: row.name, files: [] }));
+		const byProject = new Map(projectGroups.map((group) => [group.id, group]));
 		const groups = (sessionRows ?? []).map((s) => ({ id: s.id, label: s.label ?? null, updatedAt: s.updatedAt ?? null, files: [] }));
 		groups.sort((a, b) => String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? "")));
 		const byId = new Map(groups.map((group) => [group.id, group]));
 		const unfiled = [];
 		for (const [path, info] of [...attributed.entries()].sort((a, b) => String(a[1].at).localeCompare(String(b[1].at)))) {
 			const file = { ...(live.get(path) ?? { path }), at: info.at };
-			const group = info.session != null ? byId.get(info.session) : null;
-			if (group) group.files.push(file);
-			else unfiled.push(file);
+			// The filing of record: a resolvable project key wins the
+			// bucket; an unresolvable one falls through to the session
+			// attribution (never hidden, never invented into a project).
+			const projectGroup = typeof info.project === "string" ? byProject.get(info.project) : null;
+			if (projectGroup) projectGroup.files.push(file);
+			else {
+				const group = info.session != null ? byId.get(info.session) : null;
+				if (group) group.files.push(file);
+				else unfiled.push(file);
+			}
 		}
-		return { sessions: groups, unfiled };
+		const projects = projectGroups.filter((group) => group.files.length > 0);
+		return { sessions: groups, unfiled, projects };
 	}
 
 	/** Provenance page of record for one member: the workspace audit rows. */

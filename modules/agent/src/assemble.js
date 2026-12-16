@@ -39,6 +39,9 @@ import { createIdentityTools } from "./tools/identity-tools.js";
 import { createPersonalityTools } from "./tools/personality-tools.js";
 import { createBackboneTools } from "./tools/backbone-tools.js";
 import { BackboneService } from "./services/backbone.service.js";
+// PORCH-212: the member projects service — the member's projects of record
+// (create, member-added conversations, the agent's filing seam).
+import { MemberProjectsService } from "./services/projects.service.js";
 import { HeartbeatService } from "./services/heartbeat.service.js";
 
 /**
@@ -183,6 +186,9 @@ export function assembleAgentModule(store, options = {}) {
   // memberId+agentId+status (the reads lead with that triple).
   const backboneTodos = collection("agent_todos");
   const backboneGoals = collection("agent_goals");
+  // PORCH-212: the member projects of record — one document per project,
+  // conversation membership riding the sessions model by real session ids.
+  const memberProjects = collection("member_projects");
 
   const audit = new AgentAuditService(agentAudit, now);
   // PORCH-189: the owner tool gates (one ToolGate document per family) and
@@ -401,6 +407,11 @@ export function assembleAgentModule(store, options = {}) {
   // verbatim (the agent's own records: always-declared core tooling, never
   // owner-gated, never egress-class; every mutation audited with the agent
   // attribution beneath the acting member's identity).
+  // PORCH-212: the member projects service is built below the conversation
+  // machinery it projects against — the workspace filing seam reaches it
+  // lazily (the projects getter below turns non-null once assembled).
+  let projectsService = null;
+  const projectsGet = () => projectsService;
   for (const impl of createBackboneTools({ backbone })) {
     sharedRegistry.register(impl);
   }
@@ -423,12 +434,12 @@ export function assembleAgentModule(store, options = {}) {
   // nothing fires (gate-off existence decision, fail closed).
   const jobsTools = createJobsTools({ jobs: options.jobs?.engine ?? null });
   const delegation = options.homeSurface
-    ? new ToolDelegationService({ surface: options.homeSurface, audit, now, gates: toolGates, registry: sharedRegistry, workspace, web: webTools, artifacts: artifactsTools, social: socialTools, jobs: jobsTools.length ? jobsTools : null })
+    ? new ToolDelegationService({ surface: options.homeSurface, audit, now, gates: toolGates, registry: sharedRegistry, workspace, projects: projectsGet, web: webTools, artifacts: artifactsTools, social: socialTools, jobs: jobsTools.length ? jobsTools : null })
     : null;
   if (!delegation) {
     // No home surface wired: the workspace family still registers through
     // the contract + gate composition (the code-home split's seam).
-    for (const impl of createWorkspaceTools({ workspace })) {
+    for (const impl of createWorkspaceTools({ workspace, projects: projectsGet })) {
       sharedRegistry.register(createGatedTool({ tool: toolContractImplementation(impl), gates: toolGates, audit, family: "workspace" }));
     }
     // PORCH-191: the web family rides the same gate composition — each
@@ -618,6 +629,20 @@ export function assembleAgentModule(store, options = {}) {
   memberWorkspace = new MemberWorkspaceService({
     workspace,
     conversations: conversationService,
+    // PORCH-212: the member's projects ride the mirror's read-time
+    // projection (the filed material renders under its project).
+    projects: projectsService,
+  });
+
+  // PORCH-212: the member's projects of record — the create/list surface,
+  // the member-added conversations riding the sessions model, and the
+  // agent's filing seam; every mutation audited.
+  projectsService = new MemberProjectsService({
+    projects: memberProjects,
+    conversations: conversationService,
+    agents,
+    audit,
+    now,
   });
 
   // PORCH-194 → PORCH-201: the jobs fire path wires through the injected
@@ -644,7 +669,7 @@ export function assembleAgentModule(store, options = {}) {
 
   const controllers = {
     governance: new GovernanceController({ profiles, assignments, provenance, migration, discovery, agents, roster, toolGates, toolProvision, workspace, verifySession: options.verifySession }),
-    member: new MemberController({ profiles, assignments, resolution, provenance, agents, conversations: conversationService, memory: memberMemory, personality: memberPersonality, workspace: memberWorkspace, verifySession: options.verifySession }),
+    member: new MemberController({ profiles, assignments, resolution, provenance, agents, conversations: conversationService, memory: memberMemory, personality: memberPersonality, workspace: memberWorkspace, projects: projectsService, verifySession: options.verifySession }),
   };
 
   return {
@@ -679,6 +704,8 @@ export function assembleAgentModule(store, options = {}) {
     memberPersonalityService: memberPersonality,
     /** PORCH-190: the member workspace vertical (intake, mirror, member-scoped serving). */
     memberWorkspaceService: memberWorkspace,
+    /** PORCH-212: the member projects service (create/list, member-added conversations, the filing seam). */
+    memberProjectsService: projectsService,
     /** PORCH-194 → PORCH-201: the scheduled-jobs machinery of record — the
      * injected assembled jobs-module surface ({ engine, audit, controllers,
      * api }); the engine is the start()/stop()/bindFire scheduler holder.

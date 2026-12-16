@@ -31,12 +31,17 @@ export class MemberWorkspaceService {
    * @param {{
    *   workspace: import("./workspace.service.js").WorkspaceService,
    *   conversations: import("./conversation.service.js").ConversationService | null,
+   *   projects?: import("./projects.service.js").MemberProjectsService | null,
+   *     PORCH-212: the member's projects render their filed material in
+   *     the mirror's read-time projection. Null → the mirror simply
+   *     carries no project buckets (nothing invented).
    * }} deps
    */
-  constructor({ workspace, conversations }) {
+  constructor({ workspace, conversations, projects = null }) {
     if (!workspace || typeof workspace.mirror !== "function") {
       throw new TypeError("MemberWorkspaceService: the workspace storage seam of record is required");
     }
+    this.projects = projects;
     this.workspace = workspace;
     this.conversations = conversations ?? null;
   }
@@ -62,7 +67,18 @@ export class MemberWorkspaceService {
         if (!["E_AGENT_REQUIRED", "E_STORE_NOT_CONFIGURED"].includes(cause?.code)) throw cause;
       }
     }
-    return this.workspace.mirror(files, sessionRows, provenance);
+    // PORCH-212: the member's projects ride the same read-time projection
+    // — the filed material renders under its project (the additively
+    // shaped mirror; the browser family consumes it from PORCH-213 on).
+    let projectRows = [];
+    if (this.projects) {
+      try {
+        projectRows = (await this.projects.list(did)).projects ?? [];
+      } catch (cause) {
+        if (!["E_AGENT_REQUIRED"].includes(cause?.code)) throw cause;
+      }
+    }
+    return this.workspace.mirror(files, sessionRows, provenance, projectRows);
   }
 
   /**

@@ -13,12 +13,34 @@ import { parseWorkspaceFile } from "../services/workspace-parse.js";
  * member's own workspace resolves from the acting member's authority —
  * the tools simply cannot name a different member's store.
  *
- * @param {{ workspace: import("../services/workspace.service.js").WorkspaceService }} deps
+ * @param {{ workspace: import("../services/workspace.service.js").WorkspaceService,
+ *             projects?: () => import("../services/projects.service.js").MemberProjectsService | null }} deps
  * @returns {Array<{ name: string, run: (args: object, authority: object) => Promise<unknown> }>}
  */
-export function createWorkspaceTools({ workspace }) {
+export function createWorkspaceTools({ workspace, projects = null }) {
 	if (!workspace || typeof workspace.write !== "function") {
 		throw new TypeError("createWorkspaceTools: the workspace storage seam is required — no tool invents its own sandbox");
+	}
+
+	/**
+	 * PORCH-212: the agent files its material into the member's projects.
+	 * The optional `project` argument names one of the member's projects;
+	 * an unknown name refuses plainly (never a silent misfiling), nothing
+	 * is filed without one. The resolution rides the member projects' own
+	 * service seam; no hub carries an invented project store.
+	 */
+	async function resolveProjectForFiling(memberId, rawName) {
+		const name = typeof rawName === "string" ? rawName.trim() : "";
+		if (!name) return null;
+		const service = typeof projects === "function" ? projects() : null;
+		if (!service || typeof service.resolveForFiling !== "function") {
+			throw new Error("This hub carries no projects filing yet — deliver the file without a project.");
+		}
+		const found = await service.resolveForFiling(memberId, name);
+		if (!found) {
+			throw new Error(`The member has no project named “${name}” — file the material under one of their project names of record, or deliver it without a project.`);
+		}
+		return found;
 	}
 
 	/** The contract descriptors of record, projected for registration. */
@@ -52,8 +74,9 @@ export function createWorkspaceTools({ workspace }) {
 					};
 				}
 				case "workspace_write": {
-					const row = await workspace.write(memberId, { path: input.path, content: input.content, via: "agent-tool", session });
-					return { written: true, ...row };
+					const project = await resolveProjectForFiling(memberId, input.project);
+					const row = await workspace.write(memberId, { path: input.path, content: input.content, via: "agent-tool", session, project: project?.id ?? null });
+					return { written: true, ...row, ...(project ? { filedUnder: project.name } : {}) };
 				}
 				case "workspace_delete": {
 					return workspace.delete(memberId, { path: input.path });
@@ -64,7 +87,9 @@ export function createWorkspaceTools({ workspace }) {
 					return { path: row.path, parsed };
 				}
 				case "workspace_deliver": {
-					return workspace.deliver(memberId, { path: input.path, note: input.note ?? null, session });
+					const project = await resolveProjectForFiling(memberId, input.project);
+					const delivered = await workspace.deliver(memberId, { path: input.path, note: input.note ?? null, session, project: project?.id ?? null });
+					return { ...delivered, ...(project ? { filedUnder: project.name } : {}) };
 				}
 				default:
 					throw new Error(`workspace tool ${name} has no run of record`);
