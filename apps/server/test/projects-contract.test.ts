@@ -157,12 +157,14 @@ test("the projects vertical rides the hub: the perimeter, the member law, and th
 	assert.ok(typeof conversationId === "string" && conversationId.length > 0, JSON.stringify(conversation.body));
 	const added = await world.call(`/api/agent/me/projects/${project.id as string}/conversations`, "POST", { conversationId });
 	assert.equal(added.status, 200, JSON.stringify(added.body));
-	assert.deepEqual(((added.body.project ?? {}) as Json).conversationIds, [conversationId]);
+	// PORCH-222: the membership write rides the ONE audited move — the re-file
+	// response carries the move's verdict (the list read re-joins the rows).
+	assert.deepEqual((added.body.moved ?? {}) as Json, { moved: true, conversationId, projectId: project.id });
 	const foreignConversation = await world.call(`/api/agent/me/projects/${project.id as string}/conversations`, "POST", { conversationId: "conv_not_the_members" });
 	assert.equal(foreignConversation.status, 400);
 	const foreignProject = await world.call("/api/agent/me/projects/memberproject_none/conversations", "POST", { conversationId });
 	assert.equal(foreignProject.status, 400);
 	const removed = await world.call(`/api/agent/me/projects/${project.id as string}/conversations/${conversationId}`, "DELETE");
 	assert.equal(removed.status, 200);
-	assert.deepEqual(((removed.body.project ?? {}) as Json).conversationIds, []);
+	assert.deepEqual((removed.body.moved ?? {}) as Json, { moved: true, conversationId, projectId: null });
 });

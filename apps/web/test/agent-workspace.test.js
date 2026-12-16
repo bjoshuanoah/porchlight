@@ -352,7 +352,7 @@ test("wire ac: the pane wires the workspace to the surface — the ruled panel t
   assert.doesNotMatch(surfaceSource, /data-testid="chat-workspace"/, "no workspace icon renders in the header row (the Dec 15 amendment)");
   assert.match(panelSource, /data-testid="workspace-panel"/, "the swapped panel carries its DOM name");
   assert.match(surfaceSource, /data-testid="left-panel-slot"/, "the desktop form carries the ruled left panel slot");
-  assert.match(surfaceSource, /<PanelContent active=\{panel \?\? "conversations"\}/, "the tabs swap the panel's content inside one slot");
+  assert.match(surfaceSource, /<PanelContent active=\{panel \?\? "projects"\}/, "the tabs swap the panel's content inside one slot (the Dec 16 reshape: the projects panel holds the slot on entry)");
   assert.match(surfaceSource, /data-testid="left-panel-drawer"/, "the mobile form rides the ruled drawer floor (the hamburger's opener)");
   // The header row stays visible through the swap: the swap changes only
   // the side panel, never the header or the stream.

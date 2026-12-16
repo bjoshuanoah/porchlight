@@ -40,6 +40,10 @@ import { createGatedTool } from "./tools/gates.js";
 import { createIdentityTools } from "./tools/identity-tools.js";
 import { createPersonalityTools } from "./tools/personality-tools.js";
 import { createBackboneTools } from "./tools/backbone-tools.js";
+// PORCH-222: the projects registry tool family — the agent's self-management
+// of the member's projects (create; file/move conversations), the ruled
+// additive registry family riding the member projects vertical.
+import { createProjectsTools } from "./tools/projects-tools.js";
 import { BackboneService } from "./services/backbone.service.js";
 // PORCH-212: the member projects service — the member's projects of record
 // (create, member-added conversations, the agent's filing seam).
@@ -420,6 +424,18 @@ export function assembleAgentModule(store, options = {}) {
   for (const impl of createBackboneTools({ backbone })) {
     sharedRegistry.register(impl);
   }
+  // PORCH-222: the projects tool family — project_create and
+  // project_move_conversation ride the registry verbatim (the agent's
+  // self-management of the member's projects: create a project; file or
+  // re-file a conversation between projects, or unfile it). The member's
+  // own panel moves ride the SAME audited membership move; the family
+  // never mints a conversation (the containment law carries — a foreign
+  // conversation id refuses plainly). The service is lazily wired (built
+  // below the conversation machinery) — a turn's execution resolves it
+  // through the getter.
+  for (const impl of createProjectsTools({ projects: projectsGet })) {
+    sharedRegistry.register(impl);
+  }
   // PORCH-192: the artifacts family's contract implementations over the
   // PDF compositor, the image generation service, and the workspace seam.
   const artifactsTools = createArtifactsTools({ pdf: pdfCompositor, images: imageGenerator, workspace });
@@ -595,6 +611,12 @@ export function assembleAgentModule(store, options = {}) {
     // grant; nothing resolves, loads, or scans without one). Absent →
     // referenced posts resolve nothing, and the turn says so honestly.
     vision: options.visionMedia ?? null,
+    // PORCH-222: the member projects resolver behind the project-context
+    // block — lazily wired (the projects service composes below the
+    // conversation machinery; the getter resolves it per turn). The block
+    // composes the active session's project membership and the project's
+    // other conversations' topic summaries beside the identity line.
+    projects: projectsGet,
   });
 
   // PORCH-173: member memory management — the history and topic view plus

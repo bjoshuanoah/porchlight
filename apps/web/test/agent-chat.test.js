@@ -946,7 +946,7 @@ test("sessions ac (PORCH-172 ac-4): the long history serves windowed — the pag
 });
 
 test("sessions ac (PORCH-172 ac-1): the surface mounts the conversations list on the member's named agent — one stream, no store invented", async () => {
-  const { MemberAgentEntry } = await paneSurface();
+  const { MemberAgentEntry, ConversationSidebar } = await paneSurface();
   const entry = renderToString(React.createElement(MemberAgentEntry, {
     initial: { agent: AGENT, model: MODEL_VIEW },
     actions: {
@@ -955,7 +955,14 @@ test("sessions ac (PORCH-172 ac-1): the surface mounts the conversations list on
     },
   }));
   assert.ok(entry.includes("Rosie"), "the agent's name stays the surface identity");
-  assert.ok(entry.includes("New Conversation"), "the member starts a fresh conversation from the surface");
+  assert.ok(entry.includes("General"), "the reshaped projects panel is the default active panel on entry (the Dec 16 reshape)");
+  // The conversations tab remains home base — the fresh-conversation
+  // affordance rides it (the tabs swap the panel's content, one at a time).
+  const homeBase = renderToString(React.createElement(ConversationSidebar, {
+    conversations: conversationsFromList(LIST_READ), selectedId: "default", panel: true,
+    onOpen: () => {}, onStart: () => {},
+  }));
+  assert.ok(homeBase.includes("New Conversation"), "the member starts a fresh conversation from the surface (the home-base tab)");
   assert.ok(entry.includes("Message Rosie"), "the composer rides the selected conversation");
   // The one-store pins: conversations are the runtime session index — no
   // parallel conversation collection begins anywhere in the web bundle.
@@ -1100,12 +1107,21 @@ test("porch-182 ac (steer reconcile): a steering ack's queued context row clears
 });
 
 test("porch-182 ac (layout): the two-pane anatomy renders — collapsible sidebar beside the conversation column, sticky header, pinned composer; the mobile floor keeps its hamburger drawer", async () => {
-  const { AgentChatSurface, ChatComposer } = await paneSurface();
+  const { AgentChatSurface, ChatComposer, ConversationSidebar } = await paneSurface();
   const html = renderToString(React.createElement(AgentChatSurface, {
     agent: AGENT, conversation: conversationFromEntriesPage(READ_PAGE(), CONVERSATION_DEFAULT_ID),
     conversations: conversationsFromList(LIST_READ), degraded: null, onSend: () => {},
   }));
-  assert.ok(html.includes("conversation-sidebar-expanded"), "the collapsed-capable sidebar rides the two-pane anatomy");
+  // PORCH-222 (the Dec 16 reshape): the projects panel — the promoted main
+  // tab — holds the ruled left slot on entry; the conversations tab swaps
+  // the collapsible-capable list back in (the two-pane anatomy rides the
+  // tab swap, never a second layout).
+  assert.ok(html.includes("projects-panel"), "the promoted main tab holds the left panel slot on entry");
+  const conversationsSlot = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: conversationFromEntriesPage(READ_PAGE(), CONVERSATION_DEFAULT_ID),
+    conversations: conversationsFromList(LIST_READ), degraded: null, onSend: () => {}, panel: "conversations",
+  }));
+  assert.ok(conversationsSlot.includes("conversation-sidebar-expanded"), "the collapsible-capable sidebar rides the two-pane anatomy");
   assert.ok(html.includes("conversation-column"), "the conversation column is the second pane");
   assert.ok(html.includes("chat-conversation-header"), "the header row is the pinned control row");
   assert.ok(html.includes("chat-exit"), "the top icon is the way out of chat");
@@ -1119,7 +1135,6 @@ test("porch-182 ac (layout): the two-pane anatomy renders — collapsible sideba
   const composer = renderToString(React.createElement(ChatComposer, { agent: AGENT }));
   assert.ok(!composer.includes("position: fixed"), "the composer pins through the flex column, never a fixed overlay");
   // The mobile drawer + desktop collapse gate on their own breakpoints:
-  const { ConversationSidebar } = await paneSurface();
   assert.match(String(ConversationSidebar), /mobileOpen/, "the hamburger drawer is the controlled mobile floor");
   assert.match(agentSource, /onSurfaceMode/, "the surface reports chat mode (the main-nav-drop gate rides the shell)");
 });

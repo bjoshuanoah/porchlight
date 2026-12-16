@@ -85,14 +85,17 @@ export function topicRowsFor(entries, topicStore) {
   });
 }
 
-/** The ruled panel tabs of record (the Dec 15 amendment): icon tabs at the
- * top of the left panel, swapping the panel content one at a time. The
- * conversations tab is home base (first), projects rides beside the three. */
+/** The ruled panel tabs of record (the Dec 15 amendment, as reshaped Dec
+ * 16 — projects promoted to the MAIN tab, mockup order: Projects |
+ * Conversations | Jobs | Workspace): icon tabs at the top of the left
+ * panel, swapping the panel content one at a time. The projects tab is
+ * the default active panel on entry; the conversations tab remains home
+ * base (the stream). */
 export const PANEL_TABS = [
+  { key: "projects", label: "Projects", Icon: WorkspacesOutlined },
   { key: "conversations", label: "Conversations", Icon: ForumOutlined },
   { key: "jobs", label: "Jobs", Icon: CalendarMonthOutlined },
   { key: "workspace", label: "Workspace", Icon: FolderOpenOutlined },
-  { key: "projects", label: "Projects", Icon: WorkspacesOutlined },
 ];
 
 /** The panel tab row: the four icon tabs, the active tab highlighted. */
@@ -153,13 +156,15 @@ function PanelContent({ active, conversationsProps, workspace, jobs, projects })
     return <ProjectsPanel
       projects={projects?.rows ?? null}
       conversations={projects?.conversations ?? []}
+      mirror={projects?.mirror ?? null}
       loading={Boolean(projects?.loading)}
       error={projects?.error ?? ""}
       busy={projects?.busy ?? null}
       onCreate={projects?.onCreate}
-      onAddConversation={projects?.onAddConversation}
-      onRemoveConversation={projects?.onRemoveConversation}
+      onMoveConversation={projects?.onMoveConversation}
+      onOpenConversation={projects?.onOpenConversation}
       onReload={projects?.onReload}
+      onFileAction={projects?.onFileAction}
     />;
   }
   // Home base: the conversations tab returns the stream (the Conversation
@@ -179,7 +184,7 @@ function PanelContent({ active, conversationsProps, workspace, jobs, projects })
  * its own). No jobs icon, no workspace icon, and no member or owner label
  * render beside the agent's name: the header carries the agent name
  * alone. The row persists through panel swaps and message scroll. */
-function SurfaceHeader({ agent, topicRows, busy, onPickTopic, onCurate, onExit, onOpenPanel, mobile }) {
+function SurfaceHeader({ agent, topicRows, busy, contextProject = null, onPickTopic, onCurate, onExit, onOpenPanel, mobile }) {
   return (
     <Box data-testid="chat-conversation-header" sx={{
       position: "sticky", top: 0, zIndex: 2, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1,
@@ -200,6 +205,18 @@ function SurfaceHeader({ agent, topicRows, busy, onPickTopic, onCurate, onExit, 
         <Typography variant="subtitle1" noWrap sx={{ fontWeight: 600, flexShrink: 0 }}>
           {agent?.name ?? "Agent"}
         </Typography>
+        {/* The current-context indicator (PORCH-222, Dec 16 reshape): the
+            open conversation's project named small beside the surface
+            identity, so the member always knows what context they work in
+            (mockup: the agent name with the project beside it). An unfiled
+            conversation renders nothing. Display only — it never mints or
+            re-files anything. */}
+        {contextProject?.name && (
+          <Typography variant="caption" data-testid="chat-context-indicator" noWrap
+            sx={{ color: "text.secondary", flexShrink: 1, mt: "2px" }}>
+            {contextProject.name}
+          </Typography>
+        )}
       </Stack>
       <TopicSelector topics={topicRows} busy={busy} onPick={onPickTopic} onCurate={onCurate} />
     </Box>
@@ -218,7 +235,7 @@ function SurfaceHeader({ agent, topicRows, busy, onPickTopic, onCurate, onExit, 
  * bottom edge. The whole height is the real viewport (dvh): the composer
  * is never scrolled out of view.
  */
-export function AgentChatSurface({ agent, conversation, conversations, topics = [], streamState, degraded = null, paneError = "", profilesCount = null, sendBusy = false, pendingSteers = [], unreadIds = null, respondingIds = null, curateBusy = false, workspace = null, jobs = null, projects = null, panel = "conversations", onPanelSelect = null, onDraftAction = null, onSelect, onStart, onRename, onSend, onStop, onLoadEarlier, onManageTopic, onExit }) {
+export function AgentChatSurface({ agent, conversation, conversations, topics = [], streamState, degraded = null, paneError = "", profilesCount = null, sendBusy = false, pendingSteers = [], unreadIds = null, respondingIds = null, curateBusy = false, contextProject = null, projectByConversation = null, workspace = null, jobs = null, projects = null, panel = "projects", onPanelSelect = null, onDraftAction = null, onSelect, onStart, onRename, onSend, onStop, onLoadEarlier, onManageTopic, onExit }) {
   const mobile = useMediaQuery("(max-width:768px)");
   const [replyTo, setReplyTo] = useState(null);
   const [scrollToTopicId, setScrollToTopicId] = useState(null);
@@ -271,6 +288,7 @@ export function AgentChatSurface({ agent, conversation, conversations, topics = 
     selectedId: conversation?.sessionId ?? null,
     unreadIds,
     respondingIds,
+    projectByConversation,
     onOpen: (conversationId) => { onSelect?.(conversationId); setDrawerOpen(false); },
     onStart,
     onRename,
@@ -309,14 +327,14 @@ export function AgentChatSurface({ agent, conversation, conversations, topics = 
             header row is unaffected by any swap. */}
         {!mobile && (
           <Box data-testid="left-panel-slot" sx={{ width: 280, flexShrink: 0, borderRight: "1px solid", borderColor: "divider", display: "flex", flexDirection: "column", bgcolor: "background.paper" }}>
-            <PanelTabs active={panel ?? "conversations"} onPanelSelect={onPanelSelect} />
-            <Box data-testid={`panel-content-${panel ?? "conversations"}`} sx={{ flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column" }}>
-              <PanelContent active={panel ?? "conversations"} conversationsProps={conversationsProps} workspace={workspace} jobs={jobs} projects={projects} />
+            <PanelTabs active={panel ?? "projects"} onPanelSelect={onPanelSelect} />
+            <Box data-testid={`panel-content-${panel ?? "projects"}`} sx={{ flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column" }}>
+              <PanelContent active={panel ?? "projects"} conversationsProps={conversationsProps} workspace={workspace} jobs={jobs} projects={projects} />
             </Box>
           </Box>
         )}
         <Box data-testid="conversation-column" sx={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0, overflowX: "hidden", bgcolor: "background.paper", position: "relative" }}>
-          <SurfaceHeader agent={agent} topicRows={topicRows} busy={curateBusy} onOpenPanel={openPanel}
+          <SurfaceHeader agent={agent} topicRows={topicRows} busy={curateBusy} contextProject={contextProject} onOpenPanel={openPanel}
             onPickTopic={pickTopic} onCurate={(row) => onManageTopic?.(row)} onExit={onExit} mobile={mobile} />
           <MessageList agent={agent} conversation={conversation} topics={topics} showModelLine={showModelLine}
             onLoadEarlier={onLoadEarlier} onReply={onReply} onFileAction={workspace?.onFileAction ?? null} onDraftAction={onDraftAction} scrollToTopicId={scrollToTopicId} />
@@ -345,9 +363,9 @@ export function AgentChatSurface({ agent, conversation, conversations, topics = 
           <Drawer data-testid="left-panel-drawer" anchor="left" open={drawerOpen} onClose={closePanel}
             PaperProps={{ sx: { width: 300, maxWidth: "92vw" } }}>
             <Box sx={{ width: "100%", height: "100%", display: "flex", flexDirection: "column" }}>
-              <PanelTabs active={panel ?? "conversations"} onPanelSelect={onPanelSelect} />
+              <PanelTabs active={panel ?? "projects"} onPanelSelect={onPanelSelect} />
               <Box sx={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
-                <PanelContent active={panel ?? "conversations"} conversationsProps={conversationsProps} workspace={workspace} jobs={jobs} projects={projects} />
+                <PanelContent active={panel ?? "projects"} conversationsProps={conversationsProps} workspace={workspace} jobs={jobs} projects={projects} />
               </Box>
             </Box>
           </Drawer>

@@ -18,6 +18,7 @@ import { createMemoryStore } from "@porchlight/shared";
 import { MapBackend } from "@porchlight/agent-runtime";
 
 import { makeAgentHub, assertDenied } from "./helpers/fixture.js";
+import { assembleAgentModule } from "../src/index.js";
 
 import { WorkspaceService } from "../src/services/workspace.service.js";
 import { createWorkspaceTools } from "../src/tools/workspace-tools.js";
@@ -79,36 +80,105 @@ test("the member creates projects, adds their own conversations, and the list re
   await assertDenied(await projects.create({ memberId: MEMBER, name: " Lakeside  reno " }).catch((e) => e), "E_VALIDATION", /already have a project/);
   await assertDenied(await projects.create({ memberId: MEMBER, name: "   " }).catch((e) => e), "E_VALIDATION", /plain words/);
 
-  const withMember = await projects.addConversation({ memberId: MEMBER, projectId: created.id, conversationId });
-  assert.deepEqual(withMember.conversations.map((row) => row.id), [conversationId], "the projection joins the conversation list's own rows");
-  assert.equal(withMember.conversations[0].label ?? null, conversations[0].label ?? null);
+  // PORCH-222: the membership write of record is ONE audited move — the
+  // member's panel (menus, drag, pickers) and the agent's self-management
+  // all re-file through moveConversation. Moving into the project files
+  // the conversation; a foreign conversation id refuses plainly (the
+  // delegation law) and a foreign project id resolves nothing (the
+  // per-member scoping; a member with no agent refuses before any row
+  // resolves).
+  const filed = await projects.moveConversation({ memberId: MEMBER, conversationId, projectId: created.id });
+  assert.equal(filed.moved, true);
+  assert.equal(filed.projectId, created.id);
+  const withMember = await projects.list(MEMBER);
+  assert.deepEqual(withMember.projects[0].conversations.map((row) => row.id), [conversationId],
+    "the projection joins the conversation list's own rows");
+  assert.equal(withMember.projects[0].conversations[0].label ?? null, conversations[0].label ?? null);
 
-  // Idempotent add: already filed reads back unchanged, no duplicate ids.
-  const again = await projects.addConversation({ memberId: MEMBER, projectId: created.id, conversationId });
-  assert.deepEqual(again.conversations.map((row) => row.id), [conversationId]);
+  // Idempotent move: already exactly there reads back unchanged.
+  const again = await projects.moveConversation({ memberId: MEMBER, conversationId, projectId: created.id });
+  assert.deepEqual(again, { moved: false, conversationId, projectId: created.id });
 
   // A foreign conversation id never enters the project (delegation law);
   // a foreign project id resolves nothing (the per-member scoping; a
   // member with no agent refuses before any row resolves).
-  await assertDenied(await projects.addConversation({ memberId: MEMBER, projectId: created.id, conversationId: "session-of-someone-else" }).catch((e) => e), "E_VALIDATION", /not one of yours/);
+  await assertDenied(await projects.moveConversation({ memberId: MEMBER, conversationId: "session-of-someone-else", projectId: created.id }).catch((e) => e), "E_VALIDATION", /not one of yours/);
+  await assertDenied(await projects.moveConversation({ memberId: MEMBER, conversationId, projectId: "memberproject_not-one-of-yours" }).catch((e) => e), "E_VALIDATION", /not one of yours/);
 
   const rows = (await projects.list(MEMBER)).projects;
   assert.equal(rows.length, 1);
   assert.deepEqual(rows[0].conversations.map((row) => row.id), [conversationId]);
 
-  // Remove: the conversation leaves the membership; the record stays.
-  const removed = await projects.removeConversation({ memberId: MEMBER, projectId: created.id, conversationId });
-  assert.deepEqual(removed.conversations, []);
-  await assertDenied(await projects.removeConversation({ memberId: MEMBER, projectId: created.id, conversationId }).catch((e) => e), "E_VALIDATION", /not in this project/);
-  // A foreign project id resolves nothing (the per-member scoping; a
-  // member with no agent refuses before any row resolves).
-  await assertDenied(await projects.addConversation({ memberId: MEMBER_B, projectId: created.id, conversationId }).catch((e) => e), "E_AGENT_REQUIRED", /the projects open once it exists/);
+  // Unfile: the conversation leaves the membership (to the unfiled group
+  // — General); the conversation and its history stay, no record moves.
+  const unfiled = await projects.moveConversation({ memberId: MEMBER, conversationId, projectId: null });
+  assert.equal(unfiled.moved, true);
+  assert.equal(unfiled.projectId, null);
+  assert.deepEqual((await projects.list(MEMBER)).projects[0].conversations, []);
+  // Un-filing an unfiled conversation is a no-op (already exactly there).
+  assert.deepEqual(
+    await projects.moveConversation({ memberId: MEMBER, conversationId, projectId: null }),
+    { moved: false, conversationId, projectId: null },
+  );
+  await assertDenied(await projects.moveConversation({ memberId: MEMBER_B, conversationId, projectId: created.id }).catch((e) => e), "E_AGENT_REQUIRED", /the projects open once it exists/);
 
-  // Every mutation audited.
+  // Every mutation audited (the move rows carry the audited attribution).
   const audited = (await hub.mod.auditService.list({ limit: 200 })).rows.filter((row) => row.type.startsWith("member-project"));
   assert.ok(audited.some((row) => row.type === "member-project.create" && row.detail.name === "Lakeside reno"));
-  assert.ok(audited.some((row) => row.type === "member-project.conversation.add"));
-  assert.ok(audited.some((row) => row.type === "member-project.conversation.remove"));
+  assert.ok(audited.some((row) => row.type === "member-project.conversation.move" && String(row.detail.toProjectId) === String(created.id)), "the file-in move audited");
+  assert.ok(audited.some((row) => row.type === "member-project.conversation.move" && row.detail.toProjectId === null), "the unfile move audited");
+});
+
+// ═════════════════ one project per conversation; the re-file ═════════════════
+
+test("moving a conversation between projects re-files it — it leaves every other project, one project per conversation at a time", async () => {
+  const hub = await conversationHub();
+  await hub.mod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
+  const projects = hub.mod.memberProjectsService;
+  const conversations = (await hub.mod.conversationService.conversations(MEMBER)).conversations;
+  const conversationId = conversations[0].id;
+
+  const lakeside = await projects.create({ memberId: MEMBER, name: "Lakeside reno" });
+  const taco = await projects.create({ memberId: MEMBER, name: "Taco Tuesday" });
+
+  // File into Lakeside, then drag into Taco Tuesday: the conversation
+  // leaves Lakeside (one project per conversation), lands in Taco
+  // Tuesday, nothing duplicates, nothing else moves.
+  await projects.moveConversation({ memberId: MEMBER, conversationId, projectId: lakeside.id });
+  await projects.moveConversation({ memberId: MEMBER, conversationId, projectId: taco.id });
+  const rows = (await projects.list(MEMBER)).projects;
+  const lakesideRow = rows.find((row) => row.id === lakeside.id);
+  const tacoRow = rows.find((row) => row.id === taco.id);
+  assert.deepEqual(lakesideRow.conversations.map((row) => row.id), [], "the conversation left the old project");
+  assert.deepEqual(tacoRow.conversations.map((row) => row.id), [conversationId], "the conversation landed in the new project");
+  const totalRefs = rows.reduce((count, row) => count + row.conversations.length, 0);
+  assert.equal(totalRefs, 1, "one membership for the conversation — nothing mints or duplicates");
+
+  // The audited move carries fromProjectIds for the re-file.
+  const audited = (await hub.mod.auditService.list({ limit: 300 })).rows
+    .filter((row) => row.type === "member-project.conversation.move");
+  assert.ok(audited.some((row) => String(row.detail.fromProjectIds) === String([lakeside.id]) && String(row.detail.toProjectId) === String(taco.id)),
+    "the re-file's audit row carries the old and new projects");
+});
+
+test("projectForConversation resolves a conversation's project of record; unfiled resolves null; a foreign member's rows never resolve", async () => {
+  const hub = await conversationHub();
+  await hub.mod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
+  const projects = hub.mod.memberProjectsService;
+  const conversations = (await hub.mod.conversationService.conversations(MEMBER)).conversations;
+  const conversationId = conversations[0].id;
+
+  // Unfiled: no membership anywhere resolves null (no invented framing).
+  assert.equal(await projects.projectForConversation(MEMBER, conversationId), null);
+
+  const created = await projects.create({ memberId: MEMBER, name: "Lakeside reno" });
+  await projects.moveConversation({ memberId: MEMBER, conversationId, projectId: created.id });
+  const found = await projects.projectForConversation(MEMBER, conversationId);
+  assert.equal(found?.name, "Lakeside reno");
+  assert.deepEqual(found?.conversationIds, [conversationId], "the block consumes the project's membership ids from the same read");
+
+  // Another member's project world never resolves this conversation.
+  await assertDenied(await projects.projectForConversation(MEMBER_B, conversationId).catch((e) => e), "E_AGENT_REQUIRED", /Name your agent first/);
 });
 
 // ═════════════════ the agent's filing seam ═════════════════
@@ -222,6 +292,8 @@ async function call(port, path, { method = "GET", token = null, body = null } = 
   return { status: response.status, body: await response.json() };
 }
 
+const enc = encodeURIComponent;
+
 test("the projects vertical rides the member-scoped module routes: unsigned 401s, the member creates and lists", async () => {
   const srv = await startServer();
   try {
@@ -236,14 +308,222 @@ test("the projects vertical rides the member-scoped module routes: unsigned 401s
     assert.deepEqual(list.body.projects.map((row) => row.name), ["Home"]);
     // Another signed member lists their own (empty) projects — never
     // another member's.
-    const stranger = srv.hub.sign(MEMBER_B);
-    await call(srv.port, "/me/agent", { method: "POST", token: stranger, body: { name: "Kit" } });
-    const strangerList = await call(srv.port, "/me/projects", { token: stranger });
+    const strangerToken = srv.hub.sign(MEMBER_B);
+    await call(srv.port, "/me/agent", { method: "POST", token: strangerToken, body: { name: "Kit" } });
+    const strangerList = await call(srv.port, "/me/projects", { token: strangerToken });
     assert.deepEqual(strangerList.body.projects, []);
     // The duplicate name refusal renders verbatim.
     const again = await call(srv.port, "/me/projects", { method: "POST", token: member, body: { name: "Home" } });
     assert.match(again.body.error, /already have a project/);
+
+    // PORCH-222: the membership write rides the REST vertical as the ONE
+    // audited move — the member files their standing conversation into
+    // Home, then unfiles it (the conversation and its history stay).
+    const stream = await call(srv.port, "/me/conversations", { token: member });
+    const conversationId = stream.body.conversations?.[0]?.id;
+    assert.ok(conversationId, "the member's standing conversation resolves (the entry law mints it)");
+    const filed = await call(srv.port, `/me/projects/${enc(created.body.project.id)}/conversations`, { method: "POST", token: member, body: { conversationId } });
+    assert.equal(filed.status, 200, JSON.stringify(filed.body));
+    assert.equal(filed.body.moved.projectId, created.body.project.id);
+    const filedList = await call(srv.port, "/me/projects", { token: member });
+    assert.deepEqual(filedList.body.projects[0].conversations.map((row) => row.id), [conversationId]);
+    const unfiled = await call(srv.port, `/me/projects/${enc(created.body.project.id)}/conversations/${enc(conversationId)}`, { method: "DELETE", token: member });
+    assert.equal(unfiled.status, 200, JSON.stringify(unfiled.body));
+    assert.equal(unfiled.body.moved.projectId, null);
+    const unfiledList = await call(srv.port, "/me/projects", { token: member });
+    assert.deepEqual(unfiledList.body.projects[0].conversations, []);
+    // A foreign member's project id resolves nothing on the POST (never a
+    // leak); the unsigned write refuses first.
+    const stranger = srv.hub.sign(MEMBER_B);
+    const foreign = await call(srv.port, `/me/projects/${encodeURIComponent(created.body.project.id)}/conversations`, { method: "POST", token: stranger, body: { conversationId } });
+    assert.match(foreign.body.error, /not one of yours|not one of theirs/);
+    const unsignedWrite = await call(srv.port, `/me/projects/${enc(created.body.project.id)}/conversations`, { method: "POST", body: { conversationId } });
+    assert.equal(unsignedWrite.status, 401);
   } finally {
     srv.close();
   }
+});
+
+// ═════════════════ the agent's self-management (PORCH-222, the reshape) ═════════════════
+
+const ADMIN = "did:porch:admin";
+
+/** The projects hub: the assembled module with the loop's inference
+ * replaced by a scripted stub — tool calls forced by the script, exactly
+ * the real loop (the backone.test.js harness pattern). */
+function makeProjectsHub() {
+  const memory = createMemoryStore();
+  const script = [];
+  const calls = [];
+  const provider = {
+    name: "stub-local",
+    providerClass: "local-server",
+    complete: async (call) => {
+      calls.push(call);
+      if (script.length > 0) return { ...script.shift(), modelId: call?.modelId };
+      return { text: "Done.", toolCalls: [] };
+    },
+  };
+  const mod = assembleAgentModule(memory, {
+    verifySession: async () => null,
+    adminFacts: { isAdmin: async () => false },
+    familyFacts: { familiesForMember: async () => [], familiesForActor: async () => [] },
+    memberBackend: new MapBackend(),
+    conversationEmit: () => {},
+    inferenceProviders: { "local-server": provider },
+  });
+  return { mod, store: memory, calls, script };
+}
+
+async function projectsReady(hub) {
+  const profile = await hub.mod.profileService.define({ actorDid: ADMIN, isAdmin: true, name: "Family GLM", providerClass: "local-server", modelId: "glm-5.3" });
+  await hub.mod.assignmentService.assign({ actorDid: ADMIN, isAdmin: true, target: { agentType: "household-member" }, profileId: profile._id });
+  return hub;
+}
+
+const systemOf = (call) => call?.messages?.find((message) => message.role === "system")?.content ?? "";
+const toolEntriesOf = (settled) => settled.toolEntries.map((entry) => JSON.parse(entry.text));
+
+test("the agent creates a project and files a conversation on the member's behalf — the audited registry family, never minting a conversation", async () => {
+  const hub = makeProjectsHub();
+  await projectsReady(hub);
+  await hub.mod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
+  const before = (await hub.mod.conversationService.conversations(MEMBER)).conversations;
+  const conversationId = before[0].id;
+
+  hub.script.push(
+    { text: "", toolCalls: [{ name: "project_create", args: { name: "Taco Tuesday" } }, { name: "project_move_conversation", args: { conversation: conversationId, project: "Taco Tuesday" } }] },
+    { text: "Filed today's chat under Taco Tuesday.", toolCalls: [] },
+  );
+  const settled = await hub.mod.conversationService.send({ did: MEMBER, text: "get this conversation organized under taco tuesday, please" });
+
+  assert.ok(settled.toolsUsed.includes("project_create") && settled.toolsUsed.includes("project_move_conversation"),
+    "both tools executed through the registry");
+  const rows = (await hub.mod.memberProjectsService.list(MEMBER)).projects;
+  assert.deepEqual(rows.map((row) => row.name), ["Taco Tuesday"], "the agent-created project is an ordinary member project");
+  assert.deepEqual(rows[0].conversations.map((row) => row.id), [conversationId], "the agent filed the member's conversation under it");
+
+  const audit = (await hub.mod.auditService.list({ limit: 50 })).rows.filter((row) => row.type.startsWith("member-project"));
+  assert.ok(audit.some((row) => row.type === "member-project.create" && row.detail.name === "Taco Tuesday"), "the create audited");
+  const moves = audit.filter((row) => row.type === "member-project.conversation.move");
+  assert.ok(moves.some((row) => String(row.detail.toProjectId) === String(rows[0].id) && rows.some((r) => r.id === row.detail.toProjectId)),
+    "the agent's move audited (the ONE membership move write path, attribution riding every mutation)");
+
+  // The containment law: the self-management family never mints a
+  // conversation — the member's stream count is byte-identical.
+  const after = (await hub.mod.conversationService.conversations(MEMBER)).conversations;
+  assert.equal(after.length, before.length, "the agent organizes; it never creates conversations");
+});
+
+test("the agent's self-management refuses plainly: an unknown project name, a foreign conversation, a missing name", async () => {
+  const hub = makeProjectsHub();
+  await projectsReady(hub);
+  await hub.mod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
+  const before = (await hub.mod.conversationService.conversations(MEMBER)).conversations;
+  const conversationId = before[0].id;
+
+  hub.script.push(
+    { text: "", toolCalls: [{ name: "project_move_conversation", args: { conversation: conversationId, project: "No Such Project" } }] },
+    { text: "", toolCalls: [{ name: "project_move_conversation", args: { conversation: "someone-elses-session", project: "" } }] },
+    { text: "", toolCalls: [{ name: "project_create", args: { name: "   " } }] },
+    { text: "I couldn't file that.", toolCalls: [] },
+  );
+  const settled = await hub.mod.conversationService.send({ did: MEMBER, text: "file things away for me" });
+  const outcomes = toolEntriesOf(settled);
+  const errors = outcomes.filter((entry) => entry.error);
+  assert.equal(errors.length, 3, "every refusal rendered as the tool row's honest error");
+  assert.ok(errors[0].error.includes("No Such Project"), "an unknown project name refuses plainly (never a silent misfiling)");
+  assert.ok(errors[1].error.includes("not one of yours"), "a foreign conversation id refuses plainly (the delegation law)");
+  assert.ok(errors[2].error.includes("plain words"), "a missing/empty name refuses plainly");
+
+  // Nothing was created, nothing moved: a hub with zero projects and an
+  // unfiled conversation.
+  const rows = (await hub.mod.memberProjectsService.list(MEMBER)).projects;
+  assert.deepEqual(rows, [], "the refused family minted no project");
+  assert.equal((await hub.mod.memberProjectsService.projectForConversation(MEMBER, conversationId)), null);
+
+  // Another member's world never resolves: the acting member's authority
+  // is exactly member-derived (a member with no agent refuses first).
+  await assertDenied(await hub.mod.memberProjectsService.moveConversation({ memberId: MEMBER_B, conversationId, projectId: null }).catch((e) => e), "E_AGENT_REQUIRED", /Name your agent first/);
+});
+
+test("project_move_conversation with no project unfiles to General; the agent-created project is the member's own to re-file", async () => {
+  const hub = makeProjectsHub();
+  await projectsReady(hub);
+  await hub.mod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
+  const before = (await hub.mod.conversationService.conversations(MEMBER)).conversations;
+  const conversationId = before[0].id;
+
+  hub.script.push(
+    { text: "", toolCalls: [{ name: "project_create", args: { name: "Lakeside reno" } }, { name: "project_move_conversation", args: { conversation: conversationId, project: "Lakeside reno" } }] },
+    { text: "", toolCalls: [{ name: "project_move_conversation", args: { conversation: conversationId } }] },
+    { text: "Unfiled as asked.", toolCalls: [] },
+  );
+  const settled = await hub.mod.conversationService.send({ did: MEMBER, text: "put it away for now" });
+  assert.ok(settled.toolsUsed.includes("project_move_conversation"));
+  const rows = (await hub.mod.memberProjectsService.list(MEMBER)).projects;
+  assert.deepEqual(rows[0].conversations, [], "the unfile move cleared the membership");
+  assert.equal(await hub.mod.memberProjectsService.projectForConversation(MEMBER, conversationId), null);
+});
+
+// ═════════════════ the project-context memory block (PORCH-222) ═════════════════
+
+test("a turn in a project conversation carries the project-context block: the project's other conversations' topic summaries plus the explicit in-context line; unfiled composes nothing; a member-retired topic never enters", async () => {
+  const hub = makeProjectsHub();
+  await projectsReady(hub);
+  await hub.mod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
+  // The member's standing conversation stays unfiled throughout — the
+  // negative control for the unfiled group (it composes no block).
+  await hub.mod.conversationService.conversations(MEMBER);
+  const { conversation: deck } = await hub.mod.conversationService.createConversation(MEMBER);
+
+  // The deck conversation gains a real entry (the runtime's own topic
+  // record rides from the turn), then its topic carries the refreshed
+  // title + summary the runtime generates.
+  hub.script.push({ text: "Cedar decking it is — I'll price planks.", toolCalls: [] });
+  await hub.mod.conversationService.send({ did: MEMBER, text: "let's plan the deck rebuild", session: deck.id });
+  const entity = hub.mod.conversationService.memberEntity(MEMBER);
+  const topic = await entity.topics.ensure("general");
+  await entity.topics.setFields(topic.id, { title: "Deck rebuild", summary: "The member is rebuilding the deck with cedar planks at the lakeside cabin." });
+
+  // The member files the deck conversation into Lakeside reno.
+  const projects = hub.mod.memberProjectsService;
+  const project = await projects.create({ memberId: MEMBER, name: "Lakeside reno" });
+  await projects.moveConversation({ memberId: MEMBER, conversationId: deck.id, projectId: project.id });
+
+  // A turn in the project conversation composes the block.
+  hub.script.push({ text: "Your deck notes say cedar.", toolCalls: [] });
+  await hub.mod.conversationService.send({ did: MEMBER, text: "what am I working on here?", session: deck.id });
+  const projectCall = hub.calls.at(-1);
+  const projectSystem = systemOf(projectCall);
+  assert.ok(projectSystem.includes("Project context: the conversation you are in belongs to the member's project “Lakeside reno”"),
+    "the explicit in-context line composes with the project's name of record");
+  assert.ok(projectSystem.includes("Deck rebuild — The member is rebuilding the deck with cedar planks at the lakeside cabin."),
+    "the project's other conversation's topic summary rides the block from the one store");
+
+  // A turn in the standing (unfiled) conversation composes NONE.
+  hub.script.push({ text: "Anything you say.", toolCalls: [] });
+  await hub.mod.conversationService.send({ did: MEMBER, text: "and what about here?" });
+  const unfiledSystem = systemOf(hub.calls.at(-1));
+  assert.ok(!unfiledSystem.includes("Project context:"), "the unfiled group composes no project block (no invented framing)");
+
+  // Member curation carries: retiring the topic drops it from the block
+  // (the runtime guards hold; nothing overrides the member's choice).
+  await entity.topics.setFields(topic.id, { deprecated: true, deprecatedManuallySet: true });
+  hub.script.push({ text: "Your deck notes say cedar.", toolCalls: [] });
+  await hub.mod.conversationService.send({ did: MEMBER, text: "again, what am I working on?", session: deck.id });
+  const retiredSystem = systemOf(hub.calls.at(-1));
+  assert.ok(retiredSystem.includes("Project context: the conversation you are in belongs to the member's project “Lakeside reno”"),
+    "the explicit line still composes");
+  // The engine's own [Memory] trace for the session's topic carries the
+  // title-only flagged row; the BLOCK's summary row is what curation
+  // retired: the member-retired summary never enters the composed block.
+  assert.ok(!retiredSystem.includes("rebuilding the deck with cedar planks"), "a member-retired topic's summary never enters the block");
+
+  // Moving the conversation out re-composes from the next turn.
+  await projects.moveConversation({ memberId: MEMBER, conversationId: deck.id, projectId: null });
+  hub.script.push({ text: "Of course.", toolCalls: [] });
+  await hub.mod.conversationService.send({ did: MEMBER, text: "one more, after the move", session: deck.id });
+  const movedSystem = systemOf(hub.calls.at(-1));
+  assert.ok(!movedSystem.includes("Project context:"), "membership edits re-compose the block from the next turn (dynamic per turn)");
 });

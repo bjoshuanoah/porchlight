@@ -129,7 +129,7 @@ test("identity line: every turn's composed context carries the agent's name besi
   // Turn one: the identity line rides the composed context (per turn).
   await mod.conversationService.send({ did: MEMBER, text: "hi there" });
   const first = calls.at(-1);
-  assert.match(systemOf(first), /your name is “Jarvis”/, "the identity line carries the agent's name from the entity of record");
+assert.match(systemOf(first), /your name is “Jarvis”/, "the identity line carries the agent's name from the entity of record");
   assert.match(systemOf(first), /You belong to Alice/, "the identity line carries the owning member's name from user info of record");
 
   // The rename: entity + audit + envelope; personality instances untouched.

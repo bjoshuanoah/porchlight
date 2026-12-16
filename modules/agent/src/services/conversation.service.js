@@ -67,6 +67,12 @@ export const CAPABILITY_LAW = [
 const STORE_NOT_WIRED =
   "Agent conversation storage is not wired on this hub yet — the hub did not connect its member store. Nothing was stored or sent.";
 
+/** PORCH-222: the project-context block's composition cap of record — the
+ * carried topic summaries beyond the bound drop oldest-first with an
+ * honest count (a composition cap, never a store change and never a
+ * second store). */
+const PROJECT_BLOCK_TOPIC_CAP = 40;
+
 /** The draft markers themselves (the client-side copy of record mirrors both literals). */
 export const PERSONALITY_DRAFT_OPEN = "PERSONALITY-DRAFT-BEGINS";
 export const PERSONALITY_DRAFT_CLOSE = "PERSONALITY-DRAFT-ENDS";
@@ -342,9 +348,17 @@ export class ConversationService {
   *     (their scopes gate it; nothing resolves without a reference, and no
   *     browse/scan/list surface exists). Absent → referenced posts still
   *     resolve nothing, and the turn says so honestly (never silent).
+  *   projects?: (() => import("./projects.service.js").MemberProjectsService | null) | null,
+  *     PORCH-222 (pair 1, the Dec 16 reshape): the member projects
+  *     resolver behind the project-context block — the active session's
+  *     project membership plus the project's topic summaries composed
+  *     fresh per turn beside the identity line. Lazily wired (the
+  *     projects service composes below the conversation machinery; the
+  *     getter resolves it per turn). Absent or unwired → no block
+  *     composes (the graceful pattern the household block carries).
   * }} deps
   */
-  constructor({ inference, backend, agents, resolution, provenance, tools = null, authority = null, emit = null, curate = null, loopCap = null, memberNames = null, memberTimezones = null, now = null, attachmentNotes = null, household = null, migrated = null, backbone = null, notifyAgentEntry = null, vision = null }) {
+  constructor({ inference, backend, agents, resolution, provenance, tools = null, authority = null, emit = null, curate = null, loopCap = null, memberNames = null, memberTimezones = null, now = null, attachmentNotes = null, household = null, migrated = null, backbone = null, notifyAgentEntry = null, vision = null, projects = null }) {
     if (!agents || typeof agents.forMember !== "function") {
       throw new TypeError("ConversationService: the member agent entity service is required — creation gates the conversation");
     }
@@ -382,6 +396,11 @@ export class ConversationService {
     // the identity line — nothing resolvable, nothing renders (never
     // invented).
     this.#household = typeof household?.standingBlock === "function" ? household : null;
+    // PORCH-222 (pair 1, the Dec 16 reshape): the member projects resolver
+    // (lazy getter; the service composes later) — the project-context
+    // block's seam, same graceful posture: nothing resolvable, nothing
+    // composes.
+    this.#projects = typeof projects === "function" ? projects : null;
     // PORCH-199 (pair 9): the migration-row resolver behind the first-chat
     // predicate — a migrated member never fires the guided offer.
     this.#migrated = typeof migrated === "function" ? migrated : null;
@@ -475,6 +494,10 @@ export class ConversationService {
 
   /** PORCH-196 (pair 3): the household standing-context resolver. */
   #household;
+
+  /** PORCH-222 (pair 1, the Dec 16 reshape): the member projects resolver
+   * behind the project-context block (lazy getter; absent → nothing). */
+  #projects;
 
   /** PORCH-199 (pair 9): the migration-row resolver behind the first-chat predicate. */
   #migrated;
@@ -1033,6 +1056,12 @@ export class ConversationService {
       // carry from the next one), and the system keys (name, timezone)
       // resolved READ-ONLY from the user's settings of record, live.
       ...(await this.#profileBlock(did)),
+      // PORCH-222 (pair 1, the Dec 16 reshape, Brian Dec 16): the
+      // project-context block composes beside the identity and profile
+      // lines — a conversation belonging to a project carries the
+      // project's other conversations' topic summaries plus the explicit
+      // in-context line; the unfiled group composes nothing extra.
+      ...(await this.#projectBlock(did, session)),
     ];
     // PORCH-205 (pair 10): record the block's position in the active turn
     // so the in-loop recomposition can find and swap it.
@@ -1527,6 +1556,86 @@ export class ConversationService {
     } catch {
       // A resolver that itself fails never errors a settled turn — the
       // graceful pattern the identity line already carries.
+      return [];
+    }
+  }
+
+  /**
+   * PORCH-222 (pair 1, the Dec 16 reshape, Brian Dec 16: "update memory
+   * model to send all topic summaries for the project (unless it's
+   * general) indicate that the user is specifically in the context of a
+   * project"): the project-context block of record — composed at the
+   * turn-composition seam beside the identity and profile lines, fresh
+   * EVERY turn (dynamic per turn: renames, conversation moves, and
+   * membership edits re-compose from the next one; never written into
+   * personality instances; no DIDs, no secret strings).
+   *
+   * The active session's project membership resolves from the projects
+   * records: the unfiled group (no membership) composes NOTHING extra
+   * (no invented project framing). A project membership composes the
+   * block: the explicit statement that the member is working in the
+   * context of that project, plus the topic summaries of the project's
+   * OTHER conversations read from the one store (the runtime's refreshed
+   * title/summary records through this conversation's own entity — no
+   * second store, no parallel memory read). Member curation carries
+   * unchanged: a retired (deprecated) topic never enters the block; the
+   * runtime's manual-set guards hold everywhere; nothing here writes.
+   *
+   * The block is bounded (a composition cap, never a store change and
+   * never a second store): summaries beyond the cap drop oldest-first
+   * with an honest count — their topics stay retrievable through the
+   * runtime's retrieval machinery. Absent resolver, an unreachable seam,
+   * or a member with no store → no block (nothing invented, never an
+   * error on a turn).
+   * @returns {Promise<string[]>}
+   */
+  async #projectBlock(did, session) {
+    if (!this.#projects) return [];
+    try {
+      const service = this.#projects();
+      if (!service || typeof service.projectForConversation !== "function") return [];
+      const hit = await service.projectForConversation(did, session);
+      if (!hit || !hit.name) return []; // the unfiled group composes no block
+      const others = (Array.isArray(hit.conversationIds) ? hit.conversationIds : []).filter((id) => id !== session);
+      const head = `Project context: the conversation you are in belongs to the member's project “${hit.name}” — the member is working in the context of that project.`;
+      if (others.length === 0) return [head];
+      const entity = this.memberEntity(did);
+      const seen = new Set();
+      const rows = [];
+      for (const otherSession of others) {
+        const topics = new Set();
+        try {
+          const entries = await entity.memory.bySession(otherSession);
+          for (const entry of entries ?? []) {
+            if (typeof entry?.topic === "string" && entry.topic) topics.add(entry.topic);
+          }
+        } catch {
+          // A session that cannot be read this turn composes nothing of
+          // its topics — the block stays honest to what the store gave.
+        }
+        for (const name of topics) {
+          if (seen.has(name)) continue;
+          seen.add(name);
+          const record = await entity.topics.byName(name);
+          // Curation carries: a retired (deprecated) topic never enters
+          // the block; a topic with no summary yet renders its title.
+          if (!record || record.deprecated) continue;
+          const title = typeof record.title === "string" && record.title.trim() ? record.title.trim() : name;
+          rows.push(`- ${title}${typeof record.summary === "string" && record.summary.trim() ? ` — ${record.summary.trim()}` : ""}`);
+        }
+      }
+      const bounded = rows.slice(0, PROJECT_BLOCK_TOPIC_CAP);
+      const lines = [
+        "The project's conversations, by their topics (from the one store, current as of this turn — the member's curation choices stand):",
+        ...bounded,
+      ];
+      if (rows.length > bounded.length) {
+        lines.push(`(${rows.length - bounded.length} further topics of the project sit beyond this block's bound — their full record stays retrievable.)`);
+      }
+      return [head, ...lines];
+    } catch {
+      // An unreachable projects seam never errors a settled turn — the
+      // graceful pattern the identity line and household block carry.
       return [];
     }
   }
