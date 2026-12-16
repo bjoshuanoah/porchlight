@@ -210,7 +210,7 @@ test("pane ac: the workspace browser renders the grouped sessions, the Unfiled b
   const broken = renderToString(React.createElement(WorkspaceBrowser, { mirror: null, error: "The hub refused the read." }));
   assert.match(broken, /The hub refused the read\./, "a refused read renders the hub's plain language");
   // The panel never renders file contents or a share affordance in V1.
-  assert.doesNotMatch(panelSource, /share|grant|invite/i, "no share affordance exists in V1 — no route grants another member access");
+  assert.doesNotMatch(panelSource, /\bshare\b|\bgrant\b|\binvite\b/i, "no share affordance exists in V1 — no route grants another member access");
 });
 
 /* ---- the composer's intake ------------------------------------------------ */

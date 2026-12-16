@@ -69,6 +69,11 @@ test("ac-1: the default 30-minute cadence fires the invisible wake — envelope 
 		script: [{ text: "On my own check-in: nothing on your list needs anything right now." }],
 	});
 
+	// PORCH-215 containment: the wake rides the member's live conversation
+	// and never mints one — the fixture opens it first (the read mints the
+	// standing conversation; no turn runs).
+	await mod.conversationService.conversations(MEMBER);
+
 	// The default interval of record is 30 minutes [Assumed].
 	const entity = (await entities(hub))[0];
 	assert.equal(mod.heartbeatService.intervalMinutesOf(entity), DEFAULT_HEARTBEAT_MINUTES);
@@ -125,6 +130,9 @@ test("ac-2: verdicts of record — act through the grounded registry, report int
 		const { mod, providerCalls } = await setupHeartbeat({
 			script: [{ text: "", toolCalls: [{ name: "todo_create", args: { title: "Watch the porch packages", scope: "cross-session" } }] }, { text: "" }],
 		});
+		// PORCH-215 containment: the wake rides the member's live conversation
+		// and never mints one — the fixture opens it first (no turn runs).
+		await mod.conversationService.conversations(MEMBER);
 		const result = await mod.heartbeatService.beat();
 		assert.equal(result.fired, 1);
 		assert.equal(result.firedWakes[0].verdict, "act");
@@ -169,6 +177,10 @@ test("ac-2: verdicts of record — act through the grounded registry, report int
 		const { mod, emitted } = await setupHeartbeat({
 			script: [{ text: "" }],
 		});
+		// PORCH-215 containment: the wake rides the member's live conversation
+		// and never mints one — the fixture opens it first (no turn runs), so
+		// the quiet verdict below is the loop's own empty close.
+		await mod.conversationService.conversations(MEMBER);
 		const before = await mod.conversationService.surface(MEMBER);
 		const beforeCount = before.entries.length;
 		const result = await mod.heartbeatService.beat();
@@ -304,4 +316,26 @@ test("ac-4: not a job surface — the wake's visibility is the agent audit rows 
 	// The wake's ONLY visibility remains the owner-visible agent audit rows.
 	const rows = await auditRows(mod);
 	assert.equal(rows.filter((row) => row.type === "heartbeat.wake").length, 2);
+});
+
+test("PORCH-215 containment: a wake with no live conversation falls quiet — nothing runs, nothing mints", async () => {
+	const { mod, emitted, providerCalls } = await setupHeartbeat({
+		script: [{ text: "On my own check-in: nothing on your list needs anything right now." }],
+	});
+	// No conversation of any kind exists (no read that mints the standing
+	// default): a hub turn with none to ride falls quiet rather than minting
+	// a session — the "PERSONALITY SETUP AND TESTING" mint class is retired.
+	const result = await mod.heartbeatService.beat();
+	assert.equal(result.fired, 1);
+	const wake = result.firedWakes[0];
+	assert.equal(wake.verdict, "quiet", "the wake found no live conversation and fell quiet");
+	assert.equal(wake.conversationId, null, "no conversation was invented to ride");
+	assert.equal(wake.reported, false);
+	assert.equal(providerCalls.length, 0, "no turn composed — the quiet is the containment, not an empty composition");
+	assert.equal(emitted.length, 0, "nothing fanned out");
+
+	// The store of record holds no session — the wake minted nothing.
+	const service = mod.conversationService;
+	const rows = await service.memberEntity(MEMBER).sessions.list();
+	assert.equal(rows.length, 0, "the wake minted no session");
 });

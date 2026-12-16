@@ -12,7 +12,8 @@
   "types": "src/index.d.ts",
   "exports": {
     ".": "./src/index.js",
-    "./markdown": "./src/markdown.js"
+    "./markdown": "./src/markdown.js",
+    "./title-hygiene": "./src/title-hygiene.js"
   },
   "scripts": {
     "test": "node --test 'test/**/*.test.js'",

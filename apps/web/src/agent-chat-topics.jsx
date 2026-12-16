@@ -16,6 +16,9 @@ import PsychologyAlt from "@mui/icons-material/PsychologyAlt";
 // (agent-chat-curation.js — the same discipline the group palette rides);
 // this file only renders it.
 import { CURATION_NOT_REMEMBERED, CURATION_REMEMBERED, CURATION_RETIRED } from "./agent-chat-curation.js";
+// PORCH-215 (TS 6 title laws): the machinery/ghost classifier of record —
+// the shared screen the write seams and the render seams both ride.
+import { isMachineryTitle } from "@porchlight/shared/title-hygiene";
 
 // The curation states of record rendered by icon color (the driftless
 // shipped system): not remembered gray, remembered teal, retired red. The
@@ -58,12 +61,19 @@ function CurationIcon({ row, busy, onCurate }) {
 }
 
 /** A real topic title: the runtime's placeholder stages (the untitled
- * generation steps) never render as topic headers or selector rows. */
+ * generation steps) never render as topic headers or selector rows, and —
+ * PORCH-215 (TS 6, the render exclusion) — a stored machinery or
+ * positional-ghost title ("later in this conversation", "PERSONALITY SETUP
+ * AND TESTING") presents nothing either: where it would show, the neutral
+ * placeholder renders instead while no content-derived title exists. The
+ * store row stays byte-identical; this is a render-only screen. */
 export function hasRealTitle(title) {
   if (typeof title !== "string") return false;
   const normalized = title.trim().toLowerCase();
   if (!normalized) return false;
-  return !["new topic", "untitled topic", "untitled"].includes(normalized);
+  if (["new topic", "untitled topic", "untitled"].includes(normalized)) return false;
+  if (isMachineryTitle(title)) return false;
+  return true;
 }
 
 /**
@@ -108,7 +118,10 @@ export function TopicMenuBody({ topics, busy = false, onPick, onCurate }) {
   return (
     <>
       {rows.map((row) => {
-        const label = hasRealTitle(row.title) ? row.title : row.topic ?? "";
+        // PORCH-215: the label reads the real title, else the topic's
+        // derived name, else the neutral placeholder — a machinery or ghost
+        // string never renders as the row's label.
+        const label = hasRealTitle(row.title) ? row.title : hasRealTitle(row.topic) ? row.topic : "New topic";
         if (!label) return null;
         return (
           <Stack key={row.topic} data-testid="topic-row" direction="row" alignItems="center" spacing={1}

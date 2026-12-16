@@ -44,6 +44,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { AgentRuntime, SESSION_DEFAULT, WAKE_TRIGGER_KIND } from "@porchlight/agent-runtime";
+import { isMachineryTitle } from "@porchlight/shared/title-hygiene";
 import { fail } from "./errors.js";
 import { agentProjection } from "./agents.service.js";
 import { BACKBONE_TOOL_NAMES } from "../tools/backbone-tools.js";
@@ -708,7 +709,11 @@ export class ConversationService {
    * its beat, never steers, never races).
    * A scheduled fire of a job whose originating conversation no longer
    * exists refuses closed (E_CONVERSATION_NOT_FOUND) — nothing invented,
-   * the hold lands the scheduler's own audited failure row.
+   * the hold lands the scheduler's own audited failure row. PORCH-215
+   * containment: a fire with no originating conversation rides the member's
+   * most recent conversation and never mints one; a member with no live
+   * conversation refuses closed (a hub path with no conversation to ride
+   * never mints a session).
    * @returns {Promise<{turnId: string, session: string, answer: object | null, user: null, provenance: object, toolsUsed: string[], toolEntries: object[], trigger: object}>}
    */
   async scheduledTurn({ did, jobId, conversationId = null, instruction, firedAt = null, jobKind = null, schedule = null, action = null } = {}) {
@@ -726,7 +731,22 @@ export class ConversationService {
       return fail("E_AGENT_REQUIRED", "Name your agent first — the conversation opens once it exists.");
     }
     this.#requireStore();
-    const sid = await this.#resolveSession(did, conversationId ?? undefined);
+    let sid;
+    // PORCH-215 containment: a scheduled fire is a hub-initiated turn — it
+    // rides the job's originating conversation when one names it, else the
+    // member's most recent, and it never mints a conversation. A hub path
+    // with no live conversation to ride refuses closed (nothing invented,
+    // the hold lands the scheduler's own audited failure row).
+    if (typeof conversationId === "string" && conversationId.trim()) {
+      sid = await this.#resolveSession(did, conversationId.trim());
+    } else {
+      const rows = await this.#runtime.agentFor(did).sessions.list();
+      const recent = Array.isArray(rows) ? rows[0] : null;
+      if (!recent?.id) {
+        return fail("E_CONVERSATION_NOT_FOUND", "There is no conversation for this job to reply in — nothing was sent.");
+      }
+      sid = recent.id;
+    }
     const trigger = {
       source: "jobs-engine",
       jobId: jobId.trim(),
@@ -766,10 +786,13 @@ export class ConversationService {
    *
    * The report target of record [Assumed, TS 11: most-recent-conversation,
    * tuned at build]: the member's MOST RECENT conversation (the
-   * recent-first session index); a member with no conversation yet rides
-   * the standing default one. The turn queues behind the member's own
-   * turn pipeline (the ONE turn-at-a-time machine — a wake during a live
-   * member turn waits its beat, never steers, never races).
+   * recent-first session index). PORCH-215 containment: a wake is a
+   * hub-initiated turn and never mints a conversation — a member with no
+   * live conversation to ride falls quiet (nothing renders, nothing
+   * delivers, no session stores), waiting for the member's first
+   * conversation rather than fabricating one. The turn queues behind the
+   * member's own turn pipeline (the ONE turn-at-a-time machine — a wake
+   * during a live member turn waits its beat, never steers, never races).
    *
    * The verdict of record classifies what the loop actually did:
    *   - act: grounded registry tool calls were made;
@@ -799,13 +822,12 @@ export class ConversationService {
     const entity = this.#runtime.agentFor(did);
     const rows = await entity.sessions.list();
     const recent = Array.isArray(rows) ? rows[0] : null;
-    let sid;
-    if (recent?.id) {
-      sid = recent.id;
-    } else {
-      await this.#ensureDefault(did);
-      sid = SESSION_DEFAULT;
+    // PORCH-215 containment: the wake is a hub-initiated turn — no live
+    // conversation to ride falls quiet rather than minting a session.
+    if (!recent?.id) {
+      return { turnId: null, session: null, verdict: "quiet", reported: false, toolsUsed: [], toolEntryCount: 0, trigger: null };
     }
+    const sid = recent.id;
     const trigger = {
       source: "agent-heartbeat",
       kind: WAKE_TRIGGER_KIND,
@@ -1260,10 +1282,17 @@ export class ConversationService {
    * The agent's first-exchange naming call (PORCH-172): the profile-routed
    * seam composes a plain-language name for the conversation. A naming
    * failure never errors the settled turn — the honest fallback names the
-   * conversation from the exchange's own words.
+   * conversation from the exchange's own words. PORCH-215 (source
+   * exclusion at the write seam): only a content-derived name writes — a
+   * reply carrying the machinery-vocabulary or positional-ghost class
+   * (setup-flow vocabulary, machinery labels, structural phrases) is
+   * refused and the label of record stays null, so the member's list never
+   * gains a machinery-titled conversation ("PERSONALITY SETUP AND
+   * TESTING" cannot store); the member's own words name the conversation
+   * when the model's reply refuses.
    */
   async #nameFromFirstExchange(entity, sessionId, user, answer) {
-    const fallback = excerptLabel(user?.text);
+    let generated = null;
     try {
       const response = await this.#inference.complete({
         memberId: entity.memberId,
@@ -1273,11 +1302,14 @@ export class ConversationService {
           { role: "user", content: `Name this conversation. Its opening exchange:\n\nMember: ${excerptLabel(user?.text) ?? "(nothing)"}\nAgent: ${excerptLabel(answer?.text) ?? "(nothing yet)"}` },
         ],
       });
-      return nameOfRecord(response?.text) ?? fallback;
+      generated = nameOfRecord(response?.text);
     } catch (failure) {
       if (failure?.code === "E_PROFILE_UNASSIGNED" || failure?.code === "E_STORE_NOT_CONFIGURED") throw failure;
-      return fallback;
+      generated = null;
     }
+    if (generated && !isMachineryTitle(generated)) return generated;
+    const fallback = excerptLabel(user?.text);
+    return fallback && !isMachineryTitle(fallback) ? fallback : null;
   }
 
   /**

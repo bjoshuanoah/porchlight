@@ -13,6 +13,10 @@ import VisibilityOutlined from "@mui/icons-material/VisibilityOutlined";
 import DownloadOutlined from "@mui/icons-material/DownloadOutlined";
 import FolderOffOutlined from "@mui/icons-material/FolderOffOutlined";
 import { bytesCopy, mirrorIsEmpty } from "./agent-workspace.js";
+// PORCH-215 (TS 6 title laws): the shared machinery/ghost screen — the
+// workspace grouping's session label presents the neutral fallback when
+// the stored label carries the defect class (render-only).
+import { isMachineryTitle } from "@porchlight/shared/title-hygiene";
 
 function stampOf(at) {
   if (typeof at !== "string" || !at) return "";
@@ -81,7 +85,7 @@ export function WorkspaceBrowser({ mirror = null, loading = false, error = "", o
       {(mirror?.sessions ?? []).map((session) => (
         <Box key={session.id} data-testid="workspace-session" sx={{ px: 1.5, py: 1 }}>
           <Typography variant="overline" color="text.secondary" sx={{ display: "block", lineHeight: 1.4 }}>
-            {session.label || "Conversation"}
+            {typeof session.label === "string" && !isMachineryTitle(session.label) ? session.label : "Conversation"}
           </Typography>
           {session.files.map((file) => (
             <WorkspaceFileRow key={file.path} file={file} onFileAction={onFileAction} />

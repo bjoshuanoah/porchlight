@@ -795,6 +795,11 @@ test("PORCH-207: the fired job's settled reply notifies through the agent-messag
 	});
 	assert.equal(subAck.ok, true, JSON.stringify(subAck));
 
+	// PORCH-215 containment: the fire rides the member's live conversation
+	// and never mints one — the member's surface opened it first.
+	const opened = await world.callAs("/api/agent/me/conversations");
+	assert.equal(opened.status, 200);
+
 	// The one-shot reminder of record through the drawer's own write path.
 	const created = await world.callAs("/api/jobs", "POST", {
 		title: "Porch light check",
