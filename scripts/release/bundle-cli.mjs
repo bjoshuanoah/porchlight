@@ -48,6 +48,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
+import { createRequire } from "node:module";
 
 // Arg parsing is index-based: the workflow calls `--out release-assets`
 // (a RELATIVE path) and the value at outFlag + 1 must be excluded from the
@@ -438,8 +439,14 @@ function tarballFailure(message) {
 }
 
 // ---- gates on the packed tarball (porch-062 lesson: prove the tarball) ------
-const tarNames = execFileSync("tar", ["tzf", tarballPath], { encoding: "utf8" }).split("\n").filter(Boolean);
-const tarDetail = execFileSync("tar", ["tvzf", tarballPath], { encoding: "utf8" }).split("\n");
+// The tar listing volume scales with the packed tree (the runtime closure +
+// the PORCH-214 substrate carry hundreds of thousands of entries) — bind the
+// execFileSync buffer above it; the uncapped spawns die ENOBUFS at cut time
+// (reproduced locally: the default 1 MB buffer killed the listing of a
+// substrate-carrying tarball).
+const TAR_LISTING_MAX_BUFFER = 512 * 1024 * 1024;
+const tarNames = execFileSync("tar", ["tzf", tarballPath], { encoding: "utf8", maxBuffer: TAR_LISTING_MAX_BUFFER }).split("\n").filter(Boolean);
+const tarDetail = execFileSync("tar", ["tvzf", tarballPath], { encoding: "utf8", maxBuffer: TAR_LISTING_MAX_BUFFER }).split("\n");
 const symlinks = tarDetail.filter((line) => line.startsWith("l")).map((line) => line.slice(7));
 if (symlinks.length > 0) {
   tarballFailure(
@@ -484,6 +491,37 @@ for (const { packages } of SHARP_PLATFORM_SET) {
 process.stdout.write(
   `closure gate: ${packedTops.size} dependency trees packed, sharp platform set of record complete\n`,
 );
+
+// ---- tool-dependency substrate gate (PORCH-214) ------------------------------
+// The hub's tool-dependency machinery and the reader/PDF engine resolve the
+// runtime package's npm seams from the INSTALLED closure (the npm-only install
+// law): the staged tree carries them only because @porchlight/agent-runtime's
+// manifest declares them as production dependencies. A cut whose closure
+// drops them can never converge — no setup run, boot ensure, or Install
+// attempt can fix it engine-side, and the reader/PDF families refuse with
+// "the headless browser engine (playwright-core) is not installed" forever
+// (the live Dec 16 class: the published v0.5.3 cut of 2026-11-26 predates the
+// runtime package's dependency declarations, so its bundled agent-runtime
+// declares none and the engine's npm seam is absent everywhere in the
+// installed tree). The cut must prove the substrate: every declared
+// production dependency of the runtime package is packed with the tarball.
+const substrateManifest = JSON.parse(readManifest(join(repoRoot, "packages", "agent-runtime", "package.json")));
+const substrateDeps = Object.keys(substrateManifest.dependencies ?? {});
+if (substrateDeps.length === 0) {
+  tarballFailure(
+    "@porchlight/agent-runtime declares no production dependencies — the tool-dependency substrate of record " +
+      "(the engine's npm seam: playwright-core; the parsers: pdf-parse, xlsx) can never resolve from any " +
+      "installed closure of this cut; the reader/PDF engine and engine provisioning would be permanently broken on installs",
+  );
+}
+const substrateMissing = substrateDeps.filter((dep) => !packedTops.has(dep));
+if (substrateMissing.length > 0) {
+  tarballFailure(
+    `packed tarball misses the runtime package's tool-dependency substrate: ${substrateMissing.join(", ")} — ` +
+      "the hub's engine/reader/parser seams cannot load from any install of this cut (PORCH-214: the closure must carry @porchlight/agent-runtime's declared production dependencies)",
+  );
+}
+process.stdout.write(`tool-dependency substrate gate: ${substrateDeps.join(", ")} packed with the closure\n`);
 
 if (packedMB > PACK_SIZE_CAP_MB) {
   tarballFailure(
@@ -534,6 +572,39 @@ if (pruned.length > 0) {
   );
 }
 process.stdout.write(`platform closure survived clean install: ${installedImgRoot}\n`);
+
+// Substrate resolution gate (PORCH-214): the runtime package's production
+// dependencies must not merely ride the tarball — the clean install must
+// carry them resolvable for the hub process. This is reify survival for the
+// whole runtime closure, not only the sharp platform trees: npm install of
+// the tarball reifies against the packed manifest, and a tree it considers
+// extraneous dies silently — the reader/PDF engine seam (loadChromium)
+// resolving @porchlight/agent-runtime's playwright-core is exactly such a
+// resolution, so the gate resolves it the way the hub does.
+const installedNodeModules = join(verifyPrefix, "n", "lib", "node_modules", "porchlight", "node_modules");
+const installedRuntimePackage = join(installedNodeModules, "@porchlight", "agent-runtime", "package.json");
+if (!existsSync(installedRuntimePackage)) {
+  verifyFailure(
+    "the clean install carries no @porchlight/agent-runtime — the runtime package hosting the tool-dependency substrate is missing from the installed closure",
+  );
+}
+const substrateRequire = createRequire(installedRuntimePackage);
+const unresolved = [];
+for (const dep of substrateDeps) {
+  try {
+    substrateRequire.resolve(dep);
+  } catch {
+    unresolved.push(dep);
+  }
+}
+if (unresolved.length > 0) {
+  verifyFailure(
+    `the clean install cannot resolve the runtime package's tool-dependency substrate: ${unresolved.join(", ")} — ` +
+      "the hub's engine/reader/parser seams would refuse on every install of this cut (PORCH-214)",
+  );
+}
+process.stdout.write(`tool-dependency substrate resolves from the clean install: ${substrateDeps.join(", ")}\n`);
+
 
 function findNativeBinding(dir) {
   // libvips trees ship versioned shared libraries (libvips-cpp.so.8.18.7
