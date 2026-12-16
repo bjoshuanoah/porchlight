@@ -131,8 +131,8 @@ export class AccountController {
 
   /**
    * Profile field writes live on the account record the DID points at.
-   * Session-bound to the did: a member records profile data only on their own
-   * account row.
+   * Session-bound to the did: a member records profile data only on their
+   * own account row.
    */
   recordProfile = async (req, res) => {
     const session = await this.requireSession(req, res);
@@ -146,6 +146,31 @@ export class AccountController {
       const identity = await this.accountService.recordProfile({ did, displayName, profile });
       res.json({ did: identity.did, displayName: identity.displayName, profile: identity.profile });
     } catch (error) {
+      if (error.code === "E_IDENTITY_NOT_FOUND") return res.status(404).json({ error: error.message, code: error.code });
+      res.status(500).json({ error: error.message, code: error.code ?? "E_INTERNAL" });
+    }
+  };
+
+  /**
+   * PORCH-211 (pair 9, ac-2): the timezone controller's write of record —
+   * the member's user settings save their timezone onto their own account
+   * record (browser-seeded at first view member-side, editable anytime).
+   * The profile's timezone system key and every per-turn composition read
+   * this single value live from the next turn. Session-bound to the did.
+   */
+  recordTimezone = async (req, res) => {
+    const session = await this.requireSession(req, res);
+    if (!session) return;
+    const { did, timezone } = req.body ?? {};
+    if (!did) return res.status(400).json({ error: "did required", code: "E_FIELDS_REQUIRED" });
+    if (did !== session.did) {
+      return res.status(403).json({ error: "the timezone is written only to your own identity", code: "E_FORBIDDEN" });
+    }
+    try {
+      const saved = await this.accountService.recordTimezone({ did, timezone });
+      res.json(saved);
+    } catch (error) {
+      if (error.code === "E_TIMEZONE_INVALID") return res.status(400).json({ error: error.message, code: error.code });
       if (error.code === "E_IDENTITY_NOT_FOUND") return res.status(404).json({ error: error.message, code: error.code });
       res.status(500).json({ error: error.message, code: error.code ?? "E_INTERNAL" });
     }

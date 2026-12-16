@@ -38,6 +38,10 @@ test("the V1 route table admits no federation surface (perimeter fence audit)", 
     // additions — still no federation surface (this audit pins the table).
     "GET /families",
     "POST /account/profile",
+    // PORCH-211 (pair 9, ac-2): the member timezone controller's write of
+    // record — the user-settings timezone field, saved to the member
+    // record; the profile's timezone system key resolves it live.
+    "POST /account/timezone",
     // PORCH-070: upload/replace/clear — one route carries all three actions.
     "POST /accounts/me/avatar",
     "POST /bootstrap/account",

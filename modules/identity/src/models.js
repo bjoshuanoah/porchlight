@@ -29,6 +29,15 @@ export const identityModel = {
     handle: { type: ["string", "null"] },
     profile: { type: "object" },
     /**
+     * PORCH-211 (pair 9): the member's timezone of record — the user
+     * settings' timezone controller writes it (browser-seeded at first
+     * view member-side, member-editable, a plain IANA zone name); the
+     * profile's timezone system key and every per-turn composition read
+     * this single value live from the next turn. No second timezone
+     * store exists anywhere.
+     */
+    timezone: { type: ["string", "null"] },
+    /**
      * PORCH-070: the member's profile photo — the treated square rendition
      * set (rungs with content-addressed sha256 + blob keys, square geometry
      * stamps) plus the one pre-confirm pending slot. Written ONLY by the

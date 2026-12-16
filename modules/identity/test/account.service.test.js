@@ -311,3 +311,32 @@ test("namesFor resolves the family-facing display names for member DIDs (PORCH-0
   assert.deepEqual(await accountService.namesFor([]), []);
   assert.deepEqual(await accountService.namesFor([42, "", null]), []);
 });
+
+test("recordTimezone saves the member's timezone of record on the account row (PORCH-211, pair 9)", async () => {
+  const { accountService } = fixture();
+  const created = await accountService.createFirstAccount({ firstName: "Brian", lastName: "Noah", device: okpDevice() });
+  const did = created.account.did;
+
+  await accountService.recordTimezone({ did, timezone: " America/New_York " });
+  const self = await accountService.accountFor({ did });
+  assert.equal(self.timezone, "America/New_York", "the timezone of record lands on the member record");
+
+  // The composition read resolves the settings live; an unset member
+  // resolves null (nothing invented), unknown DIDs resolve null rows.
+  const zones = await accountService.timezonesFor([did, UNKNOWN_DID, 42, ""]);
+  const byDid = new Map(zones.map((row) => [row.did, row.timezone]));
+  assert.equal(byDid.get(did), "America/New_York");
+  assert.equal(byDid.get(UNKNOWN_DID), null);
+  await accountService.recordTimezone({ did, timezone: "Europe/Paris" });
+  assert.equal((await accountService.timezonesFor([did]))[0].timezone, "Europe/Paris", "the next read carries the edit live");
+
+  // Guards: an invalid zone refuses plainly; an unknown DID refuses.
+  await assert.rejects(
+    () => accountService.recordTimezone({ did, timezone: "Not/A Zone {{}}" }),
+    (error) => error.code === "E_TIMEZONE_INVALID",
+  );
+  await assert.rejects(
+    () => accountService.recordTimezone({ did: UNKNOWN_DID, timezone: "Europe/Paris" }),
+    (error) => error.code === "E_IDENTITY_NOT_FOUND",
+  );
+});

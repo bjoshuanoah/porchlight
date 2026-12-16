@@ -1045,6 +1045,11 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       // SAME identity-plane name resolver the member directory reads through
       // (member names, never DIDs).
       memberNames: identityModule ? (dids: string[]) => identityModule.accountService.namesFor(dids) : undefined,
+      // PORCH-211 (pair 9, ac-2/ac-3): the member-record timezone of record
+      // through the identity account service — the profile's timezone
+      // system key and every per-turn composition resolve it live (the
+      // single timezone source; identity consumed, never imported).
+      memberTimezones: identityModule ? (dids: string[]) => identityModule.accountService.timezonesFor(dids) : undefined,
       // PORCH-187: owner roster identity projection through the identity service.
       memberRoster: identityModule ? () => identityModule!.accountService.memberRoster() : undefined,
       // PORCH-149: the MCP-for-the-home tool registry rides the home

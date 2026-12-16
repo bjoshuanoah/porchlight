@@ -1,10 +1,12 @@
-// PORCH-199 (pair 9): the migration seed — the ingestion head maps the
-// source workspace's user-description material (the user.md document and
-// its persona-of-the-user equivalents) into the member's starting
-// description; the migrated member's first open renders what landed, and
-// the first-chat offer never fires (the predicate pin keyed on the
-// description AND the migration row). Unattributable material blocks
-// nothing: it simply does not land.
+// PORCH-211 (pair 9, the KVP conversion carrier): the migration seed — the
+// ingestion head maps the source workspace's user-description material
+// (the user.md document and its persona-of-the-user equivalents) into the
+// member's starting PROFILE KEYS (the unattributed prose lands in the
+// About me custom key so nothing confirmed drops; name and timezone never
+// seed from the workspace); the migrated member's first open renders what
+// landed, and the first-chat offer never fires (the predicate pin keyed on
+// the keys AND the migration row). Unattributable material blocks nothing:
+// it simply does not land.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -15,6 +17,7 @@ import { MapBackend } from "@porchlight/agent-runtime";
 import { makeAgentHub } from "./helpers/fixture.js";
 import { ingestWorkspaceZip, userDescriptionOf } from "../src/services/workspace-ingestion.js";
 import { validateExport } from "../src/services/migration.service.js";
+import { memberAgentView } from "../src/services/agents.service.js";
 
 const MEMBER = "did:porch:alice";
 const ADMIN = "did:porch:admin";
@@ -59,7 +62,7 @@ test("ingestion head: unattributable material does not land and blocks nothing",
   assert.equal(broken, null);
 });
 
-test("the migration seeds the member's starting description; the offer never fires for them (predicate pin)", async () => {
+test("the migration seeds the member's starting profile keys; the offer never fires for them (predicate pin)", async () => {
   const hub = makeAgentHub({ admins: [ADMIN], migrationBackend: new MapBackend(), conversationEmit: () => {} });
   const { mod } = hub;
   await mod.memberAgentService.create({ actorDid: MEMBER, name: "Luna" });
@@ -76,33 +79,39 @@ test("the migration seeds the member's starting description; the offer never fir
 
   const landed = await mod.migrationService.importOne({ actorDid: ADMIN, isAdmin: true, export: artifact });
   assert.equal(landed.state, "imported");
-  assert.equal(landed.counts.descriptionSeeded, 1, "the seed count rides the counts of record");
+  assert.equal(landed.counts.profileSeeded, 1, "the seed count rides the counts of record");
 
   const agent = await mod.memberAgentService.forMember(MEMBER);
-  assert.equal(agent.description, DOCUMENT, "the material is the member's starting description");
-  const trail = (await mod.auditService.list({ limit: 100 })).rows.filter((r) => r.type === "agent-description-seeded");
+  const about = (agent.profileKeys ?? []).find((pair) => pair.key === "About me");
+  assert.ok(about, "the material lands in the custom key of record");
+  assert.equal(about.value, DOCUMENT, "nothing confirmed drops — the prose rides full-fidelity");
+  assert.equal(about.addedBy, "member", "the seeded prose is the member's own material");
+  assert.ok((agent.profileKeys ?? []).some((pair) => pair.key === "Interests" && pair.value === ""), "the default keys stand beside it");
+  assert.ok(!(agent.profileKeys ?? []).some((pair) => pair.key.toLowerCase() === "name" || pair.key.toLowerCase() === "timezone"), "name and timezone never seed from the workspace");
+  const trail = (await mod.auditService.list({ limit: 100 })).rows.filter((r) => r.type === "agent-profile-seeded");
   assert.equal(trail.length, 1, "the seed lands its audit row");
   assert.equal(trail[0].detail.origin, "migration");
 
   // The first open renders what landed; the offer never fires — the
-  // description itself is populated (the first predicate arm) and the
+  // profile itself is populated (the first predicate arm) and the
   // migration row exists (the second).
-  const view = (await import("../src/services/agents.service.js")).memberAgentView(agent);
-  assert.equal(view.description, DOCUMENT);
+  const view = memberAgentView(agent);
+  assert.equal(view.profile.keys.find((pair) => pair.key === "About me").value, DOCUMENT);
 });
 
-test("the seed never overwrites a populated description and an unattributable import seeds nothing", async () => {
+test("the seed never overwrites a populated profile and an unattributable import seeds nothing", async () => {
   const hub = makeAgentHub({ admins: [ADMIN], memberRoster: async () => [{ memberId: MEMBER, memberName: "Alice" }] });
   const { mod } = hub;
   await mod.memberAgentService.create({ actorDid: MEMBER, name: "Luna" });
-  await mod.memberAgentService.saveMyDescription({ actorDid: MEMBER, description: "The member's own words." });
+  await mod.memberAgentService.saveMyProfile({ actorDid: MEMBER, keys: [{ key: "Interests", value: "The member's own words." }] });
 
-  // The service seeding path: a populated document wins, the seed is a no-op.
-  await mod.memberAgentService.seedDescription({ memberId: MEMBER, description: DOCUMENT });
+  // The service seeding path: a populated profile wins, the seed is a no-op.
+  await mod.memberAgentService.seedProfileKeys({ memberId: MEMBER, userDescription: DOCUMENT });
   const row = await mod.memberAgentService.forMember(MEMBER);
-  assert.equal(row.description, "The member's own words.", "the member's own words are never overwritten");
+  assert.equal((row.profileKeys ?? []).find((pair) => pair.key === "Interests")?.value, "The member's own words.", "the member's own words are never overwritten");
+  assert.ok(!(row.profileKeys ?? []).some((pair) => pair.key === "About me"), "no seed row lands over a populated profile");
 
   // No agent entity → the material simply does not land, nothing blocks.
-  const orphan = await mod.memberAgentService.seedDescription({ memberId: "did:porch:nobody", description: DOCUMENT });
+  const orphan = await mod.memberAgentService.seedProfileKeys({ memberId: "did:porch:nobody", userDescription: DOCUMENT });
   assert.equal(orphan.seeded, false);
 });

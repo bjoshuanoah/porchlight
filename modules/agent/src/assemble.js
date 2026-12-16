@@ -71,6 +71,11 @@ import { HeartbeatService } from "./services/heartbeat.service.js";
    *     removal guardrail renders its plain-language refusals through
    *     (member names, never DIDs). Unwired → refusals fall back to the
    *     agent's member-chosen name or "A family member", never a DID.
+   *   memberTimezones?: (dids: string[]) => Promise<Array<{ did: string, timezone: string | null }>>,
+   *     PORCH-211 (pair 9): the identity-plane member-timezone resolver —
+   *     the member record's controller write is the timezone of record;
+   *     the profile's timezone system key and the per-turn composition
+   *     resolve it live. Unwired → the row omits (nothing invented).
  *   onProfileChange?: (event: object) => void,
  *     The live-apply change seam: every profile/assignment/narrowing write
  *     publishes here (the wiring onto the hub's realtime transport rides
@@ -243,7 +248,15 @@ export function assembleAgentModule(store, options = {}) {
   // through the same emit seam the conversation uses.
   const agents = new MemberAgentService(memberAgents, audit, now, options.conversationEmit
     ? (memberId, projection) => options.conversationEmit(memberId, { type: "agent.renamed", agent: projection })
-    : null);
+    : null,
+  // PORCH-211 (pair 9, the KVP conversion carrier): the identity-plane
+  // seams of record — the profile view's system keys (name, timezone)
+  // resolve read-only from the user's settings of record through the same
+  // injected callbacks every other identity read rides.
+  {
+    memberNames: typeof options.memberNames === "function" ? options.memberNames : null,
+    memberTimezones: typeof options.memberTimezones === "function" ? options.memberTimezones : null,
+  });
   // PORCH-205 (pair 10): the todo/goal backbone — the agent module's own
   // record family (todos + goals), every mutation audited under the
   // delegation law.
@@ -315,8 +328,10 @@ export function assembleAgentModule(store, options = {}) {
     // jailed workspace path (quota-accounted, per-member isolated) —
     // the workspace is the landing home of record.
     workspace,
-    // PORCH-199 (pair 9): the user-description material seeds the member's
-    // starting description through the member agent entity of record.
+    // PORCH-211 (pair 9, the KVP conversion carrier): the user-description
+    // material seeds the member's starting PROFILE KEYS (the prose lands
+    // in the About me custom key) through the member agent entity of
+    // record; name and timezone never seed from the workspace.
     agents,
     now,
   });
@@ -354,7 +369,8 @@ export function assembleAgentModule(store, options = {}) {
     ...(options.imagesFetch ? { fetch: options.imagesFetch } : {}),
   });
   const sharedRegistry = new ToolRegistry();
-  // PORCH-199 (pair 9): the identity tool family — update_my_description
+  // PORCH-211 (pair 9, the KVP conversion carrier): the identity tool
+  // family — update_my_user_profile (the retitled update_my_description)
   // rides the registry verbatim: always-declared core tooling
   // (identity-adjacent — never owner-gated, never egress-class), declared
   // and executable for every member in every turn, the write audited and
@@ -517,11 +533,16 @@ export function assembleAgentModule(store, options = {}) {
     household: householdContext,
     // PORCH-199 (pair 9): the migration-row resolver behind the first-chat
     // predicate — a migrated member never fires the guided offer, even
-    // before their seeded description is read back.
+    // before their seeded profile is read back.
     migrated: async (memberId) => {
       const state = await migration.stateFor(memberId);
       return state?.state === "migrated";
     },
+    // PORCH-211 (pair 9, ac-2/ac-3): the member-record timezone resolver —
+    // the profile's timezone system key and every per-turn composition
+    // read the settings of record live from the next turn (the single
+    // source; no second timezone store anywhere).
+    memberTimezones: typeof options.memberTimezones === "function" ? options.memberTimezones : null,
     curate: (input) => (memberMemory ? memberMemory.agentCuratedTopic(input) : Promise.resolve({})),
     // PORCH-181 ac-4: the tool-call cap of record — default 50 at the
     // loop; the hub may set a member resolver or a fixed cap here
