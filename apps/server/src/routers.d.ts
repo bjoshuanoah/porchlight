@@ -918,6 +918,8 @@ declare module "@porchlight/agent" {
       egressResolve?: (host: string) => Promise<Array<{ address: string; family: number }>>;
       /** PORCH-190: the member workspace's own storage root of record (jail, quota, mirror). */
       workspaceRoot?: string | null;
+      /** PORCH-202: the workspace live fan-out seam (the hub's workspace channel registry); one change envelope per jailed write/delete. */
+      workspaceEmit?: (memberId: string, event: object) => void;
       /** PORCH-191: the hub state root the tooldeps manifest of record loads from (the reader's engine state). */
       toolDepsRoot?: string | null;
       /** PORCH-191: the reader's engine launch seam (tests inject their own browser). */

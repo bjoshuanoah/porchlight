@@ -183,16 +183,48 @@ function ordinalCopyOf(ordinal, weekday, hour, minute) {
 }
 
 /** The edit field's validation of record (the same surface the hub's
- * grammar reads): non-empty instructions (what your agent runs when it
- * fires) and a schedule the hub reads — the check reuses the pure
- * schedule copy; a schedule that renders as nothing is not a schedule.
+ * grammar reads): a non-empty display title (short, friendly — the
+ * engine's own law, PORCH-201's E_JOB_BODY), non-empty instructions (what
+ * your agent runs when it fires), and a schedule the hub reads — the check
+ * reuses the pure schedule copy; a schedule that renders as nothing is not
+ * a schedule. The title (line one) and the instructions (the editor's
+ * contract) are separate fields by law — the title never carries
+ * instruction text.
  * @returns {string | null} the refusal or null */
-export function jobEditRefusal({ instructions, schedule } = {}) {
+export function jobEditRefusal({ title, instructions, schedule } = {}) {
+  if (typeof title !== "string" || !title.trim()) return "Every job carries its short, friendly display title (\u201CDrink water\u201D) — separate from the full agent instructions.";
   if (typeof instructions !== "string" || !instructions.trim()) return "A job carries what your agent runs when it fires — the text is required.";
   if (typeof schedule !== "string" || !parseScheduleCopy(schedule)) {
     return "That schedule is not one this hub reads — recurring jobs say “every 6 hours”, “daily at 09:30”, “weekly at 18:00 on fri”, or an ordinal rule (“the fourth Sunday of each month at 23:00” — also “monthly on the fourth Sunday at 23:00”); a one-time job carries “YYYY-MM-DDTHH:mm”.";
   }
   return null;
+}
+
+/**
+ * One live jobs envelope applied to the panel's rows in place (PORCH-202
+ * ac-3, the no-refresh law): the engine's lifecycle envelopes carry the
+ * job's own projection — created and updated merge their job doc (a new
+ * row appends; the row key stays the jobId), removed drops its job —
+ * nothing is re-sorted or recomputed client-side. The run envelopes ride
+ * no job projection; the wire half answers them with the list read (the
+ * hub's ONE order of record). Unknown envelope shapes leave the rows
+ * untouched — nothing is invented client-side. Pure.
+ * @returns {Array} the rows after the envelope (a new array when it applied)
+ */
+export function jobsRowsAfterEnvelope(rows, envelope) {
+  const list = Array.isArray(rows) ? rows : [];
+  const type = typeof envelope?.type === "string" ? envelope.type : "";
+  const merged = typeof envelope?.job === "object" && envelope.job !== null ? jobRow(envelope.job) : null;
+  if (type === "jobs.job.removed") {
+    const jobId = typeof envelope.jobId === "string" && envelope.jobId ? envelope.jobId : merged?.jobId;
+    if (!jobId) return list;
+    return list.filter((row) => row.jobId !== jobId);
+  }
+  if (!merged || !merged.jobId) return list;
+  if (type !== "jobs.job.created" && type !== "jobs.job.updated") return list;
+  const index = list.findIndex((row) => row.jobId === merged.jobId);
+  if (index === -1) return [...list, merged];
+  return [...list.slice(0, index), merged, ...list.slice(index + 1)];
 }
 
 /** The browser timezone of record (the jobs family's creation seam): the

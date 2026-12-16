@@ -570,7 +570,7 @@ export async function ensureToolDependency(root, dependency, seams = {}) {
     if (!enginePath) {
       log("engine: downloading the headless browser engine (one-time install)");
       const run = seams.run ?? defaultRunInstall;
-      const result = await run(process.execPath, [corePkg.replace(/[\\/]package\.json$/, "") + "/cli.js", "install", "chrome-headless-shell"], {
+      const result = await run(process.execPath, [corePkg.replace(/[\\/]package\.json$/, "") + "/cli.js", "install", "chromium-headless-shell"], {
         env: { ...(seams.env ?? process.env), PLAYWRIGHT_BROWSERS_PATH: browsersDir },
       });
       if (result.status !== 0) {

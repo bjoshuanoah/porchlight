@@ -419,3 +419,62 @@ test("pane ac: the owner governance renders per-member rows beside the roster fa
   // Governance is numbers only — no file names, no browsing, no downloads.
   assert.doesNotMatch(governanceSource, /workspaceFileBytes|workspace-file-row|mirror/i, "no file browsing exists owner-side");
 });
+
+/* ---- the workspace live transport (PORCH-202) ----------------------------- */
+
+test("wire ac: the workspace stream — the workspace:subscribe family carries the change envelopes to the member's own channels; another member's fan-out drops", async () => {
+  const http = createServer();
+  const io = new SocketIOServer(http, { serveClient: false });
+  let client = null;
+  let subscribePayload = null;
+  io.on("connection", (socket) => {
+    socket.on("workspace:subscribe", (payload, ack) => {
+      client = socket;
+      subscribePayload = payload;
+      ack({ ok: true, did: "did:porchlight:member" });
+    });
+  });
+  await new Promise((resolve) => http.listen(0, "127.0.0.1", resolve));
+  const { openWorkspaceStream, closeWorkspaceStreams } = await import("../src/agent-workspace-stream.js");
+  const events = [];
+  openWorkspaceStream({
+    url: `http://127.0.0.1:${http.address().port}`,
+    getAuth: () => ({ token: "w1" }),
+    onEvent: (envelope) => events.push(envelope),
+    log: { debug: () => {} },
+  });
+  await new Promise((resolve) => setTimeout(() => { assert.ok(client, "the client subscribed with the current credential"); resolve(); }, 300));
+  assert.deepEqual(subscribePayload, { token: "w1" }, "the token rides the subscribe message, never the handshake");
+  client.emit("workspace-event", { type: "workspace.change", action: "added", path: "notes/plan.md", name: "plan.md", did: "did:porchlight:member" });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(events.length, 1, "the member's own change envelope rides through");
+  assert.equal(events[0].action, "added");
+  io.emit("workspace-event", { type: "workspace.change", action: "removed", path: "secret.md", did: "did:porchlight:other" });
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.equal(events.length, 1, "another member's change never reaches this member's panel");
+  closeWorkspaceStreams();
+  await new Promise((resolve) => { io.close(); http.closeAllConnections?.(); http.close(resolve); });
+});
+
+test("wire ac: the live seams ride the app-scope registries — no view opens a socket, no member is ever instructed to refresh", () => {
+  // The application source opens each family's stream exactly once at app
+  // scope and hands events through the actions seam.
+  const mainSrc = mainSource;
+  assert.match(mainSrc, /import \{ openJobsStream \} from "\.\/agent-jobs-stream\.js"/);
+  assert.match(mainSrc, /import \{ openWorkspaceStream \} from "\.\/agent-workspace-stream\.js"/);
+  assert.match(mainSrc, /const jobsRegistryRef = useRef\(\{ listeners: new Set\(\), state: null \}\)/);
+  assert.match(mainSrc, /const workspaceRegistryRef = useRef\(\{ listeners: new Set\(\), state: null \}\)/);
+  assert.match(mainSrc, /subscribeJobs: \(listener\)/, "the drawer subscribes through the actions seam");
+  assert.match(mainSrc, /subscribeWorkspace: \(listener\)/, "the workspace panel subscribes through the actions seam");
+  assert.equal((mainSrc.match(/openJobsStream\(/g) ?? []).length, 1, "ONE jobs stream per app");
+  assert.equal((mainSrc.match(/openConversationStream\(/g) ?? []).length, 1, "ONE conversation stream per app (the discipline the seams share)");
+  // The entry applies the envelopes live: created/updated/removed land in
+  // place; the run envelopes and the workspace changes re-read the ONE
+  // projections of record — event-triggered, never a poll cadence, never a
+  // refresh instruction.
+  assert.match(agentSource, /jobsRowsAfterEnvelope\(rows \?\? \[\], envelope\)/, "the drawer applies jobs envelopes in place");
+  assert.match(agentSource, /type === "jobs\.run\.fired" \|\| type === "jobs\.run\.settled"/, "the run envelopes re-read the list of record");
+  assert.match(agentSource, /envelope\?\.type !== "workspace\.change"/, "the workspace listener filters the workspace envelope vocabulary");
+  assert.match(agentSource, /subscribeWorkspace\(\{/, "the entry subscribes the workspace panel live");
+  assert.doesNotMatch(agentSource, /refresh the page|hit refresh|pull to refresh/i, "no refresh instruction exists anywhere in the family");
+});

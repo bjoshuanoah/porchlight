@@ -34,7 +34,7 @@ import type { BootstrapService, BootstrapStep } from "./services/bootstrap.servi
 import type { Probe } from "./dependencies.js";
 import { createMemberChannelRegistry } from "./agent-channel.js";
 import { createJobChannelRegistry } from "./jobs-channel.js";
-import type { RealtimeEndpointLike, AgentChatGatewayOptions, JobsChatGatewayOptions } from "./realtime-gateway.js";
+import type { RealtimeEndpointLike, AgentChatGatewayOptions, JobsChatGatewayOptions, WorkspaceChatGatewayOptions } from "./realtime-gateway.js";
 import type { KeyValueBackend } from "@porchlight/agent-runtime";
 
 /**
@@ -49,6 +49,8 @@ export interface ExpressWithRealtime extends Express {
   agentChat?: AgentChatGatewayOptions;
   /** PORCH-201: the jobs surface's socket seam (the jobs:subscribe family) when the hub serves the jobs engine. */
   jobsChat?: JobsChatGatewayOptions;
+  /** PORCH-202: the workspace change socket seam (the workspace:subscribe family) when the hub serves the agent workspace. */
+  workspaceChat?: WorkspaceChatGatewayOptions;
   /** PORCH-194: the in-process jobs machine of record — start()/stop() by the boot and its graceful shutdown. */
   agentJobsScheduler?: { start: () => void; stop: () => void };
   /** PORCH-200: the hub's own provision trigger service (tests observe the route-level run's status/settling). */
@@ -212,7 +214,7 @@ export interface OgTagSet {
  * module routers so bootstrap progress is recorded without any module
  * depending on the system layer.
  */
-export function createServerRouter(options: ServerOptions): { api: Router; wellKnown: Router | null; realtime: unknown; ogTags: ((path: string) => Promise<OgTagSet | null>) | null; agentChat: AgentChatGatewayOptions | null; jobsChat: JobsChatGatewayOptions | null; jobsScheduler: { start: () => void; stop: () => void } | null; agentToolProvisionService: ExpressWithRealtime["agentToolProvisionService"] } {
+export function createServerRouter(options: ServerOptions): { api: Router; wellKnown: Router | null; realtime: unknown; ogTags: ((path: string) => Promise<OgTagSet | null>) | null; agentChat: AgentChatGatewayOptions | null; jobsChat: JobsChatGatewayOptions | null; workspaceChat: WorkspaceChatGatewayOptions | null; jobsScheduler: { start: () => void; stop: () => void } | null; agentToolProvisionService: ExpressWithRealtime["agentToolProvisionService"] } {
   const router: Router = Router();
   // PORCH-170: the assembled home module reference the front door's
   // machine-local engine connect route reads (null when home serving is off).
@@ -313,6 +315,10 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
   // PORCH-201: the jobs surface's socket seam — the same shape, carrying
   // the job channel registry the engine's emit closure fans out through.
   let jobsChat: JobsChatGatewayOptions | null = null;
+  // PORCH-202: the member workspace's socket seam — the workspace change
+  // channels (the subscribe verifier and the channel registry the gateway
+  // registers into).
+  let workspaceChat: WorkspaceChatGatewayOptions | null = null;
   // PORCH-194 → PORCH-201: the jobs machine of record — the jobs engine
   // the assembly fills (the ONE scheduler of record); the return exposes
   // it (the boot starts it, the graceful shutdown stops it).
@@ -789,6 +795,23 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
     // clean up channels in it, and the verify rides the SAME device-bound
     // identity verifier the REST agent surface uses.
     const agentChannels = createMemberChannelRegistry();
+    // PORCH-202: the workspace change channels of record — the member
+    // workspace's live fan-out registry keyed by the member's own DID,
+    // the exact shape the conversation channels ride. The agent module's
+    // workspaceEmit fans out through it; the gateway registers each
+    // verified workspace subscription into it.
+    const workspaceChannels = createMemberChannelRegistry();
+    // The socket seam (the conversation/jobs seam's verbatim shape): the
+    // subscribe verbatim-verifies the device-bound identity token; the
+    // registry unsubscribe is the disconnect cleanup of record.
+    workspaceChat = {
+      subscribe: async (token: string | null) => {
+        const session = await identityAuth!.verifyAccessTokenWithDevice(token ?? "");
+        return session?.did ? { did: session.did } : null;
+      },
+      unsubscribe: (channelId: string) => workspaceChannels.unsubscribe(channelId),
+      registry: workspaceChannels,
+    };
     // PORCH-181: the send/stop seams reference the conversation service the
     // assemble below builds — a late-bound holder (the gateway options are
     // built before the module's services exist).
@@ -895,6 +918,10 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       // assemble options (test seam, never a parallel injection path).
       memberBackend: options.memberKvBackend ?? null,
       conversationEmit: (did: string, envelope: unknown) => agentChannels.fanout(did, envelope),
+      // PORCH-202: the workspace fan-out — one change envelope per jailed
+      // write/delete through the workspace channel registry (the drawer's
+      // no-refresh law).
+      workspaceEmit: (did: string, envelope: unknown) => workspaceChannels.fanout(did, envelope),
       // PORCH-189: the managed egress path — the hub's own origins of record
       // (the local serving origin + the captured tunnel URL) ride the
       // service's hub-origin guard; the hub never reaches itself or its LAN
@@ -1119,6 +1146,10 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
     // PORCH-201: the jobs surface's socket seam (the jobs:subscribe family
     // and the job channel registry) — the boot hands it to the gateway.
     jobsChat,
+    // PORCH-202: the workspace change socket seam (the workspace:subscribe
+    // family and the workspace channel registry) — the boot hands it to
+    // the gateway beside the conversation/jobs seams.
+    workspaceChat,
     // PORCH-201: the jobs machine of record (the ONE engine — the boot
     // starts it after wiring, the graceful shutdown stops it).
     jobsScheduler,
@@ -1201,6 +1232,9 @@ export function createServer(options: ServerOptions) {
   // PORCH-201: the jobs surface's socket seam rides the app the same way —
   // the boot passes it to the gateway beside the conversation seam.
   app.jobsChat = routers.jobsChat ?? undefined;
+  // PORCH-202: the workspace change socket seam rides the app the same way
+  // — the boot passes it to the gateway with the other seams.
+  app.workspaceChat = routers.workspaceChat ?? undefined;
   // PORCH-201: the in-process jobs engine rides the app the same way —
   // the boot calls start() after wiring (its first beat applies the
   // missed-run skip-forward on a hub resume) and the graceful shutdown

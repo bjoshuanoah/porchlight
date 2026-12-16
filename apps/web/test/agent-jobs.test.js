@@ -17,7 +17,7 @@ import { build } from "esbuild";
 import React from "react";
 import { renderToString } from "react-dom/server";
 
-import { jobsRowsFromRead, jobsIsEmpty, whenCopy, nextRunCopy, jobEditRefusal, parseScheduleCopy, scheduleSpecText } from "../src/agent-jobs.js";
+import { jobsRowsFromRead, jobsIsEmpty, whenCopy, nextRunCopy, jobEditRefusal, parseScheduleCopy, scheduleSpecText, jobsRowsAfterEnvelope } from "../src/agent-jobs.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const webRoot = fileURLToPath(new URL("../", import.meta.url));
@@ -40,7 +40,7 @@ async function jobsSurface() {
   await build({
     stdin: {
       contents: [
-        'export { JobsPanel } from "./src/agent-jobs-panel.jsx";',
+        'export { JobsPanel, JobsRow } from "./src/agent-jobs-panel.jsx";',
         'export { AgentChatSurface } from "./src/agent-chat-surface.jsx";',
         'export { ConversationSidebar } from "./src/agent-chat-sidebar.jsx";',
       ].join("\n"),
@@ -117,25 +117,25 @@ test("pure ac: the when caption reads the engine's own readback back with the ro
   assert.equal(nextRunCopy({ ...reminder, active: true, consumedAt: "2026-12-14T18:00:00.000Z" }, now), "Ran once — Today, " + new Date("2026-12-14T18:00:00.000Z").toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }), "a consumed one-time reads as plainly done");
 });
 
-test("pure ac: the edit validation of record — instructions and a schedule the hub reads, the refusal plain", () => {
-  assert.equal(jobEditRefusal({ instructions: "bins", schedule: "every 6 hours" }), null);
-  assert.equal(jobEditRefusal({ instructions: "bins", schedule: "the fourth Sunday of each month at 11:00" }), null, "the ordinal rides the validation of record");
-  assert.equal(jobEditRefusal({ instructions: "bins", schedule: "monthly on the fourth Sunday at 23:00" }), null, "both ordinal word orders ride the validation of record");
-  assert.match(jobEditRefusal({ instructions: "", schedule: "every 6 hours" }), /what your agent runs/);
-  assert.match(jobEditRefusal({ instructions: "bins", schedule: "whenever" }), /not one this hub reads/);
-  assert.match(jobEditRefusal({ instructions: "bins", schedule: "whenever" }), /fourth Sunday/, "the refusal names the ordinal rules");
-  assert.match(jobEditRefusal({}), /what your agent runs/);
+test("pure ac: the edit validation of record — the short display title, the instructions, and a schedule the hub reads, every refusal plain", () => {
+  assert.equal(jobEditRefusal({ title: "Bins out", instructions: "bins", schedule: "every 6 hours" }), null);
+  assert.equal(jobEditRefusal({ title: "Bins out", instructions: "bins", schedule: "the fourth Sunday of each month at 11:00" }), null, "the ordinal rides the validation of record");
+  assert.equal(jobEditRefusal({ title: "Bins out", instructions: "bins", schedule: "monthly on the fourth Sunday at 23:00" }), null, "both ordinal word orders ride the validation of record");
+  assert.match(jobEditRefusal({ title: "", instructions: "bins", schedule: "every 6 hours" }), /display title/, "the short, friendly display title is its own field — never instruction text");
+  assert.match(jobEditRefusal({ title: "Bins out", instructions: "", schedule: "every 6 hours" }), /what your agent runs/);
+  assert.match(jobEditRefusal({ title: "Bins out", instructions: "bins", schedule: "whenever" }), /not one this hub reads/);
+  assert.match(jobEditRefusal({ title: "Bins out", instructions: "bins", schedule: "whenever" }), /fourth Sunday/, "the refusal names the ordinal rules");
+  assert.match(jobEditRefusal({}), /display title/, "an empty editor refuses on the title first");
 });
 
 /* ---- the jobs panel -------------------------------------------------------- */
 
-test("pane ac: the jobs panel renders what/when/next run with pause, edit, and delete on every row; creation is not the panel's affordance", async () => {
-  const { JobsPanel } = await jobsSurface();
-  let toggles = 0;
+test("pane ac: the compact drawer rows — two lines per job, the overflow menu carrying pause/resume/edit/delete, row select expanding the details; creation is not the panel's affordance", async () => {
+  const { JobsPanel, JobsRow } = await jobsSurface();
   const html = renderToString(React.createElement(JobsPanel, {
     jobs: jobsRowsFromRead(JOB_READ),
     onReload: () => {},
-    onToggle: () => { toggles += 1; },
+    onToggle: () => {},
     onEdit: () => {},
     onDelete: () => {},
   }));
@@ -143,27 +143,83 @@ test("pane ac: the jobs panel renders what/when/next run with pause, edit, and d
   assert.equal((html.match(/data-testid="jobs-row"/g) ?? []).length, 2, "both jobs render");
   assert.ok(html.includes("Bins out Sunday night"));
   assert.ok(html.includes("Friday photo recap"));
-  assert.match(html, /data-testid="jobs-row-pause"/);
-  assert.equal((html.match(/data-testid="jobs-row-pause"/g) ?? []).length, 2, "pause (and its resume face) rides every row");
-  assert.equal((html.match(/data-testid="jobs-row-edit"/g) ?? []).length, 2, "edit rides every row");
-  assert.match(html, /data-testid="jobs-row-delete"/);
-  // Creation is the conversation's ruled seam (job_schedule), never a
-  // panel form: the panel explains where jobs come from and carries no
-  // create affordance.
-  assert.doesNotMatch(html, /data-testid="jobs-create"/);
+  // Two lines per row: line 1 the title, line 2 the when line (schedule +
+  // state). The next run lives in the row's EXPANDED details, not the
+  // compact line — a closed drawer renders no Next: and no editor.
+  assert.equal((html.match(/data-testid="jobs-row-title"/g) ?? []).length, 2, "line one is the engine's display title");
+  assert.equal((html.match(/data-testid="jobs-row-when"/g) ?? []).length, 2, "line two is the engine's plain-language schedule readback with the row's state");
+  assert.equal((html.match(/data-testid="jobs-row-select"/g) ?? []).length, 2, "row select is the expansion affordance");
+  assert.equal((html.match(/data-testid="jobs-row-menu"/g) ?? []).length, 2, "the overflow trigger rides every row");
+  assert.equal((html.match(/data-testid="jobs-row-chevron"/g) ?? []).length, 2, "the row's chevron rides every row (the screenshot's trailing affordance)");
+  assert.doesNotMatch(html, /data-testid="jobs-row-pause"/, "a closed overflow menu renders no action items");
+  assert.doesNotMatch(html, /Next:/, "the next run renders in the details, not the compact line");
+  assert.doesNotMatch(html, /data-testid="jobs-row-editor"/, "no editor is open on a landing");
+  // The screenshot's "+ New job" affordance rides the header once the
+  // wire half carries it; the editor opens from the member's own tap and
+  // rides the SAME field contract as the row editor (title, instructions,
+  // schedule — never one field conflating with the other).
+  const wired = renderToString(React.createElement(JobsPanel, {
+    jobs: jobsRowsFromRead(JOB_READ),
+    onReload: () => {},
+    onToggle: () => {},
+    onEdit: () => {},
+    onDelete: () => {},
+    onCreate: () => {},
+  }));
+  assert.match(wired, /data-testid="jobs-new"/, "the New job affordance rides the header when the wire half carries it");
+  assert.match(panelSource, /data-testid="jobs-create-editor"/, "the create editor rides the drawer's own editor contract");
+  assert.match(panelSource, /data-testid="jobs-new-title"/, "the create's title field is its own field");
+  assert.match(panelSource, /data-testid="jobs-new-instructions"/, "the create's instructions field is its own field");
+  const unwired = renderToString(React.createElement(JobsPanel, {
+    jobs: jobsRowsFromRead(JOB_READ),
+    onReload: () => {},
+    onToggle: () => {},
+    onEdit: () => {},
+    onDelete: () => {},
+  }));
+  assert.doesNotMatch(unwired, /data-testid="jobs-new"/, "without the wire half no create affordance renders");
+  // Creation is also the conversation's ruled seam (job_schedule): the
+  // empty state names both paths — the drawer button and the seam.
   assert.match(panelSource, /job_schedule/, "the empty state names the conversation seam");
-  assert.doesNotMatch(panelSource, /data-testid="jobs-create"/, "no creation affordance exists");
-  assert.match(html, /Next:/, "the next run renders per row");
-  assert.match(html, /Paused/, "the paused row's honest state renders");
-  // The row actions dispatch through the panel's handlers only.
-  void toggles;
+  // The paused row's honest state renders on the when line (the engine's
+  // own state suffix).
+  assert.match(html, /Paused/, "the paused row reads its state");
+  // The drawer's source law: pause, resume, edit, and delete all live in
+  // the row's overflow menu; the menu opens per row.
+  assert.match(panelSource, /data-testid="jobs-row-pause"/, "pause rides the overflow menu");
+  assert.match(panelSource, /data-testid="jobs-row-resume"/, "resume is the menu's face for a paused row");
+  assert.match(panelSource, /data-testid="jobs-row-edit"/, "edit rides the overflow menu");
+  assert.match(panelSource, /data-testid="jobs-row-delete"/, "delete rides the overflow menu");
   const loading = renderToString(React.createElement(JobsPanel, { jobs: [], loading: true }));
   assert.match(loading, /data-testid="jobs-loading"/);
   const refused = renderToString(React.createElement(JobsPanel, { jobs: [], error: "There is no such job on your jobs list." }));
   assert.ok(refused.includes("There is no such job on your jobs list."), "the hub's refusal renders verbatim");
-  const empty = renderToString(React.createElement(JobsPanel, { jobs: [] }));
+  const empty = renderToString(React.createElement(JobsPanel, { jobs: [], onCreate: () => {} }));
   assert.match(empty, /data-testid="jobs-empty"/);
-  assert.match(empty, /Ask your agent/, "the empty panel speaks its own state — never silent");
+  assert.match(empty, /ask your agent/, "the empty panel speaks its own state — never silent");
+
+  // The expanded row: the details render the stored next run and the
+  // row's instruction contract (never the title, never conflated).
+  const expanded = renderToString(React.createElement(JobsRow, {
+    row: jobsRowsFromRead(JOB_READ)[0],
+    expanded: true,
+  }));
+  assert.match(expanded, /data-testid="jobs-row-details"/, "selecting a row expands its details");
+  assert.match(expanded, /Next:/, "the next run renders in the expanded details");
+  assert.ok(expanded.includes("Set the bins out before bedtime Sunday."), "the full agent instructions render in the details");
+  assert.ok(!expanded.includes("data-testid=\"jobs-row-title\">Set the bins out"), "the title never renders instruction text");
+
+  // The editor of record: the title field and the full instructions field
+  // are separate fields by law.
+  const editing = renderToString(React.createElement(JobsRow, {
+    row: jobsRowsFromRead(JOB_READ)[0],
+    expanded: true,
+    busy: { action: "edit", jobId: "job_1", editing: "job_1" },
+    onEdit: () => {},
+  }));
+  assert.match(editing, /data-testid="jobs-row-editor"/);
+  assert.match(editing, /data-testid="jobs-row-edit-title"/, "the display title edits in its own field");
+  assert.match(editing, /data-testid="jobs-row-edit-instructions"/, "the full agent instructions stay in the editor, separate from the title");
 });
 
 /* ---- the surface swap ------------------------------------------------------- */
@@ -239,12 +295,80 @@ test("chrome ac: the header composition of record — back button, hamburger, jo
 
 /* ---- the actions seam --------------------------------------------------------- */
 
-test("actions ac: the jobs tab's wire seam — the list read and the three management writes ride the engine's routes", () => {
+test("actions ac: the jobs tab's wire seam — the list read and the three management writes ride the engine's routes; the edit carries its own display title", () => {
   assert.match(actionsSource, /loadJobs: \(\) => request\(connection\(\), "jobs"\)/, "the list read is the engine's own vertical");
   assert.match(actionsSource, /`jobs\/\$\{enc\(jobId\)\}`/, "the three management writes ride /jobs/:jobId");
-  assert.match(actionsSource, /editJob: \(jobId, \{ instructions, schedule, timezone \} = \{\}\)/, "the edit carries the engine's editor body");
+  assert.match(actionsSource, /editJob: \(jobId, \{ title, instructions, schedule, timezone \} = \{\}\)/, "the edit carries the engine's editor body — the display title rides its own field");
+  assert.match(actionsSource, /\.\.\.\(typeof title === "string" \? \{ title \} : \{\}\)/, "the title never conflates with the instructions body");
+  assert.match(actionsSource, /createJob: \(\{ title, instructions, schedule, timezone \} = \{\}\) => request\(connection\(\), "jobs", \{/, "the create affordance rides the engine's own POST /jobs write");
+  assert.match(actionsSource, /action: "agent-check"/, "the member-created job asks its assigned agent to run the instructions, the engine's own action type");
+  assert.match(agentSource, /createJob\(\{ title, instructions, schedule, timezone: browserTimezone\(\) \}\)/, "the create re-sends the browser timezone — the new job's zone of record");
   assert.match(actionsSource, /active: false/, "pause rides the active flag");
   assert.match(actionsSource, /active: true, \.\.\.\(timezone \? \{ timezone \} : \{\}\)/, "resume re-sends the browser timezone (the member's browser is the zone of record)");
+});
+
+/* ---- the pure live-envelope application ------------------------------------ */
+
+test("pure ac: the drawer applies jobs envelopes in place — created/updated merge the projection, removed drops, runs leave the merge to the list read", () => {
+  const rows = jobsRowsFromRead(JOB_READ);
+  // A job created elsewhere lands in the list with its own projection, never
+  // re-sorted, never recomputed client-side.
+  const created = jobsRowsFromRead({ jobs: [{ jobId: "job_live", kind: "scheduled", title: "Drink water", instructions: "Fill a glass.", action: { type: "reminder", payload: {} }, schedule: { tz: "America/New_York", spec: "daily at 15:00", nextRunAt: null }, scheduleReadback: "Daily at 3:00 PM", timezone: "America/New_York", delivery: null, status: "active", active: true, nextRunAt: null, lastRunAt: null, missedAt: null, consumedAt: null, createdAt: "2026-12-15T10:00:00.000Z", updatedAt: "2026-12-15T10:00:00.000Z" }] });
+  const afterCreate = jobsRowsAfterEnvelope(rows, { type: "jobs.job.created", jobId: "job_live", ownerId: "did:porchlight:member", job: created[0] });
+  assert.deepEqual(afterCreate.map((row) => row.jobId), ["job_1", "job_2", "job_live"], "a live-created job appends — the server's order is the list read's law");
+  // An edit merges in place, keyed by the jobId.
+  const afterUpdate = jobsRowsAfterEnvelope(rows, { type: "jobs.job.updated", jobId: "job_2", ownerId: "did:porchlight:member", job: { ...created[0], jobId: "job_2", title: "Renamed in place" } });
+  assert.equal(afterUpdate[1].title, "Renamed in place");
+  assert.equal(afterUpdate[0].title, "Bins out Sunday night", "the sibling row never moves");
+  // A removed job drops by id.
+  const afterRemove = jobsRowsAfterEnvelope(rows, { type: "jobs.job.removed", jobId: "job_1", ownerId: "did:porchlight:member" });
+  assert.deepEqual(afterRemove.map((row) => row.jobId), ["job_2"]);
+  // The run envelopes carry no job projection — the merge declines; the wire
+  // half answers them with the list read.
+  assert.equal(jobsRowsAfterEnvelope(rows, { type: "jobs.run.settled", jobId: "job_1", ownerId: "did:porchlight:member" }), rows, "a run envelope leaves the rows untouched");
+  assert.equal(jobsRowsAfterEnvelope(rows, null), rows, "a shapeless envelope never invents a change");
+});
+
+/* ---- the jobs live transport -------------------------------------------------- */
+
+test("wire ac: the jobs stream — the subscribe ack sets the routing key, engine envelopes ride jobs-event by owner, and another owner's fan-out drops", async () => {
+  const http = createServer();
+  const io = new SocketIOServer(http, { serveClient: false });
+  let client = null;
+  let subscribePayload = null;
+  io.on("connection", (socket) => {
+    socket.on("jobs:subscribe", (payload, ack) => {
+      client = socket;
+      subscribePayload = payload;
+      ack({ ok: true, did: "did:porchlight:member" });
+    });
+  });
+  await new Promise((resolve) => http.listen(0, "127.0.0.1", resolve));
+  const { openJobsStream, closeJobsStreams } = await import("../src/agent-jobs-stream.js");
+  const events = [];
+  openJobsStream({
+    url: `http://127.0.0.1:${http.address().port}`,
+    getAuth: () => ({ token: "t1" }),
+    onEvent: (envelope) => events.push(envelope),
+    log: { debug: () => {} },
+  });
+  await new Promise((resolve) => setTimeout(() => { assert.ok(client, "the client subscribed with the current credential"); resolve(); }, 300));
+  assert.deepEqual(subscribePayload, { token: "t1" }, "the token rides the subscribe message, never the handshake");
+  // The member's OWN envelope rides through — the engine fan-out only ever
+  // reaches its owner's channel, and the direct emit exercises the client's
+  // own routing law (the envelope carries the owner did as ownerId).
+  client.emit("jobs-event", { type: "jobs.job.created", jobId: "job_live", ownerId: "did:porchlight:member" });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(events.length, 1, "the member's own envelope rides through");
+  assert.equal(events[0].type, "jobs.job.created");
+  io.emit("jobs-event", { type: "jobs.job.created", jobId: "job_foreign", ownerId: "did:porchlight:other" });
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.equal(events.length, 1, "a cross-owner envelope never reaches the drawer");
+  io.emit("jobs-event", { type: "jobs.job.created", jobId: "job_shapeless" });
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.equal(events.length, 1, "an envelope with no owner key is dropped — routing only");
+  closeJobsStreams();
+  await new Promise((resolve) => { io.close(); http.closeAllConnections?.(); http.close(resolve); });
 });
 
 /* ---- the wire pass-through ------------------------------------------------------ */

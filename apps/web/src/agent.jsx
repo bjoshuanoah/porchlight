@@ -47,8 +47,10 @@ import {
 import { attachmentFromIntake, attachmentPayloadOf, workspaceMirrorFromRead } from "./agent-workspace.js";
 // PORCH-194: the jobs tab's pure half — the panel's rows and the browser
 // timezone of record (the scheduled-jobs family's creation seam: the
-// client sends its own Intl zone with every message).
-import { browserTimezone, jobsRowsFromRead } from "./agent-jobs.js";
+// client sends its own Intl zone with every message). PORCH-202: the pure
+// live-envelope application joins it — the drawer applies jobs envelopes
+// in place (the no-refresh law).
+import { browserTimezone, jobsRowsFromRead, jobsRowsAfterEnvelope } from "./agent-jobs.js";
 // PORCH-193: the share-card handoff of record — a social_draft_post tool
 // entry renders as a handoff row, and the live arrival opens the member's
 // compose surface pre-populated (the same pure derivation both ride).
@@ -999,6 +1001,51 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
     if (typeof actions?.loadJobs === "function") void reloadJobs();
   }, [actions?.loadJobs]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // PORCH-202: the drawer's live updates of record — the jobs stream's
+  // envelopes apply in place (created/updated merge their job projection;
+  // removed drops the row; the member's editor draft survives the same-key
+  // re-render) with NO refresh step. The run envelopes ride no job
+  // projection — they re-read the list (the hub's ONE order of record), a
+  // live event-triggered read, never a poll cadence. A re-established
+  // stream (after a lost connection) re-reads once, so no envelope missed
+  // while the socket was down can sit unseen.
+  useEffect(() => {
+    if (typeof actions?.subscribeJobs !== "function") return undefined;
+    return actions.subscribeJobs({
+      onEvent: (envelope) => {
+        const type = typeof envelope?.type === "string" ? envelope.type : "";
+        if (type === "jobs.run.fired" || type === "jobs.run.settled") {
+          void reloadJobs();
+          return;
+        }
+        setJobsRows((rows) => jobsRowsAfterEnvelope(rows ?? [], envelope));
+      },
+      onState: (state) => {
+        if (state?.connected && state?.established && Number(state?.attempts ?? 0) > 0) void reloadJobs();
+      },
+    });
+  }, [agent?.agentId, typeof actions?.subscribeJobs]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // PORCH-202: the workspace panel's live updates of record — the
+  // workspace stream's change envelopes re-read the session mirror (the
+  // browser renders files grouped by their conversation sessions; the hub's
+  // mirror read is the ONE projection of record) and the change renders in
+  // place. NO member is ever instructed to refresh; a re-established
+  // stream re-reads once so nothing missed while the socket was down sits
+  // unseen.
+  useEffect(() => {
+    if (typeof actions?.subscribeWorkspace !== "function") return undefined;
+    return actions.subscribeWorkspace({
+      onEvent: (envelope) => {
+        if (envelope?.type !== "workspace.change") return;
+        void reloadWorkspaceMirror().catch(() => {});
+      },
+      onState: (state) => {
+        if (state?.connected && state?.established && Number(state?.attempts ?? 0) > 0) void reloadWorkspaceMirror().catch(() => {});
+      },
+    });
+  }, [agent?.agentId, typeof actions?.subscribeWorkspace]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const toggleJobs = () => {
     const next = !jobsOpen;
     setJobsOpen(next);
@@ -1006,10 +1053,21 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
     if (typeof navigate === "function") navigate(next ? "/agent/jobs" : "/agent");
   };
 
-  // The management writes of record: pause/resume (one toggle), edit, and
-  // delete — each member-scoped, each refusal rendered verbatim beside the
-  // pane (never silently, never invented). Resume of record re-sends the
-  // browser timezone (the member's browser is the zone of record).
+  // The management writes of record: create, pause/resume (one toggle),
+  // edit, and delete — each member-scoped, each refusal rendered verbatim
+  // beside the pane (never silently, never invented). Resume of record
+  // re-sends the browser timezone (the member's browser is the zone of
+  // record); the create re-sends it too (the new job's zone of record).
+  const createJobRow = async ({ title, instructions, schedule }) => {
+    if (!actions?.createJob) return;
+    try {
+      await actions.createJob({ title, instructions, schedule, timezone: browserTimezone() });
+      await reloadJobs();
+    } catch (failure) {
+      throw failure; // the create editor renders the refusal verbatim
+    }
+  };
+
   const toggleJob = async (row) => {
     if (!row?.jobId) return;
     setJobsBusy({ action: "toggle", jobId: row.jobId });
@@ -1032,7 +1090,7 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
     }
     setJobsBusy({ action: "edit", jobId, editing: jobId });
     try {
-      await actions.editJob?.(jobId, { instructions: draft.instructions, schedule: draft.schedule });
+      await actions.editJob?.(jobId, { title: draft.title, instructions: draft.instructions, schedule: draft.schedule });
       await reloadJobs();
       setJobsBusy(null);
     } catch (failure) {
@@ -1434,6 +1492,7 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
     onToggle: toggleJobs,
     onClose: () => { setJobsOpen(false); if (typeof navigate === "function") navigate("/agent"); },
     onReload: () => void reloadJobs(),
+    onCreate: (draft) => createJobRow(draft),
     onToggleJob: (row) => void toggleJob(row),
     onEdit: (jobId, draft) => void saveJobEdit(jobId, draft),
     onDelete: (jobId) => void deleteJobRow(jobId),
