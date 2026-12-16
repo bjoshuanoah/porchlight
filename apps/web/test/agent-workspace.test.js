@@ -338,6 +338,51 @@ test("wire ac: the actions seam rides the hub's JSON prefix with the identity be
   assert.doesNotMatch(actionsSource, /FormData/);
 });
 
+/* ---- the file-bytes lane (executed, PORCH-225) ------------------------------ */
+
+test("wire ac (executed, PORCH-225): the workspace file-bytes fetch joins the /api mount — view and download compose the serving route the hub actually serves, and a refusal lands named", async () => {
+  // The real agent-actions.js bundled whole (its only import, api.js, is
+  // dependency-free). The earlier defect: authorizedBlob fetched the bare
+  // module path (api.js's attempt() joins /api/; the blob lane did not),
+  // so the hub's static/SPA fallback answered index.html with a 200 and
+  // the workspace's open/download faces landed the app's boot lantern.
+  await build({
+    stdin: { contents: 'export { createAgentActions } from "./src/agent-actions.js";', resolveDir: webRoot, sourcefile: "entry.mjs", loader: "js" },
+    bundle: true, format: "esm", platform: "neutral",
+    outfile: join(tmpRoot, "actions.built.mjs"), logLevel: "silent",
+  });
+  const { createAgentActions } = await import(join(tmpRoot, "actions.built.mjs"));
+  const actions = createAgentActions({ active: { url: "https://hub.family", identityToken: "tok-225", identity: { id: "did:porch:member" } } });
+  const realFetch = globalThis.fetch;
+  const seen = [];
+  globalThis.fetch = async (url, init) => {
+    seen.push({ url: String(url), headers: init?.headers ?? {} });
+    return { ok: true, blob: async () => new Blob(["the file's real bytes"], { type: "text/plain" }) };
+  };
+  try {
+    const viewBlob = await actions.workspaceFileBytes("porch/report-1.txt", "view");
+    const downloadBlob = await actions.workspaceFileBytes("porch/report-1.txt", "download");
+    assert.equal(seen[0].url, "https://hub.family/api/agent/me/workspace/file?path=porch%2Freport-1.txt&mode=view",
+      "the view fetch rides the /api mount (the bare path lands the SPA shell instead of the file)");
+    assert.equal(seen[1].url, "https://hub.family/api/agent/me/workspace/file?path=porch%2Freport-1.txt&mode=download",
+      "the download fetch rides the same mount with its own mode");
+    assert.equal(seen[0].headers.authorization, "Bearer tok-225", "the identity bearer rides the header (an anchor href cannot)");
+    assert.equal(await viewBlob.text(), "the file's real bytes", "the view face handles the served bytes");
+    assert.equal(await downloadBlob.text(), "the file's real bytes", "the download face handles the served bytes");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  // The refusal face (never-silent): a non-ok answer throws named —
+  // the pane renders it in place, the loading presentation never persists.
+  globalThis.fetch = async () => ({ ok: false, status: 403, json: async () => ({ error: "That file is not yours to open.", code: "E_WORKSPACE_CROSS_MEMBER" }) });
+  try {
+    await assert.rejects(actions.workspaceFileBytes("other/secret.txt", "view"), (failure) =>
+      failure.message === "That file is not yours to open." && failure.code === "E_WORKSPACE_CROSS_MEMBER" && failure.status === 403);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
 /* ---- the pane wiring -------------------------------------------------------- */
 
 test("wire ac: the pane wires the workspace to the surface — the ruled panel tab, the intake, and the file actions", () => {
