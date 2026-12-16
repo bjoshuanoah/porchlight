@@ -267,22 +267,25 @@ export class MemberController {
     });
   };
 
-  /** POST /me/workspace/files — intake of record: the member hands a file over in conversation (base64 bytes, name, mime, session). A supported file lands through the jailed seam (quota-accounted, audited with the session provenance) and returns its parse; oversized or unsupported refuses in plain language, storing nothing. */
+  /** POST /me/workspace/files — intake of record: the member hands a file over in conversation as raw file bytes on the binary lane (the app-level parser of record, apps/server router — the PORCH-218 fix: never base64-in-JSON, whose expansion met the app-wide JSON limit and 413'd real files). The name, mime, and session ride headers. A supported file lands through the jailed seam (quota-accounted, audited with the session provenance) and returns its parse; oversized or unsupported refuses in plain language, storing nothing. */
   workspaceIntake = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
-      const body = typeof req.body === "object" && req.body !== null ? req.body : {};
-      let bytes = null;
-      if (typeof body.content === "string" && body.content.length > 0) {
-        bytes = Buffer.from(body.content, "base64");
-      } else if (Buffer.isBuffer(req.body)) {
-        bytes = req.body;
-      }
+      const bytes = Buffer.isBuffer(req.body) && req.body.length > 0 ? req.body : null;
+      const header = (name) => {
+        const raw = req.get?.(name);
+        if (typeof raw !== "string" || raw.length === 0) return null;
+        try {
+          return decodeURIComponent(raw);
+        } catch {
+          return raw;
+        }
+      };
       const intake = await this.workspace.intake(did, {
-        fileName: typeof body.name === "string" ? body.name : null,
-        mime: typeof body.mime === "string" ? body.mime : null,
+        fileName: header("x-workspace-file-name")?.slice(0, 255) ?? null,
+        mime: header("x-workspace-file-mime"),
         bytes,
-        session: typeof body.session === "string" ? body.session : null,
+        session: header("x-workspace-session"),
       });
       return { file: intake.file, parse: intake.parse, ...(intake.parseRefused ? { parseRefused: intake.parseRefused } : {}) };
     });

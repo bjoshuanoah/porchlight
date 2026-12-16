@@ -48,7 +48,7 @@ function homePair(deviceId: string): DevicePair {
 	return { deviceId, privateKey, publicKeyJwk: publicKey.export({ format: "jwk" }) as Json };
 }
 
-async function homeSession(hub: { port: Promise<number> }, device: DevicePair): Promise<{ token: string; did: string }> {
+async function homeSession(hub: { port: Promise<number> | number }, device: DevicePair): Promise<{ token: string; did: string }> {
 	const port = await hub.port;
 	const created = await fetch(`http://127.0.0.1:${port}/api/identity/bootstrap/account`, {
 		method: "POST",
@@ -75,6 +75,8 @@ interface World {
 	port: number
 	owner: { token: string; did: string }
 	callAsJson: (path: string, method?: string, payload?: unknown) => Promise<{ status: number; body: Json; text: string }>
+	/** The intake lane of record (PORCH-218): raw file bytes + headers — the exact shape the member chat composer sends. */
+	callIntake: (file: { name: string; mime?: string | null; session?: string | null; bytes: Buffer }) => Promise<{ status: number; body: Json; text: string }>
 	getBytes: (path: string) => Promise<{ status: number; bytes: Buffer; disposition: string }>
 }
 
@@ -97,12 +99,29 @@ async function setupWorld(t: { after(fn: () => unknown): unknown }): Promise<Wor
 		return { status: res.status, body, text };
 	};
 
+	const callIntake = async (file: { name: string; mime?: string | null; session?: string | null; bytes: Buffer }): Promise<{ status: number; body: Json; text: string }> => {
+		const res = await fetch(`http://127.0.0.1:${port}/api/agent/me/workspace/files`, {
+			method: "POST",
+			headers: {
+				authorization: `Bearer ${owner.token}`,
+				"content-type": "application/octet-stream",
+				"x-workspace-file-name": encodeURIComponent(file.name),
+				...(file.mime ? { "x-workspace-file-mime": file.mime } : {}),
+				...(file.session ? { "x-workspace-session": file.session } : {}),
+			},
+			body: file.bytes,
+		});
+		const text = await res.text();
+		const body = (text ? JSON.parse(text) : {}) as Json;
+		return { status: res.status, body, text };
+	};
+
 	const getBytes = async (path: string): Promise<{ status: number; bytes: Buffer; disposition: string }> => {
 		const res = await fetch(`http://127.0.0.1:${port}${path}`, { headers: { authorization: `Bearer ${owner.token}` } });
 		return { status: res.status, bytes: Buffer.from(await res.arrayBuffer()), disposition: res.headers.get("content-disposition") ?? "" };
 	};
 
-	return { port, owner, callAsJson, getBytes };
+	return { port, owner, callAsJson, callIntake, getBytes };
 }
 
 test("the workspace rides the member perimeter: unsigned refuses, intake lands with its parse, serving resolves own-workspace only", async (t) => {
@@ -110,14 +129,10 @@ test("the workspace rides the member perimeter: unsigned refuses, intake lands w
 	// Unsigned → the device-bound identity perimeter holds (401, like every member vertical).
 	const unsigned = await fetch(`http://127.0.0.1:${world.port}/api/agent/me/workspace/mirror`);
 	assert.equal(unsigned.status, 401);
-	// A supported intake lands and shows in the member's mirror.
+	// A supported intake lands and shows in the member's mirror (the binary
+	// lane of record — raw bytes + headers, PORCH-218).
 	const csv = "item,packed\ntowel,yes";
-	const landed = await world.callAsJson("/api/agent/me/workspace/files", "POST", {
-		name: "todo.csv",
-		mime: "text/csv",
-		session: "default",
-		content: Buffer.from(csv, "utf8").toString("base64"),
-	});
+	const landed = await world.callIntake({ name: "todo.csv", mime: "text/csv", session: "default", bytes: Buffer.from(csv, "utf8") });
 	assert.equal(landed.status, 200, landed.text);
 	const read = await world.callAsJson("/api/agent/me/workspace/mirror");
 	assert.equal(read.status, 200);
@@ -134,12 +149,7 @@ test("the workspace rides the member perimeter: unsigned refuses, intake lands w
 test("intake lands a supported file with its parse and refuses oversized or unsupported in plain language", async (t) => {
 	const world = await setupWorld(t);
 	const csv = "item,packed\ntowel,yes";
-	const landed = await world.callAsJson("/api/agent/me/workspace/files", "POST", {
-		name: "todo.csv",
-		mime: "text/csv",
-		session: "default",
-		content: Buffer.from(csv, "utf8").toString("base64"),
-	});
+	const landed = await world.callIntake({ name: "todo.csv", mime: "text/csv", session: "default", bytes: Buffer.from(csv, "utf8") });
 	assert.equal(landed.status, 200, landed.text);
 	const file = landed.body.file as Json;
 	assert.equal(file.mime, "text/csv");
@@ -150,22 +160,12 @@ test("intake lands a supported file with its parse and refuses oversized or unsu
 	assert.equal(download.bytes.toString("utf8"), csv);
 	assert.match(download.disposition, /^attachment;/);
 	// An unsupported format refuses plainly (400), storing nothing.
-	const unsupported = await world.callAsJson("/api/agent/me/workspace/files", "POST", {
-		name: "app.exe",
-		mime: "application/octet-stream",
-		session: "default",
-		content: Buffer.from("MZ stub", "utf8").toString("base64"),
-	});
+	const unsupported = await world.callIntake({ name: "app.exe", mime: "application/octet-stream", session: "default", bytes: Buffer.from("MZ stub", "utf8") });
 	assert.equal(unsupported.status, 400);
 	assert.equal(unsupported.body.code, "E_PARSE_UNSUPPORTED");
 	assert.match(unsupported.body.error as string, /format/);
 	// A name collision never overwrites: the intake lands a suffixed variant.
-	const again = await world.callAsJson("/api/agent/me/workspace/files", "POST", {
-		name: "todo.csv",
-		mime: "text/csv",
-		session: "default",
-		content: Buffer.from("b\n2", "utf8").toString("base64"),
-	});
+	const again = await world.callIntake({ name: "todo.csv", mime: "text/csv", session: "default", bytes: Buffer.from("b\n2", "utf8") });
 	assert.equal(again.status, 200);
 	assert.equal((again.body.file as Json).path, "todo-2.csv");
 });
@@ -180,19 +180,9 @@ test("the owner sets per-member quotas and usage renders against them on the gov
 	assert.equal(set.status, 200, set.text);
 	assert.equal(set.body.quotaBytes, 200);
 	// A within-quota intake lands; the exceeding one refuses with 413.
-	const within = await world.callAsJson("/api/agent/me/workspace/files", "POST", {
-		name: "small.csv",
-		mime: "text/csv",
-		session: "default",
-		content: Buffer.from("a,b\n1,2", "utf8").toString("base64"),
-	});
+	const within = await world.callIntake({ name: "small.csv", mime: "text/csv", session: "default", bytes: Buffer.from("a,b\n1,2", "utf8") });
 	assert.equal(within.status, 200, within.text);
-	const refused = await world.callAsJson("/api/agent/me/workspace/files", "POST", {
-		name: "big.csv",
-		mime: "text/csv",
-		session: "default",
-		content: Buffer.alloc(300, 0x61).toString("base64"),
-	});
+	const refused = await world.callIntake({ name: "big.csv", mime: "text/csv", session: "default", bytes: Buffer.alloc(300, 0x61) });
 	assert.equal(refused.status, 413);
 	assert.equal(refused.body.code, "E_WORKSPACE_QUOTA_EXCEEDED");
 	assert.match(refused.body.error as string, /quota/);
@@ -211,11 +201,72 @@ test("the owner sets per-member quotas and usage renders against them on the gov
 	);
 	assert.equal(clear.status, 200);
 	assert.equal(clear.body.quotaBytes, null);
-	const freed = await world.callAsJson("/api/agent/me/workspace/files", "POST", {
-		name: "big2.csv",
-		mime: "text/csv",
-		session: "default",
-		content: Buffer.alloc(300, 0x62).toString("base64"),
-	});
+	const freed = await world.callIntake({ name: "big2.csv", mime: "text/csv", session: "default", bytes: Buffer.alloc(300, 0x62) });
 	assert.equal(freed.status, 200, freed.text);
+});
+
+test("PORCH-218 the intake rides the binary lane at real family-file sizes: a multi-MiB document lands intact, never 413", async (t) => {
+	const world = await setupWorld(t);
+	// A real-sized document (2 MiB) — far above the old defect's ceiling
+	// (a file above ~73 KB base64-expanded met the app-wide ~100 kb JSON
+	// limit and 413'd). The parse may refuse its output ceiling in plain
+	// language; the file itself must land through the lane, never at the
+	// parse layer.
+	const bytes = Buffer.alloc(2 * 1024 * 1024, 0x61);
+	for (let i = 0; i < bytes.length; i += 4096) bytes[i] = 0x21 + (i & 0x1f);
+	const landed = await world.callIntake({ name: "family-visit.log", mime: "text/plain", session: "default", bytes });
+	assert.equal(landed.status, 200, landed.text.slice(0, 200));
+	const file = landed.body.file as Json;
+	assert.equal(file.size, bytes.byteLength);
+	// Serving returns every byte — the payload reached storage intact.
+	const serve = await world.getBytes(`/api/agent/me/workspace/file?path=${encodeURIComponent(file.path as string)}&mode=download`);
+	assert.equal(serve.status, 200);
+	assert.ok(serve.bytes.equals(bytes), "the served bytes are the uploaded bytes, untruncated, untransformed");
+});
+
+test("PORCH-218 over the hub upload limit the intake refuses in plain language — a raw status code is never the trace", async (t) => {
+	const db = createMemoryStore();
+	const config = mutableConfig();
+	config.workspace.uploadLimitBytes = 4096;
+	const bootstrap = new BootstrapService(db, config, `/tmp/porchlight-workspace-test-${randomUUID()}`);
+	const app = createServer({ store: db, readiness: OK_PROBES, config, bootstrap });
+	const { promise, resolve } = Promise.withResolvers<number>();
+	const listener = app.listen(0, () => {
+		const address = listener.address();
+		const port = typeof address === "object" && address ? address.port : 0;
+		resolve(port);
+	});
+	t.after(() => { listener.closeIdleConnections(); listener.close(); });
+	const port = await promise;
+	const ownerPair = homePair("workspace-limit-owner");
+	const owner = await homeSession({ port }, ownerPair);
+	// An 8 KB body against a 4 KiB lane cap: the parse-layer refusal answers
+	// as plain-language JSON with the limit named — never body-parser's HTML.
+	const res = await fetch(`http://127.0.0.1:${port}/api/agent/me/workspace/files`, {
+		method: "POST",
+		headers: {
+			authorization: `Bearer ${owner.token}`,
+			"content-type": "application/octet-stream",
+			"x-workspace-file-name": "big.log",
+		},
+		body: Buffer.alloc(8 * 1024, 0x61),
+	});
+	const body = (await res.json()) as Json;
+	assert.equal(res.status, 413);
+	assert.equal(body.code, "E_WORKSPACE_UPLOAD_TOO_LARGE");
+	assert.match(body.error as string, /larger than the hub upload limit of 0 MiB|hub upload limit/);
+	assert.match(body.error as string, /Send a smaller file/);
+	// And the composer stays usable: a small file lands right after the refusal.
+	const small = await fetch(`http://127.0.0.1:${port}/api/agent/me/workspace/files`, {
+		method: "POST",
+		headers: {
+			authorization: `Bearer ${owner.token}`,
+			"content-type": "application/octet-stream",
+			"x-workspace-file-name": "small.txt",
+			"x-workspace-file-mime": "text/plain",
+			"x-workspace-session": "default",
+		},
+		body: Buffer.from("a small hand-over", "utf8"),
+	});
+	assert.equal(small.status, 200);
 });

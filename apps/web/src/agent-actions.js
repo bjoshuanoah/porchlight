@@ -45,15 +45,6 @@ async function authorizedBlob(connection, path) {
 }
 
 
-function base64Of(bytes) {
-  let binary = "";
-  const view = new Uint8Array(bytes);
-  const chunk = 0x8000;
-  for (let offset = 0; offset < view.length; offset += chunk) {
-    binary += String.fromCharCode(...view.subarray(offset, Math.min(offset + chunk, view.length)));
-  }
-  return btoa(binary);
-}
 export function createAgentActions({ active } = {}) {
   const connection = () => identityConnection(active);
 
@@ -129,14 +120,20 @@ export function createAgentActions({ active } = {}) {
     loadWorkspaceMirror: () => request(connection(), "agent/me/workspace/mirror"),
     intakeWorkspaceFile: async (file, sessionId = null) => {
       if (!file || typeof file.arrayBuffer !== "function") throw new Error("Choose a file to hand to your agent.");
+      // PORCH-218: the intake is the binary lane of record — raw file bytes
+      // with the name/mime/session in headers (the migration lane's shape).
+      // The base64-in-JSON body met the hub's app-wide JSON limit and 413'd
+      // every real file above ~73 KB; raw bytes need no intermediate encoding.
+      const bytes = await file.arrayBuffer();
       return request(connection(), "agent/me/workspace/files", {
         method: "POST",
-        body: JSON.stringify({
-          name: file.name || "file",
-          mime: typeof file.type === "string" && file.type ? file.type : null,
-          ...(sessionId ? { session: String(sessionId) } : {}),
-          content: base64Of(await file.arrayBuffer()),
-        }),
+        headers: {
+          "content-type": "application/octet-stream",
+          "x-workspace-file-name": encodeURIComponent(file.name || "file"),
+          ...(typeof file.type === "string" && file.type ? { "x-workspace-file-mime": file.type } : {}),
+          ...(sessionId ? { "x-workspace-session": String(sessionId) } : {}),
+        },
+        body: bytes,
       });
     },
     workspaceFileBytes: (path, mode = "view") => authorizedBlob(

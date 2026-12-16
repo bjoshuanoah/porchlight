@@ -1449,11 +1449,17 @@ export function createServer(options: ServerOptions) {
   // its own configurable cap. It must be parsed before the app-wide JSON
   // parser, otherwise a real workspace is base64-expanded and 413'd before
   // the migration route can render an earned state.
+  // PORCH-218: the member agent chat's attachment intake is the second
+  // workspace upload lane — the same law: raw file bytes with the name/mime/
+  // session in headers, never the base64-in-JSON shape whose expansion met
+  // the app-wide `express.json()` ~100 kb default and 413'd every real
+  // file (the composer's attachment affordance was unusable above ~73 kb).
   const workspaceUploadLimit = options.config.workspace?.uploadLimitBytes ?? (64 * 1024 * 1024);
   app.use("/api/agent/roster/:memberId/migrate", express.raw({
     type: ["application/zip", "application/octet-stream", "application/x-zip-compressed"],
     limit: workspaceUploadLimit,
   }));
+  app.use("/api/agent/me/workspace/files", express.raw({ type: () => true, limit: workspaceUploadLimit }));
   app.use(express.json());
   const routers = createServerRouter(options);
   // PORCH-047: the assembled real-time surface rides the app so the boot
@@ -1489,10 +1495,24 @@ export function createServer(options: ServerOptions) {
   app.use("/api", routers.api);
   // A parser failure happens before the controller, so Express's default
   // handler would otherwise return an HTML error page and the roster would
-  // have no earned failure to render.
+  // have no earned failure to render. The chat intake lane gets the same
+  // treatment (PORCH-218: the composer's error of record is plain language,
+  // never the raw HTML 413 body-parser used to answer).
   app.use((error: unknown, req: Request, res: Response, next: NextFunction) => {
     const path = req.path ?? "";
     const isWorkspaceUpload = /^\/api\/agent\/roster\/[^/]+\/migrate$/.test(path);
+    const isWorkspaceIntake = /^\/api\/agent\/me\/workspace\/files$/.test(path);
+    if (isWorkspaceIntake) {
+      const typed = error as { type?: string; message?: string };
+      const tooLarge = typed?.type === "entity.too.large";
+      const limitMiB = Math.ceil(workspaceUploadLimit / (1024 * 1024));
+      return res.status(tooLarge ? 413 : 400).json({
+        error: tooLarge
+          ? `That file is larger than the hub upload limit of ${limitMiB} MiB — nothing was attached. Send a smaller file and hand it over again.`
+          : "The attachment could not be read during the hand-over. Nothing was attached; choose the file again and retry.",
+        code: tooLarge ? "E_WORKSPACE_UPLOAD_TOO_LARGE" : "E_WORKSPACE_UPLOAD_READ_FAILED",
+      });
+    }
     if (isWorkspaceUpload) {
       const typed = error as { type?: string; message?: string };
       const tooLarge = typed?.type === "entity.too.large";
