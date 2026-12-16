@@ -132,8 +132,14 @@ test("PORCH-202: the workspace:subscribe family — the ONE jailed seam's change
 	otherSocket.on("workspace-event", (envelope: Json) => crossed.push(envelope));
 	const landed = await fetch(`http://127.0.0.1:${await hub.port}/api/agent/me/workspace/files`, {
 		method: "POST",
-		headers: { "content-type": "application/json", authorization: `Bearer ${mine.token}` },
-		body: JSON.stringify({ name: "plan.txt", mime: "text/plain", session: "conv-a", content: Buffer.from("the plan", "utf8").toString("base64") }),
+		headers: {
+			"content-type": "application/octet-stream",
+			authorization: `Bearer ${mine.token}`,
+			"x-workspace-file-name": "plan.txt",
+			"x-workspace-file-mime": "text/plain",
+			"x-workspace-session": "conv-a",
+		},
+		body: Buffer.from("the plan", "utf8"),
 	});
 	assert.ok(landed.ok, `the intake landed: ${landed.status}`);
 	const envelope = await expected;

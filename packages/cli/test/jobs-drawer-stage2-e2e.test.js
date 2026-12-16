@@ -444,12 +444,24 @@ test("agent jobs drawer + workspace panel, deployed-hub stage 2: every client ro
     const wsChannel = await runStep("workspace:subscribe (verified channel)", subscribeFamily(base, port, memberIdentityToken, "workspace", "did"));
     t.after(() => wsChannel.socket.close());
     const expectedChange = nextEnvelope(wsChannel.socket, "workspace-event");
-    await runStep("POST /api/agent/me/workspace/files (the intake write)", (async () => {
-      const res = await memberCall("/api/agent/me/workspace/files", "POST", {
-        name: "plan.txt", mime: "text/plain", session: "conv-a",
-        content: Buffer.from("the plan", "utf8").toString("base64"),
+    await runStep("POST /api/agent/me/workspace/files (the intake write, the PORCH-218 binary lane at a real size)", (async () => {
+      // Raw file bytes + headers — the exact wire shape the member chat
+      // composer sends (never base64-in-JSON, which 413'd real files). A
+      // real-sized 1 MiB document proves the deployed hub takes real payloads.
+      const res = await fetch(`${base}/api/agent/me/workspace/files`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/octet-stream",
+          authorization: `Bearer ${memberIdentityToken}`,
+          "x-workspace-file-name": "plan.txt",
+          "x-workspace-file-mime": "text/plain",
+          "x-workspace-session": "conv-a",
+        },
+        body: Buffer.alloc(1024 * 1024, 0x70),
       });
-      assert.equal(res.status, 200, JSON.stringify(res.body));
+      const body = await res.json();
+      assert.equal(res.status, 200, JSON.stringify(body));
+      assert.equal(body.file?.name, "plan.txt");
     })());
     const change = await expectedChange;
     assert.equal(change.type, "workspace.change");

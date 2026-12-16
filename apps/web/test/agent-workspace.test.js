@@ -271,7 +271,7 @@ test("wire ac: the conversation:send pass-through — the attachment rides the N
 
 /* ---- the actions seam ------------------------------------------------------ */
 
-test("actions ac: the intake upload rides one JSON body with the file's base64 bytes and the CURRENT session id", async () => {
+test("actions ac: the intake upload rides the binary lane — the file's raw bytes and the name/mime/session headers", async () => {
   // The real agent-actions.js bundled with api.js's request replaced by an
   // inline recorder (the agent.test.js bundledActions pattern).
   const STUB = [
@@ -279,7 +279,7 @@ test("actions ac: the intake upload rides one JSON body with the file's base64 b
     "export function recordOut() { return record; }",
     "async function request(connection, path, init = {}) {",
     "  const target = new URL(`/api/${String(path).replace(/^\\/+/, \"\")}`, connection.url);",
-    "  record.push({ url: target.toString(), method: init.method ?? \"GET\", body: init.body ? JSON.parse(init.body) : null });",
+    "  record.push({ url: target.toString(), method: init.method ?? \"GET\", headers: init.headers ?? {}, body: init.body ?? null });",
     "  return { ok: true, file: { path: \"porch/scan.pdf\", name: \"scan.pdf\", size: 4, at: \"2026-12-13T20:00:00.000Z\", mime: \"application/pdf\", created: true } };",
     "}",
   ].join("\n");
@@ -307,8 +307,14 @@ test("actions ac: the intake upload rides one JSON body with the file's base64 b
   const call = record.at(-1);
   assert.equal(call.method, "POST");
   assert.equal(call.url, "https://hub.family/api/agent/me/workspace/files");
-  assert.deepEqual(call.body, { name: "scan.pdf", mime: "application/pdf", session: "s2", content: "aGkhIQ==" },
-    "one body: the file's name, mime, the CURRENT conversation's session, the base64 bytes");
+  assert.deepEqual(call.headers, {
+    "content-type": "application/octet-stream",
+    "x-workspace-file-name": encodeURIComponent("scan.pdf"),
+    "x-workspace-file-mime": "application/pdf",
+    "x-workspace-session": "s2",
+  }, "one call: the raw bytes body with the file's name, mime, and the CURRENT conversation's session in headers (PORCH-218: never the base64-in-JSON body that 413'd real files)");
+  assert.ok(call.body instanceof ArrayBuffer || ArrayBuffer.isView(call.body), "the body is the file's raw bytes, not an encoding of them");
+  assert.equal(new Uint8Array(call.body).length, 4);
   // The answer's landed file becomes the pending attachment of record.
   assert.deepEqual(attachmentFromIntake({ file: { path: "porch/scan.pdf", name: "scan.pdf" } }), { path: "porch/scan.pdf", name: "scan.pdf" });
 });
@@ -324,7 +330,8 @@ test("wire ac: the actions seam rides the hub's JSON prefix with the identity be
     "the governance read rides the agent module's mount (/api/agent/workspace-governance, never the bare path)");
   assert.match(actionsSource, /`agent\/workspace-governance\/\$\{enc\(memberId\)\}\/quota`/
     , "the quota write rides its own route with { quotaBytes }");
-  // The intake upload rides the same one-connection JSON body pattern.
+  // The intake upload rides the one-connection raw-bytes lane (the name/
+  // mime/session in headers — PORCH-218); no multipart encoding anywhere.
   assert.doesNotMatch(actionsSource, /FormData/);
 });
 
