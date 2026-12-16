@@ -439,10 +439,10 @@ export class AgentEntity {
 	 * the four-way evaluation on its cadence, the checkpoint audit on its
 	 * milestones, and the refresh leg of the summarization pipeline.
 	 *
-	 * @param {{ text: string, topic?: string, session?: string, maxToolTurns?: number, onToken?: (delta: string) => void, onTool?: (event: { tool: string, ok: boolean, error: string | null, entry: object }) => void, onSteer?: () => Promise<Array<string | { text: string }>>, onSteered?: (entry: object) => void, onEvent?: (event: object) => void, signal?: AbortSignal, notes?: string[] }} input
+	 * @param {{ text: string, topic?: string, session?: string, maxToolTurns?: number, onToken?: (delta: string) => void, onTool?: (event: { tool: string, ok: boolean, error: string | null, entry: object }) => void, onSteer?: () => Promise<Array<string | { text: string }>>, onSteered?: (entry: object) => void, onEvent?: (event: object) => void, signal?: AbortSignal, notes?: string[], media?: { mime?: string, imageBase64: string, note?: string }[], trigger?: object }} input
 	 * @returns {Promise<{ text: string, provenance: object, toolsUsed: string[], stopped?: boolean, stopReason?: string, capped?: boolean }>}
 	 */
-	async runTurn({ text, topic = null, session, maxToolTurns = DEFAULT_MAX_TOOL_TURNS, onToken, onTool, onAgentEntry, onSteer, onSteered, onEvent, signal, notes, trigger }) {
+	async runTurn({ text, topic = null, session, maxToolTurns = DEFAULT_MAX_TOOL_TURNS, onToken, onTool, onAgentEntry, onSteer, onSteered, onEvent, signal, notes, media, trigger }) {
 		if ((text === undefined || text === null) && trigger == null) {
 			throw new TypeError("AgentEntity.runTurn: text required (or a structured trigger envelope)");
 		}
@@ -497,10 +497,21 @@ export class AgentEntity {
 		if ((topic !== null && topic !== undefined) && (typeof topic !== "string" || topic.trim().length === 0)) {
 			throw new TypeError("AgentEntity.runTurn: topic must be a non-empty string when given");
 		}
+		// PORCH-209: the turn's optional vision payload — the images a
+		// referenced post brought into the conversation. The loop carries it
+		// to the inference seam's `media` field verbatim and NEVER stores it:
+		// media exists only inside the turn being processed (it never enters
+		// the memory stream, never a context document, never a summary).
+		if (media !== undefined) {
+			if (!Array.isArray(media) || media.some((item) => !item || typeof item !== "object" || typeof item.imageBase64 !== "string" || !item.imageBase64)) {
+				throw new TypeError("AgentEntity.runTurn: media must be an array of { mime?, imageBase64 } image rows (base64 pixel payloads), or omitted");
+			}
+		}
 		if (session !== undefined && (typeof session !== "string" || session.trim().length === 0)) {
 			throw new TypeError("AgentEntity.runTurn: session must be a non-empty string");
 		}
 		const sid = session ?? SESSION_DEFAULT;
+		const turnMedia = Array.isArray(media) && media.length > 0 ? media : undefined;
 		// The active topic of record: the conversation's pointer, or a
 		// manual new topic when the caller named one explicitly (the
 		// runtime's boundary move — the outgoing topic enters the
@@ -582,6 +593,7 @@ export class AgentEntity {
 						sessionId: this.#runtime.sessionId,
 						messages,
 						tools: [],
+						...(turnMedia ? { media: turnMedia } : {}),
 						...(typeof onToken === "function" ? { onToken } : {}),
 					});
 					this.#noteProvenance(response);
@@ -619,6 +631,7 @@ export class AgentEntity {
 				sessionId: this.#runtime.sessionId,
 				messages,
 				tools: await this.#toolDescriptors(),
+				...(turnMedia ? { media: turnMedia } : {}),
 				...(typeof onToken === "function" ? { onToken } : {}),
 				...(signal ? { signal } : {}),
 				...(typeof onEvent === "function" ? { onRetry: (retry) => emit({ type: "provider_retry", ...retry }) } : {}),

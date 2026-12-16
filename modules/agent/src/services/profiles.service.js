@@ -75,7 +75,7 @@ export class ProfileService {
    * never a URL with credentials; native classes use the platform's own
    * runtime and carry none), memberSelectable default true.
    */
-  async define({ actorDid, isAdmin, name, providerClass, modelId, endpointRef = null, memberSelectable = true, safetyFields = {} } = {}) {
+  async define({ actorDid, isAdmin, name, providerClass, modelId, endpointRef = null, memberSelectable = true, safetyFields = {}, visionInput = false } = {}) {
     await requireAdmin({ actorDid, isAdmin, audit: this.audit, action: "profile-define" });
     const trimmed = typeof name === "string" ? name.trim() : "";
     if (!trimmed) return fail("E_NAME_REQUIRED", "A profile needs a name.");
@@ -108,6 +108,10 @@ export class ProfileService {
       modelId: modelId.trim(),
       memberSelectable: Boolean(memberSelectable),
       safetyFields,
+      // PORCH-209: the vision capability flag of record — the admin declares
+      // the model's image-input support at definition; an undeclared profile
+      // never receives reference-resolved media.
+      visionInput: Boolean(visionInput),
       createdAt: this.now(),
       createdBy: actorDid,
     };
@@ -115,7 +119,7 @@ export class ProfileService {
     await this.audit.record({
       type: "profile-defined",
       actorIdentityRef: actorDid,
-      detail: { profileId: profile._id, name: trimmed, providerClass, modelId: profile.modelId, memberSelectable: profile.memberSelectable },
+      detail: { profileId: profile._id, name: trimmed, providerClass, modelId: profile.modelId, memberSelectable: profile.memberSelectable, visionInput: profile.visionInput },
     });
     this.#publish({ type: "profile-changed", profileId: profile._id });
     return profile;

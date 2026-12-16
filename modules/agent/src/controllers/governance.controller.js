@@ -79,6 +79,7 @@ export class GovernanceController {
         endpointRef: body.endpointRef ?? null,
         memberSelectable: body.memberSelectable,
         safetyFields: body.safetyFields,
+        visionInput: body.visionInput,
       });
     });
   };

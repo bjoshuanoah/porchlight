@@ -47,6 +47,7 @@ import { AgentRuntime, SESSION_DEFAULT, WAKE_TRIGGER_KIND } from "@porchlight/ag
 import { fail } from "./errors.js";
 import { agentProjection } from "./agents.service.js";
 import { BACKBONE_TOOL_NAMES } from "../tools/backbone-tools.js";
+import { MAX_TURN_MEDIA_ITEMS, postReferencesOf, turnMediaRowsOf, visionNotesOf } from "./vision.js";
 
 /**
  * PORCH-168: the honest-capability law of record — the standing context
@@ -314,9 +315,16 @@ export class ConversationService {
   *     provenance (source/jobId from the trigger envelope when the turn
   *     rode one). Absent → nothing notifies (a hub that never wires the
   *     seam sits honestly silent); the call never errors the settled turn.
+  *   vision?: { resolvePostMedia: ({ did: string, postId: string }) => Promise<object | null> } | null,
+  *     PORCH-209: the social module's vision media surface — the member-
+  *     scoped read path behind the turn-time media resolution step. A
+  *     member-referenced post id grants exactly one read as that member
+  *     (their scopes gate it; nothing resolves without a reference, and no
+  *     browse/scan/list surface exists). Absent → referenced posts still
+  *     resolve nothing, and the turn says so honestly (never silent).
   * }} deps
   */
-  constructor({ inference, backend, agents, resolution, provenance, tools = null, authority = null, emit = null, curate = null, loopCap = null, memberNames = null, attachmentNotes = null, household = null, migrated = null, backbone = null, notifyAgentEntry = null }) {
+  constructor({ inference, backend, agents, resolution, provenance, tools = null, authority = null, emit = null, curate = null, loopCap = null, memberNames = null, attachmentNotes = null, household = null, migrated = null, backbone = null, notifyAgentEntry = null, vision = null }) {
     if (!agents || typeof agents.forMember !== "function") {
       throw new TypeError("ConversationService: the member agent entity service is required — creation gates the conversation");
     }
@@ -356,6 +364,10 @@ export class ConversationService {
     // PORCH-207: the settled agent-entry notification seam (the general
     // agent-message law) — one emission point per settled reply.
     this.#notifyAgentEntry = typeof notifyAgentEntry === "function" ? notifyAgentEntry : null;
+    // PORCH-209: the vision media surface behind the turn-time resolution
+    // step — one member-scoped read per referenced post, nothing without a
+    // reference. Absent → the honest unwired note rides instead.
+    this.#vision = vision ?? null;
     // The user-entry emission rides the first inference call of the turn —
     // the runtime appends the member's input itself (the loop of record),
     // and by the time the seam opens, the honest entry (its own id, time,
@@ -437,6 +449,13 @@ export class ConversationService {
 
   /** PORCH-207: the settled agent-entry notification seam (absent → nothing notifies). */
   #notifyAgentEntry;
+
+  /**
+   * PORCH-209: the social module's vision media surface behind the
+   * turn-time media resolution step (absent → referenced posts resolve
+   * nothing, noted honestly — never silent).
+   */
+  #vision;
 
   /** The workspace intake's turn hand-off note builder (PORCH-190). */
   #attachmentNotes;
@@ -879,6 +898,13 @@ export class ConversationService {
 
   async #runTurn({ did, text, session, onEvent, guided = false, guidedKey = null, attachmentNotes = [], timezone = null, firstChat = false, trigger = null, directiveNotes = [] }) {
     const turnId = randomUUID();
+    // PORCH-209: the turn-time media resolution step. The member's message
+    // is the only grant: each referenced post id resolves exactly one read
+    // through the social module's member-scoped surface, and with no
+    // reference nothing resolves on any path. The resolved media rides the
+    // turn's inference request as base64 rows and never persists — never a
+    // memory entry, never a context document beyond this turn.
+    const visionPlan = await this.#resolveVision(did, text);
     const entity = this.#runtime.agentFor(did);
     // PORCH-184: the identity line resolves the agent's name from the
     // entity of record at turn composition (a rename carries from here on).
@@ -942,6 +968,11 @@ export class ConversationService {
     // law (no description, no migration row, first exchange).
     if (firstChat) notes.push(FIRST_CHAT_LAW);
     notes.push(...attachmentNotes);
+    // PORCH-209: the media resolution outcome's notes ride the turn's
+    // composition (what resolved and how to treat it, what the member's
+    // access refused, what could not be read) — the media itself rides the
+    // inference request, never these notes, never the stream.
+    notes.push(...visionPlan.notes);
     // PORCH-194: the member's browser timezone rides the turn's
     // context (the client sends it with its messages) — a scheduled
     // job they ask for interprets its schedule in this zone, never a
@@ -999,6 +1030,9 @@ export class ConversationService {
         // precomputed into `notes` (with the backbone block's recorded
         // position for the same-turn invalidation).
         notes,
+        // PORCH-209: the turn's resolved vision payload (base64 rows) rides
+        // the loop's pass-through to the inference seam — never stored.
+        ...(visionPlan.media.length > 0 ? { media: visionPlan.media } : {}),
         // PORCH-181 ac-4: the cap of record — configurable per member
         // (the option may resolve live); null rides the loop's default 50.
         ...(this.#loopCap !== null ? { maxToolTurns: await this.#loopCap(did) } : this.#loopCapNumber !== null ? { maxToolTurns: this.#loopCapNumber } : {}),
@@ -1120,6 +1154,80 @@ export class ConversationService {
       }
     }
     return settled;
+  }
+
+  /**
+   * PORCH-209: the turn-time media resolution step. The member's message is
+   * read for post references (the reference token grammar of record is the
+   * post id of record itself, bare or inside its /posts deep link); every
+   * resolved reference is the grant for exactly one read of that post as
+   * the member through the injected vision surface — the member's own
+   * scopes gate the read (delegation law: the agent's sight structurally
+   * cannot exceed the member's vision), and with no reference NOTHING
+   * resolves on any path (the no-browse law: this is a read of the member's
+   * own words, never a listing, a search, or a scan of anything).
+   *
+   * Outcome shape: `media` — the turn's base64 rows for the inference
+   * request, truncated at the turn cap; `notes` — the honest outcome lines
+   * the turn's composition carries (what resolved, what the member's access
+   * refused, what could not be read, the unwired or capped states). The
+   * media itself NEVER rides a note, never persists anywhere.
+   * @returns {Promise<{ media: Array<{ mime: string, imageBase64: string }>, notes: string[] }>}
+   */
+  async #resolveVision(did, text) {
+    const refs = postReferencesOf(text);
+    if (refs.length === 0) return { media: [], notes: [] };
+    if (!this.#vision || typeof this.#vision.resolvePostMedia !== "function") {
+      // Fail honest, not silent: the member referenced posts and no
+      // resolution path is wired on this hub.
+      return { media: [], notes: visionNotesOf({ unwired: true }) };
+    }
+    const media = [];
+    const resolved = [];
+    const unread = [];
+    const unresolvable = [];
+    const noMedia = [];
+    let truncated = false;
+    for (const postId of refs) {
+      if (media.length >= MAX_TURN_MEDIA_ITEMS) {
+        truncated = true;
+        break;
+      }
+      const result = await this.#vision.resolvePostMedia({ did, postId });
+      if (!result) {
+        unresolvable.push(postId);
+        continue;
+      }
+      const items = Array.isArray(result.media) ? result.media : [];
+      const broken = items.filter((item) => item?.unreadable);
+      if (broken.length === items.length && items.length > 0) {
+        unread.push({ postId, reason: broken.map((item) => item.reason ?? "unreadable").join(", ") });
+        continue;
+      }
+      const { rows, truncated: capped } = turnMediaRowsOf(items, { max: MAX_TURN_MEDIA_ITEMS - media.length });
+      if (capped) truncated = true;
+      if (rows.length === 0) {
+        // A real post under the member's access that holds no photos or
+        // videos: nothing to see, said plainly (never invented).
+        noMedia.push(postId);
+        continue;
+      }
+      media.push(...rows);
+      resolved.push({
+        postId,
+        images: items.filter((item) => item?.kind === "image" && !item?.unreadable).length,
+        videos: items.filter((item) => item?.kind === "video" && !item?.unreadable).length,
+        frames: items
+          .filter((item) => item?.kind === "video" && !item?.unreadable)
+          .reduce((count, item) => count + (Array.isArray(item?.frames) ? item.frames.length : 0), 0),
+      });
+    }
+    const notes = [...visionNotesOf({ resolved, unread, unresolvable, truncated })];
+    if (noMedia.length > 0) {
+      const suffix = noMedia.length === 1 ? " resolved and carries no photos or videos" : " resolved and carry no photos or videos";
+      notes.push(`Referenced post${noMedia.length === 1 ? "" : "s"} ${noMedia.join(", ")}${suffix} — describe their words only, and invent no media.`);
+    }
+    return { media, notes };
   }
 
   /**

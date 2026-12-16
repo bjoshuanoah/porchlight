@@ -275,3 +275,75 @@ export async function encodeVideoPoster(originalBytes, source, targetWidth) {
     return { bytes, width: shape.width, height: shape.height, contentType: "image/jpeg" };
   });
 }
+
+/**
+ * PORCH-209 (vision on referenced media): the frame count a clip carries
+ * into the agent's turn — spread across the clip's timeline, density
+ * extras at longer durations, capped at six (the build frame-plan decision:
+ * 3 frames reads a short clip like photos, long clips earn up to three
+ * extra spread samples; never a raw video pass).
+ * @param {number|null} durationSeconds
+ * @returns {number}
+ */
+export function visionFrameCount(durationSeconds) {
+  const seconds = Number.isFinite(durationSeconds) && durationSeconds > 0 ? durationSeconds : 0;
+  if (seconds <= 12) return 3;
+  if (seconds <= 60) return 4;
+  if (seconds <= 300) return 5;
+  return 6;
+}
+
+/**
+ * The seek timestamps of the frame plan: evenly spread from the clip's
+ * start to just before its end (the last frame's seek avoids the tail).
+ * @param {number|null} durationSeconds
+ * @param {number} count
+ * @returns {number[]}
+ */
+export function visionFrameTimes(durationSeconds, count) {
+  const duration = Math.max(0, Number(durationSeconds) || 0);
+  const n = Math.max(1, Math.min(12, Math.round(Number(count) || 1)));
+  const last = Math.max(0, duration - 0.05);
+  if (n === 1) return [duration > 0 ? last / 2 : 0];
+  return Array.from({ length: n }, (_, index) => (last * index) / (n - 1));
+}
+
+/**
+ * Sample a playable video's agent-vision frames (PORCH-209): the clip's
+ * timeline spread reads like photos — one JPEG per planned seek, extracted
+ * hub-side with the pipeline's bundled ffmpeg. The playable's bytes never
+ * return; frames are the only product (a failing seek's frames skip to the
+ * encoder's honest failure — undecodable media never fakes pixels).
+ * @param {Buffer} playableBytes the playable rendition's bytes
+ * @param {{ durationSeconds?: number | null }} source
+ * @returns {Promise<Array<{ bytes: Buffer, contentType: "image/jpeg" }>>}
+ */
+export async function sampleVisionFrames(playableBytes, { durationSeconds = null } = {}) {
+  const seconds = Number.isFinite(Number(durationSeconds)) && Number(durationSeconds) > 0 ? Number(durationSeconds) : null;
+  const count = seconds != null ? visionFrameCount(seconds) : 3;
+  const times = seconds != null ? visionFrameTimes(seconds, count) : Array.from({ length: count }, (_, index) => index);
+  const seekArgs = (input, output, seek) => [
+    "-hide_banner", "-loglevel", "error", "-y",
+    "-ss", String(seek), "-i", input,
+    "-frames:v", "1",
+    "-q:v", "3", output,
+  ];
+  return withVideoSpooled(playableBytes, async (input, dir) => {
+    const frames = [];
+    for (const [index, seek] of times.entries()) {
+      const output = join(dir, `frame-${index}.jpg`);
+      try {
+        await runBin(ffmpegPath(), seekArgs(input, output, seek), { timeoutMs: 120_000 });
+      } catch {
+        // A seek past a very short clip can fail; retry from frame 0 so a
+        // plan whose tail exceeds the container still reads its frames.
+        await runBin(ffmpegPath(), seekArgs(input, output, 0), { timeoutMs: 120_000 });
+      }
+      const bytes = await readFile(output).catch(() => null);
+      if (!bytes || bytes.length === 0) continue;
+      frames.push({ bytes, contentType: "image/jpeg" });
+    }
+    if (frames.length === 0) throw undecodable();
+    return frames;
+  });
+}

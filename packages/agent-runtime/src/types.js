@@ -38,6 +38,7 @@
  *   sessionId: string,
  *   messages: { role: string, content: string }[],
  *   tools: { name: string, description?: string }[],
+ *   media?: { mime?: string, imageBase64: string, note?: string }[],
  *   onToken?: (delta: string) => void,
  * }) => Promise<InferenceResponse>} complete
  *   When `onToken` is present the provider MAY stream: call it with each
@@ -45,6 +46,12 @@
  *   here — the settled response is the record of record, the stream only
  *   renders live. Absent (or when the provider does not stream), the
  *   settled response is the whole answer with no streaming.
+ *   `media` (PORCH-209) is the turn's optional vision payload — the images
+ *   the acting member brought into the conversation via a referenced post.
+ *   The loop carries it to the seam and NEVER stores it: media exists only
+ *   inside the turn being processed, so it rides the request only, never a
+ *   memory entry, never a context document. The provider decides how (or
+ *   whether) the resolved model consumes it.
  */
 
 /**

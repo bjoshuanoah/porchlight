@@ -9,6 +9,7 @@ import {
   encodeImageRendition,
   encodeVideoPlayable,
   encodeVideoPoster,
+  sampleVisionFrames,
 } from "./rendition.encoder.js";
 
 /**
@@ -657,6 +658,118 @@ export class MediaService {
       detail: { mediaId, bytes: original.bytes },
     });
     return { mediaId, contentType: original.contentType, sha256: original.sha256, bytes };
+  }
+
+  /**
+   * PORCH-209 (vision on referenced media): the agent-vision read of ONE
+   * referenced media item as the acting member — the same read law the
+   * member's own serving paths carry, never a special agent path: origin
+   * containment (a foreign media id simply does not exist here), the
+   * tombstone hold (deleted media never renders during the restore window),
+   * and volume readiness all ride exactly as serveRendition carries them.
+   * Images resolve at their served rendition rung (falling back to the
+   * widest available, else the original bytes), video resolves through its
+   * playable rendition's bytes ONLY — raw video files never leave this
+   * read; the frames are sampled from it and the playable bytes are never
+   * returned to the caller's payload.
+   * @returns {Promise<{ kind: "image", mediaId, mime, imageBase64, width, height } | { kind: "video", mediaId, playableBytes: Buffer, durationMs: number|null, width, height }>}
+   */
+  async readVisionMedia({ networkId, mediaId, imageRung = null } = {}) {
+    await this.volume.assertReady();
+    // Containment is the lookup: a media id of another origin reads the
+    // same way a missing one does (the agent sees only what the member sees).
+    const original = await this.assets.findOne({ _id: mediaId });
+    if (!original || original.networkId !== networkId || original.kind !== "original") {
+      throw typedError("E_MEDIA_NOT_FOUND", MESSAGES.E_MEDIA_NOT_FOUND);
+    }
+    // PORCH-093: a tombstone-held original never resolves on any media read
+    // surface during the restore window.
+    if (await this.#heldByTombstone(networkId, mediaId)) {
+      throw typedError("E_MEDIA_NOT_FOUND", MESSAGES.E_MEDIA_NOT_FOUND);
+    }
+    const kind = mediaRefKind(original.contentType);
+    if (kind !== "photo" && kind !== "video") {
+      // Audio and unkind attachments are not what vision looks at: the read
+      // refuses as unknown, never approximates.
+      throw typedError("E_MEDIA_NOT_FOUND", MESSAGES.E_MEDIA_NOT_FOUND);
+    }
+    const selfHealIfStale = async () => {
+      const rows = await this.#renditionRows(networkId, mediaId);
+      if (rows.some((row) => row.format !== RENDITION_FORMAT_V2)) {
+        await this.#selfHealArchive(original);
+        return this.#renditionRows(networkId, mediaId);
+      }
+      return rows;
+    };
+    if (kind === "photo") {
+      const rows = await selfHealIfStale().catch(() => []);
+      const targetWidth = imageRung ?? this.renditionRungs.image?.album ?? null;
+      const candidates = rows
+        .filter((row) => row.renditionKind && !RENDITION_KINDS_VIDEO.has(row.renditionKind) && Number.isFinite(row.width) && row.width > 0)
+        .sort((a, b) => b.width - a.width);
+      // The served-rendition law (PRD 13 frame plan): images enter at their
+      // served rendition — the album rung of record, else the widest the
+      // archive actually holds, else the original bytes as-is.
+      const picked =
+        (targetWidth ? candidates.find((row) => row.width === targetWidth) : null) ??
+        candidates[0] ??
+        null;
+      if (picked) {
+        const bytes = await this.blobs.get(picked.blobKey);
+        if (bytes === null) throw typedError("E_BLOB_MISSING", MESSAGES.E_BLOB_MISSING);
+        return {
+          kind: "image",
+          mediaId,
+          mime: picked.contentType,
+          imageBase64: bytes.toString("base64"),
+          width: picked.width ?? null,
+          height: picked.height ?? null,
+        };
+      }
+      return {
+        kind: "image",
+        mediaId,
+        mime: original.contentType,
+        imageBase64: await this.#originalBytes(original),
+        width: original.width ?? null,
+        height: original.height ?? null,
+      };
+    }
+    // Video: the playable rendition's bytes, never the original (the
+    // vision pane samples its frames; no raw video is ever passed on).
+    const rows = await selfHealIfStale().catch(() => []);
+    const playable = rows.find((row) => row.renditionKind === "playable");
+    if (!playable) {
+      throw typedError("E_RENDITION_NOT_FOUND", MESSAGES.E_RENDITION_NOT_FOUND);
+    }
+    const bytes = await this.blobs.get(playable.blobKey);
+    if (bytes === null) throw typedError("E_BLOB_MISSING", MESSAGES.E_BLOB_MISSING);
+    return {
+      kind: "video",
+      mediaId,
+      playableBytes: bytes,
+      durationMs: mediaGeometry(original).durationMs,
+      width: playable.width ?? null,
+      height: playable.height ?? null,
+    };
+  }
+
+  /**
+   * The agent-vision frame sampling of one video read's playable bytes —
+   * base64 pixel rows in timeline order (the turn payload consumes strings).
+   */
+  async sampleVisionFramesFor(view) {
+    const frames = await sampleVisionFrames(view.playableBytes, {
+      durationSeconds: view.durationMs == null ? null : view.durationMs / 1000,
+    });
+    return frames.map((frame) => frame.bytes.toString("base64"));
+  }
+
+  /** The byte read behind an image fallback (the original's blob). */
+  async #originalBytes(original) {
+    const bytes = await this.blobs.get(original.blobKey);
+    if (bytes === null) throw typedError("E_BLOB_MISSING", MESSAGES.E_BLOB_MISSING);
+    return bytes.toString("base64");
   }
 
   /** The asset record for a media id at the session's origin (not bytes). */

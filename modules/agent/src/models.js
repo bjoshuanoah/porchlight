@@ -85,6 +85,14 @@ export const agentModels = {
        * explicit, rendered preference).
        */
       safetyFields: { type: "object" },
+      /**
+       * visionInput (PORCH-209): whether this profile's resolved model
+       * accepts image input. Default false (an undeclared capability is
+       * never used): a profile whose member references a post resolves NO
+       * media into its prompt, and the loop directs the plainly-worded
+       * "can't take a look" answer instead — never silent, never invented.
+       */
+      visionInput: { type: "boolean" },
       createdAt: { type: "string" },
       /** Actor DID of the admin who defined the profile. */
       createdBy: { type: "string" },

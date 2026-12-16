@@ -21,6 +21,18 @@ import { fail, typed } from "../services/errors.js";
 
 export const PROFILE_PROVIDER_NAME = "porchlight-profile-router";
 
+/**
+ * PORCH-209: the loop-supplied direction a turn carries when the member
+ * referenced post media but the resolved profile's model does not accept
+ * image input. The resolution step skipped passing the media (it never
+ * reaches the prompt); this direction rides the turn's context in its
+ * place so the answer NEVER fails silently and NEVER invents content about
+ * media it could not see — the plain family-facing "can't take a look"
+ * class of record, supplied by the loop, never invented per-turn.
+ */
+export const NON_VISION_MEDIA_DIRECTIVE =
+  "The member referenced media from one or more posts, but your current model cannot receive images, so none were shown to you. Answer plainly that you cannot take a look at photos or videos right now, and ask them to describe it if they want help. Never invent, guess, or imply anything about what the media contains.";
+
 /** The one default agent type on the hub (Porchlight Agent TS 1: per member, a household-member agent). */
 export const AGENT_TYPE_HOUSEHOLD_MEMBER = "household-member";
 
@@ -89,11 +101,23 @@ export function createProfileInferenceProvider({ resolve, providers, provenance,
         // The seam request the per-class provider receives: identity rides every
         // call, plus the profile's inference context (model, and the endpoint
         // REFERENCE only — refs resolve in the server's secrets handling).
+        // PORCH-209: the turn's vision payload rides ONLY when the resolved
+        // profile declares image input (visionInput). A non-vision profile
+        // receives no media structurally and carries the loop's plain
+        // "can't take a look" direction instead — the model is never handed
+        // pixels it cannot accept, and never answers silently.
+        const turnMedia = Array.isArray(request.media) ? request.media : [];
+        const mediaAccepted = turnMedia.length > 0 && profile.visionInput === true;
         const call = {
           memberId: request.memberId,
           sessionId: request.sessionId ?? null,
-          messages: request.messages ?? [],
+          messages: mediaAccepted
+            ? request.messages ?? []
+            : turnMedia.length > 0
+              ? [...(request.messages ?? []), { role: "system", content: NON_VISION_MEDIA_DIRECTIVE }]
+              : request.messages ?? [],
           tools: request.tools ?? [],
+          ...(mediaAccepted ? { media: turnMedia } : {}),
           modelId: profile.modelId,
           endpointRef: profile.endpointRef ?? null,
           profileId: profile._id,
