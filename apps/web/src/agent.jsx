@@ -927,11 +927,14 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
   const [intakeBusy, setIntakeBusy] = useState(false);
   const [intakeError, setIntakeError] = useState("");
   // PORCH-212: the left panel's tab of record — conversations, jobs, or
-  // workspace (projects renders beside the three; its tab rides the same
-  // one-at-a-time tab state). The deep links seed it (/agent/workspace,
-  // /agent/jobs, /agent/projects open the surface with that tab active
-  // and every refresh keeps it; the URL is the tab's state of record).
-  const [panel, setPanel] = useState(() => (workspaceActive ? "workspace" : jobsActive ? "jobs" : projectsActive ? "projects" : "conversations"));
+  // workspace (the ruled one-at-a-time tab state). PORCH-222 (the Dec 16
+  // reshape): the projects panel is the default active panel on ENTRY
+  // (the promoted main tab, both forms); the member still lands in the
+  // conversation's live context (the entry law unchanged). The deep links
+  // seed it (/agent/workspace, /agent/jobs, /agent/projects open the
+  // surface with that tab active and every refresh keeps it; the URL is
+  // the tab's state of record).
+  const [panel, setPanel] = useState(() => (workspaceActive ? "workspace" : jobsActive ? "jobs" : projectsActive ? "projects" : "projects"));
   // PORCH-194: the member jobs — the jobs list of record and the
   // management state (one action at a time; the row editor's busy fact).
   const [jobsRows, setJobsRows] = useState(null);
@@ -975,12 +978,13 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
 
   // The deep links of record: /agent/workspace, /agent/jobs, and
   // /agent/projects open the surface with that tab active and every
-  // refresh preserves it; leaving the deep link returns the home base
-  // (conversations). The URL rides the surface's own history, and PORCH-
-  // 212's tab model keeps the one-at-a-time law by construction — exactly
-  // one tab is active, the conversation stream is home base.
+  // refresh preserves it; leaving the deep link returns the projects tab
+  // (the default active panel of record — the Dec 16 reshape). The URL
+  // rides the surface's own history, and the tab model keeps the one-at-
+  // a-time law by construction — exactly one tab is active, the
+  // conversation stream is home base.
   useEffect(() => {
-    setPanel(workspaceActive ? "workspace" : jobsActive ? "jobs" : projectsActive ? "projects" : "conversations");
+    setPanel(workspaceActive ? "workspace" : jobsActive ? "jobs" : projectsActive ? "projects" : "projects");
   }, [workspaceActive, jobsActive, projectsActive]);
 
   // The tab select of record: one URL per tab (the URL is the tab's state
@@ -1097,24 +1101,35 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
     }
   };
 
-  const addProjectConversation = async (projectId, conversationId) => {
-    if (!projectId || !conversationId) return;
-    setProjectsBusy({ projectId });
-    try {
-      await actions.addProjectConversation?.(projectId, conversationId);
-      await reloadProjects();
-    } catch (failure) {
-      setProjectsError(messageOf(failure));
-    } finally {
-      setProjectsBusy(null);
+  // PORCH-222: the membership move of record — ONE handler for every
+  // re-file (the drag, the kebab menus, the add pickers). A target
+  // project re-files into it; no target unfiles to General. The write
+  // rides the audited membership move on the hub (the same write path the
+  // agent's self-management moves ride); the conversation's CURRENT
+  // project resolves from the member's own rows so the DELETE-unfile
+  // carries its old section (the hub ignores the stale id — the unfile is
+  // the move's own semantics).
+  const moveProjectConversation = async (conversationId, projectId) => {
+    if (!conversationId) return;
+    const current = (projectsRows ?? []).find(
+      (row) => (Array.isArray(row?.conversations) ? row.conversations : [])
+        .some((member) => member?.id === conversationId),
+    );
+    if (projectId != null) {
+      setProjectsBusy({ projectId });
+    } else if (current?.id) {
+      setProjectsBusy({ projectId: current.id });
+    } else {
+      setProjectsBusy({ projectId: null });
     }
-  };
-
-  const removeProjectConversation = async (projectId, conversationId) => {
-    if (!projectId || !conversationId) return;
-    setProjectsBusy({ projectId });
     try {
-      await actions.removeProjectConversation?.(projectId, conversationId);
+      if (projectId != null) {
+        await actions.addProjectConversation?.(projectId, conversationId);
+      } else if (current?.id) {
+        await actions.removeProjectConversation?.(current.id, conversationId);
+      } else {
+        // Already unfiled: nothing moves, the rows re-read unchanged.
+      }
       await reloadProjects();
     } catch (failure) {
       setProjectsError(messageOf(failure));
@@ -1595,18 +1610,41 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
 
   // PORCH-212: the projects panel's wiring of record — the list, the
   // member's conversations (the add picker's candidates), and the create +
-  // membership affordances.
+  // membership affordances. PORCH-222 (the Dec 16 reshape): the re-file
+  // write of record is ONE audited membership move — the drag, the kebab
+  // menus, and the add pickers all call moveProjectConversation (the same
+  // write path the agent's self-management rides); conversation opens ride
+  // the deep-link family; the mirror rides the per-project workspace
+  // browsers (the combined panel).
   const projects = {
     rows: projectsRows,
     conversations: conversations ?? [],
+    mirror: workspaceMirror,
     loading: projectsLoading,
     error: projectsError,
     busy: projectsBusy,
     onCreate: (name) => createProjectRow(name),
-    onAddConversation: (projectId, conversationId) => addProjectConversation(projectId, conversationId),
-    onRemoveConversation: (projectId, conversationId) => removeProjectConversation(projectId, conversationId),
+    onMoveConversation: (conversationId, projectId) => void moveProjectConversation(conversationId, projectId),
+    onOpenConversation: (conversationId) => selectConversation(conversationId),
     onReload: () => void reloadProjects(),
+    onFileAction: (path, mode, name) => void workspaceFileAction(path, mode, name),
   };
+
+  // PORCH-222: the current-context resolution — the open conversation's
+  // project of record, resolved client-side from the member's own projects
+  // rows (the read-time membership projection; nothing mints, nothing
+  // re-files). The indicator rides the chat header (an unfiled conversation
+  // renders nothing); the map rides the conversations rows' project-name
+  // pills (unfiled rows carry none), display-only both.
+  const contextProject = (projectsRows ?? []).find(
+    (row) => (Array.isArray(row?.conversations) ? row.conversations : [])
+      .some((member) => member?.id === (conversation?.sessionId ?? null)),
+  ) ?? null;
+  const projectByConversation = new Map(
+    (projectsRows ?? []).flatMap((row) => (Array.isArray(row?.conversations) ? row.conversations : [])
+      .filter((member) => member?.id)
+      .map((member) => [member.id, { name: row.name, projectId: row.id }])),
+  );
 
   return agent ? (
     <AgentChatSurface
@@ -1623,6 +1661,8 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
       unreadIds={unreadIds}
       respondingIds={respondingIds}
       curateBusy={curateBusy}
+      contextProject={contextProject}
+      projectByConversation={projectByConversation}
       workspace={workspace}
       jobs={jobs}
       projects={projects}
