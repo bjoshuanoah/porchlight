@@ -1,12 +1,15 @@
 // PORCH-212: the member agent surface of record — the driftless chat
 // experience rendered family-worded on the hub, carrying the Dec 15 chrome
-// amendment: the top header row is EXIT AFFORDANCE, AGENT'S NAME, TOPICS
-// LIST, in that order, on BOTH forms (the desktop exit affordance is the
-// porchlight icon — a home icon is the acceptable alternate form — and
-// mobile keeps the back button; it is a form change, never a function
-// change: the icon exits to the app and restores the main nav exactly as
-// the back button did). No hamburger, jobs icon, or workspace icon renders
-// in the header row on either form, and no member or owner label renders
+// amendment as amended Dec 16: the top header row is EXIT AFFORDANCE,
+// (MOBILE) PANEL OPENER, AGENT'S NAME, TOPICS LIST right-justified, in
+// that order, on BOTH forms (the exit affordance is the porchlight icon —
+// a home icon is the acceptable alternate form — on both forms; the mobile
+// back arrow was replaced with the app logo; it is a form change, never a
+// function change: the icon exits to the app and restores the main nav
+// exactly as the back button did). On mobile the hamburger rides IN the
+// header row, right next to the logo — never floating — and is the opener
+// for the left panel's drawer. No jobs icon or workspace icon renders in
+// the header row on either form, and no member or owner label renders
 // beside the agent's name (the conversation header carries the agent name
 // alone; ownership labels stay on roster, settings, and assignment
 // surfaces). The left panel carries the three surface tabs — conversations,
@@ -14,8 +17,10 @@
 // the panel content one at a time; the projects tab (the Dec 15 projects
 // of record) renders beside the three as the ruled panel placement. The
 // conversations tab is home base and returns the stream; on mobile the
-// hamburger opens the left panel as the drawer and carries no content of
-// its own. The header row persists through panel swaps and message scroll.
+// header hamburger opens the left panel as the drawer and carries no
+// content of its own; the drawer's conversation list runs full width with
+// no minimize/show-hide chrome (the tabs are the panel's only nav).
+// The header row persists through panel swaps and message scroll.
 // The two-pane anatomy, the conversation stream, and the pinned composer
 // ride unchanged. Chat mode drops the app's main navigation (the
 // main-nav-drop ruling). Platform machinery renders nowhere (projects are
@@ -23,7 +28,6 @@
 // are the named exclusions and ride nowhere.
 import React, { useEffect, useState } from "react";
 import { Alert, Box, Drawer, IconButton, Stack, Typography, useMediaQuery } from "@mui/material";
-import ArrowBack from "@mui/icons-material/ArrowBack";
 import MenuRounded from "@mui/icons-material/MenuRounded";
 // PORCH-190/194 (their glyphs carry): the ruled panel tabs — conversations,
 // the jobs/todos calendar (the build-time design call of record), the
@@ -39,8 +43,9 @@ import CalendarMonthOutlined from "@mui/icons-material/CalendarMonthOutlined";
 // a build-time mockup call riding PORCH-190/194's trail; the workspaces
 // glyph ships as the standing candidate).
 import WorkspacesOutlined from "@mui/icons-material/WorkspacesOutlined";
-// PORCH-212: the desktop exit affordance — the porchlight brand icon (the
-// ruled form of record; a home icon would be the alternate).
+// PORCH-212: the exit affordance — the porchlight brand icon on BOTH
+// forms (the mobile back arrow was replaced with the app logo, Dec 16;
+// a home icon would be the alternate). Same exit function everywhere.
 import { LampMark } from "./brand.jsx";
 import ConversationSidebar from "./agent-chat-sidebar.jsx";
 import MessageList from "./agent-chat-list.jsx";
@@ -162,27 +167,36 @@ function PanelContent({ active, conversationsProps, workspace, jobs, projects })
   return <ConversationSidebar {...conversationsProps} panel />;
 }
 
-/** The sticky header row (the chrome of record — the Dec 15 amendment):
- * the exit affordance, the agent's name, the topics list, left to right,
- * BOTH forms. The exit affordance is the back button on mobile and the
- * porchlight brand icon on desktop (the ruled form; a home icon is the
- * acceptable alternate) — the form ruling, never a function change: it
- * exits to the app restoring the main nav on both forms. No hamburger, no
- * jobs icon, no workspace icon, and no member or owner label render beside
- * the agent's name: the header carries the agent name alone. The row
- * persists through panel swaps and message scroll. */
-function SurfaceHeader({ agent, topicRows, busy, onPickTopic, onCurate, onExit, mobile }) {
+/** The sticky header row (the chrome of record — the Dec 15 amendment,
+ * amended again Dec 16): the exit affordance, the (mobile) panel opener,
+ * the agent's name, and the topics list right-justified, in that order,
+ * BOTH forms. The exit affordance is the porchlight brand icon on BOTH
+ * forms (the mobile back arrow was replaced with the app logo; a home
+ * icon is the acceptable alternate) — the form ruling, never a function
+ * change: it exits to the app restoring the main nav on both forms. On
+ * mobile the hamburger rides IN the header row, right next to the logo —
+ * never floating — and is the opener for the left panel (no content of
+ * its own). No jobs icon, no workspace icon, and no member or owner label
+ * render beside the agent's name: the header carries the agent name
+ * alone. The row persists through panel swaps and message scroll. */
+function SurfaceHeader({ agent, topicRows, busy, onPickTopic, onCurate, onExit, onOpenPanel, mobile }) {
   return (
     <Box data-testid="chat-conversation-header" sx={{
       position: "sticky", top: 0, zIndex: 2, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1,
-      px: { xs: "8px", sm: "12px" }, py: "8px", pl: { xs: "44px", sm: "12px" }, overflow: "hidden", minWidth: 0,
+      px: { xs: "8px", sm: "12px" }, py: "8px", overflow: "hidden", minWidth: 0,
       borderBottom: "1px solid", borderColor: "divider", bgcolor: "background.paper",
     }}>
       <Stack direction="row" spacing={0.5} alignItems="center" sx={{ minWidth: 0, flex: 1 }}>
         <IconButton size="small" data-testid="chat-exit" aria-label="Leave the conversation" onClick={onExit}
           sx={{ flexShrink: 0 }}>
-          {mobile ? <ArrowBack fontSize="small" /> : <LampMark size={18} sx={{ display: "block" }} />}
+          <LampMark size={18} sx={{ display: "block" }} />
         </IconButton>
+        {mobile && (
+          <IconButton size="small" data-testid="panel-hamburger" aria-label="Open the left panel" onClick={onOpenPanel}
+            sx={{ flexShrink: 0 }}>
+            <MenuRounded fontSize="small" />
+          </IconButton>
+        )}
         <Typography variant="subtitle1" noWrap sx={{ fontWeight: 600, flexShrink: 0 }}>
           {agent?.name ?? "Agent"}
         </Typography>
@@ -194,14 +208,15 @@ function SurfaceHeader({ agent, topicRows, busy, onPickTopic, onCurate, onExit, 
 
 /**
  * The two-pane chat surface of record, carrying the Dec 15 chrome
- * amendment. Desktop: the left panel (the ruled icon tabs at its top, the
- * active tab's content below — conversations home base) beside the
- * conversation column. Mobile: the ruled mobile floor — the header row
- * (exit affordance, agent name, topics), the floating hamburger (the panel
- * opener; it carries no content of its own), the drawer carrying the same
- * panel (tabs + content), the message stream, and the composer pinned to
- * the pane's bottom edge. The whole height is the real viewport (dvh):
- * the composer is never scrolled out of view.
+ * amendment as amended Dec 16. Desktop: the left panel (the ruled icon
+ * tabs at its top, the active tab's content below — conversations home
+ * base) beside the conversation column. Mobile: the ruled mobile floor —
+ * the header row ([logo exit affordance, hamburger,] agent name,
+ * topics), the header hamburger opening the drawer that carries the same
+ * panel (tabs + content, the conversation list full width, no minimize
+ * chrome), the message stream, and the composer pinned to the pane's
+ * bottom edge. The whole height is the real viewport (dvh): the composer
+ * is never scrolled out of view.
  */
 export function AgentChatSurface({ agent, conversation, conversations, topics = [], streamState, degraded = null, paneError = "", profilesCount = null, sendBusy = false, pendingSteers = [], unreadIds = null, respondingIds = null, curateBusy = false, workspace = null, jobs = null, projects = null, panel = "conversations", onPanelSelect = null, onDraftAction = null, onSelect, onStart, onRename, onSend, onStop, onLoadEarlier, onManageTopic, onExit }) {
   const mobile = useMediaQuery("(max-width:768px)");
@@ -301,7 +316,7 @@ export function AgentChatSurface({ agent, conversation, conversations, topics = 
           </Box>
         )}
         <Box data-testid="conversation-column" sx={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0, overflowX: "hidden", bgcolor: "background.paper", position: "relative" }}>
-          <SurfaceHeader agent={agent} topicRows={topicRows} busy={curateBusy}
+          <SurfaceHeader agent={agent} topicRows={topicRows} busy={curateBusy} onOpenPanel={openPanel}
             onPickTopic={pickTopic} onCurate={(row) => onManageTopic?.(row)} onExit={onExit} mobile={mobile} />
           <MessageList agent={agent} conversation={conversation} topics={topics} showModelLine={showModelLine}
             onLoadEarlier={onLoadEarlier} onReply={onReply} onFileAction={workspace?.onFileAction ?? null} onDraftAction={onDraftAction} scrollToTopicId={scrollToTopicId} />
@@ -320,18 +335,12 @@ export function AgentChatSurface({ agent, conversation, conversations, topics = 
             onAttach={(file) => workspace?.onAttach?.(file)}
             onClearAttachment={() => workspace?.onClearAttachment?.()}
           />
-          {/* The hamburger of record — the floating panel opener on the
-              mobile floor (the header row carries no hamburger; opening
-              the panel is the hamburger's only job). */}
-          {mobile && (
-            <IconButton data-testid="panel-hamburger" aria-label="Open the left panel" onClick={openPanel}
-              sx={{ position: "fixed", top: 60, left: 10, zIndex: 1200, bgcolor: "background.paper", border: 1, borderColor: "divider", boxShadow: 1 }}>
-              <MenuRounded />
-            </IconButton>
-          )}
         </Box>
-        {/* On mobile the same panel rides the drawer — the hamburger's
-            opener; one drawer, the tabs + the active content. */}
+        {/* On mobile the same panel rides the drawer — the header
+            hamburger's opener; one drawer, the tabs + the active content.
+            The drawer (the opened side nav of record) carries the panel
+            full width: the conversation list maximizes into it, no
+            minimize/show-hide chrome, the tabs are the panel's only nav. */}
         {mobile && (
           <Drawer data-testid="left-panel-drawer" anchor="left" open={drawerOpen} onClose={closePanel}
             PaperProps={{ sx: { width: 300, maxWidth: "92vw" } }}>
