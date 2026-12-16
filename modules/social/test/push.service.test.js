@@ -338,6 +338,34 @@ test("PORCH-115 ac-2: a group post whose display name does not resolve composes 
   });
 });
 
+test("PORCH-204: the jobResult class composes platform-voiced with no actor member — a job result never reads as a member's voice", async () => {
+  const sender = senderOf(201);
+  const { mod, tokens } = await pushFixture({ sender });
+  await subscribe(mod, tokens.alice, "https://push.example.com/alice", "alice");
+  const result = await mod.pushService.notify({
+    networkId: FAMILY,
+    type: "jobResult",
+    targetDids: [ALICE],
+    excerpt: "Check guest house — the job failed. Result: lights still on.",
+  });
+  assert.equal(result.sent, 1);
+  assert.deepEqual(sender.sends[0].plaintext, {
+    type: "jobResult",
+    postId: null,
+    commentId: null,
+    title: "Family",
+    body: "delivered a job result\nCheck guest house — the job failed. Result: lights still on.",
+  });
+  // The delivery law's plain route respects the member's notification
+  // settings: the per-event switch gates at send time.
+  const current = await mod.pushService.memberSettings({ accessToken: tokens.alice });
+  await mod.pushService.updateSettings({ accessToken: tokens.alice, enabled: true, events: { ...current.settings.events, jobResult: false } });
+  const gated = await mod.pushService.notify({ networkId: FAMILY, type: "jobResult", targetDids: [ALICE], excerpt: "again" });
+  assert.equal(gated.sent, 0);
+  assert.equal(gated.skipped, 1);
+  assert.equal(sender.sends.length, 1, "no second send attempt");
+});
+
 test("ac-2: without a live subscription there is no send attempt", async () => {
   const sender = senderOf(201);
   const { mod, devs, tokens } = await pushFixture({ sender });
@@ -646,7 +674,7 @@ test("ac-3: the plaintext whitelist carries content only; unknown and forbidden 
   assert.equal(pushTitle(" The Noah Family Network "), "The Noah Family Network");
   assert.equal(pushTitle(null), null);
   assert.ok(pushPlaintext({ type: "reply", title: "Family", body: "a\n" + "z".repeat(400) }).body.length <= 301);
-  assert.deepEqual(DEFAULT_EVENT_SWITCHES, { reply: true, reaction: true, mention: true, groupPost: true, joined: true, deviceLink: true });
+  assert.deepEqual(DEFAULT_EVENT_SWITCHES, { reply: true, reaction: true, mention: true, groupPost: true, joined: true, deviceLink: true, jobResult: true });
 });
 
 test("ac-3: a real push decrypts with the subscription's own keys and carries content-only plaintext", { timeout: 15000 }, async (t) => {
@@ -953,7 +981,7 @@ test("ac-5: the settings routes read and update the hub-enforced member controls
     // PORCH-108: groupPost rides the default-ON side.
     assert.deepEqual(freshBody.settings, {
       enabled: false,
-      events: { reply: true, reaction: true, mention: true, groupPost: true, joined: true, deviceLink: true },
+      events: { reply: true, reaction: true, mention: true, groupPost: true, joined: true, deviceLink: true, jobResult: true },
       mutes: [],
       groups: {},
     });
@@ -1095,7 +1123,7 @@ test("PORCH-063 ac-1: a fresh identity and a freshly created row both resolve en
   assert.equal(row.enabled, false, "the created row persists enabled=false");
   // The per-event defaults survive the flip, but they never deliver while
   // the master switch is off.
-  assert.deepEqual(row.events, { reply: true, reaction: true, mention: true, groupPost: true, joined: true, deviceLink: true });
+  assert.deepEqual(row.events, { reply: true, reaction: true, mention: true, groupPost: true, joined: true, deviceLink: true, jobResult: true });
 });
 
 test("PORCH-063 ac-1: an off-state member (default or pre-set) produces no send attempt for any event — no composition, no Web Push", async () => {

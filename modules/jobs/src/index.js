@@ -8,6 +8,7 @@ export { assembleJobsModule } from "./assemble.js";
 export { createJobsApiRouter } from "./routes.js";
 export { JobEngineService, JOBS_GATE_KEY, JOBS_DISABLED_COPY } from "./services/jobs-engine.service.js";
 export { JobsAuditService } from "./services/audit.service.js";
+export { JobDeliveryService, deliveryInstruction, jobResultCopy, TIMELINE_DESTINATION } from "./services/delivery.service.js";
 export { parseScheduleSpec, scheduleSpecOf, nextOccurrence, describeSchedule, fireInstruction } from "./services/schedule.js";
 export { jobProjection, runProjection } from "./services/projection.js";
 export { jobModels } from "./models.js";

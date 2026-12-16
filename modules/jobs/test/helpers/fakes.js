@@ -53,7 +53,7 @@ export function fakeCollection() {
 }
 
 /** An engine wired to fresh fakes, the standard fixture of the suite. */
-export function fakeEngine({ now = () => "2026-12-15T18:00:00.000Z", gates = null, fire = null, emit = null, networkId = null } = {}) {
+export function fakeEngine({ now = () => "2026-12-15T18:00:00.000Z", gates = null, fire = null, emit = null, networkId = null, delivery = null } = {}) {
 	return Promise.all([import("../../src/services/jobs-engine.service.js"), import("../../src/services/audit.service.js")]).then(([mod, auditMod]) => {
 		const audit = new auditMod.JobsAuditService(fakeCollection(), now);
 		const gatesOfRecord = gates ?? { enabled: async (key) => key === "jobs" };
@@ -64,11 +64,31 @@ export function fakeEngine({ now = () => "2026-12-15T18:00:00.000Z", gates = nul
 			gates: gatesOfRecord,
 			fire,
 			emit,
+			delivery,
 			networkId,
 			now,
 		});
 		return { mod, engine, audit, auditRows: audit.jobAudit.rows, jobs: engine.jobs, runs: engine.runs };
 	});
+}
+
+/** A delivery layer wired to fresh fakes, the PORCH-204 fixture. */
+export function fakeDelivery({ now = () => "2026-12-15T18:00:00.000Z", deliverTurn = null, notify = null, post = null, resolveNetworkId = null } = {}) {
+	return Promise.all([
+		import("../../src/services/delivery.service.js"),
+		import("../../src/services/audit.service.js"),
+	]).then(([mod, auditMod]) => {
+		const audit = new auditMod.JobsAuditService(fakeCollection(), now);
+		const delivery = new mod.JobDeliveryService({ deliverTurn, notify, post, resolveNetworkId, audit, now });
+		return { mod, delivery, audit, auditRows: audit.jobAudit.rows };
+	});
+}
+
+/** An engine + delivery layer wired together, the PORCH-204 integration fixture. */
+export async function wiredEngine({ now, fire = null, emit = null, deliverTurn = null, notify = null, post = null, resolveNetworkId = null } = {}) {
+	const { mod, delivery, auditRows } = await fakeDelivery({ now, deliverTurn, notify, post, resolveNetworkId });
+	const { engine, runs, jobs } = await fakeEngine({ now, fire, emit, delivery });
+	return { mod, delivery, engine, auditRows, runs, jobs };
 }
 
 /** Build a job of record straight through the engine (bypassing validation noise). */

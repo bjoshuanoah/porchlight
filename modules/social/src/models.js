@@ -28,8 +28,25 @@ export const socialModels = {
       type: { type: "string", enum: ["text", "photo", "video", "audio"] },
       /** Optional within-origin group container (membership ⊂ network). */
       groupId: { type: ["string", "null"] },
-      /** Ed25519 device signature over the canonical write payload. */
-      deviceSignature: { type: "string" },
+      /** Ed25519 device signature over the canonical write payload. Null
+       *  on automation-attributed posts (PORCH-204: nothing member-signed
+       *  ever fakes the authorship — the attribution field carries the
+       *  automation of record). */
+      deviceSignature: { type: ["string", "null"] },
+      /**
+       * PORCH-204: the automation attribution of record on posts written
+       * by the jobs delivery law's channel path —
+       * `{ source: "jobs-engine", ref: "job_<id>" }`. No agent output ever
+       * renders as a human member's post: the member-ambient "posted by an
+       * automation" presentation resolves from this field.
+       */
+      automationAttribution: {
+        type: ["object", "null"],
+        properties: {
+          source: { type: "string" },
+          ref: { type: "string" },
+        },
+      },
       /** Media references owned by this post alone (media pipeline PORCH-008).
        *  Each ref's served payload carries the media-geometry stamp — display
        *  width, height, computed aspect ratio, durationMs for video — so

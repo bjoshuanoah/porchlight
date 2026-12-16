@@ -36,7 +36,11 @@ import { typedError } from "./post.service.js";
  * vote records, no aggregates of any kind ship in any envelope.
  */
 
-/** The closed push event vocabulary (ac-2's covered surfaces). */
+/** The closed push event vocabulary (ac-2's covered surfaces). The
+ * jobResult class (PORCH-204) carries the jobs delivery law's plain
+ * notification route: a settled scheduled job's result reaching a member
+ * through the delivery switch — platform-voiced, never agent output.
+ */
 export const PUSH_EVENT_TYPES = Object.freeze([
   "reply",
   "reaction",
@@ -44,6 +48,7 @@ export const PUSH_EVENT_TYPES = Object.freeze([
   "groupPost",
   "joined",
   "deviceLink",
+  "jobResult",
 ]);
 
 /**
@@ -60,6 +65,7 @@ export const DEFAULT_EVENT_SWITCHES = Object.freeze({
   groupPost: true,
   joined: true,
   deviceLink: true,
+  jobResult: true,
 });
 
 /**
@@ -76,6 +82,9 @@ const PUSH_EVENT_WORDS = Object.freeze({
   // Exact device-link copy was left to build by the TS ("names the
   // requester"); this is the build's chosen wording.
   deviceLink: "requested to link a device",
+  // PORCH-204: the delivery law's plain-notification route — no actor
+  // member rides a job result, so the line reads the bare event word.
+  jobResult: "delivered a job result",
 });
 
 /** The composed plaintext whitelist (PORCH-115): the network-name main

@@ -578,6 +578,66 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
         jobsChannels.fanout(envelope.ownerId, envelope);
         jobsChannels.fanoutAll(envelope);
       },
+      // PORCH-204: the delivery law's seams. The delivery resolver runs
+      // after every run verdict: the recipient agent's structured-context
+      // delivery turn rides the agent module's trigger-envelope machinery
+      // (resolved LIVE — the agent module assembles after this engine, the
+      // gates-thunk posture), the plain notification rides the social
+      // module's push send pipeline (master switch, per-event toggle, live
+      // membership resolved per member at send time; the `jobResult` event
+      // class is the delivery law's plain route), and the channel switch's
+      // post write rides the automation-attributed post seam (no implicit
+      // destination — `timeline` names the origin network's timeline, a
+      // group id names the channel). Running agent ≠ delivering agent by
+      // design: routing resolves per recipient, never per job.
+      deliverTurn: ({ did, job, run, instruction }: { did: string; job: Record<string, unknown>; run: Record<string, unknown> | null; instruction: string }) => {
+        if (!agentModuleRef?.conversationService) {
+          throw Object.assign(new Error("the delivery turn seam is not wired on this hub — no agent module resolved the recipient's turn machinery"), { code: "E_DELIVERY_TURN_UNWIRED" });
+        }
+        const jobId = typeof job._id === "string" ? job._id : "";
+        const jobKind = typeof job.kind === "string" ? job.kind : null;
+        const schedule = job.schedule != null && typeof job.schedule === "object" && !Array.isArray(job.schedule) ? job.schedule : null;
+        const action = job.action != null && typeof job.action === "object" && !Array.isArray(job.action) ? job.action : null;
+        const firedAt = typeof run?.firedAt === "string" ? run.firedAt : null;
+        return agentModuleRef.conversationService.scheduledTurn({
+          did,
+          jobId,
+          conversationId: null,
+          instruction,
+          firedAt,
+          jobKind,
+          schedule,
+          action,
+        });
+      },
+      notify: ({ networkId, targetDids, excerpt }: { networkId: string; targetDids: string[]; excerpt: string | null }) => {
+        if (!socialModule?.pushService) {
+          throw new Error("the social module's push send pipeline is not wired on this hub — no plain notification resolves");
+        }
+        return socialModule.pushService.notify({ networkId, type: "jobResult", targetDids, excerpt });
+      },
+      post: async ({ job, destination, text }: { job: Record<string, unknown>; run: Record<string, unknown> | null; destination: string; text: string }) => {
+        if (!socialModule?.postService) {
+          throw new Error("the social module's post pipeline is not wired on this hub — no channel post resolves");
+        }
+        const networkId = typeof job.networkId === "string" && job.networkId ? job.networkId : (await socialModule.networkService.get())?._id ?? null;
+        const authorDid = typeof job.ownerId === "string" ? job.ownerId : null;
+        if (!networkId || !authorDid) {
+          throw new Error("no origin network of record or acting member scope resolved this hub — the channel post resolves nothing");
+        }
+        const created = await socialModule.postService.createFromAutomation({
+          networkId,
+          did: authorDid,
+          text,
+          groupId: destination === "timeline" ? null : destination,
+          automationRef: typeof job._id === "string" ? job._id : null,
+        });
+        const postId = typeof created.post?._id === "string" ? created.post._id : null;
+        return { postId };
+      },
+      resolveNetworkId: async () => {
+        return (await socialModule?.networkService?.get())?._id ?? null;
+      },
     });
     jobsChat = {
       subscribe: async (token: string | null) => {
