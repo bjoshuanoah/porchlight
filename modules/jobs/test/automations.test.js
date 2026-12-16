@@ -65,7 +65,7 @@ test("ac-1: a non-member's open and mutation are refused with a plain reason —
 		(error) => error.code === "E_NOT_PERMITTED" && error.message === AUTOMATIONS_MEMBERS_ONLY_COPY,
 	);
 	await assert.rejects(
-		() => grantSurface.createRule({ did: VISITOR, houseId: HOUSE, body: { kind: "scheduled", title: "x", schedule: "daily at 09:00" } }),
+		() => grantSurface.createRule({ did: VISITOR, houseId: HOUSE, body: { kind: "scheduled", title: "x", schedule: { spec: { class: "daily", time: "09:00" }, tz: null } } }),
 		(error) => error.code === "E_NOT_PERMITTED",
 	);
 	await assert.rejects(
@@ -89,12 +89,12 @@ test("ac-1: the list scopes to the selected house filter — a cross-house rule 
 	const guest = await service.createRule({
 		did: OWNER,
 		houseId: HOUSE,
-		body: { kind: "scheduled", title: "Porch light", instructions: "Check the porch light.", action: { type: "agent-check" }, schedule: "daily at 23:00", timezone: "America/Chicago" },
+		body: { kind: "scheduled", title: "Porch light", instructions: "Check the porch light.", action: { type: "agent-check" }, schedule: { spec: { class: "daily", time: "23:00" }, tz: "America/Chicago" }, timezone: "America/Chicago" },
 	});
 	const main = await service.createRule({
 		did: OWNER,
 		houseId: OTHER_HOUSE,
-		body: { kind: "scheduled", title: "Main lock", instructions: "Check the front lock.", action: { type: "agent-check" }, schedule: "weekly at 08:00 on mon", timezone: "America/Chicago" },
+		body: { kind: "scheduled", title: "Main lock", instructions: "Check the front lock.", action: { type: "agent-check" }, schedule: { spec: { class: "weekly", weekday: 1, time: "08:00" }, tz: "America/Chicago" }, timezone: "America/Chicago" },
 	});
 	const guestRules = (await service.listRules({ did: OWNER, houseId: HOUSE })).rules;
 	assert.equal(guestRules.length, 1);
@@ -115,6 +115,32 @@ test("ac-1: the list scopes to the selected house filter — a cross-house rule 
 	// A cross-house delete refuses the same way — the rule survives.
 	await assert.rejects(() => service.removeRule({ did: OWNER, houseId: OTHER_HOUSE, jobId: guest.rule.jobId }), (error) => error.code === "E_RULE_NOT_FOUND");
 	assert.equal((await service.listRules({ did: OWNER, houseId: HOUSE })).rules.length, 1);
+});
+
+test("the structured schedule of record refuses free text and names the missing field at the rule surface", async () => {
+	const { service } = await wiredSurface();
+	// A plain-language schedule string never re-parses at the rule builder —
+	// the engine's structured-spec refusal rides through verbatim.
+	await assert.rejects(
+		() => service.createRule({ did: OWNER, houseId: HOUSE, body: { kind: "scheduled", title: "x", instructions: "y", action: { type: "agent-check" }, schedule: "daily at 09:00" } }),
+		(error) => error.code === "E_JOB_SCHEDULE_INVALID"
+			&& /never a free-text schedule string/.test(error.message)
+			&& error.field === "schedule",
+	);
+	// The weekly class without its weekday refuses the editor's ruled copy.
+	await assert.rejects(
+		() => service.createRule({ did: OWNER, houseId: HOUSE, body: { kind: "scheduled", title: "x", instructions: "y", action: { type: "agent-check" }, schedule: { spec: { class: "weekly", time: "18:00" }, tz: "America/Chicago" } } }),
+		(error) => error.code === "E_JOB_SCHEDULE_INVALID"
+			&& error.message === "Choose a day of the week."
+			&& error.field === "schedule.weekday",
+	);
+	// A one-time already in the past refuses the write with the ruled copy.
+	await assert.rejects(
+		() => service.createRule({ did: OWNER, houseId: HOUSE, body: { kind: "scheduled", title: "x", instructions: "y", action: { type: "agent-check" }, schedule: { spec: { class: "once", at: "2026-12-15T12:00" }, tz: null } } }),
+		(error) => error.code === "E_JOB_SCHEDULE_INVALID"
+			&& error.message === "Pick a time in the future."
+			&& error.field === "schedule.at",
+	);
 });
 
 test("ac-2: device-state rules validate contract-level against the house's device vertical before the engine runs", async () => {
@@ -327,7 +353,7 @@ test("ac-3: the rule's management writes ride the engine's own update law — pa
 		did: OWNER, houseId: HOUSE,
 		body: {
 			kind: "scheduled", title: "Check guest house porch lights", instructions: "Check the guest house porch lights.",
-			action: { type: "agent-check" }, schedule: "daily at 23:00", timezone: "America/Chicago",
+			action: { type: "agent-check" }, schedule: { spec: { class: "daily", time: "23:00" }, tz: "America/Chicago" }, timezone: "America/Chicago",
 		},
 	});
 	const paused = await service.updateRule({ did: OWNER, houseId: HOUSE, jobId: rule.rule.jobId, body: { active: false } });

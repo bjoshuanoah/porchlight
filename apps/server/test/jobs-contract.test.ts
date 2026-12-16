@@ -5,6 +5,7 @@ import type { KeyObject } from "node:crypto";
 import { DEFAULT_CONFIG, createMemoryStore, normalizeConfig } from "@porchlight/shared";
 import { MapBackend } from "@porchlight/agent-runtime";
 import { io as ioClient, type Socket } from "socket.io-client";
+import { instantToWallClock } from "@porchlight/jobs";
 import type { JobEngineServiceLike, JobsEventEnvelope } from "@porchlight/jobs";
 import { BootstrapService } from "../src/services/bootstrap.service.js";
 import { createServer } from "../src/router.js";
@@ -30,11 +31,19 @@ interface Json { [key: string]: unknown }
 const OK_PROBES: { mongo: Probe; redis: Probe } = { mongo: async () => "ok", redis: async () => "ok" };
 const THREE_HOURS_MS = 3 * 3_600_000;
 
-/** An absolute one-time schedule string the engine's grammar reads: the
- * engine's ISO form carries no milliseconds (`(:\d{2})?` before the
- * offset), so the fixture stamps second precision. */
+/** An absolute ISO stamp the RETIRED legacy member_jobs scheduler stored
+ * on its rows — the v2 cutover's INPUT fixture form (the retired ISO
+ * grammar carried second precision), never a schedule the engine accepts. */
 function futureIso(seconds: number): string {
 	return new Date(Date.now() + seconds * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
+/** The one-time schedule of record ("YYYY-MM-DDTHH:mm") — a wall clock
+ * minutes ahead in the given zone, the `at` the engine's once class reads
+ * (never an absolute ISO, and the job's nextRunAt rides the engine's ISO
+ * stamp as before). */
+function futureAt(minutes: number, timezone: string | null = null): string {
+	return instantToWallClock(Date.now() + minutes * 60_000, timezone) as string;
 }
 
 function mutableConfig() {
@@ -198,7 +207,7 @@ function jobsProvider(ledger: Ledger): ScriptedProvider {
 					text: "Done — scheduled.",
 					toolCalls: [{
 						name: "job_schedule",
-						args: { kind: "reminder", prompt: "Bins out Sunday night", schedule: futureIso(60), timezone: "America/New_York" },
+						args: { kind: "reminder", prompt: "Bins out Sunday night", schedule: { class: "once", at: futureAt(60, "America/New_York") }, timezone: "America/New_York" },
 					}],
 					modelId: request.modelId,
 				};
@@ -209,7 +218,7 @@ function jobsProvider(ledger: Ledger): ScriptedProvider {
 					text: "Done — the recap job is on.",
 					toolCalls: [{
 						name: "job_schedule",
-						args: { kind: "recurring", prompt: "Friday photo recap of the bins calendar", schedule: "every 6 hours", timezone: "America/New_York" },
+						args: { kind: "recurring", prompt: "Friday photo recap of the bins calendar", schedule: { class: "interval", hours: 6 }, timezone: "America/New_York" },
 					}],
 					modelId: request.modelId,
 				};
@@ -366,12 +375,15 @@ async function socketSubscribe(hub: { port: Promise<number> }, token: string): P
 test("PORCH-201 ac-1: the hub's /api/jobs vertical — member-scoped reads and writes, cross-members resolve nothing", async (t) => {
 	const world = await setupWorld(t);
 
-	// The member's creation write (the drawer's new-job affordance).
+	// The member's creation write (the drawer's new-job affordance): the
+	// schedule rides the structured spec of record — a bare once spec with
+	// its wall clock in the job's own zone.
+	const reminderAt = futureAt(45, "America/New_York");
 	const created = await world.callAs("/api/jobs", "POST", {
 		title: "Drink water",
 		instructions: "Nudge me to drink a glass of water",
 		action: "reminder",
-		schedule: futureIso(45),
+		schedule: { class: "once", at: reminderAt },
 		timezone: "America/New_York",
 	});
 	assert.equal(created.status, 200, JSON.stringify(created.body));
@@ -381,8 +393,39 @@ test("PORCH-201 ac-1: the hub's /api/jobs vertical — member-scoped reads and w
 	assert.equal((job.action as Json).type, "reminder");
 	assert.equal(job.ownerId, world.member.did);
 	assert.equal(job.status, "active");
-	assert.equal(((job.schedule as Json).spec as Json).class, "once");
+	assert.deepEqual((job.schedule as Json).spec, { class: "once", at: reminderAt }, "the once spec of record stores its wall clock, never an absolute ISO");
+	assert.equal((job.schedule as Json).tz, "America/New_York");
+	assert.equal(typeof (job.schedule as Json).nextRunAt, "string");
+	assert.match(job.nextRunAt as string, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/, "the row's nextRunAt stays the resolved absolute ISO the engine beats");
+	assert.match((job.schedule as Json).readback as string, /^(Today|[A-Z][a-z]{2} \d{1,2}) at \d{1,2}:\d{2} (AM|PM)$/, JSON.stringify(job.schedule));
 	assert.equal(job.consumedAt, null);
+
+	// A free-text schedule string is never a schedule: the write refuses
+	// with the ruled copy and the 400 code of record.
+	const textScheduled = await world.callAs("/api/jobs", "POST", {
+		title: "Text schedule", instructions: "nope", action: "reminder",
+		schedule: "daily at 09:00", timezone: "America/New_York",
+	});
+	assert.equal(textScheduled.status, 400);
+	assert.equal(textScheduled.body.code, "E_JOB_SCHEDULE_INVALID");
+	assert.match(textScheduled.body.error as string, /never a free-text schedule string/);
+
+	// The ruled field refusals ride the plain copies: a weekly rule without
+	// its weekday, and a one-time moment already in the past.
+	const noWeekday = await world.callAs("/api/jobs", "POST", {
+		title: "No weekday", instructions: "nope", action: "agent-check",
+		schedule: { class: "weekly", time: "09:00" }, timezone: "America/New_York",
+	});
+	assert.equal(noWeekday.status, 400);
+	assert.equal(noWeekday.body.code, "E_JOB_SCHEDULE_INVALID");
+	assert.equal(noWeekday.body.error, "Choose a day of the week.");
+	const pastOnce = await world.callAs("/api/jobs", "POST", {
+		title: "Past once", instructions: "nope", action: "reminder",
+		schedule: { class: "once", at: "2020-01-01T09:00" }, timezone: "America/New_York",
+	});
+	assert.equal(pastOnce.status, 400);
+	assert.equal(pastOnce.body.code, "E_JOB_SCHEDULE_INVALID");
+	assert.equal(pastOnce.body.error, "Pick a time in the future.");
 
 	// The member's list of record.
 	const listed = await world.callAs("/api/jobs");
@@ -403,6 +446,24 @@ test("PORCH-201 ac-1: the hub's /api/jobs vertical — member-scoped reads and w
 	assert.equal((paused.body.job as Json).status, "paused");
 	const edited = await world.callAs(`/api/jobs/${jobId}`, "PUT", { title: "Drink more water" });
 	assert.equal((edited.body.job as Json).title, "Drink more water");
+
+	// The schedule-edit writes ride the spec of record too, and each class's
+	// plain-language readback renders from the spec (the monthly phrase on
+	// the 24-hour clock — the canonical readback of record).
+	const scheduleEdits: Array<[Json, string]> = [
+		[{ class: "interval", hours: 6 }, "Every 6 hours"],
+		[{ class: "daily", time: "15:00" }, "Daily at 3:00 PM"],
+		[{ class: "weekly", weekday: 5, time: "23:00" }, "Weekly at 11:00 PM on Friday"],
+		[{ class: "monthly-ordinal", ordinal: "fourth", weekday: 0, time: "23:00" }, "The fourth Sunday of each month at 23:00"],
+	];
+	for (const [spec, readback] of scheduleEdits) {
+		const rescheduled = await world.callAs(`/api/jobs/${jobId}`, "PUT", { schedule: spec });
+		assert.equal(rescheduled.status, 200, JSON.stringify(rescheduled.body));
+		const editedJob = rescheduled.body.job as Json;
+		assert.deepEqual((editedJob.schedule as Json).spec, spec, JSON.stringify(spec));
+		assert.equal((editedJob.schedule as Json).readback, readback, `the ${String((spec as Json).class)} readback of record`);
+		assert.notEqual(editedJob.nextRunAt, null, "the reschedule re-resolves the row's absolute occurrence");
+	}
 	const resumed = await world.callAs(`/api/jobs/${jobId}`, "PUT", { active: true });
 	assert.equal((resumed.body.job as Json).status, "active");
 
@@ -447,17 +508,31 @@ test("PORCH-201 ac-2: ONE scheduler — app.agentJobsScheduler IS the assembled 
 	// migration store retires member_jobs into the engine's "jobs"
 	// collection — no second job collection exists (no rows on the hub's
 	// own store either).
+	// The legacy row keeps the retired shapes (an absolute ISO stamp on the
+	// reminder row — the v2 input of record); only the OUTPUT assert reads
+	// the spec of record.
+	const structNextRunAt = futureIso(3600);
 	const store = fakeMigrationStore({
 		member_jobs: [{
 			_id: "job_struct-1", memberId: world.member.did, kind: "reminder", prompt: "Structural passenger",
 			schedule: futureIso(3600), timezone: null, conversationId: null,
-			active: true, nextRunAt: futureIso(3600), lastRunAt: null, missedAt: null,
+			active: true, nextRunAt: structNextRunAt, lastRunAt: null, missedAt: null,
 			createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
 		} as unknown as Row],
 	});
 	const outcome = await JOBS_ENGINE_CUTOVER_V2.apply({ store: store.store, log: () => {} });
 	assert.deepEqual(outcome, { read: 1, written: 1, collisions: 0 });
 	assert.equal(store.rows("member_jobs").length, 0);
+	const structRow = store.rows("jobs")[0] as Row;
+	// The reminder's occurrence converts to the once class's wall clock in
+	// the row's own zone (tz null → UTC here), the top-level occurrence
+	// staying the resolved ISO the engine beats.
+	assert.deepEqual((structRow.schedule as Json).spec, {
+		class: "once",
+		at: instantToWallClock(new Date(structNextRunAt).getTime(), null),
+	}, JSON.stringify(structRow.schedule));
+	assert.equal(structRow.nextRunAt, structNextRunAt, "the engine beats the resolved ISO the row already carried");
+	assert.equal((structRow.schedule as Json).nextRunAt, structNextRunAt);
 	assert.equal(store.rows("jobs").length, 1);
 	const sharedStore = world.hub.db as unknown as { collection(name: string): { find(filter?: Json): Promise<Json[]> } };
 	assert.equal((await sharedStore.collection("member_jobs").find({})).length, 0, "member_jobs never exists as a second job collection");
@@ -486,6 +561,12 @@ test("PORCH-201 ac-3: a fired reminder's trigger rides the scheduled turn — th
 	const jobId = job.jobId as string;
 	assert.equal((job.action as Json).type, "reminder");
 	assert.ok(((job.schedule as Json).spec as Json).class === "once");
+	assert.equal((job.schedule as Json).tz, "America/New_York", "the job's own zone of record");
+	assert.match(
+		((job.schedule as Json).spec as Json).at as string,
+		/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/,
+		`the tool's once spec carries the wall-clock format of record: ${JSON.stringify(job.schedule)}`,
+	);
 	assert.ok(((job as Json).origin as Json).via === "schedule-job", "the conversation-created job carries the tool's provenance");
 
 	// The fire beat: the engine fires the due job; the reply lands in the
@@ -542,6 +623,8 @@ test("PORCH-201 ac-4: a recurring agent-check fires fresh work with live tool us
 	const jobsListed = (await world.callAs("/api/jobs")).body.jobs as Json[];
 	const job = jobsListed.find((row) => String(row.title).startsWith("Friday photo recap")) as Json;
 	assert.ok(job, `the driving turn created the recurring job: ${JSON.stringify(jobsListed)}`);
+	assert.deepEqual((job.schedule as Json).spec, { class: "interval", hours: 6 }, "the recurring spec of record carries hours, never the plain copy");
+	assert.equal((job.schedule as Json).readback, "Every 6 hours");
 	const jobId = job.jobId as string;
 	const due = new Date(job.nextRunAt as string).getTime() + 10_000;
 	const beat = await world.jobs.tick(new Date(due).toISOString());
@@ -581,7 +664,7 @@ test("PORCH-201 ac-5: the cutover migration maps every legacy member_jobs shape 
 	assert.equal(recurring.ownerId, "did:porchlight:cut-2");
 	assert.equal(recurring.kind, "scheduled");
 	assert.deepEqual(recurring.action, { type: "agent-check", payload: { instruction: "Check the bins calendar" } });
-	assert.deepEqual((recurring.schedule as Json).spec, { class: "daily", hour: 9, minute: 30, label: "daily at 09:30" });
+	assert.deepEqual((recurring.schedule as Json).spec, { class: "daily", time: "09:30" }, "the recurring spec of record carries the time, never the hour/minute/label build shape");
 	assert.deepEqual(recurring.origin, { conversationId: "default", via: "member-jobs-surface" });
 	assert.equal(recurring.status, "active");
 	const fired = byId.get("job_cut-2") as Row;
@@ -603,11 +686,12 @@ test("PORCH-201 ac-6: the jobs:subscribe family — verified channels ride jobs-
 	assert.equal(refused.code, "E_MUST_SIGN_IN");
 
 	// The member's own job event lands on their channel (the engine's emit
-	// closure fans out keyed by the envelope's ownerId)...
+	// closure fans out keyed by the envelope's ownerId)... The creation
+	// write rides the {spec, tz} envelope form of the schedule body.
 	const expected = nextJobsEvent(mine.socket);
 	const created = await world.callAs("/api/jobs", "POST", {
 		title: "Live event", instructions: "Deliver the live event", action: "reminder",
-		schedule: futureIso(3600),
+		schedule: { spec: { class: "once", at: futureAt(3600, "America/New_York") }, tz: "America/New_York" },
 	});
 	assert.equal(created.status, 200);
 	const envelope = (await expected) as unknown as JobsEventEnvelope;
@@ -669,7 +753,7 @@ test("PORCH-207: the fired job's settled reply notifies through the agent-messag
 		title: "Porch light check",
 		instructions: "Remind me about the porch light",
 		action: "reminder",
-		schedule: futureIso(60),
+		schedule: { class: "once", at: futureAt(60) },
 	});
 	assert.equal(created.status, 200, JSON.stringify(created.body));
 	const listed = (await world.callAs("/api/jobs")).body.jobs as Json[];

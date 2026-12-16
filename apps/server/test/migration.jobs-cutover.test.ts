@@ -2,12 +2,15 @@
 // jobs-engine cutover (PORCH-201's data passenger). Pinned against a
 // fixture hub carrying legacy member_jobs rows: the field mapping of
 // record (memberId→ownerId, the two kinds' action payloads, the legacy
-// plain grammar's structured spec classes, the retired `active` boolean's
-// status name), the consumed one-shot's consumedAt, the source
-// collection's retirement in the same pass, the idempotent re-run, and the
-// document counts.
+// plain grammar's structured spec of record — the once class's wall
+// clock in the row's own zone, the recurrence classes' time/hours/
+// weekday fields with no build labels), the unreadable legacy string's
+// honest clear (spec null AND nextRunAt null), the consumed one-shot's
+// consumedAt, the source collection's retirement in the same pass, the
+// idempotent re-run, and the document counts.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { instantToWallClock } from "@porchlight/jobs";
 import { MigrationRunner, MIGRATION_LEDGER_COLLECTION } from "../src/services/migration.service.js";
 import { JOBS_ENGINE_CUTOVER_V2, JOBS_ENGINE_CUTOVER_VERSION } from "../src/services/migrations/jobs-engine-cutover.migration.js";
 import { fakeMigrationStore, type Row } from "./helpers/migration-store.js";
@@ -46,7 +49,9 @@ function job(overrides: Partial<JobRow> & { _id: string }): JobRow {
   };
 }
 
-/** The legacy fixture hub: every shape the PORCH-194 write path produced. */
+/** The legacy fixture hub: every shape the PORCH-194 write path produced
+ * (including the string the legacy grammar cannot read — the honest-empty
+ * conversion case). */
 function fixtureHubRows(): JobRow[] {
   return [
     job({ _id: "job_interval-1", prompt: "Check the bins calendar", schedule: "every 6 hours", nextRunAt: "2026-12-14T18:30:00.000Z" }),
@@ -59,6 +64,9 @@ function fixtureHubRows(): JobRow[] {
     job({ _id: "job_paused-1", prompt: "Water the plants", schedule: "daily at 07:00", active: false, nextRunAt: null }),
     // The missed one-shot: the skip-forward law consumed it with a stamp.
     job({ _id: "job_reminder-missed", kind: "reminder", prompt: "Move the car", schedule: "2026-12-11T08:00", active: false, nextRunAt: null, missedAt: "2026-12-12T15:00:00.000Z", updatedAt: "2026-12-12T15:00:00.000Z" }),
+    // The unreadable legacy string: the recorded grammar cannot structure
+    // it, so the row carries NO spec and NO occurrence.
+    job({ _id: "job_gibberish-1", prompt: "Check the bins calendar", schedule: "whenever the bins fill up" }),
   ];
 }
 
@@ -76,20 +84,20 @@ test("the second versioned step is the jobs engine cutover, activating in the cu
 test("one pass copies every legacy shape under the ruled field mapping and retires member_jobs", async () => {
   const fixture = storeWith();
   const outcome = await JOBS_ENGINE_CUTOVER_V2.apply({ store: fixture.store, log: () => {} });
-  assert.deepEqual(outcome, { read: 7, written: 7, collisions: 0 });
+  assert.deepEqual(outcome, { read: 8, written: 8, collisions: 0 });
   const jobs = fixture.rows("jobs");
-  assert.equal(jobs.length, 7);
+  assert.equal(jobs.length, 8);
 
   const byId = new Map(jobs.map((row) => [String(row._id), row]));
-  // The interval row: the legacy grammar's structured class carries the ms
-  // and the plain-language label.
+  // The interval row: the recurrence class of record carries hours, never
+  // the legacy build's ms/label pair.
   const interval = byId.get("job_interval-1") as Row;
   assert.equal(interval.ownerId, "did:porchlight:member-1");
   assert.equal(interval.kind, "scheduled");
   assert.deepEqual(interval.action, { type: "agent-check", payload: { instruction: "Check the bins calendar" } });
   assert.deepEqual(interval.schedule, {
     tz: null,
-    spec: { class: "interval", ms: 6 * 3_600_000, label: "every 6 hours" },
+    spec: { class: "interval", hours: 6 },
     nextRunAt: "2026-12-14T18:30:00.000Z",
   });
   assert.equal(interval.title, "Check the bins calendar");
@@ -104,22 +112,33 @@ test("one pass copies every legacy shape under the ruled field mapping and retir
   assert.equal(interval.nextRunAt, "2026-12-14T18:30:00.000Z");
   assert.equal(interval.createdAt, "2026-12-10T10:00:00.000Z");
 
-  // The daily row: hour/minute carry, tz carries, the title caps at the
+  // The daily row: the class of record carries the HH:mm time (no
+  // hour/minute/label build shape); tz carries; the title caps at the
   // first sentence.
   const daily = byId.get("job_daily-1") as Row;
-  assert.deepEqual((daily.schedule as Row).spec, { class: "daily", hour: 9, minute: 30, label: "daily at 09:30" });
+  assert.deepEqual((daily.schedule as Row).spec, { class: "daily", time: "09:30" });
   assert.equal((daily.schedule as Row).tz, "America/New_York");
+  assert.equal((daily.schedule as Row).nextRunAt, "2026-12-14T14:30:00.000Z");
   assert.equal(daily.title, "Morning walk.");
 
-  // The weekly row: the day-of-week set carries (0=Sunday indexing).
+  // The weekly row: the class of record carries ONE weekday — the
+  // earliest named day (0=Sunday indexing) — and the HH:mm time.
   const weekly = byId.get("job_weekly-1") as Row;
-  assert.deepEqual((weekly.schedule as Row).spec, { class: "weekly", hour: 18, minute: 0, days: [5], label: "weekly at 18:00 on fri" });
+  assert.deepEqual((weekly.schedule as Row).spec, { class: "weekly", weekday: 5, time: "18:00" });
 
-  // The pending reminder: the engine's one-shot class rides the resolved
-  // instant the old scheduler already computed.
+  // The pending reminder: the once class carries the WALL CLOCK of the
+  // resolved instant the old scheduler already computed, in the row's own
+  // timezone (18:30Z = 13:30 on the winter ET clock), the occurrence
+  // itself riding the resolved ISO the engine beats.
   const reminder = byId.get("job_reminder-1") as Row;
   assert.deepEqual(reminder.action, { type: "reminder", payload: { message: "Bins go out Sunday night" } });
-  assert.deepEqual((reminder.schedule as Row).spec, { class: "once", at: "2026-12-14T18:30:00.000Z" });
+  assert.deepEqual((reminder.schedule as Row).spec, {
+    class: "once",
+    at: instantToWallClock(new Date("2026-12-14T18:30:00.000Z").getTime(), "America/New_York"),
+  });
+  assert.equal(((reminder.schedule as Row).spec as Row).at, "2026-12-14T13:30", "December ET rides its winter offset");
+  assert.equal(reminder.nextRunAt, "2026-12-14T18:30:00.000Z");
+  assert.equal((reminder.schedule as Row).nextRunAt, "2026-12-14T18:30:00.000Z");
   assert.equal(reminder.status, "active");
   assert.equal(reminder.consumedAt, null);
 
@@ -144,6 +163,14 @@ test("one pass copies every legacy shape under the ruled field mapping and retir
   assert.equal(missed.status, "active");
   assert.equal(missed.consumedAt, "2026-12-12T15:00:00.000Z");
 
+  // The unreadable legacy string: the recorded grammar cannot structure
+  // it, so the copy carries NO spec of record and NO occurrence — the
+  // engine re-parses nothing at runtime, nothing is invented.
+  const gibberish = byId.get("job_gibberish-1") as Row;
+  assert.deepEqual(gibberish.schedule, { tz: null, spec: null, nextRunAt: null });
+  assert.equal(gibberish.nextRunAt, null, "the unreadable string drops its occurrence honestly");
+  assert.equal(gibberish.status, "active");
+
   // The source collection retires in the same pass.
   assert.equal(fixture.rows("member_jobs").length, 0);
 });
@@ -153,7 +180,7 @@ test("the step is idempotent by itself: a re-run finds an empty workset and copi
   await JOBS_ENGINE_CUTOVER_V2.apply({ store: fixture.store, log: () => {} });
   const second = await JOBS_ENGINE_CUTOVER_V2.apply({ store: fixture.store, log: () => {} });
   assert.deepEqual(second, { read: 0, written: 0, collisions: 0 });
-  assert.equal(fixture.rows("jobs").length, 7, "a re-run never duplicates the copied rows");
+  assert.equal(fixture.rows("jobs").length, 8, "a re-run never duplicates the copied rows");
   assert.equal(await JOBS_ENGINE_CUTOVER_V2.workRemaining?.({ store: fixture.store, log: () => {} }), 0, "the settle pass finds the retired collection empty");
 });
 
@@ -165,11 +192,11 @@ test("a crash-resumed pass re-upserts the partially copied row and counts only t
   // successful pass.
   fixture.store.collection("jobs").insertOne({ _id: "job_interval-1", stale: true });
   const resumed = await JOBS_ENGINE_CUTOVER_V2.apply({ store: fixture.store, log: () => {} });
-  assert.deepEqual(resumed, { read: 7, written: 6, collisions: 0 }, "the re-pass counts only the rows it added");
+  assert.deepEqual(resumed, { read: 8, written: 7, collisions: 0 }, "the re-pass counts only the rows it added");
   const repaired = (fixture.rows("jobs") as Row[]).find((row) => row._id === "job_interval-1") as Row;
   assert.deepEqual(repaired.action, { type: "agent-check", payload: { instruction: "Check the bins calendar" } }, "the re-upsert rewrites the row's mapped fields over the stale pre-crash copy");
   assert.equal(repaired.ownerId, "did:porchlight:member-1");
-  assert.equal(fixture.rows("jobs").length, 7, "every recorded legacy shape lands");
+  assert.equal(fixture.rows("jobs").length, 8, "every recorded legacy shape lands");
   assert.equal(fixture.rows("member_jobs").length, 0, "the pass ends with the source retired");
 });
 
@@ -177,7 +204,7 @@ test("a mid-serving-window row re-pass copies and retires it without double-coun
   const fixture = storeWith();
   // First pass recorded...
   const first = await JOBS_ENGINE_CUTOVER_V2.apply({ store: fixture.store, log: () => {} });
-  assert.equal(first.written, 7);
+  assert.equal(first.written, 8);
   // ...the prior release writes a new legacy row inside the window...
   fixture.store.collection("member_jobs").insertOne(job({ _id: "job_late-1", prompt: "Late arrival", schedule: "every 30 minutes" }) as unknown as Row);
   assert.equal(await JOBS_ENGINE_CUTOVER_V2.workRemaining?.({ store: fixture.store, log: () => {} }), 1);
@@ -187,6 +214,7 @@ test("a mid-serving-window row re-pass copies and retires it without double-coun
   const late = fixture.rows("jobs").find((row) => row._id === "job_late-1");
   assert.ok(late, "the settled row landed in the engine's collection");
   assert.deepEqual((late as Row).action, { type: "agent-check", payload: { instruction: "Late arrival" } });
+  assert.deepEqual(((late as Row).schedule as Row).spec, { class: "interval", hours: 0.5 }, "a minutes interval converts to its fractional-hours class of record");
   assert.equal(await JOBS_ENGINE_CUTOVER_V2.workRemaining?.({ store: fixture.store, log: () => {} }), 0);
 });
 
@@ -195,8 +223,8 @@ test("a foreign-shaped legacy row counts a collision and the run still retires t
   fixture.store.collection("member_jobs").insertOne({ _id: "job_foreign-1", memberId: "did:porchlight:member-1", kind: "event", prompt: "x" });
   const outcome = await JOBS_ENGINE_CUTOVER_V2.apply({ store: fixture.store, log: () => {} });
   assert.equal(outcome.collisions, 1);
-  assert.equal(outcome.written, 7);
-  assert.equal(fixture.rows("jobs").length, 7);
+  assert.equal(outcome.written, 8);
+  assert.equal(fixture.rows("jobs").length, 8);
 });
 
 test("the full runner records the cutover's outcome counts on the hub's ledger, bound to the step identity", async () => {
@@ -207,11 +235,11 @@ test("the full runner records the cutover's outcome counts on the hub's ledger, 
   const record = result.applied[0];
   assert.equal(record.version, 2);
   assert.equal(record.name, "jobs-engine-cutover");
-  assert.deepEqual(record.outcome, { read: 7, written: 7, collisions: 0 });
+  assert.deepEqual(record.outcome, { read: 8, written: 8, collisions: 0 });
   const ledger = fixture.rows(MIGRATION_LEDGER_COLLECTION);
   const row = ledger.find((entry) => entry._id === "migration_v2");
   assert.ok(row, "the ledger row of record landed");
-  assert.deepEqual((row as Row).outcome, { read: 7, written: 7, collisions: 0 });
+  assert.deepEqual((row as Row).outcome, { read: 8, written: 8, collisions: 0 });
   // A re-run is a no-op: every active step is once-only.
   const again = await runner.runPending();
   assert.equal(again.applied.length, 0);

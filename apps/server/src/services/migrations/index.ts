@@ -1,6 +1,7 @@
 import type { MigrationStep } from "../migration.service.js";
 import { POST_TEXT_CONSOLIDATION_V1 } from "./caption-consolidation.migration.js";
 import { JOBS_ENGINE_CUTOVER_V2 } from "./jobs-engine-cutover.migration.js";
+import { JOBS_STRUCTURED_SCHEDULE_V3 } from "./jobs-structured-schedule.migration.js";
 
 /**
  * The hub's versioned migration catalog. Every data change that requires a
@@ -18,5 +19,11 @@ import { JOBS_ENGINE_CUTOVER_V2 } from "./jobs-engine-cutover.migration.js";
  *       the shared jobs engine's `jobs` collection under the recorded
  *       field mapping, and the dead member_jobs collection retires in the
  *       same pass (no second job collection exists afterwards).
+ * - v3  jobs-structured-schedule — the structured-schedule ruling's data
+ *       passenger (PORCH-201's reopened scope, Brian, Dec 2026): every
+ *       jobs row the prior build stored with a legacy spec shape converts
+ *       in place to the structured recurrence spec of record (field-by-
+ *       field classes; wall-clock one-times; one-weekday weeklies), never
+ *       a second collection.
  */
-export const HUB_MIGRATIONS: MigrationStep[] = [POST_TEXT_CONSOLIDATION_V1, JOBS_ENGINE_CUTOVER_V2];
+export const HUB_MIGRATIONS: MigrationStep[] = [POST_TEXT_CONSOLIDATION_V1, JOBS_ENGINE_CUTOVER_V2, JOBS_STRUCTURED_SCHEDULE_V3];

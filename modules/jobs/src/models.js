@@ -33,10 +33,22 @@ export const jobModel = {
 		},
 		schedule: {
 			type: ["object", "null"],
-			description: "the recurrence spec of record for scheduled jobs: { tz, spec, nextRunAt }; never a cron string anywhere",
+			description: "the schedule of record for scheduled jobs: { tz, spec, nextRunAt }; spec is the structured recurrence spec the scheduler reads field by field — { class: \"once\"|\"interval\"|\"daily\"|\"weekly\"|\"monthly-ordinal\", ... } — never free text, never a cron string, never re-parsed at runtime",
 			properties: {
-				tz: { type: ["string", "null"] },
-				spec: { type: ["object", "string"] },
+				tz: { type: ["string", "null"], description: "the job's own timezone (the timezone-per-job law); null carries UTC" },
+				spec: {
+					type: "object",
+					required: ["class"],
+					description: "the structured recurrence spec: once {at: \"YYYY-MM-DDTHH:mm\"} — the hub's existing one-time wall-clock format in the job's zone — interval {hours}, daily {time: \"HH:mm\"}, weekly {weekday: 0-6, time}, monthly-ordinal {ordinal: \"first\"…\"fifth\"|\"last\", weekday, time}",
+					properties: {
+						class: { type: "string", enum: ["once", "interval", "daily", "weekly", "monthly-ordinal"] },
+						at: { type: "string" },
+						hours: { type: "number" },
+						time: { type: "string" },
+						weekday: { type: "integer" },
+						ordinal: { type: ["string", "integer"] },
+					},
+				},
 				nextRunAt: { type: ["string", "null"] },
 			},
 		},
@@ -112,5 +124,6 @@ export const runModel = {
 
 export const jobModels = Object.freeze({ jobModel, runModel });
 
-// PORCH-201: the schedule engine's pure functions of record.
-export { parseScheduleSpec, scheduleSpecOf, nextOccurrence, describeSchedule, fireInstruction } from "./services/schedule.js";
+// PORCH-201 (structured-schedule ruling): the schedule engine's pure
+// functions of record.
+export { assertScheduleSpec, nextOccurrence, describeSchedule, fireInstruction, wallClockToInstant, instantToWallClock, SPEC_CLASSES, SPEC_ORDINALS } from "./services/schedule.js";

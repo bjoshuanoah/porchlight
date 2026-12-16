@@ -60,8 +60,8 @@ async function automationsSurface() {
 // carries its trigger of record (both families the pure row reads).
 const RULE_READ = {
   rules: [
-    { jobId: "rule_1", houseId: "home_1", kind: "scheduled", title: "Lights out at eleven", instructions: "Turn the porch lights off and note it.", action: { type: "agent-check", payload: {} }, schedule: { tz: "America/New_York", spec: "daily at 23:00", readback: "Daily at 11:00 PM", nextRunAt: "2026-12-16T04:00:00.000Z" }, scheduleReadback: "Daily at 11:00 PM", timezone: "America/New_York", trigger: null, delivery: { notify: { enabled: false, recipients: [] }, channel: { enabled: false, destination: null } }, status: "active", active: true, nextRunAt: "2026-12-16T04:00:00.000Z", lastRunAt: null, missedAt: null, consumedAt: null, createdAt: "2026-12-15T10:00:00.000Z", updatedAt: "2026-12-15T10:00:00.000Z" },
-    { jobId: "rule_2", houseId: "home_1", kind: "scheduled", title: "Coffee reminder", instructions: "Remind me to start the coffee.", action: { type: "reminder", payload: { message: "Start the coffee." } }, schedule: { tz: "America/New_York", spec: "every 7 days", readback: "Every 7 days", nextRunAt: "2026-12-22T12:00:00.000Z" }, scheduleReadback: "Every 7 days", timezone: "America/New_York", trigger: null, delivery: null, status: "paused", active: false, nextRunAt: "2026-12-22T12:00:00.000Z", lastRunAt: null, missedAt: null, consumedAt: null, createdAt: "2026-12-15T09:00:00.000Z", updatedAt: "2026-12-15T09:30:00.000Z" },
+    { jobId: "rule_1", houseId: "home_1", kind: "scheduled", title: "Lights out at eleven", instructions: "Turn the porch lights off and note it.", action: { type: "agent-check", payload: {} }, schedule: { tz: "America/New_York", spec: { class: "daily", time: "23:00" }, readback: "Daily at 11:00 PM", nextRunAt: "2026-12-16T04:00:00.000Z" }, scheduleReadback: "Daily at 11:00 PM", timezone: "America/New_York", trigger: null, delivery: { notify: { enabled: false, recipients: [] }, channel: { enabled: false, destination: null } }, status: "active", active: true, nextRunAt: "2026-12-16T04:00:00.000Z", lastRunAt: null, missedAt: null, consumedAt: null, createdAt: "2026-12-15T10:00:00.000Z", updatedAt: "2026-12-15T10:00:00.000Z" },
+    { jobId: "rule_2", houseId: "home_1", kind: "scheduled", title: "Coffee reminder", instructions: "Remind me to start the coffee.", action: { type: "reminder", payload: { message: "Start the coffee." } }, schedule: { tz: "America/New_York", spec: { class: "interval", hours: 168 }, readback: "Every 7 days", nextRunAt: "2026-12-22T12:00:00.000Z" }, scheduleReadback: "Every 7 days", timezone: "America/New_York", trigger: null, delivery: null, status: "paused", active: false, nextRunAt: "2026-12-22T12:00:00.000Z", lastRunAt: null, missedAt: null, consumedAt: null, createdAt: "2026-12-15T09:00:00.000Z", updatedAt: "2026-12-15T09:30:00.000Z" },
     { jobId: "rule_3", houseId: "home_1", kind: "event", title: "Porch light came on", instructions: "Note the porch light state.", action: { type: "device-control", payload: { homeId: "home_1", deviceId: "dev_1", command: { capability: "switch", name: "turn_off" } } }, schedule: null, scheduleReadback: null, timezone: null, trigger: { type: "device-state", device: "dev_1", attribute: "on", condition: { op: "eq", value: true } }, delivery: { notify: { enabled: true, recipients: ["did:porchlight:a", "did:porchlight:b"] }, channel: { enabled: true, destination: "timeline" } }, status: "active", active: true, nextRunAt: null, lastRunAt: "2026-12-15T11:00:00.000Z", missedAt: null, consumedAt: null, createdAt: "2026-12-15T08:00:00.000Z", updatedAt: "2026-12-15T08:00:00.000Z" },
   ],
 };
@@ -211,13 +211,19 @@ test("pure ac: the builder's POST body of record — the house scopes every writ
     houseId: "home_1", kind: "scheduled", title: "Lights out", instructions: "Turn the lights off.",
     action: { type: "reminder", payload: { message: "Time for lights out." } },
     delivery: { notify: { enabled: false, recipients: [] }, channel: { enabled: false, destination: null } },
-    schedule: "daily at 23:00", timezone: tz,
-  }, "the scheduled write carries the plain spec and its zone of record");
+    schedule: { class: "daily", time: "23:00" }, timezone: tz,
+  }, "the scheduled write carries the structured spec of record and its zone of record");
+  const weekly = buildRuleBody({
+    kind: "scheduled", title: "x", instructions: "note it",
+    schedule: "weekly at 18:00 on fri", timezone: tz, action: "agent-check",
+  }, "home_1");
+  assert.deepEqual(weekly.schedule, { class: "weekly", weekday: 5, time: "18:00" }, "the weekly copy resolves into the ONE-weekday spec of record");
   const agentCheck = buildRuleBody({
     kind: "scheduled", title: "x", instructions: "check the gate",
     schedule: "every 6 hours", timezone: tz, action: "agent-check",
   }, "home_1");
   assert.equal(agentCheck.action, "agent-check", "an agent-check rides the engine's action type (its instructions are the check)");
+  assert.deepEqual(agentCheck.schedule, { class: "interval", hours: 6 }, "the interval copy resolves into the engine's hours spec");
   const deviceState = buildRuleBody({
     kind: "event", title: "Porch light came on", instructions: "note it", action: "agent-check",
     triggerKind: "device-state", stateDeviceId: "dev_1", stateAttribute: "on",
@@ -254,6 +260,12 @@ test("pure ac: the builder's validation of record — the event trigger, the dev
   });
   assert.equal(ruleDraftRefusal(base()), null, "a complete draft refuses nothing");
   assert.equal(ruleDraftRefusal(base({ kind: "scheduled", schedule: "daily at 23:00" })), null);
+  assert.equal(ruleDraftRefusal(base({ kind: "scheduled", schedule: "weekly at 18:00 on fri" })), null, "a ONE-weekday weekly copy rides the builder's validation of record");
+  assert.match(
+    ruleDraftRefusal(base({ kind: "scheduled", schedule: "weekly at 18:00 on tues, fri" })),
+    /not one this hub reads/,
+    "a multi-day weekly copy refuses — the weekly class carries ONE day of the week",
+  );
   assert.match(ruleDraftRefusal(base({ title: "" })), /display title/);
   assert.match(ruleDraftRefusal(base({ instructions: "" })), /instructions are required/);
   assert.match(

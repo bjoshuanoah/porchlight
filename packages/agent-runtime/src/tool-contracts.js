@@ -200,7 +200,14 @@ export const ARTIFACTS_TOOL_CONTRACT = Object.freeze({
 	}),
 });
 
-/** The scheduled-jobs family: reminders and recurring agent-initiated turns. */
+/** The scheduled-jobs family: reminders and recurring agent-initiated turns.
+ * The schedule of record is the STRUCTURED recurrence spec (the
+ * structured-schedule ruling, Brian, Dec 2026): this schema enumerates the
+ * grammar's fields — the class plus that class's fields — and the member's
+ * plain language resolves through it at the seam. An unresolvable input
+ * (a missing time, a phrase outside the grammar) refuses the write with
+ * the missing field named; never a free-text schedule, never an invented
+ * time. */
 export const JOBS_TOOL_CONTRACT = Object.freeze({
 	family: "jobs",
 	gateKey: "jobs",
@@ -208,14 +215,28 @@ export const JOBS_TOOL_CONTRACT = Object.freeze({
 	tools: Object.freeze({
 		job_schedule: Object.freeze({
 			name: "job_schedule",
-			description: "Create a scheduled job for the member: a reminder (fires once at a time) or a recurring job (fires on a recurring schedule). The member manages their jobs in the jobs panel.",
+			description: "Create a scheduled job for the member: a reminder (fires once at a time) or a recurring job (fires on a recurring schedule). Resolve the member's plain-language request into the structured schedule fields below — if a field the member's words do not name is required (a time, a day of the week, an ordinal), ask the member for it and schedule nothing. The member manages their jobs in the jobs panel.",
 			parameters: Object.freeze({
 				type: "object",
 				properties: {
-					prompt: { type: "string", description: "What the agent runs when the job fires." },
-					kind: { type: "string", enum: ["reminder", "recurring"], description: "One-shot reminder or recurring job." },
-					schedule: { type: "string", description: "When it fires: an interval or a time-of-week expression." },
-					timezone: { type: "string", description: "The member's browser timezone for interpreting the schedule." },
+					prompt: { type: "string", description: "What the agent runs when the job fires (a reminder's delivered message, or the recurring work's instruction)." },
+					title: { type: "string", description: "A short, friendly, member-editable display title (\"Drink water\") — separate from the work; omit and the tool derives one from the prompt." },
+					kind: { type: "string", enum: ["reminder", "recurring"], description: "A one-shot reminder (fires once, class \"once\") or a recurring job (class interval, daily, weekly, or monthly-ordinal)." },
+					schedule: {
+						type: "object",
+						description: "The structured recurrence spec of record — the class plus that class's fields. Never free text; never a cron string.",
+						properties: {
+							class: { type: "string", enum: ["once", "interval", "daily", "weekly", "monthly-ordinal"], description: "The recurrence class." },
+							at: { type: "string", description: "once only — the one-time moment, YYYY-MM-DDTHH:mm, in the member's timezone." },
+							hours: { type: "number", description: "interval only — every N hours (a positive number)." },
+							time: { type: "string", description: "daily, weekly, and monthly-ordinal only — the time of day, HH:mm." },
+							weekday: { type: "integer", description: "weekly and monthly-ordinal only — the day of the week: 0 Sunday, 1 Monday, … 6 Saturday." },
+							ordinal: { type: "string", enum: ["first", "second", "third", "fourth", "fifth", "last"], description: "monthly-ordinal only — which weekday of the month (\"the fourth Sunday\", \"the last Friday\")." },
+						},
+						required: ["class"],
+						additionalProperties: SCHEMA_ADDITIONAL,
+					},
+					timezone: { type: "string", description: "The member's own timezone (the browser zone rides the turn's context note) — every field resolves in it." },
 				},
 				required: ["prompt", "kind", "schedule"],
 				additionalProperties: SCHEMA_ADDITIONAL,

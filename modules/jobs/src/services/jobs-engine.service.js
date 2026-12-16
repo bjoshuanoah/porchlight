@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { fail } from "./errors.js";
 import { JobsAuditService } from "./audit.service.js";
-import { scheduleSpecOf, nextOccurrence } from "./schedule.js";
+import { assertScheduleSpec, nextOccurrence } from "./schedule.js";
 import { jobProjection, runProjection } from "./projection.js";
 import { JobDeliveryService } from "./delivery.service.js";
 
@@ -232,28 +232,33 @@ export class JobEngineService {
 		fail("E_JOB_BODY", "An event trigger is a recognition event or a device-state event — nothing else fires a rule here.");
 	}
 
-	/** The schedule resolution of record: parse + tz-validate + compute the first nextRunAt. */
-	#resolveSchedule({ schedule, timezone, existingSpec = null, existingTz = null }, after) {
+	/**
+	 * The schedule resolution of record (the structured-schedule ruling):
+	 * the STRUCTURED recurrence spec validates field by field (the refusal
+	 * names the missing field — "Choose a day of the week", "Pick a time
+	 * in the future"), tz-validates, and computes the first nextRunAt. A
+	 * free-text schedule string is never accepted: nothing is re-parsed at
+	 * runtime, no free-text schedule is stored.
+	 */
+	#resolveSchedule({ schedule = null, timezone, existingSpec = null, existingTz = null }, after) {
+		const input = schedule == null
+			? existingSpec
+			: typeof schedule === "object" && !Array.isArray(schedule) && schedule.spec != null ? schedule.spec : schedule;
+		if (input != null && typeof input === "string") {
+			fail(
+				"E_JOB_SCHEDULE_INVALID",
+				"A scheduled job carries its schedule as the structured recurrence spec (class once, interval, daily, weekly, or monthly-ordinal with that class's fields) — never a free-text schedule string.",
+				{ field: "schedule" },
+			);
+		}
 		const tz = this.#assertTimezone(timezone ?? schedule?.tz ?? existingTz);
-		const scheduleText = typeof schedule === "string" ? schedule : (schedule?.spec ?? null);
-		// A caller may resolve from the STORED structured spec (a timezone-only
-		// edit re-derives the occurrence from exactly the same rule).
-		const spec = typeof scheduleText === "string"
-			? scheduleSpecOf(scheduleText, { timezone: tz })
-			: (scheduleText ?? existingSpec);
-		if (!spec || typeof spec !== "object") {
-			fail("E_JOB_SCHEDULE_INVALID", "A scheduled job carries its schedule in plain language: a one-time moment, “every 6 hours”, “daily at 09:30”, “weekly at 18:00 on fri”, or an ordinal rule (“the fourth Sunday of each month at 23:00”).");
-		}
-		if (typeof scheduleText === "string" && !scheduleText.trim()) {
-			fail("E_JOB_SCHEDULE_INVALID", "A scheduled job carries its schedule in plain language: a one-time moment, “every 6 hours”, “daily at 09:30”, “weekly at 18:00 on fri”, or an ordinal rule (“the fourth Sunday of each month at 23:00”).");
-		}
+		const spec = assertScheduleSpec(input ?? null, { timezone: tz, after });
 		const next = nextOccurrence({ spec, tz }, after);
 		if (next == null) {
 			fail(
 				"E_JOB_SCHEDULE_INVALID",
-				spec.class === "once"
-					? "That one-time moment already passed — give the job a future one."
-					: "That schedule resolves to no upcoming moment — give it a future one.",
+				spec.class === "once" ? "Pick a time in the future." : "That schedule resolves to no upcoming moment — give it a future one.",
+				{ field: "schedule.at" },
 			);
 		}
 		return { tz, spec, nextRunAt: isoAt(next) };
@@ -382,7 +387,7 @@ export class JobEngineService {
 		if (schedule != null || timezone != null) {
 			const resolved = this.#resolveSchedule(
 				{
-					schedule: typeof schedule === "string" ? schedule : null,
+					schedule,
 					timezone: timezone ?? row.schedule?.tz,
 					existingSpec: row.schedule?.spec ?? null,
 					existingTz: row.schedule?.tz ?? null,

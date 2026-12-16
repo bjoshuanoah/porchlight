@@ -133,9 +133,10 @@ export class AutomationsService {
 			instructions: cleanText(body.instructions) || null,
 			kind,
 			action,
-			schedule: typeof body.schedule === "string"
-				? { spec: body.schedule, tz: cleanText(body.timezone) || null }
-				: body.schedule ?? null,
+			// The structured schedule of record rides the body (the editor
+			// serializes its controls into the spec classes); a free-text
+			// schedule string refuses at the engine (nothing is re-parsed).
+			schedule: body.schedule ?? null,
 			timezone: cleanText(body.timezone) || null,
 			trigger,
 			delivery: body.delivery ?? null,
@@ -158,7 +159,7 @@ export class AutomationsService {
 			jobId,
 			title: cleanText(body.title) || null,
 			instructions: cleanText(body.instructions) || null,
-			schedule: typeof body.schedule === "string" ? body.schedule : null,
+			schedule: body.schedule ?? null,
 			timezone: cleanText(body.timezone) || null,
 			delivery: body.delivery ?? null,
 			active: typeof body.active === "boolean" ? body.active : null,

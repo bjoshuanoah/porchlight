@@ -284,7 +284,14 @@ test("actions ac: the intake upload rides one JSON body with the file's base64 b
     "}",
   ].join("\n");
   const real = await readFile(join(webRoot, "src", "agent-actions.js"), "utf8");
-  const seeded = real.replace(/import \{[^}]*\} from "\.\/api\.js";/, `${STUB}\nconst markUnreachable = (cause) => cause;`);
+  // The seams are the module's relative import lines: api.js's request
+  // replaced by the inline recorder (the agent.test.js bundledActions
+  // pattern), and — since the PORCH-201 structured-schedule cutover — the
+  // jobs-schedule.js copy⇄spec seam (this intake test never exercises the
+  // job actions, so the resolver stubs honest nothing).
+  const seeded = real
+    .replace(/import \{[^}]*\} from "\.\/api\.js";/, `${STUB}\nconst markUnreachable = (cause) => cause;`)
+    .replace(/import \{[^}]*\} from "\.\/jobs-schedule\.js";/, "const scheduleSpecOfCopy = () => null;");
   assert.notEqual(seeded, real, "the api.js import is the stub seam");
   const outfile = join(tmpRoot, "ws-actions.built.mjs");
   await build({

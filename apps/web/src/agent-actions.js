@@ -9,6 +9,7 @@
 // PORCH-148's one assignment path.
 
 import { markUnreachable, request } from "./api.js";
+import { scheduleSpecOfCopy } from "./jobs-schedule.js";
 
 const enc = encodeURIComponent;
 
@@ -160,34 +161,44 @@ export function createAgentActions({ active } = {}) {
     // Every write is owner-scoped; the hub's refusals render verbatim
     // (never silently, never invented client-side).
     loadJobs: () => request(connection(), "jobs"),
-    // PORCH-202: the drawer's creation affordance (the screenshot's
-    // "+ New job" button) — the member's own create write over /jobs; the
-    // browser timezone (the job's zone of record) rides the create.
-    createJob: ({ title, instructions, schedule, timezone } = {}) => request(connection(), "jobs", {
-      method: "POST", body: JSON.stringify({
-        title: typeof title === "string" ? title : null,
-        instructions: typeof instructions === "string" ? instructions : null,
-        ...(typeof schedule === "string" && schedule ? { schedule } : {}),
-        action: "agent-check",
-        ...(timezone ? { timezone } : {}),
-      }),
-    }),
+    // PORCH-201 (the structured-schedule ruling): the member's typed copy
+    // resolves into the structured recurrence spec of record BEFORE the
+    // wire (jobs-schedule.js scheduleSpecOfCopy — the ONE copy⇄spec seam);
+    // the browser timezone (the job's zone of record) rides beside it. A
+    // copy nothing resolves into sends nothing — the editor's own refusal
+    // gate already named the accepted forms, and the hub refuses any
+    // unresolvable shape authoritatively.
+    createJob: ({ title, instructions, schedule, timezone } = {}) => {
+      const spec = scheduleSpecOfCopy(schedule);
+      return request(connection(), "jobs", {
+        method: "POST", body: JSON.stringify({
+          title: typeof title === "string" ? title : null,
+          instructions: typeof instructions === "string" ? instructions : null,
+          ...(typeof schedule === "string" && schedule ? { schedule: spec ?? schedule } : {}),
+          action: "agent-check",
+          ...(timezone ? { timezone } : {}),
+        }),
+      });
+    },
     pauseJob: (jobId) => request(connection(), `jobs/${enc(jobId)}`, {
       method: "PUT", body: JSON.stringify({ active: false }),
     }),
     resumeJob: (jobId, timezone = null) => request(connection(), `jobs/${enc(jobId)}`, {
       method: "PUT", body: JSON.stringify({ active: true, ...(timezone ? { timezone } : {}) }),
     }),
-    editJob: (jobId, { title, instructions, schedule, timezone } = {}) => request(connection(), `jobs/${enc(jobId)}`, {
-      method: "PUT", body: JSON.stringify({
-        // PORCH-202: the display title rides its own field — the editor's
-        // separate short name, never instruction text.
-        ...(typeof title === "string" ? { title } : {}),
-        ...(typeof instructions === "string" ? { instructions } : {}),
-        ...(typeof schedule === "string" ? { schedule } : {}),
-        ...(timezone ? { timezone } : {}),
-      }),
-    }),
+    editJob: (jobId, { title, instructions, schedule, timezone } = {}) => {
+      const spec = scheduleSpecOfCopy(schedule);
+      return request(connection(), `jobs/${enc(jobId)}`, {
+        method: "PUT", body: JSON.stringify({
+          // PORCH-202: the display title rides its own field — the editor's
+          // separate short name, never instruction text.
+          ...(typeof title === "string" ? { title } : {}),
+          ...(typeof instructions === "string" ? { instructions } : {}),
+          ...(typeof schedule === "string" ? { schedule: spec ?? schedule } : {}),
+          ...(timezone ? { timezone } : {}),
+        }),
+      });
+    },
     deleteJob: (jobId) => request(connection(), `jobs/${enc(jobId)}`, { method: "DELETE" }),
 
     // PORCH-174 → PORCH-210: agent personality, member-shaped — the

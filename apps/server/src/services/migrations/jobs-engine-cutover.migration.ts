@@ -1,4 +1,5 @@
 import type { MigrationContext, MigrationOutcome, MigrationStep } from "../migration.service.js";
+import { instantToWallClock } from "@porchlight/jobs";
 
 /**
  * The jobs-engine cutover (PORCH-201's data passenger), declared as the
@@ -20,16 +21,19 @@ import type { MigrationContext, MigrationOutcome, MigrationStep } from "../migra
  * - title: the prompt's first sentence, capped at 40 characters (the
  *   display title, never the full instructions); instructions: the prompt.
  * - schedule: { tz: timezone ?? null, spec, nextRunAt } — the legacy plain
- *   grammar translates into the engine's structured spec classes without
+ *   grammar translates into the engine's STRUCTURED recurrence spec of
+ *   record (the structured-schedule ruling, Brian, Dec 2026) without
  *   importing the old parser (the grammar of record is build-confirmed):
- *   interval "every N unit" → {class:"interval",ms,label}; "daily at
- *   HH:mm" → {class:"daily",hour,minute,label}; "weekly at HH:mm on
- *   days" → {class:"weekly",hour,minute,days,label}; a reminder →
- *   {class:"once",at:<nextRunAt ISO>} (the already-resolved instant; a
- *   spent one-shot carries no occurrence, so spec is null). A legacy
- *   string the recorded grammar cannot copy structurally copies as its
- *   string spec (the model's own type allows it) and the run logs it —
- *   the engine computes no occurrence from it, never a crash.
+ *   interval "every N unit" → {class:"interval",hours}; "daily at HH:mm" →
+ *   {class:"daily",time}; "weekly at HH:mm on days" → {class:"weekly",
+ *   weekday,time} (the earliest named day — the one-weekday class);
+ *   a reminder → {class:"once",at:"YYYY-MM-DDTHH:mm"} — the
+ *   already-resolved instant converted to its wall clock in the row's own
+ *   timezone (the hub's existing one-time format). A spent one-shot
+ *   carries no occurrence, so spec is null. A legacy string the recorded
+ *   grammar cannot copy structurally carries NO spec (null) and clears
+ *   the row's nextRunAt — nothing is invented, and the engine (which
+ *   re-parses nothing at runtime) computes no occurrence from it.
  * - nextRunAt stays (both the row-level machine field and the schedule
  *   block's copy); origin: {conversationId, via:"member-jobs-surface"};
  *   createdAgentRefs: []; delivery/networkId/houseId: null; missedAt/
@@ -81,7 +85,7 @@ export const JOBS_ENGINE_CUTOVER_V2: MigrationStep = {
         continue;
       }
       if (converted.specWasString) {
-        log(`migration v2 (jobs-engine-cutover): job ${String(row._id)} carries a schedule the recorded grammar cannot structure — copied as its legacy string spec`);
+        log(`migration v2 (jobs-engine-cutover): job ${String(row._id)} carries a schedule the recorded grammar cannot structure — its occurrence cleared, no spec of record exists for it`);
       }
       // The once-per-document guard is the upsert on the row's own _id (the
       // filter equality carries the id into the upserted document): a re-run
@@ -120,7 +124,7 @@ const DAY_ALIASES: Record<string, number> = {
   sat: 6, saturday: 6,
 };
 
-/** The structured spec class the legacy plain grammar names, when it is readable. */
+/** The structured spec of record the legacy plain grammar names, when it is readable. */
 function structuredSpecOf(schedule: unknown): { spec: Record<string, unknown> } | null {
   if (typeof schedule !== "string") return null;
   const raw = schedule.trim().toLowerCase();
@@ -128,25 +132,28 @@ function structuredSpecOf(schedule: unknown): { spec: Record<string, unknown> } 
   if (interval) {
     const count = Number(interval[1]);
     const unit = interval[2];
-    const ms =
-      unit.startsWith("minute") || unit === "mins" ? count * 60_000
-      : unit.startsWith("hour") || unit === "hrs" ? count * 3_600_000
-      : unit.startsWith("day") ? count * 86_400_000
-      : count * 7 * 86_400_000;
-    return { spec: { class: "interval", ms, label: raw } };
+    const hours =
+      unit.startsWith("minute") || unit === "mins" ? count / 60
+      : unit.startsWith("hour") || unit === "hrs" ? count
+      : unit.startsWith("day") ? count * 24
+      : count * 24 * 7;
+    return { spec: { class: "interval", hours } };
   }
   const daily = /^daily\s+at\s+([01]\d|2[0-3]):([0-5]\d)$/.exec(raw);
-  if (daily) return { spec: { class: "daily", hour: Number(daily[1]), minute: Number(daily[2]), label: raw } };
+  if (daily) return { spec: { class: "daily", time: `${daily[1]}:${daily[2]}` } };
   const weekly = /^weekly\s+at\s+([01]\d|2[0-3]):([0-5]\d)\s+on\s+([a-z, ]+)$/.exec(raw);
   if (weekly) {
     const days = weekly[3].split(",").map((part) => DAY_ALIASES[part.trim()]).map((day) => (day == null ? -1 : day));
     if (days.some((day) => day < 0)) return null;
-    return { spec: { class: "weekly", hour: Number(weekly[1]), minute: Number(weekly[2]), days: [...new Set(days)], label: raw } };
+    // The weekly class of record carries ONE weekday — the earliest of
+    // the days the legacy string named (the extra days are data the
+    // record cannot carry; apply() logs the collision line).
+    return { spec: { class: "weekly", weekday: Math.min(...new Set(days)), time: `${weekly[1]}:${weekly[2]}` } };
   }
   return null;
 }
 
-/** Whether convertRow fell back to the legacy string spec. */
+/** Whether convertRow cleared a legacy occurrence the record cannot carry. */
 type ConvertedRow = { document: Record<string, unknown>; specWasString: boolean };
 
 /**
@@ -164,25 +171,32 @@ function convertRow(row: Record<string, unknown>): ConvertedRow | null {
     kind === "reminder"
       ? { type: "reminder", payload: { message: prompt ?? "" } }
       : { type: "agent-check", payload: { instruction: prompt ?? "" } };
-  let spec: Record<string, unknown> | string | null = null;
+  let spec: Record<string, unknown> | null = null;
+  let clearedNextRun = false;
   if (kind === "reminder") {
     // The reminder's occurrence is already the resolved instant — the
-    // engine's one-shot class carries it (never a re-parse of the legacy
-    // wall-clock string). A spent one-shot carries no occurrence.
-    if (nextRunAt) spec = { class: "once", at: nextRunAt };
+    // engine's one-time class carries its wall clock in the row's own
+    // timezone (the hub's existing YYYY-MM-DDTHH:mm one-time format).
+    // A spent one-shot carries no occurrence.
+    if (nextRunAt) {
+      const at = instantToWallClock(new Date(nextRunAt).getTime(), typeof row.timezone === "string" ? row.timezone : null);
+      if (at) spec = { class: "once", at };
+      else clearedNextRun = true;
+    }
   } else {
     const structured = structuredSpecOf(row.schedule);
     if (structured) {
       spec = structured.spec;
     } else if (typeof row.schedule === "string" && row.schedule.trim()) {
-      // Legacy strings the recorded grammar cannot read keep the string
-      // spec itself (the model's own type); the engine computes no
-      // occurrence from it — the row stays visible, never a crash.
-      spec = row.schedule.trim();
+      // Legacy strings the recorded grammar cannot read carry NO spec
+      // (the engine re-parses nothing at runtime, so a string spec would
+      // compute no occurrence) — the row's occurrence clears honestly.
       specWasString = true;
+      clearedNextRun = true;
     }
   }
   const consumedOneShot = kind === "reminder" && row.active === false;
+  const resolvedNextRunAt = clearedNextRun ? null : nextRunAt;
   const document: Record<string, unknown> = {
     networkId: null,
     houseId: null,
@@ -191,7 +205,7 @@ function convertRow(row: Record<string, unknown>): ConvertedRow | null {
     title: titleFromPrompt(prompt),
     instructions: prompt,
     action,
-    schedule: { tz: typeof row.timezone === "string" && row.timezone ? row.timezone : null, spec, nextRunAt },
+    schedule: { tz: typeof row.timezone === "string" && row.timezone ? row.timezone : null, spec, nextRunAt: resolvedNextRunAt },
     delivery: null,
     origin: { conversationId: typeof row.conversationId === "string" ? row.conversationId : null, via: "member-jobs-surface" },
     createdAgentRefs: [],
@@ -200,7 +214,7 @@ function convertRow(row: Record<string, unknown>): ConvertedRow | null {
     // "paused" — the pause name is a USER pause of record (the paused
     // recurring row), never a consumed job.
     status: row.active === false && !consumedOneShot ? "paused" : "active",
-    nextRunAt,
+    nextRunAt: resolvedNextRunAt,
     lastRunAt: row.lastRunAt ?? null,
     missedAt: row.missedAt ?? null,
     // A spent one-shot is consumed at its final update — the engine's own

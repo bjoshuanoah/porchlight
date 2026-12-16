@@ -96,8 +96,18 @@ function signedWrite(pair, payload) {
   };
 }
 
-function futureIso(seconds) {
-  return new Date(Date.now() + seconds * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+function futureWallClock(seconds, tz = "America/Chicago") {
+  // The one-time spec's at carries the WALL CLOCK in the job's own zone,
+  // never an absolute ISO — aligned to the next whole minute at least
+  // `seconds` ahead so the engine's future check passes and the fire lands
+  // within the envelope wait.
+  const target = Date.now() + seconds * 1000;
+  const onMinute = new Date(target - (target % 60_000));
+  const wall = new Intl.DateTimeFormat("en-CA", {
+    timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).format(onMinute);
+  return wall.replace(", ", "T");
 }
 
 test("Home → Automations, deployed-hub stage 2: every client route the surface calls + the worked example runs", { skip: process.env.PORCHLIGHT_S2 === "1" ? false : "runs only with PORCHLIGHT_S2=1" }, async (t) => {
@@ -265,6 +275,16 @@ test("Home → Automations, deployed-hub stage 2: every client route the surface
     const ruleId = createdRule.body.rule.jobId;
     assert.equal(createdRule.body.rule.trigger.device, deviceId, "the trigger's device of record rides the document");
 
+    await runStep("POST /api/automations (a free-text schedule string refuses, plain and coded)", (async () => {
+      const refused = await ownerCall("/api/automations", "POST", {
+        houseId, kind: "scheduled", title: "x", instructions: "y", action: "agent-check",
+        schedule: "daily at 23:00", timezone: "America/Chicago",
+      });
+      assert.equal(refused.status, 400, JSON.stringify(refused.body));
+      assert.equal(refused.body.code, "E_JOB_SCHEDULE_INVALID", "the refusal's code rides the JSON body");
+      assert.match(refused.body.error, /never a free-text schedule string/, "the string-schedule refusal is the ruled copy");
+    })());
+
     // Contract-level validation against the verticals, live: an unknown
     // device ref, an unknown camera ref — refused before the engine.
     await runStep("device-state rule validation refuses a device outside the house", (async () => {
@@ -302,7 +322,7 @@ test("Home → Automations, deployed-hub stage 2: every client route the surface
       title: "Check guest house porch lights",
       instructions: "Check the guest house porch lights. Log the result of every check. If the lights are still on, tell Brian privately — say which lights and how long they have been on. Channel posting stays off.",
       action: "agent-check",
-      schedule: "daily at 23:00", timezone: "America/Chicago",
+      schedule: { class: "daily", time: "23:00" }, timezone: "America/Chicago",
       delivery: { notify: { enabled: true, recipients: [ownerDid] }, channel: { enabled: false, destination: null } },
     }));
     assert.ok([200, 201].includes(secondRule.status), JSON.stringify(secondRule.body));
@@ -313,7 +333,9 @@ test("Home → Automations, deployed-hub stage 2: every client route the surface
     assert.equal(secondRule.body.rule.delivery.channel.enabled, false, "channel posting stays off");
     assert.equal(secondRule.body.rule.delivery.notify.enabled, true);
     assert.equal(secondRule.body.rule.timezone, "America/Chicago");
-    assert.ok(secondRule.body.rule.scheduleReadback, "the plain-language readback renders for the nightly 11 PM rule");
+    assert.deepEqual(secondRule.body.rule.schedule?.spec, { class: "daily", time: "23:00" }, "the rule's storage is the structured recurrence spec of record");
+    assert.equal(secondRule.body.rule.schedule?.tz, "America/Chicago", "the job's zone of record rides the schedule");
+    assert.equal(secondRule.body.rule.scheduleReadback, "Daily at 11:00 PM", "the nightly 11 PM readback renders in the job's own zone");
     const envelope = await createdEnvelope;
     assert.equal(envelope.type, "jobs.job.created");
     assert.equal(envelope.ownerId, ownerDid, "the owner's own channel carries its family's envelopes");
@@ -346,7 +368,7 @@ test("Home → Automations, deployed-hub stage 2: every client route the surface
       title: "Check guest house porch lights (one-time)",
       instructions: "Check the guest house porch lights. Log the result of every check. If the lights are still on, tell Brian privately — say which lights and how long they have been on. Channel posting stays off.",
       action: "agent-check",
-      schedule: futureIso(30), timezone: "America/Chicago",
+      schedule: { class: "once", at: futureWallClock(70) }, timezone: "America/Chicago",
       delivery: { notify: { enabled: true, recipients: [ownerDid] }, channel: { enabled: false, destination: null } },
     }));
     assert.ok([200, 201].includes(rider.status), JSON.stringify(rider.body));
