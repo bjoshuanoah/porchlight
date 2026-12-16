@@ -154,6 +154,14 @@ test("ac-2: the left panel renders the ruled icon tabs; the active tab's content
 
 /* ---- ac-3: the projects tab of record ------------------------------------ */
 
+/** The rendered kebab-reveal selectors of the row's hover scope: the rest
+ * state (opacity 0), the hover reveal, and the keyboard focus reveal —
+ * the exact emotion selectors the row scope generates. */
+function assertKebabReveal(html, message) {
+  assert.match(html, /\.css-[a-zA-Z0-9-]+ \.projects-kebab\{opacity:0;/, `${message||""} the kebab rests invisible (opacity 0)`);
+  assert.match(html, /\.css-[a-zA-Z0-9-]+:hover \.projects-kebab\{opacity:1;/, `${message||""} the kebab reveals on row hover only`);
+}
+
 test("ac-3: the projects panel renders the member's projects with their member-added conversations, the create affordance, and the membership management", async () => {
   const { ProjectsPanel } = await chromeSurface();
   const html = renderToString(React.createElement(ProjectsPanel, {
@@ -174,8 +182,19 @@ test("ac-3: the projects panel renders the member's projects with their member-a
   assert.match(html, /data-testid="projects-conversation-row"/, "the member-added conversations render under the project");
   assert.ok(html.includes("Deck quote") && html.includes("New conversation"),
     "the joined labels render (a stored machinery/ghost label never carries — the neutral placeholder renders)");
-  assert.match(html, /data-testid="projects-add-conversation"/, "the add-conversation affordance rides the project row");
-  assert.match(html, /data-testid="projects-conversation-remove"/, "the remove affordance rides the membership row");
+  // Brian's Dec 16 chrome call: the always-visible X and Add-conversation
+  // button left the workspace UI — small hover-gated "..." triggers ride
+  // the project and membership rows, the actions live inside their menus.
+  assert.match(html, /data-testid="projects-project-menu"/, "the project row carries its small ... trigger");
+  assert.match(html, /data-testid="projects-conversation-menu"/, "the membership row carries its small ... trigger");
+  assert.ok(!html.includes('data-testid="projects-conversation-remove"') && !html.includes('data-testid="projects-add-conversation"'),
+    "no remove or add control sits always-visible in the resting UI — both live behind the hover kebabs");
+  assert.match(projectsSource, /data-testid="projects-add-conversation"/, "the add-conversation affordance rides the project's kebab menu");
+  assert.match(projectsSource, /data-testid="projects-conversation-remove"/, "the remove affordance rides the membership row's kebab menu");
+  assertKebabReveal(html);
+  assert.match(html, /projects-kebab/, "the kebab triggers carry the reveal-scope class");
+  assert.match(projectsSource, /opacity: 0/, "the kebab rests invisible — hover-gated per Brian's chrome call");
+  assert.match(projectsSource, /"&:hover .projects-kebab": \{ opacity: 1 \}/, "the kebab shows on row hover only");
   assert.match(html, /data-testid="projects-new"/, "the create affordance rides the panel");
   // The add picker lists only the member's conversations not yet in the
   // project — the sessions model's real ids, never invented rows.
