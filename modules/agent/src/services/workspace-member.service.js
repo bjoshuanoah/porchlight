@@ -1,7 +1,7 @@
 /**
- * The member workspace vertical (PORCH-190, PORCH-I-013 pair 2): the
+ * The member workspace vertical (PORCH-190/213, PORCH-I-013 pair 2): the
  * member-facing service surface over the workspace storage seam — intake
- * (a member hands a file over in conversation), the session-mirror
+ * (a member hands a file over in conversation), the project-mirror
  * browser's read of record, and the member-scoped file serving (view and
  * download). The member has no write/delete surface here in V1 (the
  * agent's CRUD tool set is its own; the member's windows are delivery in
@@ -32,9 +32,9 @@ export class MemberWorkspaceService {
    *   workspace: import("./workspace.service.js").WorkspaceService,
    *   conversations: import("./conversation.service.js").ConversationService | null,
    *   projects?: import("./projects.service.js").MemberProjectsService | null,
-   *     PORCH-212: the member's projects render their filed material in
-   *     the mirror's read-time projection. Null → the mirror simply
-   *     carries no project buckets (nothing invented).
+   *     PORCH-212/213: the member's projects — with their conversation
+   *     memberships — group the mirror at read time. Null → the mirror
+   *     simply carries no project groups (nothing invented).
    * }} deps
    */
   constructor({ workspace, conversations, projects = null }) {
@@ -47,11 +47,14 @@ export class MemberWorkspaceService {
   }
 
   /**
-   * The session mirror of record: the member's files grouped under the
-   * sessions their writes and deliveries belong to, following the
-   * conversation list's order (newest-first). Read-time composition over
-   * the jailed enumeration + the audit provenance — never a storage
-   * change, never a second hierarchy.
+   * The project mirror of record (PORCH-213): the member's files
+   * grouped under the member's projects — the newest workspace-touch
+   * audit row's project key first (the agent's explicit filing), else
+   * the acting conversation's project membership, else the ONE unfiled
+   * bucket. Read-time composition over the jailed enumeration + the
+   * audit provenance + the membership records — never a storage
+   * change, never a second hierarchy; re-filing is a membership edit
+   * re-projected on the next read.
    */
   async mirror(did) {
     const files = this.workspace.list(did).files;
@@ -67,9 +70,10 @@ export class MemberWorkspaceService {
         if (!["E_AGENT_REQUIRED", "E_STORE_NOT_CONFIGURED"].includes(cause?.code)) throw cause;
       }
     }
-    // PORCH-212: the member's projects ride the same read-time projection
-    // — the filed material renders under its project (the additively
-    // shaped mirror; the browser family consumes it from PORCH-213 on).
+    // PORCH-212/213: the member's projects ride the same read-time
+    // projection — filed material and the conversations' project
+    // membership render their files under the project (the browser
+    // family's grouping key of record).
     let projectRows = [];
     if (this.projects) {
       try {

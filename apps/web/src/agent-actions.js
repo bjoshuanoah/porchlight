@@ -125,7 +125,7 @@ export function createAgentActions({ active } = {}) {
     // conversationStop seam the app-scope stream exposes), never an HTTP
     // response body.
 
-    // PORCH-190: the workspace — the session mirror (the browser of
+    // PORCH-190/213: the workspace — the project mirror (the browser of
     // record), the intake (a file handed over in conversation: its answer
     // carries the landed file's path the NEXT send composes as
     // attachment), the authorized serving route (view + download ride the

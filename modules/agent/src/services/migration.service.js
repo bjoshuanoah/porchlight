@@ -517,10 +517,13 @@ export class MigrationService {
       // PORCH-190 (the migration landing): the source workspace's file
       // material lands through the SAME jailed workspace path — quota-
       // accounted and per-member isolated — never a parallel store, never
-      // outside the member root. A landing whose attribution resolves
-      // mirrors under the member's main session (the session the artifact
-      // landed as first, [Assumed, confirm at build]); each landing write
-      // audits with that session context so the session mirror groups it.
+      // outside the member root. Each landing write
+      // audits with that session context (the artifact's landing
+      // session, [Assumed, confirm at build]) so the PORCH-213 project
+      // mirror groups the landed files under the landing conversation's
+      // project — or the unfiled bucket when it carries none; the
+      // PORCH-190 session-mirror "main session" grouping line is
+      // superseded.
       const workspaceLanded = [];
       if (this.workspace && (shape.files ?? []).length > 0) {
         stage = "landing the member's workspace file material";

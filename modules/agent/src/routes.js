@@ -96,7 +96,7 @@ export function createAgentRouter({ governance, member }) {
   router.put("/tool-gates/:toolKey", governance.setToolGate);
   router.post("/tool-gates/provision", governance.provisionToolDependency);
 
-  // PORCH-190: the workspace — the member browser (the session mirror) and
+  // PORCH-190/213: the workspace — the member browser (the project mirror) and
   // intake; the owner's per-member quota governance beside the tool gates
   // it administers. The file route serves member-scoped (view + download);
   // no share-grant surface exists in V1 (no route grants another member

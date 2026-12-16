@@ -898,8 +898,8 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
   // exactly once; the row's affordance stays for anything re-opened
   // (history, refresh) and the member's own tap.
   const handedOffEntryIds = useRef(new Set());
-  // PORCH-190: the member workspace — the session mirror of record and the
-  // intake state (the pending attachment the NEXT send composes, its
+  // PORCH-190/213: the member workspace — the project mirror of record and
+  // the intake state (the pending attachment the NEXT send composes, its
   // upload's busy fact, and a refusal's plain language near the composer).
   const [workspaceMirror, setWorkspaceMirror] = useState(null);
   const [workspaceLoading, setWorkspaceLoading] = useState(false);
@@ -937,7 +937,7 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
 
   // ─────────────── PORCH-190: the member workspace ───────────────
 
-  // The session mirror of record: the browser re-reads on the surface's
+  // The project mirror of record: the browser re-reads on the surface's
   // landing (and on the panel's explicit refresh); the pure projection
   // shapes what the browser renders.
   const reloadWorkspaceMirror = async () => {
@@ -1022,8 +1022,8 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
   }, [agent?.agentId, typeof actions?.subscribeJobs]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // PORCH-202: the workspace panel's live updates of record — the
-  // workspace stream's change envelopes re-read the session mirror (the
-  // browser renders files grouped by their conversation sessions; the hub's
+  // workspace stream's change envelopes re-read the project mirror (the
+  // browser renders files grouped under their projects; the hub's
   // mirror read is the ONE projection of record) and the change renders in
   // place. NO member is ever instructed to refresh; a re-established
   // stream re-reads once so nothing missed while the socket was down sits

@@ -20,9 +20,10 @@
  *
  * The audit law (the mirror's provenance of record): every workspace
  * write, delete, and delivery lands one audit row carrying the acting
- * turn's session context; the session-mirror browser is a READ-TIME
- * projection over these rows — the store itself never reorganizes (no
- * second hierarchy, no session folders).
+ * turn's session context; the project-mirror browser is a READ-TIME
+ * projection over these rows composed with the projects' conversation
+ * memberships — the store itself never reorganizes (no second
+ * hierarchy, no session or project folders).
  *
  * Member scoping is structural: this service names ONE member per call
  * and its roots are member-keyed — cross-member access never resolves.
@@ -445,7 +446,7 @@ export class WorkspaceService {
 		return { deleted: true, path: jailed.path, size };
 	}
 
-	// ─────────────────── delivery + the session mirror ───────────────────
+	// ─────────────────── delivery + the project mirror ───────────────────
 
 	/**
 	 * Delivery of record: the agent puts a stored workspace file in front
@@ -469,25 +470,38 @@ export class WorkspaceService {
 	}
 
 	/**
-	 * The session mirror (the read-time projection of record): the
-	 * member's workspace files attributed to sessions from the audit
-	 * provenance, ordered by the conversation list's order (newest-first),
-	 * files within a session by time. Files whose attribution cannot
-	 * resolve render under the unfiled bucket — never hidden, never
-	 * invented into a session. Read-time only: no storage change, no
-	 * second hierarchy. THIS METHOD WRITES NOTHING.
+	 * The project mirror (the read-time projection of record, PORCH-213):
+	 * the member's workspace files grouped under the member's projects.
+	 * Attribution resolves at read time from the newest workspace-touch
+	 * audit row per path: the row's project key (the agent's explicit
+	 * filing of record) wins first; otherwise the row's acting-session
+	 * context composes with the projects' conversation-membership
+	 * records — the conversation's project is the grouping key. Sessions
+	 * stay the provenance substrate, never the rendered grouping (the
+	 * PORCH-190 session-mirror grouping is superseded here). Files whose
+	 * attribution cannot resolve render under the unfiled bucket — never
+	 * hidden, never invented into a project; a file written or delivered
+	 * in a conversation of project A never renders under project B. Re-
+	 * filing is a membership edit re-projected on the next read (nothing
+	 * moves in storage, no rebuild runs). Projects render
+	 * newest-activity-first; files within a project by time (the client
+	 * settles the row order). Read-time only: no storage change, no
+	 * second hierarchy, no physical project folders. THIS METHOD WRITES
+	 * NOTHING.
 	 *
 	 * @param {Array<{ path: string, at?: string|null }>} files
 	 *   The workspace's real files (the jailed enumeration).
 	 * @param {Array<{ id: string, label?: string|null, updatedAt?: string|null }>} sessionRows
-	 *   The conversation list of record (the member's sessions).
+	 *   The conversation list of record (the member's sessions) — the
+	 *   mirror's provenance substrate and the row-level conversation
+	 *   labels' source.
 	 * @param {Array<{ type: string, detail: object, at: string }>} provenance
 	 *   The member's workspace audit rows (the workspace-* family).
-	 * @param {Array<{ id: string, name: string }>} [projectRows]
-	 *   PORCH-212: the member's projects of record. A file whose newest
-	 *   workspace row carries a project key renders under that project's
-	 *   bucket (the filing of record); the shape rides the same read-time
-	 *   projection, no second hierarchy in storage.
+	 * @param {Array<{ id: string, name: string, conversationIds?: string[], updatedAt?: string|null }>} [projectRows]
+	 *   PORCH-212/213: the member's projects of record with their
+	 *   conversation memberships. A file whose newest workspace row
+	 *   carries the project's id renders under that project; otherwise
+	 *   the file's acting conversation's project membership claims it.
 	 */
 	mirror(files, sessionRows, provenance, projectRows = []) {
 		// The newest workspace-touch row per path decides attribution: the
@@ -505,30 +519,71 @@ export class WorkspaceService {
 			}
 			attributed.set(path, { session: row.detail.session ?? null, project: row.detail.project ?? null, at: row.at });
 		}
-		const projectIds = new Set((projectRows ?? []).map((row) => row.id).filter((id) => typeof id === "string" && id));
-		const projectGroups = (projectRows ?? [])
-			.filter((row) => projectIds.has(row.id))
+		// PORCH-213: the projects of record with their conversation
+		// memberships. One project per conversation at a time resolves at
+		// build as: the member's newest-updated project holding the
+		// conversation claims it (deterministic, membership-edit keyed —
+		// the edit's updatedAt is the re-filing lever).
+		const validProjects = (projectRows ?? []).filter(
+			(row) => typeof row?.id === "string" && row.id,
+		);
+		const projectGroups = validProjects
 			.map((row) => ({ id: row.id, name: row.name, files: [] }));
 		const byProject = new Map(projectGroups.map((group) => [group.id, group]));
-		const groups = (sessionRows ?? []).map((s) => ({ id: s.id, label: s.label ?? null, updatedAt: s.updatedAt ?? null, files: [] }));
-		groups.sort((a, b) => String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? "")));
-		const byId = new Map(groups.map((group) => [group.id, group]));
-		const unfiled = [];
-		for (const [path, info] of [...attributed.entries()].sort((a, b) => String(a[1].at).localeCompare(String(b[1].at)))) {
-			const file = { ...(live.get(path) ?? { path }), at: info.at };
-			// The filing of record: a resolvable project key wins the
-			// bucket; an unresolvable one falls through to the session
-			// attribution (never hidden, never invented into a project).
-			const projectGroup = typeof info.project === "string" ? byProject.get(info.project) : null;
-			if (projectGroup) projectGroup.files.push(file);
-			else {
-				const group = info.session != null ? byId.get(info.session) : null;
-				if (group) group.files.push(file);
-				else unfiled.push(file);
+		const projectOfConversation = new Map(); // conversation id → project id
+		for (const row of [...validProjects].sort((a, b) => String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? "")))) {
+			for (const conversationId of Array.isArray(row.conversationIds) ? row.conversationIds : []) {
+				if (typeof conversationId === "string" && conversationId && !projectOfConversation.has(conversationId)) {
+					projectOfConversation.set(conversationId, row.id);
+				}
 			}
 		}
-		const projects = projectGroups.filter((group) => group.files.length > 0);
-		return { sessions: groups, unfiled, projects };
+		// The row-level conversation labels resolve from the ONE
+		// conversation list (the provenance substrate); the label renders
+		// where the row carries it.
+		const sessionLabels = new Map(
+			(sessionRows ?? []).filter((s) => s && typeof s.id === "string").map((s) => [s.id, s.label ?? null]),
+		);
+		const unfiled = [];
+		for (const [path, info] of [...attributed.entries()].sort((a, b) => String(a[1].at).localeCompare(String(b[1].at)))) {
+			const row = live.get(path) ?? { path };
+			const sessionLabel = info.session != null ? sessionLabels.get(info.session) ?? null : null;
+			const file = {
+				...row,
+				...(info.session != null ? { session: info.session, sessionLabel } : {}),
+				at: info.at,
+			};
+			// The filing of record: a resolvable project key wins the
+			// bucket; an unresolvable one falls through to the conversation's
+			// project membership, then to the unfiled bucket (never hidden,
+			// never invented into a project).
+			const byKey = typeof info.project === "string" ? byProject.get(info.project) ?? null : null;
+			const projectGroup = byKey ?? (info.session != null
+				? byProject.get(projectOfConversation.get(info.session) ?? "") ?? null
+				: null);
+			if (projectGroup) projectGroup.files.push(file);
+			else unfiled.push(file);
+		}
+		// Newest-activity-first: a project renders by its newest file's
+		// time; files within a project by time, newest first. Only
+		// non-empty projects render (the mirror carries the files, never
+		// the org chart).
+		const projects = projectGroups
+			.filter((group) => group.files.length > 0)
+			.map((group) => ({
+				...group,
+				files: [...group.files].sort((a, b) => String(b.at ?? "").localeCompare(String(a.at ?? ""))),
+			}))
+			.sort((a, b) =>
+				String(b.files[0].at ?? "").localeCompare(String(a.files[0].at ?? "")) ||
+				String(b.id).localeCompare(String(a.id)),
+			);
+		return {
+			projects,
+			// The ONE unfiled bucket — project-less conversations' files and
+			// unresolvable attribution — newest first, like every group.
+			unfiled: unfiled.sort((a, b) => String(b.at ?? "").localeCompare(String(a.at ?? ""))),
+		};
 	}
 
 	/** Provenance page of record for one member: the workspace audit rows. */

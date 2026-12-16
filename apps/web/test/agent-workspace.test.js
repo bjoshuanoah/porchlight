@@ -69,12 +69,11 @@ async function workspaceSurface() {
 /* ---- fixtures of record -------------------------------------------------- */
 
 const MIRROR_READ = {
-  sessions: [
-    { id: "s2", label: "Porch lights", updatedAt: "2026-12-13T19:00:00.000Z", files: [
-      { path: "porch/report-2.txt", name: "report-2.txt", at: "2026-12-13T18:00:00.000Z", size: 12, mime: "text/plain" },
-      { path: "porch/report-1.txt", name: "report-1.txt", at: "2026-12-12T10:00:00.000Z", size: 900, mime: "text/plain" },
+  projects: [
+    { id: "memberproject_porch", name: "Porch", files: [
+      { path: "porch/report-2.txt", name: "report-2.txt", at: "2026-12-13T18:00:00.000Z", size: 12, mime: "text/plain", session: "s2", sessionLabel: "Porch lights" },
+      { path: "porch/report-1.txt", name: "report-1.txt", at: "2026-12-12T10:00:00.000Z", size: 900, mime: "text/plain", session: "s2", sessionLabel: "Porch lights" },
     ] },
-    { id: "s1", label: null, updatedAt: "2026-12-10T08:00:00.000Z", files: [] },
   ],
   unfiled: [
     { path: "loose/scan.pdf", name: "scan.pdf", at: "2026-12-11T09:00:00.000Z", size: 2048, mime: "application/pdf" },
@@ -94,22 +93,23 @@ const OTHER_TOOL_ENTRY = {
 
 /* ---- the pure module ----------------------------------------------------- */
 
-test("pure ac: the mirror renders the server's session order, the files within a session settle by time, and the unfiled row rides its own bucket", () => {
+test("pure ac: the mirror renders the server's project order (newest-activity-first), the files within a project settle by time, and the unfiled row rides its own bucket — sessions never render as groups", () => {
   const mirror = workspaceMirrorFromRead(MIRROR_READ);
-  assert.deepEqual(mirror.sessions.map((row) => row.id), ["s2", "s1"], "the sessions render in the conversation list's own (newest-first) order — never re-sorted client-side");
-  assert.deepEqual(mirror.sessions[0].files.map((file) => file.name), ["report-2.txt", "report-1.txt"], "the files within a session settle newest-first");
-  assert.equal(mirror.sessions[1].label, null, "an unlabeled session renders its placeholder name at the panel, not a guess");
+  assert.deepEqual(mirror.projects.map((row) => row.id), ["memberproject_porch"], "the projects render in the server's own (newest-activity-first) order — never re-sorted client-side");
+  assert.deepEqual(mirror.projects[0].files.map((file) => file.name), ["report-2.txt", "report-1.txt"], "the files within a project settle newest-first");
+  assert.equal(mirror.projects[0].files[0].sessionLabel, "Porch lights", "the attributed conversation's label rides the row it is carried on");
   assert.deepEqual(mirror.unfiled.map((file) => file.name), ["scan.pdf"], "files that cannot be attributed ride the one Unfiled bucket");
   const all = mirrorFileRows(mirror);
   assert.equal(all.length, 3, "every file row exists exactly once");
   assert.ok(all.every((file) => file.path && file.name), "every row carries its path and name — view and download ride every row");
   assert.equal(mirrorIsEmpty(mirror), false);
-  assert.equal(mirrorIsEmpty(workspaceMirrorFromRead({ sessions: [], unfiled: [] })), true, "the empty shape renders the honest empty state");
+  assert.equal(mirrorIsEmpty(workspaceMirrorFromRead({ projects: [], unfiled: [] })), true, "the empty shape renders the honest empty state");
   assert.equal(mirrorIsEmpty(workspaceMirrorFromRead(null)), true);
   // Row normalization: pathless rows are dropped, never guessed into shape;
-  // a nameless row derives from its own path.
-  const shaped = workspaceMirrorFromRead({ sessions: [{ id: "s", label: "Session", updatedAt: null, files: [{ path: "a/b file.txt", at: "2026-12-12T10:00:00.000Z", size: 1 }, { at: "2026-12-12T11:00:00.000Z" }, null] }] });
-  assert.deepEqual(shaped.sessions[0].files, [{ path: "a/b file.txt", name: "b file.txt", at: "2026-12-12T10:00:00.000Z", size: 1, mime: null }]);
+  // a nameless row derives from its own path; a bare id-shaped project row
+  // (a member's projects that resolve nothing) renders with no files.
+  const shaped = workspaceMirrorFromRead({ projects: [{ id: "memberproject_x", name: null, files: [{ path: "a/b file.txt", at: "2026-12-12T10:00:00.000Z", size: 1 }, { at: "2026-12-12T11:00:00.000Z" }, null] }, { files: [] }], unfiled: [] });
+  assert.deepEqual(shaped.projects, [{ id: "memberproject_x", name: null, files: [{ path: "a/b file.txt", name: "b file.txt", at: "2026-12-12T10:00:00.000Z", size: 1, mime: null, sessionLabel: null }] }], "a project row without an id projects out — nothing guessed into shape");
 });
 
 test("pure ac: the delivery-row fact comes from the entry's own args — file rows only for workspace_deliver, the generic tool row stays for every other tool", () => {
@@ -192,7 +192,7 @@ test("pane ac: a workspace_deliver tool entry renders as a FILE ROW with view + 
 
 /* ---- the workspace browser panel ------------------------------------------ */
 
-test("pane ac: the workspace browser renders the grouped sessions, the Unfiled bucket, and view + download on EVERY row", async () => {
+test("pane ac: the workspace browser renders the project groups, the Unfiled bucket, and view + download on EVERY row", async () => {
   const { WorkspaceBrowser } = await workspaceSurface();
   let actions = [];
   const html = renderToString(React.createElement(WorkspaceBrowser, {
@@ -200,12 +200,15 @@ test("pane ac: the workspace browser renders the grouped sessions, the Unfiled b
     onFileAction: (path, mode) => actions.push(`${mode}:${path}`),
   }));
   assert.match(html, /data-testid="workspace-panel"/);
-  assert.match(html, /Porch lights/, "the session's own label renders as the group header");
+  assert.match(html, /data-testid="workspace-project"/, "the project groups render (the re-keyed grouping of record)");
+  assert.match(html, /Porch/, "the project's own name renders as the group header");
+  assert.match(html, /Porch lights/, "the attributed conversation's label rides the row caption");
   assert.match(html, /data-testid="workspace-unfiled"/, "the Unfiled bucket renders its own group");
   assert.match(html, /Unfiled/);
   assert.match(html, /data-testid="workspace-refresh"/);
-  assert.equal((html.match(/data-testid="workspace-file-view"/g) ?? []).length, 3, "view rides sessions and Unfiled alike (3 rows)");
-  const empty = renderToString(React.createElement(WorkspaceBrowser, { mirror: workspaceMirrorFromRead({ sessions: [], unfiled: [] }) }));
+  assert.equal((html.match(/data-testid="workspace-file-view"/g) ?? []).length, 3, "view rides projects and Unfiled alike (3 rows)");
+  assert.doesNotMatch(html, /data-testid="workspace-session"/, "the session grouping is superseded — no session groups render");
+  const empty = renderToString(React.createElement(WorkspaceBrowser, { mirror: workspaceMirrorFromRead({ projects: [], unfiled: [] }) }));
   assert.match(empty, /No workspace files yet/, "the empty browser speaks its own state — never silent");
   const broken = renderToString(React.createElement(WorkspaceBrowser, { mirror: null, error: "The hub refused the read." }));
   assert.match(broken, /The hub refused the read\./, "a refused read renders the hub's plain language");
@@ -406,7 +409,7 @@ test("pane ac: the surface swaps the panel — the workspace browser under its r
   assert.match(html, /data-testid="chat-conversation-header"/, "the header row stays visible through the swap");
   assert.match(html, /data-testid="panel-tab-workspace"/, "the workspace tab rides the panel");
   assert.match(html, /Message Rosie/, "the conversation stream is the panel home base — the composer stays pinned below the stream");
-  assert.match(html, /Porch lights/, "the mirror's session renders in the panel");
+  assert.match(html, /Porch/, "the mirror's project renders in the panel (the re-keyed grouping)");
   const home = renderToString(React.createElement(AgentChatSurface, {
     agent: { agentId: "a_1", name: "Rosie" },
     conversation: state,

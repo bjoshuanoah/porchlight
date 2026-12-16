@@ -40,6 +40,12 @@ export function projectProjection(row, conversationRows = []) {
     name: row.name,
     createdAt: row.createdAt ?? null,
     updatedAt: row.updatedAt ?? null,
+    // PORCH-213: the raw membership rides the projection — the mirror
+    // composes the workspace audit provenance's session context with
+    // these membership records at read time (the grouping key of
+    // record). Stale ids stay stored; the mirror resolves against the
+    // sessions model and never invents a group from an unknown id.
+    conversationIds: ids,
     conversations: ids.map((id) => byId.get(id) ?? null).filter(Boolean),
   };
 }
