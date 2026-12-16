@@ -181,6 +181,10 @@ export function assembleSocialModule(store, options = {}) {
   // the hub-enforced member settings (read at send time, never cached).
   const pushSubscriptions = collection("push_subscriptions");
   const pushSettings = collection("push_settings");
+  // PORCH-207: the notice-key claim rows behind the agent-message
+  // emission's idempotency (a repeated evaluation of the same settled
+  // entry never re-fires). Claims carry no notification content.
+  const pushNoticeKeys = collection("push_notice_keys");
   // OG unfurl images (PORCH-079): the composed-image cache's mapping rows
   // (inputKey → content-addressed blob key), the same derived-ephemeral
   // class as the URL-level link-preview cache (never a models schema).
@@ -230,6 +234,8 @@ export function assembleSocialModule(store, options = {}) {
     // PORCH-088: the per-group preference PUT validates every entry
     // against the member's LIVE group membership.
     groups,
+    // PORCH-207: the emission idempotency's claim rows.
+    noticeKeys: pushNoticeKeys,
     vapid: options.push?.vapid ?? null,
     sender: options.push?.sender ?? null,
     log: options.log ?? null,

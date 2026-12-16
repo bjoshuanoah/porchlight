@@ -698,3 +698,27 @@ test("screen ac: the admin surfaces carry no schema jargon anywhere they render 
   // Source-level: the old user-facing jargon strings are gone from the tab.
   assert.doesNotMatch(agentSource, /The household-member agent type|Household-member agent type/);
 });
+
+// PORCH-207 ac-5: the agent-message deep link — the agent surface resolves
+// the seeded session member-scoped; a foreign or stale id falls through to
+// the entry law; ids confer nothing.
+test("PORCH-207 ac-5: the agent surface resolves the deep-linked conversation member-scoped and falls through on a foreign id", async () => {
+  const agent = await src("src/agent.jsx");
+  // The surface takes the seeded session and clears it once consumed
+  // (a once-per-open resolution — later navigation is the member's own).
+  assert.match(agent, /openSession = null, onOpenSessionConsumed = null/);
+  assert.match(agent, /if \(!openSession \|\| conversations === null\) return;/);
+  assert.match(agent, /\.find\(\(item\) => item\?\.id === openSession\)/,
+    "the seeded id resolves against the OPEN identity's own conversations of record");
+  assert.match(agent, /setSelectedId\(openSession\)/, "a resolved id selects the holding conversation");
+  assert.match(agent, /if \(typeof onOpenSessionConsumed === "function"\) onOpenSessionConsumed\(\)/,
+    "a foreign or stale id consumes the seed and falls through to the entry law — never a blank pane");
+
+  // The shell carries both open paths: the cold-open query seed and the
+  // focused-client worker message.
+  const main = await src("src/main.jsx");
+  assert.match(main, /deepLinkedSession\(window\.location\.search\)/, "the cold open reads the seeded session off the surface's own query");
+  assert.match(main, /porchlight-open-agent-session/, "the focused client's worker message seeds the same state");
+  assert.match(main, /openSession=\{agentSessionOpen\}/, "the deep link rides the member agent surface");
+  assert.match(main, /onOpenSessionConsumed=\{\(\) => setAgentSessionOpen\(null\)\}/);
+});

@@ -347,7 +347,7 @@ self.addEventListener("fetch", (event) => {
 // line — the network-name main line (title), the actor line, the excerpt —
 // decoded defensively: malformed, oversized, or off-list values are
 // dropped on the floor, never surfaced. No product copy exists here.
-const PUSH_FIELDS = ["type", "postId", "commentId", "title", "body"];
+const PUSH_FIELDS = ["type", "postId", "commentId", "sessionId", "title", "body"];
 
 self.addEventListener("push", (event) => {
   event.waitUntil((async () => {
@@ -382,16 +382,22 @@ self.addEventListener("notificationclick", (event) => {
   event.waitUntil((async () => {
     const data = (event.notification && typeof event.notification.data === "object" && !Array.isArray(event.notification.data)) ? event.notification.data : {};
     // The origin-contained target (ac-5): the member's post detail surface
-    // under the currently open identity; with no client open, the SPA's
-    // own standard open flow runs first (front state → opened identity).
-    const target = data.postId ? `/posts/${encodeURIComponent(data.postId)}` : "/";
+    // under the currently open identity — or, PORCH-207, the agent-message
+    // class's own conversation: the agent surface seeded with the session
+    // holding the message. With no client open, the SPA's own standard
+    // open flow runs first (front state → opened identity).
+    const target = data.sessionId
+      ? `/agent?session=${encodeURIComponent(data.sessionId)}`
+      : data.postId ? `/posts/${encodeURIComponent(data.postId)}` : "/";
     const existing = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
     const client = existing[0];
     if (client) {
       await client.focus();
       // A focused client is pointed at the target: the app navigates to
-      // the origin-contained post detail under the open identity.
-      if (data.postId) client.postMessage({ type: "porchlight-open-post", postId: String(data.postId) });
+      // the origin-contained post detail under the open identity — or to
+      // the holding conversation (PORCH-207).
+      if (data.sessionId) client.postMessage({ type: "porchlight-open-agent-session", sessionId: String(data.sessionId) });
+      else if (data.postId) client.postMessage({ type: "porchlight-open-post", postId: String(data.postId) });
       return;
     }
     await self.clients.openWindow(target);

@@ -15,8 +15,10 @@ import {
   HANDOFF_LINE,
   OWNER_EVENT_KEYS,
   OWNER_EVENT_LABEL,
+  agentSessionPath,
   base64UrlToBytes,
   decodePushPayload,
+  deepLinkedSession,
   enablePush,
   muteRows,
   normalizeSettings,
@@ -57,10 +59,19 @@ const src = async (file) => await readFile(join(webRoot, file), "utf8");
 // PUSH_EVENT_TYPES), and the owner-events row exists only for roles that
 // can receive it.
 test("PORCH-060 ac-1: per-event rows ride the hub's event vocabulary with family labels", () => {
-  assert.deepEqual(EVENT_ROWS.map((row) => row.key), ["reply", "mention", "reaction", "groupPost"]);
-  assert.deepEqual(EVENT_ROWS.map((row) => row.label), ["Replies", "Mentions", "Reactions", "Group posts"]);
+  assert.deepEqual(EVENT_ROWS.map((row) => row.key), ["reply", "mention", "reaction", "groupPost", "agentMessage"]);
+  assert.deepEqual(EVENT_ROWS.map((row) => row.label), ["Replies", "Mentions", "Reactions", "Group posts", "Agent messages"]);
   assert.deepEqual(OWNER_EVENT_KEYS, ["joined", "deviceLink"]);
   assert.equal(OWNER_EVENT_LABEL, "Owner events");
+});
+
+// PORCH-207 ac-2: the agent-message event class renders as a governed row
+// beside the existing classes, default on in the hub's defaults map.
+test("PORCH-207 ac-2: the agent-message row rides the same governed event surface", () => {
+  const agentRow = EVENT_ROWS.find((row) => row.key === "agentMessage");
+  assert.ok(agentRow, "the agent-message row exists beside the existing classes");
+  assert.equal(agentRow.label, "Agent messages");
+  assert.ok(typeof agentRow.secondary === "string" && agentRow.secondary.length, "the row carries its plain-language explainer");
 });
 
 test("PORCH-060 ac-1: the owner-events row exists only for a role that receives it", () => {
@@ -77,12 +88,12 @@ test("PORCH-060 ac-1: the settings card renders the master switch, per-event tog
   assert.match(card, /"Device notifications"/);
   // The per-event rows and mute rows render only in the expanded state
   // (PORCH-063 ac-3: collapsed carries zero toggles and zero mute rows).
-  assert.match(card, /\{expanded && EVENT_ROWS\.map\(\(\{ key, label \}\)/);
+  assert.match(card, /\{expanded && EVENT_ROWS\.map\(\(\{ key, label, secondary \}\)/);
   assert.match(card, /\{expanded && receivesOwnerEvents\(role\)/);
   assert.match(card, /\{expanded && mutes\.map\(\(row\)/);
   // Every per-event label renders as a toggle row (the labels ride the
   // module's EVENT_ROWS mapping; their literal wording is pinned above).
-  assert.match(card, /EVENT_ROWS\.map\(\(\{ key, label \}\)/);
+  assert.match(card, /EVENT_ROWS\.map\(\(\{ key, label, secondary \}\)/);
   assert.match(card, /OWNER_EVENT_LABEL/);
   // Mute rows derive from the OPEN identity's connections — per-network
   // rows (name + toggle), never another identity's networks.
@@ -276,6 +287,23 @@ test("PORCH-060 ac-5: a tap focuses the existing client or opens the origin-cont
   assert.deepEqual(tapDecision([], { postId: "p 9/" }), { action: "open", url: postPath("p 9/") });
   assert.equal(postPath("p 9/"), "/posts/p%209%2F");
   assert.deepEqual(tapDecision([], {}), { action: "open", url: "/" });
+  // PORCH-207 ac-5: the agent-message class resolves the conversation
+  // holding the message — the agent surface seeded with that session.
+  assert.deepEqual(tapDecision([], { sessionId: "s 1/?" }), { action: "open", url: agentSessionPath("s 1/?") });
+  assert.equal(agentSessionPath("s 1/?"), "/agent?session=s%201%2F%3F");
+  // The post reference keeps precedence when both ride (never today's
+  // shape, pinned for safety).
+  assert.deepEqual(tapDecision([], { sessionId: "s1", postId: "p1" }), { action: "open", url: "/agent?session=s1" });
+});
+
+// PORCH-207 ac-5: the cold-open deep link reads the session reference off
+// the surface's own query, defensively.
+test("PORCH-207 ac-5: the deep link read is defensive — seeded session only, never junk", () => {
+  assert.equal(deepLinkedSession("?session=s_1"), "s_1");
+  assert.equal(deepLinkedSession("?session="), null);
+  assert.equal(deepLinkedSession("?other=1"), null);
+  assert.equal(deepLinkedSession("not a query"), null);
+  assert.equal(deepLinkedSession(""), null);
 });
 
 test("PORCH-060 ac-5, PORCH-115: push payloads are decoded on the composed envelope whitelist", () => {

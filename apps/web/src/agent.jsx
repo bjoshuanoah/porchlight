@@ -851,7 +851,7 @@ export function AssignForm({ profiles, busy, error, onAssign, loadCandidates = n
  * copy never render for an agent that does not exist. `initial` seeds the
  * entity/model the surface renders at first paint (the mount read then
  * refreshes both). */
-export function MemberAgentEntry({ actions, navigate, memberLabel = null, initial = null, workspaceActive = false, jobsActive = false, onSurfaceMode = null, onDraftHandoff = null }) {
+export function MemberAgentEntry({ actions, navigate, memberLabel = null, initial = null, workspaceActive = false, jobsActive = false, onSurfaceMode = null, onDraftHandoff = null, openSession = null, onOpenSessionConsumed = null }) {
   const [agent, setAgent] = useState(initial ? initial.agent : undefined); // undefined = still reading; null = none exists yet
   const [model, setModel] = useState(initial ? initial.model : null);
   // ac-7's gate source: the member's selectable profiles (the availability
@@ -1219,6 +1219,24 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
     if (typeof actions?.loadWorkspaceMirror === "function") void reloadWorkspaceMirror();
     return undefined;
   }, [agent?.agentId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // PORCH-207: the agent-message deep link's member-scoped resolution —
+  // the seeded session id selects the conversation holding the message,
+  // ONLY when it is on this identity's own conversations of record (the
+  // ids confer nothing: the list read and the entries route ride the open
+  // identity). A foreign or stale id falls through to the entry law —
+  // the standing default conversation, never a leak, never a blank pane.
+  // Consumption clears the seed (once — later member navigations are the
+  // member's own).
+  useEffect(() => {
+    if (!openSession || conversations === null) return;
+    const row = (conversations ?? []).find((item) => item?.id === openSession);
+    if (row) {
+      setUnreadIds((set) => (set.has(openSession) ? new Set([...set].filter((id) => id !== openSession)) : set));
+      if (selectedIdRef.current !== openSession) setSelectedId(openSession);
+    }
+    if (typeof onOpenSessionConsumed === "function") onOpenSessionConsumed();
+  }, [openSession, conversations, onOpenSessionConsumed]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!selectedId || typeof actions?.loadConversationEntries !== "function") return undefined;

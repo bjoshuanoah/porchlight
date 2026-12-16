@@ -13,13 +13,18 @@
  * PUSH_EVENT_TYPES on Porchlight Server (PORCH-059); the labels are family
  * words. `groupPost` is the member-controlled toggle (server default on
  * since PORCH-108, Brian Oct 19, 2026); reply/reaction/mention ride the
- * shipped server defaults.
+ * shipped server defaults. `agentMessage` (PORCH-207) is the agent-message
+ * event class — the general law that any agent message addressed to the
+ * member is a notifiable event; it renders as a governed row beside the
+ * existing classes, default on in the hub's defaults map, under the
+ * master-switch opt-in law.
  */
 export const EVENT_ROWS = Object.freeze([
   { key: "reply", label: "Replies" },
   { key: "mention", label: "Mentions" },
   { key: "reaction", label: "Reactions" },
   { key: "groupPost", label: "Group posts" },
+  { key: "agentMessage", label: "Agent messages", secondary: "Your agent's new messages reach this device — conversations, scheduled jobs, and deliveries." },
 ]);
 
 /** Owner events (new member joined, device-link request) reach owners and
@@ -243,8 +248,10 @@ export function notificationsBannerVisible({ standalone = false, sessionOpen = f
 
 /** Composed push envelope — the same composed slots the hub's pipeline
  * sends (PORCH-115): the network-name main line and the composed body
- * ride as delivered; everything else is dropped on the floor. */
-export const PUSH_FIELDS = Object.freeze(["type", "postId", "commentId", "title", "body"]);
+ * ride as delivered; everything else is dropped on the floor. PORCH-207:
+ * the agent-message tap reference rides the same slots (sessionId — the
+ * conversation holding the message). */
+export const PUSH_FIELDS = Object.freeze(["type", "postId", "commentId", "sessionId", "title", "body"]);
 
 /** Decode an incoming push payload defensively: strings from the whitelist
  * only, anything absent malformed, oversized, or off the list discarded. */
@@ -264,17 +271,40 @@ export function postPath(postId) {
   return `/posts/${encodeURIComponent(postId)}`;
 }
 
+/** PORCH-207: a tap's origin-contained target for the agent-message class:
+ * the member's agent surface seeded with the conversation holding the
+ * message. Member-scoped at the surface (the list read and the entries
+ * route ride the open identity; ids confer nothing): a foreign or stale
+ * id falls through to the entry law, never a leak or a blank pane. */
+export function agentSessionPath(sessionId) {
+  return `/agent?session=${encodeURIComponent(String(sessionId))}`;
+}
+
+/** The seeded deep link's read ([Assumed, resolved at build]: the session
+ * reference rides the surface's own query): member-scoped resolution
+ * happens on the agent surface against the live conversations list. */
+export function deepLinkedSession(search) {
+  if (typeof search !== "string" || search.length === 0) return null;
+  try {
+    const value = new URLSearchParams(search).get("session");
+    return value && value.trim().length ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Tap-through decision (ac-5), pure: with a live client the existing
  * window is focused (and pointed at the target through a message); with
  * no client open, the target URL opens and the app's standard open flow
- * runs (front state → the opened identity's timeline). No badge decision
- * exists anywhere in this module: push only, no badge machinery (Brian,
- * Oct 10, 2026).
+ * runs (front state → the opened identity's timeline). PORCH-207: the
+ * agent-message class resolves its holding conversation instead. No badge
+ * decision exists anywhere in this module: push only, no badge machinery
+ * (Brian, Oct 10, 2026).
  */
 export function tapDecision(clients, payload) {
   const existing = (clients || []).find((client) => Boolean(client));
   if (existing) return existing.id ? { action: "message", client: existing.id } : { action: "message" };
-  const target = payload?.postId ? postPath(payload.postId) : "/";
+  const target = payload?.sessionId ? agentSessionPath(payload.sessionId) : payload?.postId ? postPath(payload.postId) : "/";
   return { action: "open", url: target };
 }
