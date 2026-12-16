@@ -189,3 +189,38 @@ test("the member identity read is names, never DIDs (PORCH-167): /me/agent and /
     listener.close();
   }
 });
+
+test("the vision declaration flips over the REST vertical (PORCH-209 remediation) — admin-only, persisted on the profile of record", async () => {
+  const srv = await startServer();
+  try {
+    const admin = srv.hub.sign("did:porch:admin");
+    const member = srv.hub.sign("did:porch:alice");
+    const created = await call(srv.port, "/profiles", {
+      method: "POST",
+      token: admin,
+      body: { name: "Studio Qwen4", providerClass: "local-server", modelId: "qwen4:35b-a3b-dflash2-nvfp4", endpointRef: "engine:ollama-endpoint" },
+    });
+    assert.equal(created.status, 200);
+    assert.equal(created.body.visionInput, false, "an undeclared capability ships unusable — the schema default");
+
+    // A member can never widen their own agent's sight.
+    const refused = await call(srv.port, `/profiles/${created.body._id}/vision-input`, { method: "PUT", token: member, body: { visionInput: true } });
+    assert.equal(refused.status, 403);
+    assert.equal(refused.body.code, "E_NOT_PERMITTED");
+
+    const flip = await call(srv.port, `/profiles/${created.body._id}/vision-input`, { method: "PUT", token: admin, body: { visionInput: true } });
+    assert.equal(flip.status, 200);
+    assert.equal(flip.body.visionInput, true);
+
+    // A non-boolean refuses 400 in plain language.
+    const invalid = await call(srv.port, `/profiles/${created.body._id}/vision-input`, { method: "PUT", token: admin, body: { visionInput: "yes" } });
+    assert.equal(invalid.status, 400);
+    assert.equal(invalid.body.code, "E_VALIDATION");
+
+    // The flip persists on the profile of record the admin list rides.
+    const listed = await call(srv.port, "/profiles", { token: admin });
+    assert.equal(listed.body.profiles.find((p) => p._id === created.body._id).visionInput, true);
+  } finally {
+    srv.close();
+  }
+});

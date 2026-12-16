@@ -465,9 +465,15 @@ test("wire ac: every contract route rides request() with the exact path, method,
   await run("admin-profiles", actions.loadAdminProfiles(), { url: `${base}/profiles` });
   await run("define", actions.defineProfile({ name: "Kids", providerClass: "native-mlx", modelId: "gemma4:e2b-mlx", endpointRef: "" }), {
     method: "POST", url: `${base}/profiles`,
-    body: { name: "Kids", providerClass: "native-mlx", modelId: "gemma4:e2b-mlx", endpointRef: null, memberSelectable: true },
+    body: { name: "Kids", providerClass: "native-mlx", modelId: "gemma4:e2b-mlx", endpointRef: null, memberSelectable: true, visionInput: false },
   });
   await run("flip", actions.setProfileAvailability("p_premium", false), { method: "PUT", url: `${base}/profiles/p_premium/availability`, body: { memberSelectable: false } });
+  // PORCH-209: the vision declaration flip rides the same governance vertical.
+  await run("define-vision", actions.defineProfile({ name: "Studio", providerClass: "local-server", modelId: "qwen4", endpointRef: "e_1", visionInput: true }), {
+    method: "POST", url: `${base}/profiles`,
+    body: { name: "Studio", providerClass: "local-server", modelId: "qwen4", endpointRef: "e_1", memberSelectable: true, visionInput: true },
+  });
+  await run("vision-flip", actions.setProfileVision("p_qwen", true), { method: "PUT", url: `${base}/profiles/p_qwen/vision-input`, body: { visionInput: true } });
   await run("assignments", actions.loadAssignments(), { url: `${base}/assignments` });
   await run("typed-assignment", actions.loadAssignments({ agentType: "household-member" }), { url: `${base}/assignments?agentType=household-member` });
   await run("assign", actions.assignProfile({ agentType: "household-member" }, "p_kids"), { method: "POST", url: `${base}/assignments`, body: { target: { agentType: "household-member" }, profileId: "p_kids" } });
@@ -573,11 +579,14 @@ test("model ac: the discovery scan shapes candidates apart from degraded rows; t
   assert.deepEqual(discoveryShape({}), { candidates: [], unreachable: [], at: null });
 
   // The pick → define payload: provider class and model from the discovered
-  // lists; the endpoint REFERENCE (never the address); availability default.
+  // lists; the endpoint REFERENCE (never the address); availability default;
+  // the vision declaration defaulting false (PORCH-209: an undeclared
+  // capability ships unusable) and carrying an explicit declaration through.
   assert.deepEqual(
     candidatePayload({ name: "Ollama GLM", candidate: shaped.candidates[0], modelId: "glm-5.3", endpointRef: "endpoint_9", memberSelectable: true }),
-    { name: "Ollama GLM", providerClass: "local-server", modelId: "glm-5.3", endpointRef: "endpoint_9", memberSelectable: true },
+    { name: "Ollama GLM", providerClass: "local-server", modelId: "glm-5.3", endpointRef: "endpoint_9", memberSelectable: true, visionInput: false },
   );
+  assert.equal(candidatePayload({ name: "Studio", candidate: shaped.candidates[0], modelId: "qwen4", endpointRef: "endpoint_9", visionInput: true }).visionInput, true);
   // The advanced hand-entry path gates on the same field presence as before —
   // hub-side law stays hub-side; presence only here.
   assert.equal(advancedFormReady({ name: "Native", providerClass: "native-mlx", modelId: "gemma4:e2b-mlx" }), true);

@@ -105,6 +105,19 @@ export class GovernanceController {
     });
   };
 
+  /** PUT /profiles/:profileId/vision-input — the admin vision declaration flip (PORCH-209). */
+  setVisionInput = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#actor(req);
+      return this.profiles.updateVisionInput({
+        actorDid: did,
+        isAdmin: await this.assignments.resolvesAdmin(did),
+        profileId: req.params?.profileId,
+        visionInput: this.#body(req).visionInput,
+      });
+    });
+  };
+
   /** DELETE /profiles/:profileId — PORCH-169's removal guardrail: refuses while any assignment or parental narrowing references the profile (naming every reference in plain language), otherwise deletes clean, audited, never a cascade. */
   deleteProfile = async (req, res) => {
     return delegate(res, async () => {
