@@ -126,12 +126,12 @@ export class MemberController {
     });
   };
 
-  /** PUT /me/profile {keys} (PORCH-211, pair 9) — the ONE user-profile write path of record: the settings per-key editor's save (and, via the audited tool, the guided flow's confirm) ride it. The write merges per key onto the entity of record (the member's own edit always wins), refuses the settings-resolved system keys, and applies from the agent's next turn — never a history or personality-version write. Member-scoped throughout. */
+  /** PUT /me/profile {keys, removedKeys} (PORCH-211, pair 9; amended PORCH-221) — the ONE user-profile write path of record: the settings per-key editor's save (and, via the audited tool, the guided flow's confirm) ride it. The write merges per key onto the entity of record (the member's own edit always wins), drops the member's explicitly removed keys (removedKeys — member-only; the agent's audited tool cannot remove), refuses the settings-resolved system keys, and applies from the agent's next turn — never a history or personality-version write. Member-scoped throughout. */
   myProfileSave = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
       const body = typeof req.body === "object" && req.body !== null ? req.body : {};
-      const saved = await this.agents.saveMyProfile({ actorDid: did, keys: body.keys, via: "settings" });
+      const saved = await this.agents.saveMyProfile({ actorDid: did, keys: body.keys, removedKeys: body.removedKeys, via: "settings" });
       return { agent: saved };
     });
   };
@@ -169,13 +169,14 @@ export class MemberController {
     });
   };
 
-  /** PUT /me/personality {keys} (PORCH-174 → PORCH-210) — the ONE personality write path of record: the per-key editor's save (and, via the audited tool, the guided flow's confirm) ride it. The write merges per key onto the entity of record and lands a new versioned instance (the next turn carries it; nothing restarts) — never a second mechanism, never an admin path. */
+  /** PUT /me/personality {keys, removedKeys} (PORCH-174 → PORCH-210; amended PORCH-221) — the ONE personality write path of record: the per-key editor's save (and, via the audited tool, the guided flow's confirm) ride it. The write merges per key onto the entity of record, drops the member's explicitly removed keys (removedKeys — member-only; the agent's audited tool cannot remove), and lands a new versioned instance (the next turn carries it; nothing restarts) — never a second mechanism, never an admin path. */
   myPersonalitySave = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
       const body = typeof req.body === "object" && req.body !== null ? req.body : {};
       return this.personality.save(did, {
         keys: body.keys,
+        removedKeys: body.removedKeys,
         via: "settings",
       });
     });

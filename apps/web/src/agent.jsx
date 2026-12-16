@@ -1663,18 +1663,24 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
 /**
  * PORCH-210: the per-key editor of record — Settings shows the member's
  * agent's personality as a key-value set (the seven seeded keys plus any
- * customs), editable per key with an add-key affordance; the save rides
- * the ONE write path and applies live (nothing restarts). Plain language
- * only: plain text fields, family-facing copy — keys and values carry no
- * template syntax or system internals, and the internal word of record
- * renders nowhere (the copy-discipline pins). No free-prose authoring
- * field exists (ac-1). `initial` seeds the read for first paint (the
- * mount read then refreshes; the same pattern MemberAgentEntry rides).
+ * customs), editable per key (PORCH-221: every value field a multi-line
+ * text area, explicit per-key removal member-side, and the one-step add
+ * labeled "Add new personality trait"); the save rides the ONE write path
+ * and applies live (nothing restarts). Plain language only: plain text
+ * fields, family-facing copy — keys and values carry no template syntax or
+ * system internals, and the internal word of record renders nowhere (the
+ * copy-discipline pins). No free-prose authoring field exists (ac-1).
+ * `initial` seeds the read for first paint (the mount read then refreshes;
+ * the same pattern MemberAgentEntry rides).
  */
 export function PersonalityEditor({ actions, navigate, initial = null }) {
   const [view, setView] = useState(initial ? initial : undefined); // undefined = still reading
   const [keys, setKeys] = useState(initial?.personality?.keys ?? null); // null = still reading
-  const [newKey, setNewKey] = useState("");
+  // PORCH-221 (pairs 8+9): the one-step add of record — the form carries
+  // the trait's name and its description together and saves once (the
+  // pair writes together or refuses together, atomic). The two-step
+  // "add a key" flow retired (source pin: it renders nowhere).
+  const [add, setAdd] = useState({ key: "", value: "" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [savedVersion, setSavedVersion] = useState(null);
@@ -1707,11 +1713,47 @@ export function PersonalityEditor({ actions, navigate, initial = null }) {
     setKeys((rows) => rows.map((row) => (row.key === name ? { ...row, value } : row)));
   };
 
-  const addKey = () => {
-    const name = newKey.trim();
-    if (!name) return;
-    setKeys((rows) => (rows.some((row) => row.key === name) ? rows : [...rows, { key: name, value: "" }]));
-    setNewKey("");
+  // The one-step add saves once: one request carrying the whole pair, the
+  // editor's existing write seam, live from the next turn (the merge appends
+  // the pair or refuses the pair — never a partial write).
+  const addTrait = async () => {
+    const name = add.key.trim();
+    const value = add.value.trim();
+    if (!name || !value || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await actions.savePersonality({ keys: [{ key: name, value }] });
+      setView(result);
+      setKeys((result?.personality?.keys ?? []).map((row) => ({ ...row })));
+      setSavedVersion(result?.personality?.version ?? null);
+      setAdd({ key: "", value: "" });
+    } catch (failure) {
+      setError(messageOf(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // PORCH-221 (ruling 18): explicit per-key removal — the member's editor
+  // alone removes keys (the agent's audited tool adds and updates only; the
+  // server refuses any agent-tool removal). One request carrying the key's
+  // name; the stored set drops it and applies live; the audit row rides the
+  // existing write seam.
+  const removeKey = async (name) => {
+    if (!name || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await actions.savePersonality({ keys: [], removedKeys: [name] });
+      setView(result);
+      setKeys((result?.personality?.keys ?? []).map((row) => ({ ...row })));
+      setSavedVersion(result?.personality?.version ?? null);
+    } catch (failure) {
+      setError(messageOf(failure));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const save = async (event) => {
@@ -1725,7 +1767,6 @@ export function PersonalityEditor({ actions, navigate, initial = null }) {
       setView(result);
       setKeys((result?.personality?.keys ?? []).map((row) => ({ ...row })));
       setSavedVersion(result?.personality?.version ?? null);
-      setNewKey("");
     } catch (failure) {
       setError(messageOf(failure));
     } finally {
@@ -1753,21 +1794,59 @@ export function PersonalityEditor({ actions, navigate, initial = null }) {
       {readError && <Alert severity="warning" sx={{ mt: 1 }}>{readError}</Alert>}
       <Box component="form" onSubmit={save} sx={{ mt: 1.5 }}>
         {(keys ?? []).map((row) => (
-          <TextField
+          <Stack
             key={row.key}
-            fullWidth
-            label={row.key}
-            value={row.value}
-            onChange={(event) => setValue(row.key, event.target.value)}
-            sx={{ mt: row.key === (keys?.[0]?.key ?? "") ? 0 : 1.5 }}
-          />
+            direction="row"
+            spacing={1}
+            sx={{ mt: row.key === (keys?.[0]?.key ?? "") ? 0 : 1.5, alignItems: "flex-start" }}
+          >
+            <TextField
+              fullWidth
+              multiline
+              minRows={2}
+              label={row.key}
+              value={row.value}
+              onChange={(event) => setValue(row.key, event.target.value)}
+            />
+            <Button
+              variant="outlined"
+              onClick={() => removeKey(row.key)}
+              disabled={busy}
+              sx={{ mt: 1, flexShrink: 0 }}
+            >
+              Remove
+            </Button>
+          </Stack>
         ))}
+        {/* PORCH-221 (ruling 19): the one-step add of record — key and value
+            carried together, saved once; the label of record is "Add new
+            personality trait". */}
+        <Typography variant="subtitle2" sx={{ mt: 2 }}>Add new personality trait</Typography>
+        <TextField
+          size="small"
+          fullWidth
+          label="Trait name"
+          value={add.key}
+          onChange={(event) => setAdd((form) => ({ ...form, key: event.target.value }))}
+          sx={{ mt: 1 }}
+        />
+        <TextField
+          fullWidth
+          multiline
+          minRows={2}
+          label="Describe this trait"
+          value={add.value}
+          onChange={(event) => setAdd((form) => ({ ...form, value: event.target.value }))}
+          sx={{ mt: 1 }}
+        />
         <Stack direction="row" spacing={1} sx={{ mt: 1.5, alignItems: "center" }}>
-          <TextField size="small" label="Add a key" value={newKey}
-            onChange={(event) => setNewKey(event.target.value)} />
-          <Button variant="outlined" onClick={addKey} disabled={!newKey.trim()}>Add key</Button>
-        </Stack>
-        <Stack direction="row" spacing={1} sx={{ mt: 1.5, alignItems: "center" }}>
+          <Button
+            variant="outlined"
+            onClick={addTrait}
+            disabled={busy || !add.key.trim() || !add.value.trim()}
+          >
+            Add new personality trait
+          </Button>
           <Button type="submit" variant="contained" disabled={busy}>Save personality</Button>
           {navigate && typeof navigate === "function" && (
             <Button variant="outlined" onClick={() => navigate("/agent")}>Help me define my agent&apos;s personality</Button>
@@ -1787,10 +1866,12 @@ export function PersonalityEditor({ actions, navigate, initial = null }) {
  * PORCH-211 (pair 9, the KVP conversion carrier): the user-profile editor
  * of record — the agent block's per-key editor for the member's own
  * profile (the KVP set on the member agent entity: the seeded default keys
- * Interests/Hobbies plus custom keys, editable per key with an add-key
- * affordance). The system keys (Name, Timezone) render READ-ONLY — they
- * resolve from the user's settings of record and profile edits cannot
- * contradict them. Plain language only: plain text fields, family-facing
+ * Interests/Hobbies plus custom keys, editable per key; PORCH-221: every
+ * value field a multi-line text area, explicit per-key removal member-side,
+ * and the one-step add carrying key and value together). The system keys
+ * (Name, Timezone) render READ-ONLY — they resolve from the user's
+ * settings of record and profile edits cannot contradict them; they render
+ * nowhere removable (the source pin). Plain language only: plain text fields, family-facing
  * copy — keys and values carry no template syntax or system internals.
  * The save rides the ONE entity write of record (PUT agent/me/profile),
  * applies from the agent's next turn, never rewrites history, and never
@@ -1799,7 +1880,12 @@ export function PersonalityEditor({ actions, navigate, initial = null }) {
 export function UserProfileEditor({ agent, busy, setBusy, onSaved, setError, actions, initial = null }) {
   const [profile, setProfile] = useState(initial || null);
   const [keys, setKeys] = useState(initial ? (initial?.profile?.keys ?? []).map((row) => ({ ...row })) : null);
-  const [newKey, setNewKey] = useState("");
+  // PORCH-221 (pairs 8+9): the one-step add of record — the form carries
+  // the key and its value together and saves once (the pair writes together
+  // or refuses together, atomic). The two-step "add a key" flow retired
+  // (source pin: it renders nowhere). The add label confirms at
+  // user-testing (ac-4); this family wording rides pair 8's law.
+  const [add, setAdd] = useState({ key: "", value: "" });
   const [localError, setLocalError] = useState("");
   const [savedFlash, setSavedFlash] = useState(false);
 
@@ -1826,11 +1912,55 @@ export function UserProfileEditor({ agent, busy, setBusy, onSaved, setError, act
     setKeys((rows) => (rows ?? []).map((row) => (row.key === name ? { ...row, value } : row)));
   };
 
-  const addKey = () => {
-    const name = newKey.trim();
-    if (!name) return;
-    setKeys((rows) => ((rows ?? []).some((row) => row.key === name) ? rows : [...(rows ?? []), { key: name, value: "" }]));
-    setNewKey("");
+  // The one-step add saves once: one request carrying the whole pair, the
+  // editor's existing write seam, applied from the agent's next turn (the
+  // merge appends the pair or refuses the pair — never a partial write).
+  const addDetail = async () => {
+    const name = add.key.trim();
+    const value = add.value.trim();
+    if (!name || !value || busy) return;
+    setBusy(true);
+    setLocalError("");
+    setError("");
+    try {
+      const result = await actions?.saveProfile({ keys: [{ key: name, value }] });
+      const saved = result?.agent ?? result;
+      onSaved?.(saved);
+      setKeys(saved?.profile?.keys ?? []);
+      setAdd({ key: "", value: "" });
+      setSavedFlash(true);
+      window.setTimeout(() => setSavedFlash(false), 2500);
+    } catch (failure) {
+      setLocalError(messageOf(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // PORCH-221 (ruling 18): explicit per-key removal — the member's editor
+  // alone removes keys (the agent's audited tool adds and updates only; the
+  // server refuses any agent-tool removal). One request carrying the key's
+  // name; the stored set drops it and applies live; the audit row rides the
+  // existing write seam. The system keys (Name, Timezone) render in their
+  // own read-only stack and never carry a remove affordance (the source
+  // pin: they resolve from settings and store in the profile nowhere).
+  const removeKey = async (name) => {
+    if (!name || busy) return;
+    setBusy(true);
+    setLocalError("");
+    setError("");
+    try {
+      const result = await actions?.saveProfile({ keys: [], removedKeys: [name] });
+      const saved = result?.agent ?? result;
+      onSaved?.(saved);
+      setKeys(saved?.profile?.keys ?? []);
+      setSavedFlash(true);
+      window.setTimeout(() => setSavedFlash(false), 2500);
+    } catch (failure) {
+      setLocalError(messageOf(failure));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const save = async (event) => {
@@ -1865,6 +1995,8 @@ export function UserProfileEditor({ agent, busy, setBusy, onSaved, setError, act
             <TextField
               key={row.key}
               fullWidth
+              multiline
+              minRows={2}
               disabled
               label={`${row.key} — from your settings, read-only`}
               value={row.value}
@@ -1878,20 +2010,53 @@ export function UserProfileEditor({ agent, busy, setBusy, onSaved, setError, act
         </Typography>
       )}
       {(keys ?? []).map((row) => (
-        <TextField
-          key={row.key}
-          fullWidth
-          label={row.key}
-          value={row.value}
-          onChange={(event) => setValue(row.key, event.target.value)}
-          sx={{ mt: 1 }}
-        />
+        <Stack key={row.key} direction="row" spacing={1} sx={{ mt: 1, alignItems: "flex-start" }}>
+          <TextField
+            fullWidth
+            multiline
+            minRows={2}
+            label={row.key}
+            value={row.value}
+            onChange={(event) => setValue(row.key, event.target.value)}
+          />
+          <Button
+            variant="outlined"
+            onClick={() => removeKey(row.key)}
+            disabled={busy}
+            sx={{ mt: 1, flexShrink: 0 }}
+          >
+            Remove
+          </Button>
+        </Stack>
       ))}
-      <Stack direction="row" spacing={1} sx={{ mt: 1.5, alignItems: "center" }}>
-        <TextField size="small" label="Add a key" value={newKey}
-          onChange={(event) => setNewKey(event.target.value)} />
-        <Button variant="outlined" onClick={addKey} disabled={!newKey.trim()}>Add key</Button>
-      </Stack>
+      {/* PORCH-221 (rulings 19+20): the one-step add of record — key and
+          value carried together, saved once, both value-sized fields
+          multi-line. The add label confirms at user-testing (ac-4). */}
+      <TextField
+        size="small"
+        fullWidth
+        label="Detail"
+        value={add.key}
+        onChange={(event) => setAdd((form) => ({ ...form, key: event.target.value }))}
+        sx={{ mt: 1.5 }}
+      />
+      <TextField
+        fullWidth
+        multiline
+        minRows={2}
+        label="Tell your agent more"
+        value={add.value}
+        onChange={(event) => setAdd((form) => ({ ...form, value: event.target.value }))}
+        sx={{ mt: 1 }}
+      />
+      <Button
+        variant="outlined"
+        disabled={busy || !add.key.trim() || !add.value.trim()}
+        onClick={addDetail}
+        sx={{ mt: 1 }}
+      >
+        Add new profile detail
+      </Button>
       {updatedAt && <Typography variant="caption" sx={{ color: "text.muted", display: "block", mt: 0.5 }}>
         {`Last saved · ${new Date(updatedAt).toLocaleString()}`}
       </Typography>}

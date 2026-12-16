@@ -361,37 +361,56 @@ export class MemberAgentService {
   }
 
   /**
-   * PORCH-211 (pair 9, ac-2/ac-4): the ONE user-profile write path of
-   * record — the settings surface's per-key editor (via="settings") and
-   * the agent's update_my_user_profile registry tool (via="agent-tool")
-   * both ride it. The write merges per key onto the member agent entity
-   * of record (customs append; an edit overwrites by key; the later write
-   * wins — the member's own edit always beats the agent's, and the agent
-   * works from the live entity every turn, never a cached copy). The
-   * system keys (name, timezone) refuse outright: profile edits cannot
-   * contradict settings — those resolve read-only from the settings of
-   * record. The write applies from the next turn (the turn-composition
-   * seam re-reads the entity every turn), never rewrites history, and
-   * never writes a personality version.
+   * PORCH-211 (pair 9, ac-2/ac-4; amended PORCH-221): the ONE user-profile
+   * write path of record — the settings surface's per-key editor
+   * (via="settings") and the agent's update_my_user_profile registry tool
+   * (via="agent-tool") both ride it. The write merges per key onto the
+   * member agent entity of record (customs append; an edit overwrites by
+   * key; the later write wins — the member's own edit always beats the
+   * agent's, and the agent works from the live entity every turn, never a
+   * cached copy) and drops the member's explicitly removed keys
+   * (removedKeys — member-only per ruling 18: the agent-tool via refuses
+   * them. The system keys (name, timezone) refuse outright as authored
+   * keys: profile edits cannot contradict settings — those resolve
+   * read-only from the settings of record; a removedKeys name that was
+   * never stored removes nothing. The write applies from the next turn
+   * (the turn-composition seam re-reads the entity every turn), never
+   * rewrites history, and never writes a personality version.
    * @returns {Promise<object|null>} the updated member view (or a failure)
    */
-  async saveMyProfile({ actorDid, keys, via = "settings" } = {}) {
+  async saveMyProfile({ actorDid, keys, via = "settings", removedKeys } = {}) {
     if (!actorDid) {
       return fail("E_MUST_SIGN_IN", "Sign in first.");
     }
     if (!["settings", "agent-tool"].includes(via)) {
       return fail("E_VALIDATION", "A profile write rides the member's editor or the agent's tool — nothing else.");
     }
-    const input = normalizeProfileInputs({ keys, via });
+    const removals = normalizeProfileRemovals({ removedKeys, via });
+    const updates = Array.isArray(keys) && keys.length > 0
+      ? normalizeProfileInputs({ keys, via })
+      : null;
+    if (!updates && removals.removed.length === 0) {
+      fail("E_VALIDATION", "Write the profile as key-value pairs — an empty set is not a change.");
+    }
     const existing = await this.forMember(actorDid);
     if (!existing) {
       return fail("E_AGENT_REQUIRED", "Name your agent first — your profile rides the agent of record.");
     }
-    const merged = mergeProfileKeys(
-      Array.isArray(existing.profileKeys) ? existing.profileKeys : PROFILE_DEFAULT_KEYS.map((key) => ({ key, value: "", addedBy: "member", updatedAt: this.now() })),
-      input.pairs,
-      { addedBy: input.addedBy, now: this.now() },
-    );
+    let base = Array.isArray(existing.profileKeys)
+      ? existing.profileKeys
+      : PROFILE_DEFAULT_KEYS.map((key) => ({ key, value: "", addedBy: "member", updatedAt: this.now() }));
+    if (removals.removed.length > 0) {
+      base = base.filter((row) => !removals.removed.includes(String(row?.key ?? "").trim().toLowerCase()));
+    }
+    const merged = updates
+      ? mergeProfileKeys(base, updates.pairs, { addedBy: updates.addedBy, now: this.now() })
+      : base;
+    if (merged.length === 0) {
+      fail(
+        "E_VALIDATION",
+        "Your profile is a key-value set — removing the last key is not a state it can hold.",
+      );
+    }
     const update = { profileKeys: merged, profileUpdatedAt: this.now() };
     const result = await this.memberAgents.updateOne({ memberId: actorDid }, { $set: update });
     const saved = result?.matchedCount > 0
@@ -403,7 +422,14 @@ export class MemberAgentService {
     await this.audit.record({
       type: "agent-user-profile-updated",
       actorIdentityRef: actorDid,
-      detail: { agentId: saved._id, memberId: actorDid, via, source: input.addedBy, keys: input.pairs.map((pair) => pair.key) },
+      detail: {
+        agentId: saved._id,
+        memberId: actorDid,
+        via,
+        source: updates ? updates.addedBy : "member",
+        keys: updates ? updates.pairs.map((pair) => pair.key) : [],
+        ...(removals.removed.length ? { removedKeys: removals.removed } : {}),
+      },
       outcome: "recorded",
     });
     return memberAgentView(saved);
@@ -641,6 +667,38 @@ function normalizeProfileInputs({ keys, via } = {}) {
     pairs.push({ key, value });
   }
   return { pairs, addedBy: via === "agent-tool" ? "agent" : "member" };
+}
+
+/**
+ * PORCH-221 (pairs 8+9, ruling 18): the per-key removal inputs of record —
+ * the member's editor alone removes keys. The agent's audited tool adds
+ * and updates only: no agent path removes keys, enforced hub-side here and
+ * never just client-side (the source pin). Names match the stored set
+ * case-insensitively and dedupe; a name that was never stored (including
+ * the settings-resolved system keys, which never store) removes nothing.
+ * @returns {{ removed: Array<string> }} lowercase names to drop
+ */
+function normalizeProfileRemovals({ removedKeys, via } = {}) {
+  const requested = Array.isArray(removedKeys) ? removedKeys : [];
+  if (requested.length === 0) return { removed: [] };
+  if (via === "agent-tool") {
+    fail(
+      "E_VALIDATION",
+      "The agent's profile tool adds and updates keys only — removing keys is the member's own work in settings.",
+    );
+  }
+  if (requested.length > PROFILE_KEYS_MAX) {
+    fail("E_VALIDATION", `The profile stays a readable set — up to ${PROFILE_KEYS_MAX} keys.`);
+  }
+  const seen = new Set();
+  const removed = [];
+  for (const entry of requested) {
+    const key = typeof entry === "string" ? entry.trim() : "";
+    if (!key || key.length > PROFILE_KEY_MAX || seen.has(key.toLowerCase())) continue;
+    seen.add(key.toLowerCase());
+    removed.push(key.toLowerCase());
+  }
+  return { removed };
 }
 
 /** PORCH-206: the heartbeat interval's top bound (one day), in minutes. Zero disables. */

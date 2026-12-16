@@ -37,7 +37,12 @@ export const PROFILE_TOOL = Object.freeze({
 		"Update your user profile — the key-value set of what you know about the member you serve, which rides your every turn. " +
 		"Compose each key's value from what you learned in the conversation (their words, plain language), never a wholesale silent rewrite, and only when the member " +
 		"shared durable facts or confirmed a summary of what they told you. Plain language only — no system internals, no template syntax. " +
-		"The system keys Name and Timezone are never yours to write: they resolve read-only from the member's settings — never ask your member for their name or timezone.",
+		"The system keys Name and Timezone are never yours to write: they resolve read-only from the member's settings — never ask your member for their name or timezone. " +
+		// PORCH-221 (ruling 18 source pin): no agent path removes keys — the
+		// schema offers no removal input and the hub-side seam (via="agent-tool")
+		// refuses a removedKeys payload; key removal is the member's own
+		// editor's work.
+		"Removing a key is never yours to do — your tool adds and updates keys only; key removal is your member's own work in Settings.",
 	uiRoute: "PUT /me/profile",
 	parameters: {
 		type: "object",

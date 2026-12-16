@@ -347,7 +347,7 @@ test("member agent settings expose rename, personality, and only genuine model c
   assert.match(multiple, /Agent personality/);
   assert.match(multiple, /Tone/);
   assert.match(multiple, /Warm and direct\./);
-  assert.match(multiple, /Add key/);
+  assert.match(multiple, /Add new personality trait/);
   assert.match(multiple, /Save personality/);
   assert.match(multiple, /Model/);
   assert.match(multiple, /Kids/);
