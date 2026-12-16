@@ -1,13 +1,14 @@
 import { jobProjection } from "@porchlight/jobs";
 
 /**
- * The scheduled-jobs family's tool surface (PORCH-194 → PORCH-201): the
- * hub-side implementation behind the runtime package's JOBS_TOOL_CONTRACT —
- * the contract of record carries the name, the description, and the ONE
- * parameter schema; this module implements `job_schedule` + `job_complete`
- * over the injected jobs module's engine (the assembled @porchlight/jobs
- * surface). No engine wired → the family never registers (a disabled or
- * absent jobs surface declares nothing and refuses plainly on a direct call).
+ * The scheduled-jobs family's tool surface (PORCH-194 → PORCH-201 →
+ * PORCH-216): the hub-side implementation behind the runtime package's
+ * JOBS_TOOL_CONTRACT — the contract of record carries the name, the
+ * description, and the ONE parameter schema; this module implements
+ * `job_schedule` + `job_complete` + `job_read` over the injected jobs
+ * module's engine (the assembled @porchlight/jobs surface). No engine
+ * wired → the family never registers (a disabled or absent jobs surface
+ * declares nothing and refuses plainly on a direct call).
  *
  * Every creation is an agent-era operation under the standing laws: the
  * owner tool gate ("jobs" — a disabled family never declares and a direct
@@ -23,11 +24,15 @@ import { jobProjection } from "@porchlight/jobs";
  * conversation. `via` names the scheduling seam; the acting member rides
  * `createdAgentRefs` (this assembly created the job for them).
  *
- * Management (pause, edit, delete, listing) is the member's ruled surface:
- * the jobs tab over the jobs module's member routes — never agent tools
- * (the member's finger manages their jobs). Completion IS agent work: the
- * fired turn's only closure is job_complete (success or failure, with a
- * short log — the engine records the run row of record).
+ * Management (pause, edit, delete) is the member's ruled surface: the jobs
+ * tab over the jobs module's member routes — never agent tools (the
+ * member's finger manages their jobs). Completion IS agent work: the fired
+ * turn's only closure is job_complete (success or failure, with a short
+ * log — the engine records the run row of record). Reading is agent work
+ * too (PORCH-216): job_read rides the engine's own GET verticals — the same
+ * reads the Jobs drawer serves, member-scoped exactly, one audited row per
+ * executed read — so a fired turn answers from the engine's live truth
+ * after the trigger envelope, never from memory.
  *
  * @param {{ jobs: import("@porchlight/jobs").JobEngineService | null }} deps
  * @returns {Array<{ name: string, run: (args: object, authority: object) => Promise<unknown> }>}
@@ -39,8 +44,15 @@ export function createJobsTools({ jobs }) {
 		// tool-contract gate never even composes.
 		return [];
 	}
-	if (typeof jobs.createJob !== "function" || typeof jobs.recordCompletion !== "function") {
-		throw new TypeError("createJobsTools: the jobs engine is required — the @porchlight/jobs engine implements the contract");
+	if (
+		typeof jobs.createJob !== "function"
+		|| typeof jobs.recordCompletion !== "function"
+		|| typeof jobs.listJobs !== "function"
+		|| typeof jobs.getJob !== "function"
+		|| typeof jobs.listRuns !== "function"
+		|| typeof jobs.auditRead !== "function"
+	) {
+		throw new TypeError("createJobsTools: the jobs engine is required — the @porchlight/jobs engine implements the contract (write, complete, read)");
 	}
 	return [
 		{
@@ -125,6 +137,44 @@ export function createJobsTools({ jobs }) {
 					log: typeof args.log === "string" && args.log.trim() ? args.log.trim() : null,
 				});
 				return { run: { jobId: completed.run.jobId, outcome: completed.run.outcome, log: completed.run.log ?? null } };
+			},
+		},
+		{
+			name: "job_read",
+			run: async (args, authority) => {
+				// The read of record (PORCH-216): a thin wrapper over the jobs
+				// module's public GET verticals — the SAME reads the Jobs drawer
+				// serves (the engine's own listJobs / getJob / listRuns), member-
+				// scoped exactly; no parallel agent-side store, no new routes.
+				const jobId = args && typeof args === "object" && typeof args.jobId === "string" && args.jobId.trim()
+					? args.jobId.trim()
+					: null;
+				try {
+					if (jobId === null) {
+						// The list vertical (GET /jobs — member-scoped to the acting
+						// member's own jobs; a foreign job never resolves here).
+						const listed = await jobs.listJobs(authority?.memberId);
+						await jobs.auditRead({ actorDid: authority?.memberId, detail: { vertical: "list", jobs: listed.length } });
+						return { jobs: listed };
+					}
+					// The contract vertical + the runs vertical in one read: the
+					// job's full contract (spec, action, delivery, status,
+					// provenance) and its run history — a foreign jobId resolves
+					// nothing (the engine's own owner-scoped read refuses first).
+					const read = await jobs.getJob({ actorDid: authority?.memberId, jobId });
+					const history = await jobs.listRuns({ actorDid: authority?.memberId, jobId });
+					await jobs.auditRead({ actorDid: authority?.memberId, jobId, detail: { vertical: "contract+runs", runs: history.total } });
+					return { job: read.projection ?? jobProjection(read.job), runs: history.runs, runCount: history.total };
+				} catch (error) {
+					// A job that is not the member's (a foreign id, a deleted one)
+					// refuses in plain language — nothing of another member's is
+					// ever read (member-scoped exactly).
+					if (error?.code === "E_JOB_NOT_FOUND") {
+						await jobs.auditRead({ actorDid: authority?.memberId, jobId, detail: { vertical: "contract+runs", resolved: false } });
+						return { refused: true, message: "That job is not on your jobs list — no such job was read. Read the list without a jobId to see what is scheduled." };
+					}
+					throw error;
+				}
 			},
 		},
 	];

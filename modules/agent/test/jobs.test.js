@@ -39,9 +39,10 @@ function makeJobsSurface({ now = EARLY_NOW, gatesRef = { current: null } } = {})
 	});
 }
 
-test("the contract descriptors of record name both family tools under the one jobs gate", () => {
+test("the contract descriptors of record name the family tools under the one jobs gate", () => {
 	assert.equal(TOOL_CONTRACT_TOOLS.job_schedule.gateKey, "jobs");
 	assert.equal(TOOL_CONTRACT_TOOLS.job_complete.gateKey, "jobs");
+	assert.equal(TOOL_CONTRACT_TOOLS.job_read.gateKey, "jobs");
 	// The completion schema of record: the outcome is success|failure, the log rides.
 	assert.deepEqual(TOOL_CONTRACT_TOOLS.job_complete.parameters.properties.outcome.enum, ["success", "failure"]);
 });
@@ -57,6 +58,7 @@ test("no jobs surface wired → the family never registers (the gate-off existen
 	const declared = (await hub.mod.toolRegistry.list({ memberId: ALICE })).map((tool) => tool.name);
 	assert.equal(declared.includes("job_schedule"), false);
 	assert.equal(declared.includes("job_complete"), false);
+	assert.equal(declared.includes("job_read"), false);
 	assert.equal(hub.mod.jobsSurface, null);
 });
 
@@ -75,8 +77,9 @@ test("job_schedule + job_complete register through the contract + gate compositi
 	const declared = (await hub.mod.toolRegistry.list({ memberId: ALICE })).map((tool) => tool.name);
 	assert.equal(declared.includes("job_schedule"), true);
 	assert.equal(declared.includes("job_complete"), true);
+	assert.equal(declared.includes("job_read"), true);
 	const impls = createJobsTools({ jobs: jobsSurface.engine });
-	assert.deepEqual(impls.map((impl) => impl.name), ["job_schedule", "job_complete"]);
+	assert.deepEqual(impls.map((impl) => impl.name), ["job_schedule", "job_complete", "job_read"]);
 
 	// A direct call through the gate seam creates an engine job of record,
 	// its provenance of record the conversation it was scheduled from
@@ -438,4 +441,202 @@ test("the engine carries the family's fire-structure laws the old module owns (f
 	const projection = jobProjection({ _id: "job_x", ownerId: ALICE, kind: "scheduled", status: "active", createdAt: NOW() });
 	assert.equal(projection.jobId, "job_x");
 	assert.equal(projection.active, true);
+});
+
+// PORCH-216: the read half of the family — job_read over the engine's own
+// GET verticals (the same reads the Jobs drawer serves), member-scoped
+// exactly, one audited row per executed read, live engine truth never memory.
+test("job_read lists ONLY the acting member's jobs with title, readback, status, and next run (PORCH-216 ac-1)", async () => {
+	const jobsSurface = makeJobsSurface();
+	const engine = jobsSurface.engine;
+	const bob = "did:porch:bob";
+	const aliceJob = await engine.createJob({
+		ownerId: ALICE,
+		title: "Drink water",
+		instructions: "Remind Alice to drink water.",
+		kind: "scheduled",
+		action: { type: "reminder", payload: { message: "Drink water." } },
+		schedule: { spec: { class: "daily", time: "15:00" }, tz: "America/New_York" },
+		via: "schedule-job",
+	});
+	const bobJob = await engine.createJob({
+		ownerId: bob,
+		title: "Bob's walk",
+		instructions: "Walk the dog.",
+		kind: "scheduled",
+		action: { type: "agent-check", payload: { instruction: "Walk the dog." } },
+		schedule: { spec: { class: "weekly", weekday: 0, time: "09:00" }, tz: "America/New_York" },
+		via: "schedule-job",
+	});
+
+	const tool = createJobsTools({ jobs: engine }).find((impl) => impl.name === "job_read");
+	const listed = await tool.run({}, { memberId: ALICE });
+	// Member-scoped exactly: one job, the member's own — a foreign job never
+	// resolves on another member's list.
+	assert.deepEqual(listed.jobs.map((job) => job.jobId), [aliceJob.job._id]);
+	assert.equal(listed.jobs[0].title, "Drink water");
+	assert.equal(listed.jobs[0].status, "active");
+	assert.equal(listed.jobs[0].nextRunAt, "2026-12-14T20:00:00.000Z", "the next run resolves in the job's own timezone");
+	assert.match(listed.jobs[0].scheduleReadback, /Daily at 3:00 PM/, "the plain-language readback rides the entry");
+	// The same reads the Jobs drawer serves: the read mirrors the engine's
+	// own GET vertical byte for byte — the wrapper adds no projection of its
+	// own (no second shape anywhere).
+	assert.deepEqual(listed.jobs, await engine.listJobs(ALICE));
+
+	const bobListed = await tool.run({}, { memberId: bob });
+	assert.deepEqual(bobListed.jobs.map((job) => job.jobId), [bobJob.job._id], "a second member's list carries their own job only");
+	assert.equal(bobListed.jobs[0].ownerId, bob);
+
+	// The refusal edge in the list direction: a member whose engine carries
+	// none of their jobs reads an honest empty list (nothing invented).
+	const strangerListed = await tool.run({}, { memberId: "did:porch:stranger" });
+	assert.deepEqual(strangerListed.jobs, []);
+});
+
+test("job_read reads the full contract and the run history of a member's own job; a foreign jobId resolves nothing (PORCH-216 ac-2)", async () => {
+	const jobsSurface = makeJobsSurface();
+	const engine = jobsSurface.engine;
+	const bob = "did:porch:bob";
+	const created = await engine.createJob({
+		ownerId: ALICE,
+		title: "Photo recap",
+		instructions: "Compose the Friday photo recap.",
+		kind: "scheduled",
+		action: { type: "agent-check", payload: { instruction: "Compose the Friday photo recap." } },
+		schedule: { spec: { class: "monthly-ordinal", ordinal: "fourth", weekday: 0, time: "23:00" }, tz: "America/New_York" },
+		delivery: { notify: { enabled: true, recipients: [ALICE] }, channel: { enabled: false, destination: null } },
+		conversationId: "cv_evening",
+		via: "schedule-job",
+	});
+	const bobJob = (await engine.createJob({
+		ownerId: bob,
+		title: "Bob's check",
+		instructions: "Check the porch light.",
+		kind: "scheduled",
+		action: { type: "agent-check", payload: { instruction: "Check the porch light." } },
+		schedule: { spec: { class: "daily", time: "23:00" }, tz: null },
+		via: "schedule-job",
+	})).job;
+	// The run history of record: every outcome class renders, failures
+	// first-class alongside the plain verdicts and the non-outcome.
+	await engine.runs.insertOne({ _id: "run_seed_success", jobId: created.job._id, ownerId: ALICE, firedAt: NOW(), outcome: "success", dayKey: "2026-12-14", log: "Recap composed.", toolsUsed: ["job_complete"], actorAgentRef: ALICE, deliveryResults: [], createdAt: NOW() });
+	await engine.runs.insertOne({ _id: "run_seed_failure", jobId: created.job._id, ownerId: ALICE, firedAt: NOW(), outcome: "failure", dayKey: "2026-12-14", log: "The camera was down.", toolsUsed: [], actorAgentRef: ALICE, deliveryResults: [], createdAt: NOW() });
+	await engine.runs.insertOne({ _id: "run_seed_skipped", jobId: created.job._id, ownerId: ALICE, firedAt: NOW(), outcome: "skipped-forward", dayKey: "2026-12-14", log: null, toolsUsed: [], actorAgentRef: ALICE, deliveryResults: [], createdAt: NOW() });
+	await engine.runs.insertOne({ _id: "run_seed_nonout", jobId: created.job._id, ownerId: ALICE, firedAt: NOW(), outcome: "non-outcome", dayKey: "2026-12-14", log: null, toolsUsed: [], actorAgentRef: ALICE, deliveryResults: [], createdAt: NOW() });
+
+	const tool = createJobsTools({ jobs: engine }).find((impl) => impl.name === "job_read");
+	const read = await tool.run({ jobId: created.job._id }, { memberId: ALICE });
+	// The full contract of record: title, instructions, the STRUCTURED spec,
+	// the action, the delivery config, the status, and the provenance.
+	assert.equal(read.job.jobId, created.job._id);
+	assert.equal(read.job.title, "Photo recap");
+	assert.equal(read.job.instructions, "Compose the Friday photo recap.");
+	assert.deepEqual(read.job.schedule.spec, { class: "monthly-ordinal", ordinal: "fourth", weekday: 0, time: "23:00" });
+	assert.equal(read.job.schedule.tz, "America/New_York");
+	assert.equal(read.job.action.type, "agent-check");
+	assert.equal(read.job.status, "active");
+	assert.equal(read.job.origin.via, "schedule-job");
+	assert.equal(read.job.origin.conversationId, "cv_evening");
+	assert.ok(read.job.delivery != null && read.job.delivery.notify?.enabled === true, "the delivery config rides the contract");
+	// The run history: the fired runs with their outcomes.
+	assert.equal(read.runCount, 4);
+	assert.deepEqual(read.runs.map((run) => run.outcome).sort(), ["failure", "non-outcome", "skipped-forward", "success"], "every outcome class of record reads, failures first-class");
+	assert.equal(read.runs.find((run) => run.runId === "run_seed_success").log, "Recap composed.");
+
+	// A foreign jobId (another member's real job) resolves NOTHING, never
+	// another member's job — the refusal is plain and invents no contract.
+	const foreign = await tool.run({ jobId: bobJob._id }, { memberId: ALICE });
+	assert.equal(foreign.refused, true);
+	assert.match(foreign.message, /not on your jobs list/);
+	assert.equal(foreign.job, undefined, "no contract shape rides a refused read");
+	assert.equal(JSON.stringify(foreign).includes("porch light"), false, "nothing of the other member's job leaks");
+});
+
+test("job_read rides the engine's own reads — one audited row per executed read, never a parallel path (PORCH-216 ac-3)", async () => {
+	const jobsSurface = makeJobsSurface();
+	const engine = jobsSurface.engine;
+	const created = await engine.createJob({
+		ownerId: ALICE,
+		title: "Drink water",
+		instructions: "Remind Alice to drink water.",
+		kind: "scheduled",
+		action: { type: "reminder", payload: { message: "Drink water." } },
+		schedule: { spec: { class: "daily", time: "15:00" }, tz: "America/New_York" },
+		via: "schedule-job",
+	});
+	const tool = createJobsTools({ jobs: engine }).find((impl) => impl.name === "job_read");
+
+	// Three executed reads: the list vertical, the contract+runs vertical,
+	// and a refused foreign read — each lands EXACTLY ONE audited row, and
+	// nothing else on the trail invents one.
+	await tool.run({}, { memberId: ALICE });
+	await tool.run({ jobId: created.job._id }, { memberId: ALICE });
+	await tool.run({ jobId: "job_nope" }, { memberId: ALICE });
+	let readRows = (await jobsSurface.audit.list()).rows.filter((row) => row.type === "job-read");
+	assert.equal(readRows.length, 3, "exactly one audit row per executed read");
+	assert.ok(readRows.every((row) => row.actorIdentityRef === ALICE), "every read carries the acting member's attribution");
+	assert.deepEqual(readRows.map((row) => row.detail.vertical).sort(), ["contract+runs", "contract+runs", "list"]);
+	assert.equal(readRows.find((row) => row.detail.vertical === "contract+runs" && row.detail.jobId === created.job._id) != null, true, "the contract read logs the job it served");
+	assert.equal(readRows.find((row) => row.detail.vertical === "list").detail.jobs >= 1, true, "the list read logs what it served");
+
+	// The wrapper adds no second shape: the tool's list is byte-for-byte the
+	// engine's own GET vertical the Jobs drawer serves.
+	const listed = await tool.run({}, { memberId: ALICE });
+	assert.deepEqual(listed.jobs, await engine.listJobs(ALICE));
+
+	// The engine's GET verticals themselves carry no read rows — the audited
+	// row belongs to the agent-side read seam, not the drawer's own reads.
+	const direct = await engine.listJobs(ALICE);
+	readRows = (await jobsSurface.audit.list()).rows.filter((row) => row.type === "job-read");
+	assert.equal(readRows.length, 4, "only the tool reads audit (the fourth read is this verification read)");
+	assert.equal(direct.length, 1);
+});
+
+test("job_read composes the jobs owner gate at the seam — a disabled family never declares and a direct call refuses (PORCH-216 ac-3)", async () => {
+	const gatesRef = { current: null };
+	const jobsSurface = makeJobsSurface({ gatesRef });
+	const hub = makeAgentHub({ admins: [ADMIN], now: EARLY_NOW, jobs: jobsSurface });
+	gatesRef.current = hub.mod.toolGateService;
+
+	assert.equal((await hub.mod.toolRegistry.list({ memberId: ALICE })).map((tool) => tool.name).includes("job_read"), true, "the family declares under the gate");
+
+	// The owner's gate flips off: the family stops declaring, and a direct
+	// call at the registry seam refuses in plain language (the gate seam is
+	// family-agnostic — job_read composes exactly like job_schedule).
+	await hub.mod.toolGateService.set({ actorDid: ADMIN, toolKey: "jobs", enabled: false });
+	const declaredAfter = (await hub.mod.toolRegistry.list({ memberId: ALICE })).map((tool) => tool.name);
+	assert.equal(declaredAfter.includes("job_read"), false, "the disabled family never advertises the read");
+	await assert.rejects(
+		() => hub.mod.toolRegistry.execute("job_read", {}, { memberId: ALICE, scopes: [] }),
+		(error) => {
+			assert.match(error?.message, /switched off/, "the refusal is in plain language");
+			return true;
+		},
+	);
+});
+
+test("job_read returns the engine's live truth — a job edited mid-life reads its current contract (PORCH-216 ac-4)", async () => {
+	const jobsSurface = makeJobsSurface();
+	const engine = jobsSurface.engine;
+	const created = await engine.createJob({
+		ownerId: ALICE,
+		title: "Drink water",
+		instructions: "Remind Alice to drink water.",
+		kind: "scheduled",
+		action: { type: "reminder", payload: { message: "Drink water." } },
+		schedule: { spec: { class: "daily", time: "15:00" }, tz: "America/New_York" },
+		via: "schedule-job",
+	});
+	const tool = createJobsTools({ jobs: engine }).find((impl) => impl.name === "job_read");
+
+	const before = await tool.run({ jobId: created.job._id }, { memberId: ALICE });
+	assert.equal(before.job.title, "Drink water");
+
+	// The member edits their job mid-life through their ruled surface; the
+	// next read serves the CURRENT contract, never a stale copy.
+	await engine.updateJob({ actorDid: ALICE, jobId: created.job._id, title: "Drink water hourly", schedule: { spec: { class: "interval", hours: 1 }, tz: "America/New_York" } });
+	const after = await tool.run({ jobId: created.job._id }, { memberId: ALICE });
+	assert.equal(after.job.title, "Drink water hourly");
+	assert.deepEqual(after.job.schedule.spec, { class: "interval", hours: 1 });
+	assert.match(after.job.scheduleReadback, /Every 1 hours/);
 });

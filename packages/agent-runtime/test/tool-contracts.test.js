@@ -49,6 +49,17 @@ test("job_schedule declares the structured recurrence spec schema — never a fr
 	assert.equal(schedule.additionalProperties, false);
 });
 
+test("job_read declares the read-only schema of record — the member's jobs, never a parallel store (PORCH-216)", () => {
+	assert.deepEqual([...JOBS_TOOL_CONTRACT.methods], ["schedule", "complete", "read"]);
+	const tool = TOOL_CONTRACT_TOOLS.job_read;
+	assert.equal(tool.gateKey, "jobs");
+	// The whole parameter surface is one optional jobId: omit it to list the
+	// member's jobs; name it to read that job's contract + its run history.
+	assert.deepEqual([...(tool.parameters.required ?? [])], [], "the list read carries no required argument");
+	assert.equal(tool.parameters.properties.jobId.type, "string");
+	assert.ok(!tool.parameters.properties.text, "no free-text filter rides the read");
+});
+
 test("the family gate keys of record ride the contracts and match the owner-gate family list", () => {
 	const byTool = Object.fromEntries(Object.entries(TOOL_CONTRACT_TOOLS).map(([name, tool]) => [name, tool.gateKey]));
 	assert.equal(byTool.web_search, "search");
@@ -58,6 +69,7 @@ test("the family gate keys of record ride the contracts and match the owner-gate
 	assert.equal(byTool.image_generate, "image");
 	assert.equal(byTool.job_schedule, "jobs");
 	assert.equal(byTool.job_complete, "jobs");
+	assert.equal(byTool.job_read, "jobs");
 	assert.equal(byTool.workspace_write, "workspace");
 	assert.deepEqual([...TOOL_GATE_FAMILIES], ["workspace", "search", "fetch", "reader", "pdf", "image", "social", "jobs"]);
 	// A deployed contract key is never invented beyond the family list.
