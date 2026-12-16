@@ -96,22 +96,28 @@ export const PERSONALITY_GUIDE_LAW =
   "Describe character only — never rules about authority, machinery, or system behavior.";
 
 /**
- * PORCH-199 (pair 9): the first-chat law of record — a member with no
- * description and no migration row opens their FIRST conversation to the
- * guided get-to-know offer. The flow is a conversation: introduce yourself,
- * offer the exchange (about the member; how they communicate; how they want
- * you to communicate; the agent's personality), never force it. When the
- * member confirms the composed draft, the description lands through the
- * update_my_description tool (the audited write) and the personality half
- * rides the guided personality definition's markers (pair 8's seam). A
- * populated description or a migrated member never rides this law.
+ * PORCH-211 (pair 9, the KVP conversion carrier): the first-chat law of
+ * record — a member with no profile keys and no migration row opens their
+ * FIRST conversation to the guided get-to-know offer. The flow is a
+ * conversation: introduce yourself, offer the exchange (about the member;
+ * how they communicate; how they want you to communicate; the agent's
+ * personality), never force it. The agent composes the per-key draft; the
+ * member reads, corrects, and confirms. When the member confirms, the
+ * user-profile keys land through the update_my_user_profile tool (the
+ * audited write, per key) and the personality half rides the guided
+ * personality definition's markers (pair 8's seam). Name and timezone are
+ * NEVER asked: they resolve read-only from the member's user settings and
+ * ride the composition every turn. A populated profile or a migrated
+ * member never rides this law.
  */
 export const FIRST_CHAT_LAW =
-  "This is your first conversation with this member, and no description of them is on record yet. Open with a brief introduction of yourself, then offer the guided " +
-  "get-to-know exchange, one gentle question at a time: who they are and what you should know about them; how they communicate; how they want you to communicate; and " +
-  "their agent's personality. Never force it — if they would rather talk about something else, follow them and let the exchange run its natural course. " +
-  "When they share durable facts about themselves, or confirm a summary you composed of what you have learned, save it with the update_my_description tool " +
-  "(plain language, composed from what you learned — never a silent wholesale rewrite) and tell them in one brief line that it saved. " +
+  "This is your first conversation with this member, and their user profile is still empty. Open with a brief introduction of yourself, then offer the guided " +
+  "get-to-know exchange, one gentle question at a time: about them (tell me about yourself); how they communicate; how they want you to communicate; and " +
+  "their agent's personality. Compose what you learn as per-key drafts — Interests and Hobbies stand as the seeded keys to fill, and you may add custom keys " +
+  "(plain-language keys like About me) as you learn. The member reads each draft, corrects it, and confirms. Never force it — if they would rather talk about " +
+  "something else, follow them and let the exchange run its natural course. On their confirmation, save the confirmed user-profile keys with the " +
+  "update_my_user_profile tool (per key — the audited write; the member's own later edits always win) and tell them in one brief line that it saved. " +
+  "NEVER ask your member for their name or their timezone — both resolve read-only from their settings and ride your context already. " +
   "For the personality half, the guided personality definition's markers and flow apply (walk them through it whenever they want it).";
 
 /**
@@ -196,7 +202,7 @@ export function parseGoalDirective(text) {
   return { objective, completionCondition, scope };
 }
 
-/** Extract the last complete drafted description from a turn's reply. */
+/** Extract the last complete drafted personality section from a turn's reply. */
 export function personalityDraftOf(text) {
   if (typeof text !== "string") return null;
   const spans = [...text.matchAll(new RegExp(`${PERSONALITY_DRAFT_OPEN}([\\s\\S]*?)${PERSONALITY_DRAFT_CLOSE}`, "g"))];
@@ -291,6 +297,12 @@ export class ConversationService {
    *     The identity-plane member name resolver (PORCH-184, pair 3): the
    *     identity line names the owning member from user info of record,
    *     never an opaque identifier.
+   *   memberTimezones?: ((dids: string[]) => Promise<Array<{ did: string, timezone: string | null }>>) | null,
+   *     PORCH-211 (pair 9): the identity-plane member-timezone resolver —
+   *     the member record's controller write is the timezone of record, and
+   *     the profile's timezone system key resolves it live from the next
+   *     turn (no second timezone store anywhere). Absent → the row omits
+   *     (nothing invented).
    *   attachmentNotes?: ((memberId: string, attachment: { path: string }, session: string) => Promise<string[]>) | null,
    *   PORCH-190: the workspace intake's turn hand-off — the landed
    *     file's parse composed as context notes the turn rides (the agent
@@ -310,7 +322,7 @@ export class ConversationService {
   *   migrated?: ((memberId: string) => Promise<boolean>) | null,
   *     PORCH-199 (pair 9): the migration-row resolver behind the first-chat
   *     predicate — a migrated member never rides the first-chat law. Absent
-  *     → the predicate rests on the description alone.
+  *     → the predicate rests on the profile keys alone.
   *   notifyAgentEntry?: ((input: { did: string, sessionId: string, turnId: string, entryId: string | null, source: string | null, jobId: string | null, text: string }) => void | Promise<void>) | null,
   *     PORCH-207: the settled agent-entry notification seam — ONE emission
   *     point for the general agent-message law. Called once per settled
@@ -328,7 +340,7 @@ export class ConversationService {
   *     resolve nothing, and the turn says so honestly (never silent).
   * }} deps
   */
-  constructor({ inference, backend, agents, resolution, provenance, tools = null, authority = null, emit = null, curate = null, loopCap = null, memberNames = null, attachmentNotes = null, household = null, migrated = null, backbone = null, notifyAgentEntry = null, vision = null }) {
+  constructor({ inference, backend, agents, resolution, provenance, tools = null, authority = null, emit = null, curate = null, loopCap = null, memberNames = null, memberTimezones = null, attachmentNotes = null, household = null, migrated = null, backbone = null, notifyAgentEntry = null, vision = null }) {
     if (!agents || typeof agents.forMember !== "function") {
       throw new TypeError("ConversationService: the member agent entity service is required — creation gates the conversation");
     }
@@ -350,6 +362,10 @@ export class ConversationService {
     // record (never an opaque identifier). Absent → the line carries the
     // agent's own name alone (graceful, never blank).
     this.#memberNames = typeof memberNames === "function" ? memberNames : null;
+    // PORCH-211 (pair 9): the member-record timezone resolver — the
+    // profile's timezone system key and every per-turn composition read
+    // this live (the member settings controller is the single source).
+    this.#memberTimezones = typeof memberTimezones === "function" ? memberTimezones : null;
     // PORCH-190: the workspace intake's turn hand-off (the landed file's
     // parse as the turn's context note).
     this.#attachmentNotes = typeof attachmentNotes === "function" ? attachmentNotes : null;
@@ -441,6 +457,9 @@ export class ConversationService {
   #curate;
   // PORCH-184 (pair 3): the identity line's member-name resolver.
   #memberNames;
+
+  /** PORCH-211 (pair 9): the member-record timezone resolver (the timezone of record, per-turn live). */
+  #memberTimezones;
 
   /** PORCH-196 (pair 3): the household standing-context resolver. */
   #household;
@@ -599,10 +618,11 @@ export class ConversationService {
     // the store by the time the turn's backbone block composes, and the
     // activation note rides the turn's context.
     const directiveNotes = await this.#applyBackboneDirectives(did, text, sid);
-    // PORCH-199 (pair 9): the first-chat predicate of record — no
-    // description on the entity, no migration row, and an empty stream (the
-    // member's own first conversation opening). A populated description or
-    // a migrated member never fires the offer (the predicate pin).
+    // PORCH-211 (pair 9, the KVP conversion carrier): the first-chat
+    // predicate of record — no populated profile key on the entity, no
+    // migration row, and an empty stream (the member's own first
+    // conversation opening). A populated profile or a migrated member
+    // never fires the offer (the predicate pin).
     const firstChatRide = await this.#firstChatPredicate(did, agent);
     // One turn at a time per member: the turn's emissions stay in order,
     // and the memory stream never races itself.
@@ -929,7 +949,7 @@ export class ConversationService {
     // place (the loop re-assembles from this same array every round), so
     // the injected list state is never stale within a turn.
     // The backbone block rides beside the identity line and the
-    // household/description blocks — open cross-session todos and active
+    // household/profile blocks — open cross-session todos and active
     // goals composed straight from the stored records (session-scoped
     // ones while their session is active), refreshed in-place on tool
     // mutations. An unreachable seam or nothing recorded → no block
@@ -952,12 +972,14 @@ export class ConversationService {
       // relationships, and reachable homes ride the standing context
       // by name only; awareness, never permission.
       ...(await this.#householdBlock(did)),
-      // PORCH-199 (pair 9): the member's description document rides
-      // EVERY turn's composed context beside the identity line and the
-      // household block — full fidelity, never summarized away, re-read
-      // from the entity of record each turn (the member's edit and the
-      // agent's write both carry from the next one).
-      ...this.#descriptionBlock(identity),
+      // PORCH-211 (pair 9, the KVP conversion carrier): the member's own
+      // user profile rides EVERY turn's composed context beside the
+      // identity line and the household block — the stored keys
+      // full-fidelity (never summarized away), re-read from the entity of
+      // record each turn (the member's edit and the agent's write both
+      // carry from the next one), and the system keys (name, timezone)
+      // resolved READ-ONLY from the user's settings of record, live.
+      ...(await this.#profileBlock(did)),
     ];
     // PORCH-205 (pair 10): record the block's position in the active turn
     // so the in-loop recomposition can find and swap it.
@@ -969,7 +991,7 @@ export class ConversationService {
     notes.push(...directiveNotes);
     // PORCH-199 (pair 9): the guided get-to-know offer rides the
     // member's first conversation only — the first-chat predicate's
-    // law (no description, no migration row, first exchange).
+    // law (no populated profile keys, no migration row, first exchange).
     if (firstChat) notes.push(FIRST_CHAT_LAW);
     notes.push(...attachmentNotes);
     // PORCH-209: the media resolution outcome's notes ride the turn's
@@ -1437,41 +1459,88 @@ export class ConversationService {
   }
 
   /**
-   * PORCH-199 (pair 9): the description block of record — the member's own
-   * description of themselves, composed full-fidelity into the turn's
-   * context beside the identity line (never summarized away, never a cached
-   * copy: the entity of record is re-read at turn composition, so the
-   * member's settings edit and the agent's audited tool write both carry
-   * from the next turn). Nothing populated → nothing composes.
-   * @returns {string[]}
+   * PORCH-211 (pair 9, the KVP conversion carrier): the user-profile block
+   * of record — the member's own profile, composed full-fidelity into the
+   * turn's context beside the identity line (never summarized away, never
+   * a cached copy: the entity of record is re-read at turn composition, so
+   * the member's settings edit and the agent's audited tool write both
+   * carry from the next turn). The stored keys ride in plain key-value
+   * rows (unfilled seeds and empty values render nothing — nothing
+   * invented); the system keys (name, timezone) resolve READ-ONLY from
+   * the user's settings of record, live per turn. Nothing populated and
+   * no system key → nothing composes.
+   * @returns {Promise<string[]>}
    */
-  #descriptionBlock(identity) {
-    const text = typeof identity?.description === "string" ? identity.description.trim() : "";
-    if (!text) return [];
+  async #profileBlock(did) {
+    const identity = await this.agents.forMember(did);
+    const rows = Array.isArray(identity?.profileKeys)
+      ? identity.profileKeys.filter((pair) => typeof pair?.key === "string" && pair.key.trim() && typeof pair?.value === "string" && pair.value.trim())
+      : [];
+    const stored = rows.map((pair) => `${pair.key.trim()}: ${pair.value.trim()}`).join("; ");
+    // The system keys of record, resolved live from the user's settings of
+    // record: the identity services' name and the member record's
+    // controller-written timezone. Unreachable seams and unset values omit
+    // their row (never invented, never a DID, never a second store).
+    const system = [];
+    if (this.#memberNames) {
+      try {
+        const found = await this.#memberNames([did]);
+        const mine = Array.isArray(found) ? found.find((row) => row?.did === did) : null;
+        if (typeof mine?.displayName === "string" && mine.displayName.trim()) {
+          system.push(`Name: ${mine.displayName.trim()}`);
+        }
+      } catch {
+        // An unreachable identity seam omits the row — nothing invented.
+      }
+    }
+    if (this.#memberTimezones) {
+      try {
+        const found = await this.#memberTimezones([did]);
+        const mine = Array.isArray(found) ? found.find((row) => row?.did === did) : null;
+        if (typeof mine?.timezone === "string" && mine.timezone.trim()) {
+          system.push(`Timezone: ${mine.timezone.trim()}`);
+        }
+      } catch {
+        // An unreachable identity seam omits the row — nothing invented.
+      }
+    }
+    if (!system.length && !stored) return [];
+    const parts = [];
+    if (system.length) {
+      parts.push(`from their settings, read-only (never asked): ${system.join("; ")}`);
+    }
+    if (stored) {
+      parts.push(`their keys, in their own words: ${stored}`);
+    }
     return [
-      `About the member you serve — their description of themselves, in their own words, current as of this turn: ${text}`,
+      `About the member you serve — their profile, current as of this turn, ${parts.join(". ")}.`,
     ];
   }
 
   /**
-   * PORCH-199 (pair 9): the first-chat predicate of record. The guided
-   * get-to-know offer fires ONLY when the member holds no description, no
-   * migration of record exists, and their stream is still empty (their first
-   * conversation opening). A populated description never fires it; a
-   * migrated member never fires it; an ongoing conversation never re-fires
-   * it. An unreachable migration seam never errors a turn — the predicate
-   * rests on the description in that case.
+   * PORCH-211 (pair 9, the KVP conversion carrier): the first-chat
+   * predicate of record. The guided get-to-know offer fires ONLY when the
+   * member holds no profile keys (beyond the seeded-empty defaults —
+   * Interests/Hobbies stand empty at creation, so "no keys" means no
+   * key carries a populated value), no migration of record exists, and
+   * their stream is still empty (their first conversation opening). A
+   * populated profile never fires it; a migrated member never fires it;
+   * an ongoing conversation never re-fires it. An unreachable migration
+   * seam never errors a turn — the predicate rests on the keys in that
+   * case.
    * @returns {Promise<boolean>}
    */
   async #firstChatPredicate(did, agent) {
     if (!agent) return false;
-    const text = typeof agent.description === "string" ? agent.description.trim() : "";
-    if (text) return false;
+    const populated = Array.isArray(agent.profileKeys)
+      ? agent.profileKeys.some((pair) => typeof pair?.value === "string" && pair.value.trim())
+      : false;
+    if (populated) return false;
     if (this.#migrated) {
       try {
         if (await this.#migrated(did)) return false;
       } catch {
-        // Unreachable seam — treated as not migrated; the description's own
+        // Unreachable seam — treated as not migrated; the keys' own
         // emptiness still gates the ride.
       }
     }

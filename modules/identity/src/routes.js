@@ -29,6 +29,11 @@ export function createIdentityRouter(controllers) {
   // to the did (a member reassigns/writes only their own identity)
   router.post("/handle", (req, res) => void controllers.account.setHandle(req, res));
   router.post("/account/profile", (req, res) => void controllers.account.recordProfile(req, res));
+  // PORCH-211 (pair 9, ac-2): the member timezone controller's write of
+  // record — browser-seeded at first view member-side, member-editable,
+  // saved to the member record; the profile's timezone system key and
+  // every per-turn composition read this value live from the next turn.
+  router.post("/account/timezone", (req, res) => void controllers.account.recordTimezone(req, res));
 
   // Member avatar (PORCH-070): the one Profile photo surface. The member's
   // own account read (GET /accounts/me) carries the avatar's per-rung

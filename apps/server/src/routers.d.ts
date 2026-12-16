@@ -21,6 +21,8 @@ declare module "@porchlight/identity" {
       namesFor(dids: string[]): Promise<Array<{ did: string; displayName: string | null; avatar: Record<string, unknown> | null }>>;
       /** PORCH-187: owner roster member projection through identity services. */
       memberRoster(): Promise<Array<{ memberId: string; memberName: string }>>;
+      /** PORCH-211 (pair 9): the member-record timezone of record by DID — the composition's live read. */
+      timezonesFor(dids: string[]): Promise<Array<{ did: string; timezone: string | null }>>;
       /** PORCH-138: the existing-identity resolve the grant flow rides (never a mint). */
       resolveByDid(did: string): Promise<{ did: string; displayName: string } | null>;
       /** The hub's first account (bootstrap offer row) — the hub-admin fact resolves against it. */
@@ -935,6 +937,8 @@ declare module "@porchlight/agent" {
       };
       /** PORCH-169: the identity-plane member-name resolver the profile removal guardrail's plain-language refusals ride (member names, never DIDs). */
       memberNames?: (dids: string[]) => Promise<Array<{ did: string; displayName: string | null }>>;
+      /** PORCH-211 (pair 9): the identity-plane member-timezone resolver — the member record's controller write is the timezone of record; composition resolves it live. */
+      memberTimezones?: (dids: string[]) => Promise<Array<{ did: string; timezone: string | null }>>;
       /** PORCH-187: owner roster member projection through identity services. */
       memberRoster?: () => Promise<Array<{ memberId?: string; did?: string; memberName?: string; displayName?: string; name?: string }>>;
       /** The live-apply change seam (every profile write publishes). */

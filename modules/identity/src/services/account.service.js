@@ -406,6 +406,11 @@ export class AccountService {
       displayName: row.displayName ?? null,
       email: row.email ?? null,
       handle: row.handle ?? null,
+      // PORCH-211 (pair 9): the member's timezone of record — set through
+      // the user-settings controller, read live by the profile's timezone
+      // system key and every per-turn composition. Null until the first
+      // seeding (browser-seeded at first view member-side).
+      timezone: row.timezone ?? null,
       actorType: row.actorType,
       avatar: avatarMetas(row.avatar),
       legacyAvatar: typeof row.profile?.avatar === "string" ? row.profile.avatar : null,
@@ -426,6 +431,51 @@ export class AccountService {
       await this.identities.updateOne({ did }, { $set });
     }
     return (await this.identities.findOne({ did }));
+  }
+
+  /**
+   * PORCH-211 (pair 9, ac-2): the timezone controller's write of record —
+   * the member's user settings save the timezone onto their own account
+   * record (the member record of record; the single timezone source on
+   * the hub). The value validates as a plain IANA zone name (the same
+   * shape the jobs engine's schedule zones carry). Session-bound: a
+   * member writes only their own record.
+   * @returns {{ did: string, timezone: string }}
+   */
+  async recordTimezone({ did, timezone } = {}) {
+    if (!did) throw typed("E_FIELDS_REQUIRED", "did required");
+    const zone = typeof timezone === "string" ? timezone.trim() : "";
+    if (!zone || zone.length > 64) {
+      throw typed("E_TIMEZONE_INVALID", "Pick a timezone from the list — that name does not read as one.");
+    }
+    try {
+      new Intl.DateTimeFormat("en-US", { timeZone: zone });
+    } catch {
+      throw typed("E_TIMEZONE_INVALID", "Pick a timezone from the list — that name does not read as one.");
+    }
+    const row = await this.identities.findOne({ did });
+    if (!row) {
+      throw typed("E_IDENTITY_NOT_FOUND", `no identity for ${did}`);
+    }
+    await this.identities.updateOne({ did }, { $set: { timezone: zone } });
+    return { did, timezone: zone };
+  }
+
+  /**
+   * PORCH-211 (pair 9, ac-2/ac-3): the member-timezone read of record for
+   * the per-turn composition — the profile's timezone system key and the
+   * turn-composition seam resolve the settings of record here, live, from
+   * the next turn every time (never a cached copy, never a second store).
+   * @returns {Array<{ did: string, timezone: string | null }>}
+   */
+  async timezonesFor(dids = []) {
+    const wanted = [...new Set((dids ?? []).filter((did) => typeof did === "string" && did.length > 0))];
+    if (wanted.length === 0) return [];
+    const rows = await this.identities.find({});
+    return wanted.map((did) => {
+      const row = rows.find((candidate) => candidate?.did === did);
+      return { did, timezone: typeof row?.timezone === "string" && row.timezone.trim() ? row.timezone : null };
+    });
   }
 }
 

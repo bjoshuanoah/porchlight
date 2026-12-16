@@ -339,12 +339,12 @@ function MessageRow({ row, agent, showModelLine, onReply, onFileAction = null, o
   // compact muted line / the dashed added-context treatment).
   if (entry.role === "tool") return <ToolRow entry={entry} onFileAction={onFileAction} onDraftAction={onDraftAction} />;
   if (entry.role === "user" && entry.steered) return <SteerRow text={entry.text} at={entry.at ?? null} />;
-  // PORCH-199 (pair 9): the brief in-conversation notice — the agent's
-  // audited description write announces itself in the pane the turn it
+  // PORCH-211 (pair 9): the brief in-conversation notice — the agent's
+  // audited profile write announces itself in the pane the turn it
   // happens (a centered plain-language line, never a store entry).
   if (entry.notice) {
     return (
-      <Box data-testid="description-notice" role="status" sx={{ alignSelf: "center", maxWidth: "85%", textAlign: "center" }}>
+      <Box data-testid="profile-notice" role="status" sx={{ alignSelf: "center", maxWidth: "85%", textAlign: "center" }}>
         <Typography variant="caption" sx={{ color: "text.secondary", border: "1px solid", borderColor: "divider", borderRadius: "8px", px: "10px", py: "4px", display: "inline-block", bgcolor: "var(--porch-surface)" }}>
           {entry.text}
         </Typography>

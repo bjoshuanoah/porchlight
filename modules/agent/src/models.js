@@ -31,14 +31,35 @@ export const agentModels = {
       /** Actor DID of the creator (the member or the admin). */
       createdBy: { type: "string" },
       /**
-       * PORCH-199 (pair 9): the member's ONE plain-language description of
-       * themselves — the document the standing context composes full-fidelity
-       * at every turn. One document per member; no tiering, no summary, no
-       * parallel store. Never rendered to the hub owner (no owner read path).
+       * PORCH-211 (pair 9, the KVP conversion carrier): the member's own
+       * user profile of record — a key-value array {key, value, addedBy:
+       * member|agent, updatedAt} on the member agent entity, the successor
+       * shape of the PORCH-199 prose description (which retires through the
+       * conversion: existing confirmed prose lands in the "About me"
+       * custom key, nothing confirmed drops). Default keys (Interests;
+       * Hobbies) seed EMPTY at creation; customs append; an edit
+       * overwrites by key and the later write wins (the member's own edit
+       * beats the agent's). System keys (name, timezone) never store here:
+       * they resolve read-only from the user's settings of record at the
+       * turn-composition seam. One profile per member; no tiering, no
+       * summary, no parallel store. Never rendered to the hub owner (no
+       * owner read path).
        */
-      description: { type: "string" },
-      /** PORCH-199: the description's last write time (ISO-8601). */
-      descriptionUpdatedAt: { type: "string" },
+      profileKeys: {
+        type: "array",
+        items: {
+          type: "object",
+          required: ["key", "value", "addedBy", "updatedAt"],
+          properties: {
+            key: { type: "string" },
+            value: { type: "string" },
+            addedBy: { type: "string", enum: ["member", "agent"] },
+            updatedAt: { type: "string" },
+          },
+        },
+      },
+      /** PORCH-211: the user profile's last write time (ISO-8601). */
+      profileUpdatedAt: { type: "string" },
       /**
        * PORCH-210 (pair 8): the agent personality profile of record — a
        * key-value array {key, value, addedBy: member|agent, updatedAt}. The

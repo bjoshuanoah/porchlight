@@ -76,7 +76,7 @@ export class MemberController {
     });
   };
 
-  /** GET /me/agent — the member's agent entity (the member-chosen name top-level surfaces render), or null before it exists. PORCH-199: the member's OWN read carries the description document ({description, descriptionUpdatedAt}) — the settings editor renders it. */
+  /** GET /me/agent — the member's agent entity (the member-chosen name top-level surfaces render), or null before it exists. PORCH-211: the profile rides its own /me/profile read; this surface carries the name and creation only. */
   myAgent = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
@@ -87,7 +87,6 @@ export class MemberController {
               agentId: agent._id,
               name: agent.name,
               createdAt: agent.createdAt,
-              ...(typeof agent.description === "string" ? { description: agent.description, descriptionUpdatedAt: agent.descriptionUpdatedAt ?? null } : { description: null, descriptionUpdatedAt: null }),
             }
           : null,
       };
@@ -114,12 +113,20 @@ export class MemberController {
     });
   };
 
-  /** PUT /me/agent/description {description} (PORCH-199, pair 9) — the member's description write of record: the settings agent block's plain editor saves prose onto the member agent entity ({description, descriptionUpdatedAt}), the edit applies from the agent's next turn, and it never rewrites history or writes a personality version. Member-scoped throughout. */
-  myDescriptionSave = async (req, res) => {
+  /** GET /me/profile (PORCH-211, pair 9) — the member's user-profile read of record: the KVP set on the member agent entity plus the system keys resolved read-only from the user's settings. Member-scoped throughout. */
+  myProfile = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#memberDid(req);
+      return this.agents.profileView({ actorDid: did });
+    });
+  };
+
+  /** PUT /me/profile {keys} (PORCH-211, pair 9) — the ONE user-profile write path of record: the settings per-key editor's save (and, via the audited tool, the guided flow's confirm) ride it. The write merges per key onto the entity of record (the member's own edit always wins), refuses the settings-resolved system keys, and applies from the agent's next turn — never a history or personality-version write. Member-scoped throughout. */
+  myProfileSave = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
       const body = typeof req.body === "object" && req.body !== null ? req.body : {};
-      const saved = await this.agents.saveMyDescription({ actorDid: did, description: body.description, via: "settings" });
+      const saved = await this.agents.saveMyProfile({ actorDid: did, keys: body.keys, via: "settings" });
       return { agent: saved };
     });
   };

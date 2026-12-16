@@ -273,18 +273,18 @@ export class GovernanceController {
   rosterList = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#actor(req);
-      // PORCH-199 (pair 9, privacy): no owner read path exists for a
-      // member's description — an owner read attempt through the roster
-      // surface refuses plainly (the MemberAgentService's refusal of
-      // record); the roster projection carries no description field of
-      // its own either way.
+      // PORCH-211 (pair 9, privacy): no owner read path exists for a
+      // member's own user profile — an owner read attempt through the
+      // roster surface refuses plainly (the MemberAgentService's refusal
+      // of record); the roster projection carries no profile field of its
+      // own either way.
       const requested = typeof req.query?.include === "string" ? req.query.include : (typeof req.query?.fields === "string" ? req.query.fields : null);
       // PORCH-210 (pair 8, privacy): no owner read path exists for a
       // member's agent personality profile either — an owner read attempt
       // through the roster surface refuses plainly (the refusal of record).
       const fields = new Set((requested ?? "").split(",").map((field) => field.trim().toLowerCase()));
-      if (fields.has("description")) {
-        throw this.agents.ownerDescriptionRefusal();
+      if (fields.has("profile")) {
+        throw this.agents.ownerProfileRefusal();
       }
       if (fields.has("personality")) {
         throw this.agents.ownerPersonalityRefusal();

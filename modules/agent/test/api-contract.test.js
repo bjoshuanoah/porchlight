@@ -167,12 +167,12 @@ test("the member identity read is names, never DIDs (PORCH-167): /me/agent and /
     const agentRead = await call(port, "/me/agent", { token: member });
     assert.equal(agentRead.status, 200);
     assert.deepEqual(Object.keys(agentRead.body.agent ?? {}).sort(),
-      // PORCH-199 (pair 9): the member's OWN settings read carries the
-      // description document ({description, descriptionUpdatedAt}) beside
-      // the identity projection — the settings editor's render of record.
-      // No member id, no DID: the DID sweep below holds.
-      ["agentId", "createdAt", "description", "descriptionUpdatedAt", "name"],
-      "the member's own read carries the identity projection plus the description document");
+      // PORCH-211 (pair 9, the KVP conversion carrier): the prose
+      // description retired from the member's own settings read — the
+      // profile rides its own /me/profile surface. No member id, no DID:
+      // the DID sweep below holds.
+      ["agentId", "createdAt", "name"],
+      "the member's own read carries the identity projection (the profile has its own /me/profile read)");
 
     const view = await call(port, "/me/model", { token: member });
     const conversation = await call(port, "/me/conversation", { token: member });

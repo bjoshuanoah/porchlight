@@ -74,12 +74,26 @@ export function createAgentActions({ active } = {}) {
     renameMyAgent: (name) => request(connection(), "agent/me/agent", {
       method: "PUT", body: JSON.stringify({ name }),
     }),
-    // PORCH-199 (pair 9): the description write of record — the settings
-    // agent block's plain editor saves prose onto the member agent entity
-    // ({description, descriptionUpdatedAt}); the edit applies from the
-    // agent's next turn.
-    saveMyAgentDescription: (description) => request(connection(), "agent/me/agent/description", {
-      method: "PUT", body: JSON.stringify({ description }),
+    // PORCH-211 (pair 9, the KVP conversion carrier): the user profile —
+    // the per-key editor's read (the KVP set on the member agent entity
+    // plus the settings-resolved system keys, rendered read-only) and the
+    // ONE write path; the save applies from the agent's next turn.
+    loadProfile: () => request(connection(), "agent/me/profile"),
+    saveProfile: ({ keys } = {}) => request(connection(), "agent/me/profile", {
+      method: "PUT",
+      body: JSON.stringify({
+        keys: (Array.isArray(keys) ? keys : []).map((row) => ({ key: String(row?.key ?? ""), value: String(row?.value ?? "") })),
+      }),
+    }),
+
+    // PORCH-211 (pair 9, ac-2): the timezone controller of record — the
+    // account self view carries the member's timezone of record; the
+    // settings save writes it (browser-seeded at first view, member-
+    // editable). The profile's timezone system key and every per-turn
+    // composition read this single value live from the next turn.
+    loadMyAccount: () => request(connection(), "identity/accounts/me"),
+    saveTimezone: (timezone) => request(connection(), "identity/account/timezone", {
+      method: "POST", body: JSON.stringify({ did: active.identity?.id, timezone }),
     }),
 
     // PORCH-165/172: the member agent's conversation — the conversations

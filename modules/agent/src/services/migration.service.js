@@ -304,9 +304,10 @@ export class MigrationService {
    *     artifact's file material is refused before any write (nothing
    *     lands, the migration stays retryable).
    *   agents?: import("./agents.service.js").MemberAgentService | null,
-   *     PORCH-199 (pair 9): the member agent entity service — the
-   *     user-description material seeds the member's starting description
-   *     through it. Absent → the material does not land (nothing blocks).
+   *     PORCH-211 (pair 9, the KVP conversion carrier): the member agent
+   *     entity service — the user-description material seeds the member's
+   *     starting profile keys through it. Absent → the material does not
+   *     land (nothing blocks).
    *   now?: () => string,
    * }} deps
    */
@@ -612,21 +613,24 @@ export class MigrationService {
       );
     }
 
-    // PORCH-199 (pair 9): the migration seed — the artifact's
-    // user-description material (the source runtime's user.md document and
-    // its persona-of-the-user equivalents) lands as the member's starting
-    // description through the MemberAgentService's seeding path. A seed
-    // failure never fails a landed migration (the import row is the
-    // migration of record, and the first-chat predicate keys on it);
-    // unattributable material blocks nothing and never lands.
-    let descriptionSeeded = 0;
-    if (this.agents && typeof this.agents.seedDescription === "function" && shape.userDescription?.text) {
+    // PORCH-211 (pair 9, the KVP conversion carrier): the migration seed —
+    // the artifact's user-description material (the source runtime's
+    // user.md document and its persona-of-the-user equivalents) lands as
+    // the member's starting PROFILE KEYS through MemberAgentService's
+    // seeding path: the unattributed prose rides the About me custom key
+    // so nothing confirmed drops, and name and timezone NEVER seed from
+    // the workspace (they stay settings-resolved). A seed failure never
+    // fails a landed migration (the import row is the migration of
+    // record, and the first-chat predicate keys on it); unattributable
+    // material blocks nothing and never lands.
+    let profileSeeded = 0;
+    if (this.agents && typeof this.agents.seedProfileKeys === "function" && shape.userDescription?.text) {
       try {
-        const seed = await this.agents.seedDescription({ memberId: shape.memberId, description: shape.userDescription.text, at: this.now() });
-        descriptionSeeded = seed?.seeded ? 1 : 0;
+        const seed = await this.agents.seedProfileKeys({ memberId: shape.memberId, userDescription: shape.userDescription.text, at: this.now() });
+        profileSeeded = seed?.seeded ? 1 : 0;
       } catch {
         // The land is whole; the seed's miss rides the counts.
-        descriptionSeeded = 0;
+        profileSeeded = 0;
       }
     }
 
@@ -641,7 +645,7 @@ export class MigrationService {
       entries: landedEntries.length,
       soul: shape.soul ? 1 : 0,
       keys: shape.keyset ? Object.keys(shape.keyset).length : 0,
-      ...(shape.userDescription !== undefined ? { descriptionSeeded } : {}),
+      ...(shape.userDescription !== undefined ? { profileSeeded } : {}),
     };
     const row = {
       _id: `agmig_${crypto.randomUUID()}`,

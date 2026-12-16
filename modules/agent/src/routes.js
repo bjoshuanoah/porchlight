@@ -47,11 +47,16 @@ export function createAgentRouter({ governance, member }) {
   router.get("/me/agent", member.myAgent);
   router.post("/me/agent", member.createMyAgent);
   router.put("/me/agent", member.renameMyAgent);
-  // PORCH-199 (pair 9): the description write of record — the settings
-  // agent block's plain editor saves {description} onto the member agent
-  // entity (prose only), applies from the next turn, and never rewrites
-  // history or personality instances. Member-scoped throughout.
-  router.put("/me/agent/description", member.myDescriptionSave);
+  // PORCH-211 (pair 9, the KVP conversion carrier): the user profile of
+  // record — the per-key read (the KVP set on the entity of record plus
+  // the settings-resolved system keys) and the ONE write path (the
+  // per-key editor's save; the guided flow's confirm rides the audited
+  // update_my_user_profile tool over the same seam). The write applies
+  // from the next turn and never rewrites history or personality
+  // instances. Member-scoped throughout; the prose description route
+  // retired with the prose shape.
+  router.get("/me/profile", member.myProfile);
+  router.put("/me/profile", member.myProfileSave);
   router.post("/agents", governance.createMemberAgent);
 
   // Inference service discovery (PORCH-162): the scan that powers the

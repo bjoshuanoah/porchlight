@@ -1690,19 +1690,54 @@ export function PersonalityEditor({ actions, navigate, initial = null }) {
   );
 }
 /**
- * PORCH-199 (pair 9): the description editor of record — the agent block's
- * plain editor for the member's own description document (the same block
- * carrying the agent rename). Plain language only: prose in, prose out;
- * system internals, schema fields, and template syntax render nowhere. The
- * save rides the ONE entity write of record (PUT agent/me/agent/description),
+ * PORCH-211 (pair 9, the KVP conversion carrier): the user-profile editor
+ * of record — the agent block's per-key editor for the member's own
+ * profile (the KVP set on the member agent entity: the seeded default keys
+ * Interests/Hobbies plus custom keys, editable per key with an add-key
+ * affordance). The system keys (Name, Timezone) render READ-ONLY — they
+ * resolve from the user's settings of record and profile edits cannot
+ * contradict them. Plain language only: plain text fields, family-facing
+ * copy — keys and values carry no template syntax or system internals.
+ * The save rides the ONE entity write of record (PUT agent/me/profile),
  * applies from the agent's next turn, never rewrites history, and never
- * writes a personality version.
+ * writes a personality version. No free-prose authoring field exists.
  */
-function DescriptionEditor({ agent, busy, setBusy, onSaved, setError, actions }) {
-  const [description, setDescription] = useState(agent?.description ?? "");
-  const [savedAt, setSavedAt] = useState(agent?.descriptionUpdatedAt ?? null);
+export function UserProfileEditor({ agent, busy, setBusy, onSaved, setError, actions, initial = null }) {
+  const [profile, setProfile] = useState(initial || null);
+  const [keys, setKeys] = useState(initial ? (initial?.profile?.keys ?? []).map((row) => ({ ...row })) : null);
+  const [newKey, setNewKey] = useState("");
   const [localError, setLocalError] = useState("");
   const [savedFlash, setSavedFlash] = useState(false);
+
+  useEffect(() => {
+    if (typeof actions?.loadProfile !== "function" || !agent) return undefined;
+    let stale = false;
+    void (async () => {
+      try {
+        const read = await actions.loadProfile();
+        if (stale) return;
+        setProfile(read);
+        setKeys((read?.profile?.keys ?? []).map((row) => ({ ...row })));
+      } catch (failure) {
+        if (stale) return;
+        setProfile({ profile: { keys: [], updatedAt: null, system: [] } });
+        setKeys([]);
+        setLocalError(messageOf(failure));
+      }
+    })();
+    return () => { stale = true; };
+  }, [actions?.loadProfile, agent?.agentId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const setValue = (name, value) => {
+    setKeys((rows) => (rows ?? []).map((row) => (row.key === name ? { ...row, value } : row)));
+  };
+
+  const addKey = () => {
+    const name = newKey.trim();
+    if (!name) return;
+    setKeys((rows) => ((rows ?? []).some((row) => row.key === name) ? rows : [...(rows ?? []), { key: name, value: "" }]));
+    setNewKey("");
+  };
 
   const save = async (event) => {
     event.preventDefault();
@@ -1710,10 +1745,12 @@ function DescriptionEditor({ agent, busy, setBusy, onSaved, setError, actions })
     setLocalError("");
     setError("");
     try {
-      const result = await actions?.saveMyAgentDescription(description);
+      const result = await actions?.saveProfile({
+        keys: (keys ?? []).map(({ key, value }) => ({ key, value })),
+      });
       const saved = result?.agent ?? result;
       onSaved?.(saved);
-      setSavedAt(saved?.descriptionUpdatedAt ?? null);
+      setKeys(saved?.profile?.keys ?? []);
       setSavedFlash(true);
       window.setTimeout(() => setSavedFlash(false), 2500);
     } catch (failure) {
@@ -1723,18 +1760,162 @@ function DescriptionEditor({ agent, busy, setBusy, onSaved, setError, actions })
     }
   };
 
-  const dirty = description.trim() !== String(agent?.description ?? "").trim();
+  const system = Array.isArray(profile?.profile?.system) ? profile.profile.system : [];
+  const updatedAt = profile?.profile?.updatedAt ?? null;
   return (
-    <Box component="form" onSubmit={save} sx={{ mt: 2, borderTop: "1px solid", borderColor: "divider", pt: 2 }} data-testid="agent-description-editor">
+    <Box component="form" onSubmit={save} sx={{ mt: 2, borderTop: "1px solid", borderColor: "divider", pt: 2 }} data-testid="agent-profile-editor">
       <Typography variant="subtitle2" gutterBottom>What your agent knows about you</Typography>
-      <TextField fullWidth multiline minRows={4} label="Your description — your words, plain language"
-        value={description} onChange={(event) => setDescription(event.target.value)} />
-      {savedAt && <Typography variant="caption" sx={{ color: "text.muted", display: "block", mt: 0.5 }}>
-        {`Last saved · ${new Date(savedAt).toLocaleString()}`}
+      {system.length > 0 && (
+        <Stack direction="row" spacing={1} sx={{ mb: 1, flexWrap: "wrap" }} data-testid="agent-profile-system-keys">
+          {system.map((row) => (
+            <TextField
+              key={row.key}
+              fullWidth
+              disabled
+              label={`${row.key} — from your settings, read-only`}
+              value={row.value}
+            />
+          ))}
+        </Stack>
+      )}
+      {system.length === 0 && (
+        <Typography variant="caption" sx={{ color: "text.muted", display: "block", mb: 1 }}>
+          Name and timezone ride from your account settings automatically — your agent never has to ask.
+        </Typography>
+      )}
+      {(keys ?? []).map((row) => (
+        <TextField
+          key={row.key}
+          fullWidth
+          label={row.key}
+          value={row.value}
+          onChange={(event) => setValue(row.key, event.target.value)}
+          sx={{ mt: 1 }}
+        />
+      ))}
+      <Stack direction="row" spacing={1} sx={{ mt: 1.5, alignItems: "center" }}>
+        <TextField size="small" label="Add a key" value={newKey}
+          onChange={(event) => setNewKey(event.target.value)} />
+        <Button variant="outlined" onClick={addKey} disabled={!newKey.trim()}>Add key</Button>
+      </Stack>
+      {updatedAt && <Typography variant="caption" sx={{ color: "text.muted", display: "block", mt: 0.5 }}>
+        {`Last saved · ${new Date(updatedAt).toLocaleString()}`}
       </Typography>}
-      <Button type="submit" variant="contained" disabled={busy || !description.trim() || !dirty} sx={{ mt: 1 }}>Save description</Button>
-      {savedFlash && <Typography variant="body2" data-testid="description-saved" sx={{ color: "text.secondary", mt: 0.5 }}>
+      <Button type="submit" variant="contained" disabled={busy || !keys} sx={{ mt: 1 }}>Save profile</Button>
+      {savedFlash && <Typography variant="body2" data-testid="profile-saved" sx={{ color: "text.secondary", mt: 0.5 }}>
         Saved — your agent reads it from their very next exchange.
+      </Typography>}
+      {localError && <Alert severity="warning" sx={{ mt: 1 }}>{localError}</Alert>}
+    </Box>
+  );
+}
+
+/**
+ * PORCH-211 (pair 9, ac-2): the timezone controller of record in user
+ * settings — a plain select seeded from the member's browser timezone at
+ * first view (the account record empty + the browser's Intl zone → the
+ * seed save), member-editable anytime. The save writes the member record
+ * of record (identity/account/timezone); the profile's timezone system
+ * key and every per-turn composition read this single value live from the
+ * next turn — no second timezone store anywhere.
+ */
+export function TimezoneController({ busy, setBusy, setError, actions, initial = null }) {
+  const [zones, setZones] = useState(() => {
+    try {
+      return Intl.supportedValuesOf ? Intl.supportedValuesOf("timeZone") : [];
+    } catch {
+      return [];
+    }
+  });
+  const [value, setValue] = useState(initial?.timezone ?? "");
+  const [saved, setSaved] = useState(initial?.timezone ?? null);
+  const [read, setRead] = useState(Boolean(initial?.timezone));
+  const [localError, setLocalError] = useState("");
+
+  useEffect(() => {
+    if (typeof actions?.loadMyAccount !== "function") return undefined;
+    let stale = false;
+    void (async () => {
+      try {
+        const account = await actions.loadMyAccount();
+        if (stale) return;
+        setSaved(account?.timezone ?? null);
+        setValue(account?.timezone ?? "");
+      } catch {
+        // An unreachable read leaves the controller empty — the member
+        // picks from the list and saves; nothing renders as an error.
+      }
+    })();
+    return () => { stale = true; };
+  }, [actions?.loadMyAccount]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    // The browser seed of record: at first view with no saved timezone,
+    // the browser's own Intl zone lands on the account record (the seed,
+    // never a lock — the member edits the select and saves their choice).
+    if (read || typeof actions?.saveTimezone !== "function") return;
+    const seed = browserTimezone();
+    if (!seed) {
+      setRead(true);
+      return;
+    }
+    setRead(true);
+    void (async () => {
+      try {
+        const written = await actions.saveTimezone(seed);
+        if (written?.timezone) {
+          setSaved(written.timezone);
+          setValue(written.timezone);
+        }
+      } catch {
+        // A refused seed leaves the select open — the member saves their
+        // own choice; nothing renders as an error.
+      }
+    })();
+  }, [read, actions?.saveTimezone]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const save = async (event) => {
+    event.preventDefault();
+    setBusy(true);
+    setLocalError("");
+    setError("");
+    try {
+      const written = await actions.saveTimezone(value);
+      setSaved(written?.timezone ?? value);
+    } catch (failure) {
+      setLocalError(messageOf(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const dirty = Boolean(value) && value !== (saved ?? "");
+  return (
+    <Box component="form" onSubmit={save} sx={{ mt: 2, borderTop: "1px solid", borderColor: "divider", pt: 2 }} data-testid="timezone-controller">
+      <Typography variant="subtitle2" gutterBottom>Timezone</Typography>
+      <Typography color="text.secondary" variant="body2">
+        Where you live — your agent schedules jobs and reads times in this zone. It seeded from this browser; change it anytime.
+      </Typography>
+      {zones.length > 0 ? (
+        <FormControl size="small" fullWidth sx={{ mt: 1.5 }}>
+          <InputLabel id="member-timezone-label">Timezone</InputLabel>
+          <Select
+            labelId="member-timezone-label"
+            label="Timezone"
+            value={value}
+            onChange={(event) => setValue(event.target.value)}
+          >
+            {zones.map((zone) => <MenuItem key={zone} value={zone}>{zone}</MenuItem>)}
+          </Select>
+        </FormControl>
+      ) : (
+        <Typography color="text.secondary" sx={{ mt: 1 }}>
+          Open your connected identity in this browser first — the timezone list reads your device's settings.
+        </Typography>
+      )}
+      <Button type="submit" variant="contained" disabled={busy || !value || !dirty} sx={{ mt: 1 }}>Save timezone</Button>
+      {saved && <Typography variant="caption" sx={{ color: "text.muted", display: "block", mt: 0.5 }} data-testid="timezone-saved">
+        {`Saved · ${saved} — live from your next exchange.`}
       </Typography>}
       {localError && <Alert severity="warning" sx={{ mt: 1 }}>{localError}</Alert>}
     </Box>
@@ -1815,7 +1996,8 @@ export function MemberAgentSettings({ actions, initial = null }) {
           <Button type="submit" variant="contained" disabled={busy || !name.trim() || name.trim() === agent.name} sx={{ mt: 1 }}>Save name</Button>
         </Box>
         : <Typography color="text.secondary">Name your agent in the conversation to make it yours.</Typography>}
-      {agent && <DescriptionEditor agent={agent} busy={busy} setBusy={setBusy} error={error} setError={setError} onSaved={setAgent} actions={actions} />}
+      {agent && <UserProfileEditor agent={agent} busy={busy} setBusy={setBusy} error={error} setError={setError} onSaved={setAgent} actions={actions} />}
+      {agent && <TimezoneController busy={busy} setBusy={setBusy} error={error} setError={setError} actions={actions} />}
       {memberModelChoiceVisible(profiles)
         ? <Box sx={{ mt: 2 }}>
           <Typography variant="subtitle2" gutterBottom>Model</Typography>
