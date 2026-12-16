@@ -10,6 +10,7 @@ export { MigrationService, validateExport, topicPlan, MIGRATION_FORMAT, MIGRATIO
 export { ingestWorkspaceZip, detectWorkspaceRuntime } from "./services/workspace-ingestion.js";
 export { InferenceDiscoveryService } from "./services/discovery.service.js";
 export { MemberAgentService, agentProjection } from "./services/agents.service.js";
+export { HeartbeatService, DEFAULT_HEARTBEAT_MINUTES, MAX_HEARTBEAT_MINUTES, WAKE_KIND, WAKE_SOURCE, HEARTBEAT_REVIEW_INSTRUCTION } from "./services/heartbeat.service.js";
 export { RosterService } from "./services/roster.service.js";
 export { ConversationService } from "./services/conversation.service.js";
 export { HouseholdContextService } from "./services/household.service.js";

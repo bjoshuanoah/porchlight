@@ -8,7 +8,7 @@
 // hub-specific, keeping the open-source boundary clean from day one.
 
 export { AgentRuntime } from "./runtime.js";
-export { AgentEntity, DEFAULT_MAX_TOOL_TURNS, triggerEnvelopeNote } from "./agent.js";
+export { AgentEntity, DEFAULT_MAX_TOOL_TURNS, triggerEnvelopeNote, WAKE_TRIGGER_KIND } from "./agent.js";
 export { PROVIDER_CLASSES } from "./constants.js";
 export { ToolRegistry, assertMemberAuthority } from "./tools.js";
 export {

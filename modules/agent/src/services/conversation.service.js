@@ -43,7 +43,7 @@
  * members' keys.
  */
 import { randomUUID } from "node:crypto";
-import { AgentRuntime, SESSION_DEFAULT } from "@porchlight/agent-runtime";
+import { AgentRuntime, SESSION_DEFAULT, WAKE_TRIGGER_KIND } from "@porchlight/agent-runtime";
 import { fail } from "./errors.js";
 import { agentProjection } from "./agents.service.js";
 import { BACKBONE_TOOL_NAMES } from "../tools/backbone-tools.js";
@@ -687,6 +687,89 @@ export class ConversationService {
     const result = pending.then(() => this.#runTurn({ did, session: sid, onEvent: null, trigger }));
     this.#pending.set(did, result.catch(() => {}));
     return result;
+  }
+
+  /**
+   * The live-loop rule's read (PORCH-206): true while the member has a
+   * turn running — a heartbeat wake never fires mid-turn (the scheduler
+   * defers the due beat; the next interval takes it).
+   * @returns {boolean}
+   */
+  isMidTurn(did) {
+    return this.#active.has(did);
+  }
+
+  /**
+   * The heartbeat wake's execution seam of record (PORCH-206). ONE agent
+   * turn per wake, riding the same runtime trigger envelope machinery as
+   * the scheduled fire — the wake's own class (structured fields: wake id,
+   * kind todo_review, review instruction, provenance): never a member
+   * send, the instruction renders nowhere member-visible, and the wake is
+   * provenance-bound so the agent never disowns it.
+   *
+   * The report target of record [Assumed, TS 11: most-recent-conversation,
+   * tuned at build]: the member's MOST RECENT conversation (the
+   * recent-first session index); a member with no conversation yet rides
+   * the standing default one. The turn queues behind the member's own
+   * turn pipeline (the ONE turn-at-a-time machine — a wake during a live
+   * member turn waits its beat, never steers, never races).
+   *
+   * The verdict of record classifies what the loop actually did:
+   *   - act: grounded registry tool calls were made;
+   *   - report: a settled agent message landed (its own message in the
+   *     conversation — rendered and stored by the loop's ordinary path);
+   *   - quiet: neither — the review instruction's quiet close composes
+   *     empty, and the loop's empty-composition contract stores no agent
+   *     row: nothing renders, nothing delivers, and the loop's ordinary
+   *     stream record (provenance, settle machinery) is the only trace.
+   * @returns {Promise<{turnId: string, session: string, verdict: string, reported: boolean, toolsUsed: string[], toolEntryCount: number, trigger: object}>}
+   */
+  async heartbeatTurn({ did, wakeId, instruction, firedAt = null } = {}) {
+    if (typeof did !== "string" || did.length === 0) {
+      return fail("E_VALIDATION", "Every heartbeat wake names its member.");
+    }
+    if (typeof wakeId !== "string" || wakeId.trim().length === 0) {
+      return fail("E_VALIDATION", "Every heartbeat wake carries its wake id of record.");
+    }
+    if (typeof instruction !== "string" || instruction.trim().length === 0) {
+      return fail("E_VALIDATION", "A heartbeat wake carries its review instruction — the self-review the agent runs.");
+    }
+    const agent = await this.agents.forMember(did);
+    if (!agent) {
+      return fail("E_AGENT_REQUIRED", "The heartbeat wakes an agent that exists — name your agent first.");
+    }
+    this.#requireStore();
+    const entity = this.#runtime.agentFor(did);
+    const rows = await entity.sessions.list();
+    const recent = Array.isArray(rows) ? rows[0] : null;
+    let sid;
+    if (recent?.id) {
+      sid = recent.id;
+    } else {
+      await this.#ensureDefault(did);
+      sid = SESSION_DEFAULT;
+    }
+    const trigger = {
+      source: "agent-heartbeat",
+      kind: WAKE_TRIGGER_KIND,
+      wakeId: wakeId.trim(),
+      conversationId: sid,
+      instruction: instruction.trim(),
+      ...(typeof firedAt === "string" && firedAt.trim() ? { firedAt: firedAt.trim() } : {}),
+    };
+    const pending = (this.#pending.get(did) ?? Promise.resolve()).catch(() => {});
+    const settled = await pending.then(() => this.#runTurn({ did, session: sid, onEvent: null, trigger }));
+    const toolsUsed = Array.isArray(settled.toolsUsed) ? settled.toolsUsed : [];
+    const verdict = toolsUsed.length > 0 ? "act" : settled.answer ? "report" : "quiet";
+    return {
+      turnId: settled.turnId,
+      session: settled.session,
+      verdict,
+      reported: Boolean(settled.answer),
+      toolsUsed,
+      toolEntryCount: Array.isArray(settled.toolEntries) ? settled.toolEntries.length : 0,
+      trigger,
+    };
   }
 
   /**

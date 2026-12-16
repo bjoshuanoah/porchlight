@@ -53,6 +53,8 @@ export interface ExpressWithRealtime extends Express {
   workspaceChat?: WorkspaceChatGatewayOptions;
   /** PORCH-194: the in-process jobs machine of record — start()/stop() by the boot and its graceful shutdown. */
   agentJobsScheduler?: { start: () => void; stop: () => void };
+  /** PORCH-206: the in-process heartbeat wake machine of record — start()/stop() by the boot and its graceful shutdown. */
+  agentHeartbeatScheduler?: { start: () => void; stop: () => void };
   /** PORCH-200: the hub's own provision trigger service (tests observe the route-level run's status/settling). */
   agentToolProvisionService?: {
     status(): { dependency: string; startedAt: string; finishedAt?: string; state?: string; reason?: string | null; running: boolean } | null;
@@ -224,7 +226,7 @@ export interface OgTagSet {
  * module routers so bootstrap progress is recorded without any module
  * depending on the system layer.
  */
-export function createServerRouter(options: ServerOptions): { api: Router; wellKnown: Router | null; realtime: unknown; ogTags: ((path: string) => Promise<OgTagSet | null>) | null; agentChat: AgentChatGatewayOptions | null; jobsChat: JobsChatGatewayOptions | null; workspaceChat: WorkspaceChatGatewayOptions | null; jobsScheduler: { start: () => void; stop: () => void } | null; agentToolProvisionService: ExpressWithRealtime["agentToolProvisionService"] } {
+export function createServerRouter(options: ServerOptions): { api: Router; wellKnown: Router | null; realtime: unknown; ogTags: ((path: string) => Promise<OgTagSet | null>) | null; agentChat: AgentChatGatewayOptions | null; jobsChat: JobsChatGatewayOptions | null; workspaceChat: WorkspaceChatGatewayOptions | null; jobsScheduler: { start: () => void; stop: () => void } | null; heartbeatScheduler: { start: () => void; stop: () => void } | null; agentToolProvisionService: ExpressWithRealtime["agentToolProvisionService"] } {
   const router: Router = Router();
   // PORCH-170: the assembled home module reference the front door's
   // machine-local engine connect route reads (null when home serving is off).
@@ -333,6 +335,9 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
   // the assembly fills (the ONE scheduler of record); the return exposes
   // it (the boot starts it, the graceful shutdown stops it).
   let jobsScheduler: { start: () => void; stop: () => void } | null = null;
+  // PORCH-206: the heartbeat wake's cadence machine of record — the agent
+  // assembly fills it (the boot starts it, the graceful shutdown stops it).
+  let heartbeatScheduler: { start: () => void; stop: () => void } | null = null;
   // PORCH-200: the route-level provision trigger's service of record — the
   // boot/tests observe the ONE run. Null without the agent assembly.
   let agentToolProvisionService: ExpressWithRealtime["agentToolProvisionService"];
@@ -1116,6 +1121,9 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
     // PORCH-200: the route-level provision trigger's service of record rides
     // the router factory's seam (the boot/tests observe the ONE run).
     agentToolProvisionService = agentModule.toolProvisionService;
+    // PORCH-206: the heartbeat wake's cadence machine of record (the ONE
+    // scheduler over the agent entities — never a jobs component).
+    heartbeatScheduler = agentModule.heartbeatScheduler;
     router.use("/agent", agentModule.api);
     // PORCH-140: the overwatch REST plane mounts under the hub's JSON /api
     // prefix riding the SAME identity+home perimeter — the bearer token
@@ -1291,6 +1299,9 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
     // PORCH-201: the jobs machine of record (the ONE engine — the boot
     // starts it after wiring, the graceful shutdown stops it).
     jobsScheduler,
+    // PORCH-206: the heartbeat wake's cadence machine (the boot starts it
+    // after wiring, the graceful shutdown stops it).
+    heartbeatScheduler,
     // PORCH-200: the route-level provision trigger's service of record —
     // the boot/tests observe the ONE run.
     agentToolProvisionService,
@@ -1378,6 +1389,9 @@ export function createServer(options: ServerOptions) {
   // missed-run skip-forward on a hub resume) and the graceful shutdown
   // calls stop().
   app.agentJobsScheduler = routers.jobsScheduler ?? undefined;
+  // PORCH-206: the heartbeat wake machine rides the app seam the same way —
+  // the boot calls start() after wiring and the graceful shutdown stop().
+  app.agentHeartbeatScheduler = routers.heartbeatScheduler ?? undefined;
   // PORCH-200: the route-level provision trigger rides the app seam too —
   // the boot/tests observe the ONE run of record.
   app.agentToolProvisionService = routers.agentToolProvisionService ?? undefined;

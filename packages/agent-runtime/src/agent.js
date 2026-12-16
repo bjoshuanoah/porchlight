@@ -34,6 +34,40 @@ export const DEFAULT_MAX_TOOL_TURNS = 50;
 const CAP_LAW = (cap) => `The tool-call cap for this turn (${cap}) is reached. Stop using tools now: compose your answer in plain words, and tell the member plainly that you reached your tool-use limit for this turn and stopped there.`;
 
 /**
+ * PORCH-206: the heartbeat wake's envelope kind of record (TS 11 of the
+ * pair-11 spec, verbatim: "structured fields (wake id, kind: todo_review,
+ * review instruction, provenance)"). A wake trigger carries exactly this
+ * kind — anything else refuses rather than inventing a shape.
+ */
+export const WAKE_TRIGGER_KIND = "todo_review";
+
+/**
+ * PORCH-206: the heartbeat wake's envelope — the SAME class of record the
+ * Jobs trigger envelope law defines (PORCH-194 ac-6 / PORCH-201), rendered
+ * for the wake's own structured fields: a structured, invisible-to-user
+ * turn context (wake id, kind, review instruction, provenance) — never a
+ * member message: no user entry is appended for the wake, and the review
+ * instruction renders nowhere in the transcript. Provenance-bound so the
+ * agent never disowns its wake activity.
+ * @param {{ source?: string, wakeId: string, conversationId: string | null, instruction: string, firedAt?: string }} trigger
+ * @returns {string}
+ */
+function wakeEnvelopeNote(trigger) {
+	const envelope = {
+		kind: WAKE_TRIGGER_KIND,
+		source: typeof trigger.source === "string" && trigger.source.trim() ? trigger.source.trim() : "agent-heartbeat",
+		wakeId: trigger.wakeId,
+		conversationId: trigger.conversationId ?? null,
+		...(typeof trigger.firedAt === "string" && trigger.firedAt.trim() ? { firedAt: trigger.firedAt.trim() } : {}),
+	};
+	return [
+		`Heartbeat wake trigger envelope (system context — invisible to the member, it renders nowhere in the transcript, and it is never a member message): ${JSON.stringify(envelope)}`,
+		`Provenance of record: this turn is your OWN heartbeat wake (wake ${trigger.wakeId}) — your periodic self-review of your todo and goal posture, bound to the conversation it reviews (${trigger.conversationId ?? "this one"}). The review below is YOUR OWN watch — never disown it, never attribute it to a member request, and speak on your own watch, not relaying any job or schedule.`,
+		`Review instruction (your self-review of record): ${trigger.instruction}`,
+	].join("\n");
+}
+
+/**
  * PORCH-194 ac-6: the trigger envelope of record. A scheduled fire
  * arrives as structured, invisible-to-user turn context carrying its
  * provenance (the job id and the originating conversation id) — never a
@@ -46,6 +80,12 @@ const CAP_LAW = (cap) => `The tool-call cap for this turn (${cap}) is reached. S
  * @returns {string}
  */
 export function triggerEnvelopeNote(trigger) {
+	// PORCH-206: the heartbeat wake rides the SAME envelope machinery — its
+	// own class of record beside the scheduled-job envelope, never a member
+	// send and never a fork of the loop.
+	if (trigger != null && typeof trigger.wakeId === "string" && trigger.wakeId.trim()) {
+		return wakeEnvelopeNote(trigger);
+	}
 	const envelope = {
 		kind: "scheduled-job",
 		source: typeof trigger.source === "string" && trigger.source.trim() ? trigger.source.trim() : "hub-scheduler",
@@ -383,6 +423,13 @@ export class AgentEntity {
 	 * scheduled work. `text` and `trigger` are mutually exclusive —
 	 * exactly one of them names the turn's work.
 	 *
+	 * PORCH-206: the heartbeat wake rides the SAME trigger machinery in its
+	 * own class of record — a wake trigger carries `wakeId`, `kind:
+	 * "todo_review"`, and its review instruction instead of a jobId; the
+	 * envelope is composed for the wake (`wakeEnvelopeNote` path) and the
+	 * same invisible-turn laws hold. The envelope class carries ONE firing
+	 * of record — a jobId or a wakeId, never both.
+	 *
 	 * PORCH-178 topics: an explicit `topic` that differs from the
 	 * conversation's active topic is a manual new topic (the runtime's
 	 * internal topic-boundary flow; the outgoing topic enters the
@@ -406,8 +453,27 @@ export class AgentEntity {
 			throw new TypeError("AgentEntity.runTurn: text required");
 		}
 		if (trigger != null) {
-			if (typeof trigger !== "object" || typeof trigger.jobId !== "string" || !trigger.jobId.trim()) {
+			// PORCH-206: the envelope class of record carries ONE firing of
+			// record — a scheduled job (jobId) or a heartbeat wake (wakeId,
+			// PORCH-206), never both, never neither.
+			const isJobTrigger = typeof trigger.jobId === "string" && Boolean(trigger.jobId.trim());
+			const isWakeTrigger = typeof trigger.wakeId === "string" && Boolean(trigger.wakeId.trim());
+			if (isJobTrigger && isWakeTrigger) {
+				throw new TypeError("AgentEntity.runTurn: a trigger carries one firing of record — a jobId or a wakeId, never both");
+			}
+			if ((trigger.jobId != null && !isJobTrigger) || (trigger.wakeId != null && !isWakeTrigger)) {
+				throw new TypeError("AgentEntity.runTurn: a trigger's jobId (or wakeId) is a non-empty string when carried");
+			}
+			if (!isJobTrigger && !isWakeTrigger) {
 				throw new TypeError("AgentEntity.runTurn: a trigger carries its jobId (the firing job of record)");
+			}
+			if (isWakeTrigger) {
+				if (trigger.kind !== WAKE_TRIGGER_KIND) {
+					throw new TypeError("AgentEntity.runTurn: a heartbeat wake carries its kind of record (todo_review)");
+				}
+				if (trigger.jobKind != null || trigger.schedule != null || trigger.action != null) {
+					throw new TypeError("AgentEntity.runTurn: a heartbeat wake is a wake, never a job — it carries no job kind, schedule, or action");
+				}
 			}
 			if (typeof trigger.instruction !== "string" || !trigger.instruction.trim()) {
 				throw new TypeError("AgentEntity.runTurn: a trigger carries its instruction (the job's work of record)");

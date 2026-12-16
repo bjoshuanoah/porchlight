@@ -1019,6 +1019,15 @@ declare module "@porchlight/agent" {
     };
     /** PORCH-201: the injected @porchlight/jobs surface — the ONE jobs engine of record rides it (the hub's scheduler holder is its engine; null when the hub serves no jobs engine). */
     jobsSurface: import("@porchlight/jobs").JobsModuleSurface | null;
+    /** PORCH-206: the heartbeat wake service (the per-agent cadence machine; the owner-visible audit rows). */
+    heartbeatService: {
+      start(): void;
+      stop(): void;
+      beat(): Promise<{ fired: number; deferred: number; firedWakes: Array<Record<string, unknown>> }>;
+      intervalMinutesOf(entity: Record<string, unknown> | null | undefined): number;
+    };
+    /** PORCH-206: the heartbeat wake's in-process scheduler of record — the boot starts/stops it beside the jobs scheduler. */
+    heartbeatScheduler: { start: () => void; stop: () => void };
     /** The profile-routed inference seam consumer (composition seam 1). */
     createProfileInference(input: { providers?: Record<string, { name: string; providerClass: string; complete(r: object): Promise<object> }>; log?: (memberId: string, line: string) => void }): unknown;
     /** PORCH-149: the MCP-for-the-home registry (null without homeSurface). */
