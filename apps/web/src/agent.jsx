@@ -1519,6 +1519,28 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
     }
   };
 
+  // PORCH-222 (Brian, Dec 16, live use: "+ conversation" CTAs): a fresh
+  // conversation started FROM a projects-panel section. With a project
+  // target the new session re-files into it through the ONE audited
+  // membership move (the same write path drag, menus, pickers, and the
+  // agent's self-management ride — nothing mints a membership row); with
+  // no target (the General CTA) nothing moves — the session auto-files
+  // under General (the standing default membership).
+  const startConversationInto = async (projectId) => {
+    try {
+      const result = await actions.startConversation();
+      const row = result?.conversation;
+      if (!row?.id) return;
+      setConversations((rows) => upsertConversationRow(rows ?? [], row));
+      setUnreadIds((set) => new Set([...set].filter((id) => id !== row.id)));
+      setSelectedId(row.id);
+      setPaneError("");
+      if (projectId != null) await moveProjectConversation(row.id, projectId);
+    } catch (failure) {
+      setPaneError(messageOf(failure));
+    }
+  };
+
   // The sidebar's open clears the conversation's unread row (the dot is
   // the unread gate of the open device; the store still re-reads on open).
   const selectConversation = (conversationId) => {
@@ -1623,9 +1645,14 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
     loading: projectsLoading,
     error: projectsError,
     busy: projectsBusy,
+    // PORCH-222 (Brian, Dec 16, live use): the open conversation's id —
+    // the projects tab highlights its row wherever it lives in the panel,
+    // and its section is the one that opens while the others minimize.
+    activeId: conversation?.sessionId ?? null,
     onCreate: (name) => createProjectRow(name),
     onMoveConversation: (conversationId, projectId) => void moveProjectConversation(conversationId, projectId),
     onOpenConversation: (conversationId) => selectConversation(conversationId),
+    onStartConversation: (projectId) => void startConversationInto(projectId),
     onReload: () => void reloadProjects(),
     onFileAction: (path, mode, name) => void workspaceFileAction(path, mode, name),
   };

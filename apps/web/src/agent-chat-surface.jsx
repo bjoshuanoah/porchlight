@@ -163,8 +163,10 @@ function PanelContent({ active, conversationsProps, workspace, jobs, projects })
       onCreate={projects?.onCreate}
       onMoveConversation={projects?.onMoveConversation}
       onOpenConversation={projects?.onOpenConversation}
+      onStartConversation={projects?.onStartConversation}
       onReload={projects?.onReload}
       onFileAction={projects?.onFileAction}
+      activeId={projects?.activeId ?? null}
     />;
   }
   // Home base: the conversations tab returns the stream (the Conversation

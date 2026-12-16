@@ -93,7 +93,11 @@ test("ac-1: each project renders as a section with its ... menu, compact clickab
     conversations: [{ id: "s1", label: "Deck quote" }, { id: "s2", label: null }, { id: "s3", label: "What can you actually do" }],
     mirror: MIRROR,
     loading: false, error: "", busy: null,
-    onCreate: () => {}, onMoveConversation: () => {}, onOpenConversation: () => {}, onReload: () => {}, onFileAction: () => {},
+    onCreate: () => {}, onMoveConversation: () => {}, onOpenConversation: () => {},
+    onStartConversation: () => {}, onReload: () => {}, onFileAction: () => {},
+    // Sections minimize by default now; the anatomy asserts ride the
+    // controlled expansion (both sections open for this render).
+    expandedIds: ["memberproject_1", "general"],
   }));
   // The project section: name + kebab menu (the add affordance inside),
   // its compact clickable conversation rows, and its workspace browser.
@@ -182,7 +186,9 @@ test("ac-4: the member drags conversations to projects (and to General); every r
     projects: [{ id: "memberproject_1", name: "Lakeside reno", conversations: [] }],
     conversations: [{ id: "s3", label: "What can you actually do" }],
     mirror: MIRROR, loading: false, error: "", busy: null,
-    onCreate: () => {}, onMoveConversation: () => {}, onOpenConversation: () => {}, onReload: () => {}, onFileAction: () => {},
+    onCreate: () => {}, onMoveConversation: () => {}, onOpenConversation: () => {},
+    onStartConversation: () => {}, onReload: () => {}, onFileAction: () => {},
+    expandedIds: ["memberproject_1", "general"],
   }));
   // The rows are draggable; the sections are the drop targets; a drop
   // calls the panel's move entry with the section's project (null for
@@ -200,6 +206,75 @@ test("ac-4: the member drags conversations to projects (and to General); every r
   assert.match(agentSource, /const moveProjectConversation = async \(conversationId, projectId\)/, "the app carries one move handler for drag, menus, and pickers alike");
   assert.match(agentSource, /actions\.addProjectConversation\?\.\(projectId, conversationId\)/, "the move handler rides the hub's move-into route");
   assert.match(agentSource, /actions\.removeProjectConversation\?\.\(current\.id, conversationId\)/, "the unfile move rides the hub's unfile route");
+});
+
+/* ---- the Dec 16 live-use follow-ups (Brian's four asks) -------------------- */
+
+test("follow-ups: sections minimize by default; the active conversation's section opens with its row highlighted; collapsed sections carry no body", async () => {
+  const { ProjectsPanel } = await projectsSurface();
+  const props = {
+    projects: [{ id: "memberproject_1", name: "Lakeside reno", conversations: [{ id: "s1", label: "Deck quote" }, { id: "s2", label: null }] }],
+    conversations: [{ id: "s1", label: "Deck quote" }, { id: "s2", label: null }, { id: "s3", label: "What can you actually do" }],
+    mirror: MIRROR, loading: false, error: "", busy: null,
+    onCreate: () => {}, onMoveConversation: () => {}, onOpenConversation: () => {},
+    onStartConversation: () => {}, onReload: () => {}, onFileAction: () => {},
+  };
+  // Minimized by default: nothing open — no rows, no browsers, no CTAs —
+  // but the collapse toggles (the headers) all render.
+  const closed = renderToString(React.createElement(ProjectsPanel, props));
+  assert.ok(!closed.includes('data-testid="projects-conversation-row"'), "sections minimize by default — no conversation rows render closed");
+  assert.ok(!closed.includes('data-testid="projects-folder-row"'), "the browsers ride inside their sections (nothing renders closed)");
+  assert.ok(!closed.includes("projects-add-cta"), "the + conversation CTAs live in their sections' bodies");
+  assert.match(closed, /data-testid="projects-project-toggle"/, "the project header renders (the collapse toggle)");
+  assert.match(closed, /data-testid="projects-unfiled-toggle"/, "the General header renders (the same collapse anatomy)");
+  // The active conversation opens with the member: its section expanded,
+  // its row carrying the highlight of record, the others still minimized.
+  const active = renderToString(React.createElement(ProjectsPanel, { ...props, activeId: "s3" }));
+  const rowAt = active.indexOf('data-conversation-id="s3"');
+  assert.ok(rowAt > -1, "the active conversation's section opens with it (General unfiled, so its row renders)");
+  const rowTag = active.slice(rowAt - 400, rowAt + 200);
+  assert.match(rowTag, /data-active="true"/, "the open conversation's row carries the highlight of record");
+  assert.match(rowTag, /aria-current="true"/, "the highlight is the row's current affordance (aria-current), never a control");
+  assert.ok(!active.slice(0, rowAt).includes('data-conversation-id="s1"') && !active.slice(0, rowAt).includes('data-conversation-id="s2"'),
+    "no other section opened with it (Lakeside stays minimized)");
+  // The highlight rides the surface's own open conversation — no invented id.
+  assert.match(projectsSource, /active=\{row\.id === activeId\}/, "the highlight resolves from the panel's activeId prop");
+  assert.match(agentSource, /activeId: conversation\?\.sessionId \?\? null/, "the surface wires the open conversation's real session id");
+});
+
+test("follow-ups: + conversation rides the bottom of each project section and the top of General; both start a new conversation through the audited flow", async () => {
+  const { ProjectsPanel } = await projectsSurface();
+  const html = renderToString(React.createElement(ProjectsPanel, {
+    projects: [{ id: "memberproject_1", name: "Lakeside reno", conversations: [{ id: "s1", label: "Deck quote" }] }],
+    conversations: [{ id: "s1", label: "Deck quote" }, { id: "s3", label: "What can you actually do" }],
+    mirror: MIRROR, loading: false, error: "", busy: null,
+    onCreate: () => {}, onMoveConversation: () => {}, onOpenConversation: () => {},
+    onStartConversation: () => {}, onReload: () => {}, onFileAction: () => {},
+    expandedIds: ["memberproject_1", "general"],
+  }));
+  const sectionAt = html.indexOf('project-id="memberproject_1"');
+  const nextSectionAt = html.indexOf('project-id="general"');
+  assert.ok(sectionAt > -1 && nextSectionAt > sectionAt, "both sections render");
+  const projectBody = html.slice(sectionAt, nextSectionAt);
+  assert.match(projectBody, /data-testid="projects-project-add-cta"/, "each project carries its + conversation affordance");
+  const browserAt = projectBody.indexOf('data-testid="projects-project-browser"');
+  const ctaAt = projectBody.indexOf('data-testid="projects-project-add-cta"');
+  assert.ok(browserAt > -1 && ctaAt > browserAt, "the project's + conversation rides the BOTTOM of the section (beneath rows and browser)");
+  const ctas = [...projectBody.matchAll(/\+ conversation/g)];
+  assert.equal(ctas.length, 1, "one + conversation affordance per project section");
+  const generalBody = html.slice(nextSectionAt, html.indexOf('data-testid="projects-error"') > -1 ? html.indexOf('data-testid="projects-error"') : undefined);
+  const generalCtaAt = generalBody.indexOf('data-testid="projects-unfiled-add-cta"');
+  const generalRowAt = generalBody.indexOf('data-conversation-id="s3"');
+  assert.ok(generalCtaAt > -1, "General carries its + conversation CTA");
+  assert.ok(generalCtaAt < generalRowAt, "the General CTA rides the TOP of the group (above its rows)");
+  // Both CTAs start a NEW conversation filed into the section: the panel
+  // hands the section's project (null for General = the auto-filed
+  // group); the app starts the session and rides the ONE audited move.
+  assert.match(projectsSource, /const startHere = \(\) => onStart\?\.\(project\.id \?\? null\);/, "each CTA hands its own section's project through the panel's start entry");
+  assert.match(agentSource, /onStartConversation: \(projectId\) => void startConversationInto\(projectId\)/, "the surface wires the start-into entry");
+  assert.match(agentSource, /const startConversationInto = async \(projectId\)/, "the app carries the start-into handler of record");
+  assert.match(agentSource, /if \(projectId != null\) await moveProjectConversation\(row\.id, projectId\)/,
+    "a project target re-files the new session through the ONE audited move — nothing mints a membership row");
 });
 
 /* ---- ac-7: the promoted main tab (the mockup's composition) ---------------- */
