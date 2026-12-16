@@ -77,8 +77,9 @@ export class MemberAgentService {
       // seven Lux-persona defaults, the platform's creation write (never an
       // agent write), through BOTH creation paths. Start of record, never a
       // lock: the member overwrites any key through the per-key editor and
-      // the guided flow. Agents created before the ruling keep their
-      // carried personas (this field is simply absent on those rows).
+      // the guided flow. Agents created before the ruling carry no array;
+      // the lazy conversion of record (PORCH-219, Brian, Dec 16, 2026)
+      // converts them at their first profile read or write.
       personalityKeys: DEFAULT_PROFILE_KEYS.map((seed) => ({
         key: seed.key,
         value: seed.value,
