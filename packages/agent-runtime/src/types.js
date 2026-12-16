@@ -47,8 +47,12 @@
  *   renders live. Absent (or when the provider does not stream), the
  *   settled response is the whole answer with no streaming.
  *   `media` (PORCH-209) is the turn's optional vision payload — the images
- *   the acting member brought into the conversation via a referenced post.
- *   The loop carries it to the seam and NEVER stores it: media exists only
+ *   the acting member brought into the conversation via a referenced post,
+ *   a composer attachment, or a mid-turn tool result the loop promoted
+ *   (tool-sight: a successful tool result may carry `media` image rows,
+ *   most notably workspace_read on an image file; promotions ride the same
+ *   turn cap discipline and are stored stripped). The loop carries it to
+ *   the seam on every round and NEVER stores it: media exists only
  *   inside the turn being processed, so it rides the request only, never a
  *   memory entry, never a context document. The provider decides how (or
  *   whether) the resolved model consumes it.

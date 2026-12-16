@@ -239,6 +239,37 @@ test("the member's own workspace is the only one that resolves — cross-member 
   await assert.rejects(async () => hub.mod.memberWorkspaceService.fileForServing(MEMBER_B, "secret.md"), (e) => e.code === "E_WORKSPACE_FILE_NOT_FOUND");
 });
 
+// ═════════════════ PORCH-209 tool-sight: an image read carries its pixels ═════════════════
+
+test("PORCH-209 tool-sight: workspace_read on an image file returns the file's pixels as a media row — never a metadata-only receipt", async (t) => {
+  const hub = workspaceHub();
+  t.after(() => rmSync(hub.mod.workspaceService.root, { recursive: true, force: true }));
+  const intake = await hub.mod.memberWorkspaceService.intake(MEMBER, { fileName: "sunset.png", mime: "image/png", bytes: TINY_PNG, session: "conv-a" });
+  const authority = await hub.mod.delegationService.authorityFor(MEMBER, "conv-a");
+  const read = await hub.mod.toolRegistry.execute("workspace_read", { path: intake.file.path }, authority);
+  assert.deepEqual(read.media, [{ mime: "image/png", imageBase64: TINY_PNG.toString("base64") }], "the pixels ride the result in the loop's media row shape");
+  assert.equal(read.content, null);
+  assert.match(read.note, /pixels are attached to this turn as image content/);
+});
+
+test("PORCH-209 tool-sight: a text file read is unchanged and a non-image binary keeps the parse note", async (t) => {
+  const hub = workspaceHub();
+  t.after(() => rmSync(hub.mod.workspaceService.root, { recursive: true, force: true }));
+  const authority = await hub.mod.delegationService.authorityFor(MEMBER, "conv-a");
+  const run = (tool, args) => hub.mod.toolRegistry.execute(tool, args, authority);
+  const write = await run("workspace_write", { path: "drafts/todo.md", content: "get swimsuits" });
+  assert.equal(write.written, true);
+  const textRead = await run("workspace_read", { path: "drafts/todo.md" });
+  assert.equal(textRead.content, "get swimsuits");
+  assert.equal("media" in textRead, false, "a text file carries no media rows");
+
+  await run("workspace_write", { path: "blob.bin", content: "a\u0000b" });
+  const binaryRead = await run("workspace_read", { path: "blob.bin" });
+  assert.equal(binaryRead.content, null);
+  assert.equal("media" in binaryRead, false, "a non-image binary never carries media rows");
+  assert.match(binaryRead.note, /binary content/);
+});
+
 // ═════════════════ the project mirror (PORCH-213 ac-1..ac-3) ═════════════════
 
 test("the project mirror keeps every file visible with no store to attribute into — the unfiled bucket, the never-hidden law", async (t) => {

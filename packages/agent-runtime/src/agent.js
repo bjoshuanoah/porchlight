@@ -33,6 +33,36 @@ export const DEFAULT_MAX_TOOL_TURNS = 50;
 /** The cap's compose law: the final tool-free round is told to close the turn honestly. */
 const CAP_LAW = (cap) => `The tool-call cap for this turn (${cap}) is reached. Stop using tools now: compose your answer in plain words, and tell the member plainly that you reached your tool-use limit for this turn and stopped there.`;
 
+/** PORCH-209 tool-sight promotion: the maximum image rows one turn may promote from tool results. */
+const TOOL_RESULT_MEDIA_CAP = 12;
+
+/**
+ * PORCH-209 tool-sight promotion: a successful tool result may carry `media`
+ * image rows (the loop's turn media shape, { mime?, imageBase64, note? }) —
+ * most notably workspace_read on an image file. The rows promote into the
+ * turn's media accumulator for the turn's remaining inference rounds; the
+ * stream of record stores the outcome with the pixel payloads stripped
+ * (media never enters the memory stream — the same law the turn's initial
+ * media payload carries). Returns { rows, result }: rows are the promoted
+ * (cap-truncated) image rows in order; result is the outcome's result with
+ * the media field removed.
+ * @param {object|null} result the tool run's result object
+ * @param {{ cap: number }} bounds the promotion cap of record
+ */
+function promoteToolResultMedia(result, { cap }) {
+	if (!result || typeof result !== "object" || !Array.isArray(result.media) || result.media.length === 0) {
+		return { rows: [], result };
+	}
+	const rows = [];
+	for (const row of result.media) {
+		if (row && typeof row === "object" && typeof row.imageBase64 === "string" && row.imageBase64.length > 0 && rows.length < cap) {
+			rows.push(row);
+		}
+	}
+	const { media: _stripped, ...rest } = result;
+	return { rows, result: rest };
+}
+
 /**
  * PORCH-206: the heartbeat wake's envelope kind of record (TS 11 of the
  * pair-11 spec, verbatim: "structured fields (wake id, kind: todo_review,
@@ -511,7 +541,15 @@ export class AgentEntity {
 			throw new TypeError("AgentEntity.runTurn: session must be a non-empty string");
 		}
 		const sid = session ?? SESSION_DEFAULT;
-		const turnMedia = Array.isArray(media) && media.length > 0 ? media : undefined;
+		// PORCH-209: the turn's optional vision payload — the images the
+		// member brought into the conversation (a referenced post's media,
+		// a composer attachment) PLUS any image rows a tool result promoted
+		// mid-turn (the workspace-read path: the agent opens an image file,
+		// the pixels ride the result as media rows). The accumulator feeds
+		// every inference round of the turn and is NEVER stored: media
+		// exists only inside the turn being processed (it never enters the
+		// memory stream, never a context document, never a summary).
+		const turnMedia = Array.isArray(media) ? [...media] : [];
 		// The active topic of record: the conversation's pointer, or a
 		// manual new topic when the caller named one explicitly (the
 		// runtime's boundary move — the outgoing topic enters the
@@ -593,7 +631,7 @@ export class AgentEntity {
 						sessionId: this.#runtime.sessionId,
 						messages,
 						tools: [],
-						...(turnMedia ? { media: turnMedia } : {}),
+						...(turnMedia.length > 0 ? { media: [...turnMedia] } : {}),
 						...(typeof onToken === "function" ? { onToken } : {}),
 					});
 					this.#noteProvenance(response);
@@ -631,7 +669,7 @@ export class AgentEntity {
 				sessionId: this.#runtime.sessionId,
 				messages,
 				tools: await this.#toolDescriptors(),
-				...(turnMedia ? { media: turnMedia } : {}),
+				...(turnMedia.length > 0 ? { media: [...turnMedia] } : {}),
 				...(typeof onToken === "function" ? { onToken } : {}),
 				...(signal ? { signal } : {}),
 				...(typeof onEvent === "function" ? { onRetry: (retry) => emit({ type: "provider_retry", ...retry }) } : {}),
@@ -699,6 +737,20 @@ export class AgentEntity {
 					} catch (err) {
 						this.#runtime.logRefusal({ kind: "tool", memberId: this.member.id, tool: call.name, reason: err.message });
 						outcome = { ok: false, error: err.message };
+					}
+				}
+				// PORCH-209 tool-sight promotion: a successful tool result may
+				// carry image rows (most notably workspace_read on an image
+				// file). The rows join the turn's media accumulator for the
+				// turn's remaining inference rounds — subject to the same
+				// turn cap discipline the referenced-media payload carries —
+				// and the stream of record stores the outcome with the pixel
+				// payloads stripped: media never enters the memory stream.
+				if (outcome.ok) {
+					const promoted = promoteToolResultMedia(outcome.result, { cap: Math.max(TOOL_RESULT_MEDIA_CAP - turnMedia.length, 0) });
+					if (promoted.rows.length > 0) {
+						turnMedia.push(...promoted.rows);
+						outcome = { ...outcome, result: promoted.result };
 					}
 				}
 				// The record first, the report second (PORCH-168): the entry is
