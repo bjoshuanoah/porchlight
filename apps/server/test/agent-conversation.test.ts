@@ -844,7 +844,7 @@ test("PORCH-207: the active-view guard evaluates at the emission seam — a conv
   // signal; the settled ack of the quiet turn below is the real barrier
   // (claim arrival is already polled below — no fixed waits here).
   await new Promise<void>((resolve) => {
-    channel.socket.once("disconnect", resolve);
+    channel.socket.once("disconnect", () => resolve());
     setTimeout(resolve, 100); // socket.io client delivers 'disconnect' locally; bounded fallback only
   });
   const quiet = ioClient(`http://127.0.0.1:${await hub.port}`, { transports: ["websocket"] });
