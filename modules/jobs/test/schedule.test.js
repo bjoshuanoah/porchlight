@@ -7,7 +7,7 @@
 // exists anywhere: nothing is re-parsed at runtime.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { assertScheduleSpec, nextOccurrence, describeSchedule, wallClockToInstant, instantToWallClock, fireInstruction } from "../src/services/schedule.js";
+import { assertScheduleSpec, nextOccurrence, describeSchedule, wallClockToInstant, instantToWallClock, fireInstruction, MAX_ONCE_DELAY_MS } from "../src/services/schedule.js";
 
 const CHICAGO = "America/Chicago";
 const NOW = new Date("2026-12-15T18:00:00.000Z").getTime();
@@ -123,4 +123,59 @@ test("the fire-path composition of record (carried verbatim)", () => {
 	assert.match(fireInstruction({ action: { type: "reminder", payload: { message: "Drink water" } } }), /The reminder the member scheduled is going off now/);
 	assert.match(fireInstruction({ action: { type: "agent-check", payload: { instruction: "Check the lights" } }, instructions: "Check the lights" }), /Your scheduled job is running now/);
 	assert.match(fireInstruction({ action: { type: "device-control", payload: { homeId: "h", deviceId: "d" } } }), /Your scheduled job is running now/);
+});
+
+// PORCH-217 (Brian, Dec 16, 2026): the once class's relative timer form —
+// {class:"once", delayMs}. Exactly one of at / delayMs validates; the write
+// materializes nextRunAt = write moment + delay; recovery consumes the
+// materialized moment; the readback renders duration style.
+test("ac-1: the delay timer form — exactly one of at / delayMs, a positive whole duration, and the refusals naming the field", () => {
+	// A positive-integer duration alone validates to its normalized spec.
+	assert.deepEqual(assertScheduleSpec({ class: "once", delayMs: 120_000 }), { class: "once", delayMs: 120_000 });
+	// Both arrive → the write refuses with the fields named.
+	const both = refusalOf(() => assertScheduleSpec({ class: "once", at: "2026-12-20T14:38", delayMs: 120_000 }));
+	assert.equal(both?.code, "E_JOB_SCHEDULE_INVALID");
+	assert.match(both?.message, /\bat\b/);
+	assert.match(both?.message, /delayMs/);
+	assert.equal(both?.field, "schedule.delayMs");
+	// Neither → the ruled timer refusal at the field.
+	const neither = refusalOf(() => assertScheduleSpec({ class: "once" }));
+	assert.match(neither?.message, /Give a duration for the timer/);
+	assert.match(neither?.message, /delayMs/);
+	assert.equal(neither?.field, "schedule.delayMs");
+	// A non-positive, non-integer, or wrong-shape duration refuses at the field.
+	for (const badDelay of [0, -1, 2.5, "120000", true, null, NaN]) {
+		const bad = refusalOf(() => assertScheduleSpec({ class: "once", delayMs: badDelay }));
+		assert.equal(bad?.code, "E_JOB_SCHEDULE_INVALID", `delayMs ${badDelay} refuses`);
+		assert.match(bad?.message ?? "", /duration/, `delayMs ${badDelay}'s refusal names the duration field`);
+		assert.equal(bad?.field, "schedule.delayMs");
+	}
+	// The resolved-at-build upper bound (MAX_ONCE_DELAY_MS, 30 days): the
+	// boundary itself rides; anything past it refuses at the field.
+	assert.deepEqual(
+		assertScheduleSpec({ class: "once", delayMs: MAX_ONCE_DELAY_MS }),
+		{ class: "once", delayMs: MAX_ONCE_DELAY_MS },
+	);
+	const over = refusalOf(() => assertScheduleSpec({ class: "once", delayMs: MAX_ONCE_DELAY_MS + 1 }));
+	assert.equal(over?.code, "E_JOB_SCHEDULE_INVALID");
+	assert.match(over?.message, /30 days/);
+	assert.equal(over?.field, "schedule.delayMs");
+});
+
+test("ac-1/ac-4: the delay timer's readback rides duration style and the spec carries no local anchor", () => {
+	const spec = assertScheduleSpec({ class: "once", delayMs: 120_000 });
+	// The ruled duration-style readback of record — never a fabricated
+	// clock time ("set a timer for 2 minutes" → "Fires in ~2 minutes").
+	assert.equal(describeSchedule(spec), "Fires in ~2 minutes");
+	assert.equal(describeSchedule(assertScheduleSpec({ class: "once", delayMs: 45_000 })), "Fires in ~45 seconds");
+	assert.equal(describeSchedule(assertScheduleSpec({ class: "once", delayMs: 10_800_000 })), "Fires in ~3 hours");
+	assert.equal(describeSchedule(assertScheduleSpec({ class: "once", delayMs: 7 * 86_400_000 })), "Fires in ~7 days");
+	// The timer's face is hour-free: the readback is identical in every
+	// zone (timezone-independent) and at every pinned "now".
+	assert.equal(describeSchedule(spec, { timezone: CHICAGO, now: NOW }), "Fires in ~2 minutes");
+	assert.equal(describeSchedule(spec, { timezone: "Pacific/Kiritimati", now: NOW + 86_400_000 }), "Fires in ~2 minutes");
+	// The spec alone carries NO anchor: the write seam materializes
+	// nextRunAt = write moment + delay; recomputing from the spec alone
+	// yields nothing (a recovery that consumed it would re-anchor).
+	assert.equal(nextOccurrence({ spec, tz: CHICAGO }, NOW), null);
 });

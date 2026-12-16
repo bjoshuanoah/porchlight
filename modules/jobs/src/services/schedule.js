@@ -15,6 +15,7 @@ import { fail } from "./errors.js";
  * Spec classes of record (the grammar's fields — the job_schedule schema
  * and the editor's controls enumerate exactly these):
  *   { class: "once",            at }                     at: "YYYY-MM-DDTHH:mm" — the hub's existing one-time wall-clock format, in the job's zone
+ *   { class: "once",            delayMs }                the relative timer (PORCH-217, "set a timer for 2 minutes"): fires delayMs milliseconds after the schedule write; exactly one of at / delayMs validates, the write materializes nextRunAt = write moment + delay, and recovery consumes the materialized moment (never re-anchored)
  *   { class: "interval",        hours }                  hours: a number > 0 (an integer from the editor's controls; fractional only through the legacy-cutover migration)
  *   { class: "daily",           time }                   time: "HH:mm"
  *   { class: "weekly",          weekday, time }          weekday: 0 (Sunday) … 6 (Saturday)
@@ -25,6 +26,14 @@ import { fail } from "./errors.js";
 export const SPEC_CLASSES = Object.freeze(["once", "interval", "daily", "weekly", "monthly-ordinal"]);
 /** The monthly ordinals of record (the words the editor and the tool schema enumerate). */
 export const SPEC_ORDINALS = Object.freeze(["first", "second", "third", "fourth", "fifth", "last"]);
+
+/**
+ * The delay timer's upper bound of record (PORCH-217 resolved the
+ * PRD's [Assumed] at build): 30 days — a timer that long is a scheduled
+ * one-time job, and the absolute {class: "once", at} form stays the
+ * moment-of-record face for anything beyond a timer's horizon.
+ */
+export const MAX_ONCE_DELAY_MS = 30 * 24 * 3_600_000;
 
 const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const ONCE_AT_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/;
@@ -149,6 +158,22 @@ function clockCopy(hour, minute) {
 	return `${hour12}:${String(minute).padStart(2, "0")} ${meridiem}`;
 }
 
+/**
+ * The delay timer's duration copy of record ("~2 minutes", PORCH-217):
+ * duration style, never a fabricated clock time — the timer's face is
+ * its length, not the moment it resolves to.
+ */
+function durationCopy(delayMs) {
+	const unit = (amount, word) => `${Math.round(amount)} ${Math.round(amount) === 1 ? word : `${word}s`}`;
+	const seconds = delayMs / 1_000;
+	if (seconds < 60) return `~${unit(seconds, "second")}`;
+	const minutes = delayMs / 60_000;
+	if (minutes < 60) return `~${unit(minutes, "minute")}`;
+	const hours = delayMs / 3_600_000;
+	if (hours < 48) return `~${unit(hours, "hour")}`;
+	return `~${unit(delayMs / 86_400_000, "day")}`;
+}
+
 /** The "HH:mm" fields of one spec's time value, or null. */
 function timeFields(time) {
 	const match = typeof time === "string" ? TIME_RE.exec(time) : null;
@@ -188,16 +213,36 @@ export function assertScheduleSpec(spec, { timezone = null, after = null } = {})
 		fail("E_JOB_SCHEDULE_INVALID", `The schedule class "${spec.class}" is not one of this engine's: ${SPEC_CLASSES.join(", ")}.`, { field: "schedule.class" });
 	}
 	if (spec.class === "once") {
-		if (typeof spec.at !== "string" || !ONCE_AT_RE.test(spec.at)) {
+		const momentOfRecord = typeof spec.at === "string" ? spec.at : undefined;
+		const hasDelay = spec.delayMs != null;
+		// Exactly one of at / delayMs validates (PORCH-217): both or
+		// neither refuses the write with the fields named.
+		if (momentOfRecord !== undefined && hasDelay) {
+			fail("E_JOB_SCHEDULE_INVALID", "A one-time schedule carries exactly one of at or delayMs — both arrived, so nothing resolved.", { field: "schedule.delayMs" });
+		}
+		if (hasDelay) {
+			const delayMs = spec.delayMs;
+			if (typeof delayMs !== "number" || !Number.isInteger(delayMs) || delayMs <= 0) {
+				fail("E_JOB_SCHEDULE_INVALID", "Give the timer a duration — delayMs as a positive whole number of milliseconds.", { field: "schedule.delayMs" });
+			}
+			if (delayMs > MAX_ONCE_DELAY_MS) {
+				fail("E_JOB_SCHEDULE_INVALID", "The longest timer is 30 days — a longer delay schedules a one-time moment (at) instead.", { field: "schedule.delayMs" });
+			}
+			return { class: "once", delayMs };
+		}
+		if (momentOfRecord === undefined) {
+			fail("E_JOB_SCHEDULE_INVALID", "Give a duration for the timer (delayMs) — or the one-time moment it delivers (at).", { field: "schedule.delayMs" });
+		}
+		if (!ONCE_AT_RE.test(momentOfRecord)) {
 			fail("E_JOB_SCHEDULE_INVALID", "Pick a date and time — a one-time job carries YYYY-MM-DDTHH:mm in its own zone.", { field: "schedule.at" });
 		}
 		if (Number.isFinite(after)) {
-			const instant = wallClockToInstant(spec.at, timezone);
+			const instant = wallClockToInstant(momentOfRecord, timezone);
 			if (Number.isFinite(instant) && instant <= after) {
 				fail("E_JOB_SCHEDULE_INVALID", "Pick a time in the future.", { field: "schedule.at" });
 			}
 		}
-		return { class: "once", at: spec.at };
+		return { class: "once", at: momentOfRecord };
 	}
 	if (spec.class === "interval") {
 		const hours = Number(spec.hours);
@@ -245,6 +290,12 @@ export function describeSchedule(spec, { timezone = null, now = Date.now() } = {
 	if (!spec || typeof spec !== "object") return null;
 	const tz = timezone ?? "UTC";
 	if (spec.class === "once") {
+		// The delay timer rides duration style (PORCH-217): "Fires in
+		// ~2 minutes" — never a fabricated clock time (the write's
+		// materialized nextRunAt is the absolute moment of record, the
+		// spec's face stays the member's own duration).
+		const delayMs = spec.delayMs;
+		if (Number.isInteger(delayMs) && delayMs > 0) return `Fires in ${durationCopy(delayMs)}`;
 		const instant = wallClockToInstant(spec.at, tz);
 		if (!Number.isFinite(instant)) return null;
 		const [year, month, day] = localYMD(instant, tz);
@@ -294,6 +345,15 @@ export function nextOccurrence({ spec, tz }, after) {
 	const zone = typeof tz === "string" && tz.trim() ? tz.trim() : "UTC";
 	if (!spec || typeof spec !== "object") return null;
 	if (spec.class === "once") {
+		// The delay form's anchor (PORCH-217) is the schedule WRITE moment,
+		// never a property of the spec: the write materializes
+		// nextRunAt = write moment + delayMs into the stored schedule, and
+		// every consumer (recovery, resume, a timezone-only edit) consumes
+		// the MATERIALIZED moment — recomputing write + delay from the spec
+		// alone has no anchor and would re-anchor a pending timer, so the
+		// engine's write seam (#resolveSchedule) materializes and this
+		// pure read returns nothing for the delay form.
+		if (spec.delayMs != null) return null;
 		const instant = wallClockToInstant(spec.at, zone);
 		return Number.isFinite(instant) && instant > after ? instant : null;
 	}
