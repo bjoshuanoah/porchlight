@@ -22,6 +22,7 @@
  */
 import { fail } from "./errors.js";
 import { agentProjection } from "./agents.service.js";
+import { DEFAULT_PROFILE_KEYS } from "./personality-defaults.js";
 
 const STORE_NOT_WIRED =
   "Agent conversation storage is not wired on this hub yet — the hub did not connect its member store. Nothing was stored or sent.";
@@ -34,6 +35,14 @@ const SERIALIZED_MAX = 12000;
 
 /** The agent-authored additions of record ride Non-negotiables only as audited, visible additions — never a silent overwrite. */
 const NON_NEGOTIABLES_KEY = "Non-negotiables";
+
+/**
+ * PORCH-219 (the backfill conversion of record, Brian, Dec 16, 2026): the
+ * custom key that carries a pre-conversion agent's prose persona verbatim
+ * (the pair-9 never-dropped law — nothing confirmed drops).
+ * [Assumed: the label "Personality notes" confirms at user-testing.]
+ */
+const CARRIED_PERSONA_KEY = "Personality notes";
 
 /**
  * The plain-language discipline of record: no template syntax, no draft
@@ -180,11 +189,21 @@ export class MemberPersonalityService {
    */
   async view(did) {
     this.#requireStore();
-    const agent = await this.agents.forMember(did);
+    let agent = await this.agents.forMember(did);
     if (!agent) {
       return fail("E_AGENT_REQUIRED", "Name your agent first — its personality opens once it exists.");
     }
     const entity = this.conversations.memberEntity(did);
+    // PORCH-219 (the backfill conversion of record): a profile read of an
+    // agent still carrying no KVP array converts in that same write — the
+    // seven Lux defaults seed verbatim, the carried prose persona is
+    // preserved verbatim as a custom key, one audit row lands, and the
+    // assembled set applies live from the next turn (no restart). An
+    // agent already carrying the array is a no-op read.
+    if (!Array.isArray(agent.personalityKeys)) {
+      const converted = await this.#convertOnRead({ did, agent, entity });
+      agent = { ...agent, personalityKeys: converted.set };
+    }
     const instances = await entity.soulInstances();
     return {
       agent: agentProjection(agent),
@@ -221,7 +240,19 @@ export class MemberPersonalityService {
     }
     const entity = this.conversations.memberEntity(did);
     const input = normalizeKeyInputs({ keys, via });
-    const merged = mergeProfileKeys(Array.isArray(agent.personalityKeys) ? agent.personalityKeys : [], input.pairs, {
+    // PORCH-219 (the backfill conversion of record): a write resolving an
+    // agent still carrying no KVP array converts inside this same write —
+    // the conversion's seeds form the merge base and the assembled set
+    // serializes into ONE new versioned instance (the conversion write is
+    // this write; no intermediate instance). The conversion's audit row
+    // rides the landed instance below; the write's row follows as always.
+    let conversionSeeds = null;
+    let mergeBase = agent.personalityKeys;
+    if (!Array.isArray(mergeBase)) {
+      conversionSeeds = await this.#conversionSeeds(entity);
+      mergeBase = conversionSeeds.set;
+    }
+    const merged = mergeProfileKeys(mergeBase, input.pairs, {
       addedBy: input.addedBy,
       now: this.now(),
     });
@@ -238,6 +269,20 @@ export class MemberPersonalityService {
       ...(carriedLaw.length ? { law: [...carriedLaw] } : {}),
     };
     const landed = await entity.setSoul(doc, { at: this.now() });
+    if (conversionSeeds) {
+      await this.audit.record({
+        type: "agent-personality-converted",
+        actorIdentityRef: did,
+        detail: {
+          agentId: agent._id,
+          memberId: agent.memberId,
+          origin: "kvp-conversion",
+          keys: conversionSeeds.set.map((row) => row.key),
+          version: landed.version,
+        },
+        outcome: "recorded",
+      });
+    }
     await this.audit.record({
       type: "agent-personality-updated",
       actorIdentityRef: did,
@@ -252,5 +297,66 @@ export class MemberPersonalityService {
         updatedAt: landed.at,
       },
     };
+  }
+
+  /**
+   * The conversion's assembled set of record (PORCH-219): the seven Lux
+   * persona defaults seed verbatim from the seed of record (the platform's
+   * write, never an agent write — addedBy "member"), then the agent's
+   * carried prose persona (the live injection document's voice, exactly as
+   * the turn composition has been carrying it) is preserved verbatim as the
+   * custom key (the pair-9 never-dropped law). Any carried standing
+   * guidance lines and the injection identity are returned untouched so the
+   * instance landing carries them byte-identically.
+   * @returns {Promise<{ set: Array<object>, carriedLaw: Array<string>, identity: unknown }>}
+   */
+  async #conversionSeeds(entity) {
+    const current = await entity.essentials();
+    const set = DEFAULT_PROFILE_KEYS.map((seed) => ({
+      key: seed.key,
+      value: seed.value,
+      addedBy: seed.addedBy,
+      updatedAt: this.now(),
+    }));
+    const carriedProse = typeof current.voice === "string" && current.voice.trim() ? current.voice : "";
+    if (carriedProse && !set.some((row) => row.key === CARRIED_PERSONA_KEY)) {
+      set.push({ key: CARRIED_PERSONA_KEY, value: carriedProse, addedBy: "member", updatedAt: this.now() });
+    }
+    const carriedLaw = Array.isArray(current.law) ? current.law.filter((l) => typeof l === "string" && l.trim()) : [];
+    return { set, carriedLaw, identity: current.identity };
+  }
+
+  /**
+   * The read-path conversion of record (PORCH-219, ac-1/ac-2): the same
+   * write that answers the profile read — the assembled set writes onto the
+   * entity of record, serializes into ONE new versioned instance through
+   * the one seam (identity and any standing guidance carried untouched;
+   * personality shapes character only), and ONE audit row records the
+   * conversion. Nothing else moves: never identity, name, history, rename
+   * machinery, or any prior instance.
+   * @returns {Promise<{ set: Array<object>, landed: { version: number, doc: object, at: string } }>}
+   */
+  async #convertOnRead({ did, agent, entity }) {
+    const { set, carriedLaw, identity } = await this.#conversionSeeds(entity);
+    await this.agents.replacePersonalityKeys({ memberDid: did, keys: set });
+    const doc = {
+      identity: typeof identity === "string" && identity.trim() ? identity : undefined,
+      voice: serializeProfileKeys(set),
+      ...(carriedLaw.length ? { law: [...carriedLaw] } : {}),
+    };
+    const landed = await entity.setSoul(doc, { at: this.now() });
+    await this.audit.record({
+      type: "agent-personality-converted",
+      actorIdentityRef: did,
+      detail: {
+        agentId: agent._id,
+        memberId: agent.memberId,
+        origin: "kvp-conversion",
+        keys: set.map((row) => row.key),
+        version: landed.version,
+      },
+      outcome: "recorded",
+    });
+    return { set, landed };
   }
 }

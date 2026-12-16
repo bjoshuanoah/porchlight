@@ -8,7 +8,9 @@
  * block of record). The earlier neutral seeded copy is superseded; the
  * seeds are the starting shape, never locks — the member overwrites any key
  * through the per-key editor and the guided flow. Agents created before the
- * ruling keep their carried personas (no migration touches them).
+ * ruling carry no array: the lazy conversion of record (PORCH-219, Brian,
+ * Dec 16, 2026) seeds these same rows verbatim at the agent's first profile
+ * read or write (no migration script, no bulk backfill job, no second store).
  *
  * addedBy of the seed: the ruled shape is member|agent and the seed is
  * explicitly NOT an agent write — the platform write renders as the
