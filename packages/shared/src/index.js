@@ -422,6 +422,9 @@ export const TOOL_DEPENDENCY_CONSUMERS = Object.freeze({
   engine: ["reader", "pdf", "workspace"],
   parsers: ["workspace"],
   scheduler: ["jobs"],
+  // PORCH-218: the member audio attachment's transcription stage — the
+  // whisper-class local model the hub's media intake rides.
+  whisper: ["workspace"],
 });
 
 /* PORCH-200: runtime-setup provisioning of the tools' dependencies — the
@@ -441,6 +444,48 @@ const ENGINE_MARKER = "chrome-headless-shell";
  * manifest-subpath resolution would false-miss a present closure.
  */
 const PARSER_PACKAGES = ["xlsx", "pdf-parse"];
+
+/* PORCH-218: the transcription stage's model of record. The whisper-class
+ * ONNX model is npm-delivered machinery (`@huggingface/transformers` from
+ * the runtime's install closure) and its weights download ONCE at
+ * provision time into the hub's model cache — the ONLY outbound call on
+ * the transcription path. A turn-time transcription is egress-free: the
+ * model is on disk before the turn, and an unprovisioned stage refuses
+ * with plain language (never a silent download inside a turn). */
+const TRANSFORMERS_PACKAGE = "@huggingface/transformers";
+export const WHISPER_MODEL_ID = "onnx-community/whisper-base";
+const WHISPER_MODEL_CACHE_SUBPATH = ["onnx-community", "whisper-base"];
+
+/** The model cache directory of record under the hub home root — the
+ * transformers.js `env.localModelPath` shape (the model reads at
+ * <cache>/<publisher>/<model>). */
+export function whisperModelCacheDir(root) {
+	return join(root, "models");
+}
+
+/** The provisioned-model check of record: the cache holds the model's
+ * directory with its config + onnx weights present (the weights ride the
+ * dtype subfolder — the walk is depth-bounded, a hostile laydown cannot
+ * scan the home). */
+function whisperModelPresent(dir) {
+	const modelDir = join(dir, ...WHISPER_MODEL_CACHE_SUBPATH);
+	try {
+		let config = false;
+		let weights = false;
+		const visit = (path, depth) => {
+			if ((config && weights) || depth > 3) return;
+			for (const entry of readdirSync(path, { withFileTypes: true })) {
+				if (entry.isDirectory()) visit(join(path, entry.name), depth + 1);
+				else if (entry.name === "config.json") config = true;
+				else if (entry.name.endsWith(".onnx")) weights = true;
+			}
+		};
+		visit(modelDir, 0);
+		return config && weights;
+	} catch {
+		return false;
+	}
+}
 
 /** The tool dependencies of record (one manifest row each). */
 export const TOOL_DEPENDENCY_NAMES = Object.freeze([...Object.keys(TOOL_DEPENDENCY_CONSUMERS)]);
@@ -620,6 +665,44 @@ async function ensureToolDependencyUnlocked(root, dependency, seams = {}) {
     return save(manifest, record, { state: "ok" }, root);
   }
 
+  // PORCH-218: the transcription stage — the whisper-class ONNX model is
+  // pre-downloaded into the hub's model cache at provision time (the ONLY
+  // outbound call on the transcription path; a turn-time transcription is
+  // egress-free). The npm machinery resolves from the runtime's install
+  // closure like the parsers do — re-running `porchlight setup` repairs.
+  if (dependency === "whisper") {
+    const cacheDir = whisperModelCacheDir(root);
+    if (seams.modelPresent ? seams.modelPresent(cacheDir) : whisperModelPresent(cacheDir)) {
+      log(`whisper: transcription model of record present at ${cacheDir}`);
+      return save(manifest, record, { state: "ok", path: cacheDir }, root);
+    }
+    try {
+			const moduleEntry = resolveParser(resolveFrom, TRANSFORMERS_PACKAGE);
+			const transformers = seams.transformers ?? (await import(moduleEntry));
+			// The v4 layout: remote downloads land under env.cacheDir/<publisher>/<model>,
+			// local loads read env.localModelPath — the cache of record is BOTH.
+			transformers.env.cacheDir = cacheDir;
+			transformers.env.localModelPath = cacheDir;
+			log(`whisper: downloading the transcription model of record (${WHISPER_MODEL_ID}) — one-time local cache fill`);
+      const pipe = await transformers.pipeline("automatic-speech-recognition", WHISPER_MODEL_ID, { dtype: "q8" });
+      if (typeof pipe?.dispose === "function") await pipe.dispose();
+      if (!(seams.modelPresent ? seams.modelPresent(cacheDir) : whisperModelPresent(cacheDir))) {
+        throw new Error("the download reported success but no model files are on disk — provisioning refuses the half-landed state");
+      }
+      log(`whisper ready: transcription model cached at ${cacheDir}`);
+      return save(manifest, record, { state: "ok", path: cacheDir }, root);
+    } catch (cause) {
+      return save(manifest, record,
+        {
+          state: cause?.message?.includes("Cannot find module") ? "missing" : "failed",
+          reason: cause?.message ?? "unknown whisper provision failure",
+          path: cacheDir,
+        },
+        root,
+      );
+    }
+  }
+
   // parsers + engine both resolve from the runtime package's npm closure.
   let runtimeModule = null;
   try {
@@ -725,6 +808,7 @@ export async function ensureToolDependencies(root, logger = () => {}, seams = {}
       ...manifest,
       engine: { state: "failed", reason: "the hub runtime's install closure is not present yet — re-run `porchlight setup` after the hub lands", at: now },
       parsers: { state: "failed", reason: "the runtime package's parse seam could not resolve — re-run `porchlight setup`", at: now },
+      whisper: { state: "failed", reason: "the runtime package's transcription stage could not resolve — re-run `porchlight setup`", at: now },
       scheduler: { state: "ok", at: now },
     });
     log("tool dependency provisioning refused: the hub runtime is not installed yet — run `porchlight setup` again after the hub's npm install lands");
@@ -746,6 +830,7 @@ export async function ensureToolDependencies(root, logger = () => {}, seams = {}
   };
   await ensureOne("scheduler", seams);
   await ensureOne("parsers", seams);
+  await ensureOne("whisper", seams);
   const engine = await ensureOne("engine", seams);
   const manifest = loadToolDependencyManifest(root);
   if (engine.state !== "ok") {

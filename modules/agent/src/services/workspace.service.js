@@ -55,7 +55,23 @@ const MIME_BY_EXT = new Map([
 	[".jpeg", "image/jpeg"],
 	[".gif", "image/gif"],
 	[".webp", "image/webp"],
+	[".bmp", "image/bmp"],
 	[".zip", "application/zip"],
+	// PORCH-218: the member's media formats — landed files carry honest
+	// mimes (the serving lane's view class reads them).
+	[".mp4", "video/mp4"],
+	[".mov", "video/quicktime"],
+	[".webm", "video/webm"],
+	[".m4v", "video/x-m4v"],
+	[".mkv", "video/x-matroska"],
+	[".mp3", "audio/mpeg"],
+	[".wav", "audio/wav"],
+	[".m4a", "audio/mp4"],
+	[".aac", "audio/aac"],
+	[".ogg", "audio/ogg"],
+	[".oga", "audio/ogg"],
+	[".flac", "audio/flac"],
+	[".opus", "audio/opus"],
 ]);
 
 export function mimeOfPath(path = "") {

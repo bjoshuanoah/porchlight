@@ -645,6 +645,7 @@ export class ConversationService {
     // turn opens: a missing file or an absent hand-off seam refuses the
     // send plainly — never a turn that answers without its file silently.
     const attachmentNotes = [];
+    let attachmentMedia = [];
     if (attachment) {
       if (!this.#attachmentNotes) {
         return fail("E_STORE_NOT_CONFIGURED", "The workspace intake hand-off is not wired on this hub yet — the attached file could not reach the turn. Nothing was sent.");
@@ -652,14 +653,21 @@ export class ConversationService {
       if (typeof attachment !== "object" || typeof attachment.path !== "string" || !attachment.path.trim()) {
         return fail("E_VALIDATION", "Name the attached file's workspace path — the turn reads its content from the workspace.");
       }
-      const note = await this.#attachmentNotes(did, { path: attachment.path }, sid);
-      if (typeof note !== "string" || note.length === 0) {
+      // PORCH-190: the hand-off of record. PORCH-218 kind-aware shape: the
+      // seam returns { notes, media } (a plain string is the pre-kind
+      // seam's shape). Media rows are image payloads for the member's own
+      // attachment — they merge into the turn's vision payload below; the
+      // notes ride the turn's composition either way.
+      const handoff = await this.#attachmentNotes(did, { path: attachment.path }, sid);
+      const notes = typeof handoff === "string" ? [handoff] : Array.isArray(handoff?.notes) ? handoff.notes : null;
+      if (!notes || notes.length === 0) {
         return fail("E_STORE_NOT_CONFIGURED", "The workspace intake hand-off is not wired on this hub yet — the attached file could not reach the turn. Nothing was sent.");
       }
-      attachmentNotes.push(note);
+      attachmentNotes.push(...notes);
+      if (handoff && typeof handoff === "object" && Array.isArray(handoff.media)) attachmentMedia = handoff.media;
     }
     const pending = (this.#pending.get(did) ?? Promise.resolve()).catch(() => {});
-    const result = pending.then(() => this.#runTurn({ did, text, session: sid, onEvent, guided: guidedLawRides, guidedKey: key, attachmentNotes, timezone, firstChat: firstChatRide, directiveNotes }));
+    const result = pending.then(() => this.#runTurn({ did, text, session: sid, onEvent, guided: guidedLawRides, guidedKey: key, attachmentNotes, attachmentMedia, timezone, firstChat: firstChatRide, directiveNotes }));
     this.#pending.set(did, result.catch(() => {}));
     return result;
   }
@@ -942,7 +950,7 @@ export class ConversationService {
     this.#emit(did, session, { type: "conversation.topic", topic });
   }
 
-  async #runTurn({ did, text, session, onEvent, guided = false, guidedKey = null, attachmentNotes = [], timezone = null, firstChat = false, trigger = null, directiveNotes = [] }) {
+  async #runTurn({ did, text, session, onEvent, guided = false, guidedKey = null, attachmentNotes = [], attachmentMedia = [], timezone = null, firstChat = false, trigger = null, directiveNotes = [] }) {
     const turnId = randomUUID();
     // PORCH-209: the turn-time media resolution step. The member's message
     // is the only grant: each referenced post id resolves exactly one read
@@ -1021,6 +1029,15 @@ export class ConversationService {
     // access refused, what could not be read) — the media itself rides the
     // inference request, never these notes, never the stream.
     notes.push(...visionPlan.notes);
+    // PORCH-218: the member's own attached image/video-frame rows merge
+    // beside the referenced-post rows under the turn media cap of record —
+    // an overflow drops the tail with an honest stated note, never a
+    // silent loss of pixels the member handed over.
+    const mergedMedia = [...(visionPlan.media ?? []), ...(attachmentMedia ?? [])];
+    const turnMedia = mergedMedia.slice(0, MAX_TURN_MEDIA_ITEMS);
+    if (mergedMedia.length > turnMedia.length) {
+      notes.push(`Only the first ${MAX_TURN_MEDIA_ITEMS} attached/referenced images and frames ride this turn (the turn media cap); ${(mergedMedia.length - turnMedia.length)} were left out this turn — state that plainly, never silently.`);
+    }
     // PORCH-194: the member's browser timezone rides the turn's
     // context (the client sends it with its messages) — a scheduled
     // job they ask for interprets its schedule in this zone, never a
@@ -1080,7 +1097,8 @@ export class ConversationService {
         notes,
         // PORCH-209: the turn's resolved vision payload (base64 rows) rides
         // the loop's pass-through to the inference seam — never stored.
-        ...(visionPlan.media.length > 0 ? { media: visionPlan.media } : {}),
+        // PORCH-218: the member's own attachment media rides beside it.
+        ...(turnMedia.length > 0 ? { media: turnMedia } : {}),
         // PORCH-181 ac-4: the cap of record — configurable per member
         // (the option may resolve live); null rides the loop's default 50.
         ...(this.#loopCap !== null ? { maxToolTurns: await this.#loopCap(did) } : this.#loopCapNumber !== null ? { maxToolTurns: this.#loopCapNumber } : {}),

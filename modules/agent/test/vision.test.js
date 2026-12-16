@@ -10,6 +10,10 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
 
 import { MapBackend } from "@porchlight/agent-runtime";
 
@@ -70,6 +74,11 @@ function multiSessionEmit() {
   return () => {};
 }
 
+/** A fresh workspace root for the attachment tests (the jail needs one per hub). */
+function attachmentRoot() {
+  return join(tmpdir(), "porchlight-attachment-vision", randomUUID());
+}
+
 /**
  * The first-exchange naming call rides the same seam after settle (PORCH-172);
  * it is text-only. Tests separate the TURN's seam calls from the naming call.
@@ -87,9 +96,9 @@ function baseHubOptions({ providers, surface }) {
   };
 }
 
-async function hubWith({ providers = null, surface, visionInput = false } = {}) {
+async function hubWith({ providers = null, surface, visionInput = false, workspaceRoot = null } = {}) {
   const stub = providers ?? streamingStub().provider;
-  const hub = makeAgentHub(baseHubOptions({ providers: stub, surface }));
+  const hub = makeAgentHub({ ...baseHubOptions({ providers: stub, surface }), ...(workspaceRoot ? { workspaceRoot } : {}) });
   const { mod } = hub;
   const profile = await mod.profileService.define({ actorDid: ADMIN, isAdmin: true, name: "Family GLM", providerClass: "local-server", modelId: "glm-5.3", endpointRef: "endpoint_secret_ref", visionInput });
   await mod.assignmentService.assign({ actorDid: ADMIN, isAdmin: true, target: { agentType: "household-member" }, profileId: profile._id });
@@ -332,4 +341,71 @@ test("the openai-spec wire: media rides the member message row as content parts"
   assert.equal(content[0].type, "text");
   assert.deepEqual(content[1], { type: "image_url", image_url: { url: "data:image/webp;base64,aGk=" } });
   assert.deepEqual(content[2], { type: "image_url", image_url: { url: "data:image/jpeg;base64,eWVw" } });
+});
+
+/* ---- PORCH-218: the member's OWN attachment rides the same seam --------- */
+
+const TINY_PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+
+test("PORCH-218: a member-attached image rides the turn's inference as a base64 media row — the workspace hand-off grants it", async (t) => {
+  t.after(() => rmSync(attachmentRoot(), { recursive: true, force: true }));
+  const surface = visionSurface();
+  const stub = streamingStub();
+  const { mod } = await hubWith({ providers: stub.provider, surface, visionInput: true, workspaceRoot: attachmentRoot() });
+  const intake = await mod.memberWorkspaceService.intake(MEMBER, {
+    fileName: "sunset.png",
+    mime: "image/png",
+    bytes: TINY_PNG,
+    session: "default",
+  });
+  assert.ok(intake.parse.kind, "intake of record landed the image");
+
+  const result = await mod.conversationService.send({ did: MEMBER, text: "what's in this photo?", session: "default", attachment: { path: intake.file.path } });
+  assert.equal(result.answer.text, "the photo shows a rowboat at the dock");
+  const call = turnCalls(stub.calls)[0];
+  assert.deepEqual(call.media, [{ mime: "image/png", imageBase64: TINY_PNG.toString("base64") }], "the attachment's own bytes ride the member turn beside the text");
+  const system = call.messages[0].content;
+  assert.match(system, /attached the file “sunset.png”/, "the hand-off note rides with the pixels");
+  assert.match(system, /pixels ride this turn/);
+});
+
+test("PORCH-218: a member-attached image on a non-vision profile passes no pixels and the turn carries the plain can't-view direction", async (t) => {
+  t.after(() => rmSync(attachmentRoot(), { recursive: true, force: true }));
+  const surface = visionSurface();
+  const stub = streamingStub();
+  const { mod } = await hubWith({ providers: stub.provider, surface, visionInput: false, workspaceRoot: attachmentRoot() });
+  const intake = await mod.memberWorkspaceService.intake(MEMBER, {
+    fileName: "sunset.png",
+    mime: "image/png",
+    bytes: TINY_PNG,
+    session: "default",
+  });
+  await mod.conversationService.send({ did: MEMBER, text: "what's in this photo?", session: "default", attachment: { path: intake.file.path } });
+  const call = turnCalls(stub.calls)[0];
+  assert.equal(call.media ?? null, null, "a non-vision profile receives no media structurally (the model is never handed pixels it cannot accept)");
+  const system = call.messages.map((row) => row.content).join("\n");
+  assert.match(system, /cannot take images|can't take a look|Non-vision/i, "the plainly-worded can't-view direction rides the composition");
+});
+
+test("PORCH-218: attachment notes carry the turn even when the seam returns them as the kind-aware hand-off object", async (t) => {
+  const root = attachmentRoot();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const surface = visionSurface();
+  const stub = streamingStub();
+  const { mod } = await hubWith({ providers: stub.provider, surface, visionInput: true, workspaceRoot: root });
+  const AdmZip = (await import("adm-zip")).default;
+  const zip = new AdmZip();
+  zip.addFile("a.txt", Buffer.from("hi"));
+  const intake = await mod.memberWorkspaceService.intake(MEMBER, {
+    fileName: "receipts.zip",
+    mime: "application/zip",
+    bytes: zip.toBuffer(),
+    session: "default",
+  });
+  await mod.conversationService.send({ did: MEMBER, text: "what's in the archive?", session: "default", attachment: { path: intake.file.path } });
+  const call = turnCalls(stub.calls)[0];
+  const system = call.messages[0].content;
+  assert.match(system, /receipts\.zip/);
+  assert.match(system, /entry manifest/);
+  assert.equal((call.media ?? []).length, 0, "an archive carries no media rows");
 });

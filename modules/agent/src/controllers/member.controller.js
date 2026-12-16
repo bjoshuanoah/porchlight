@@ -316,7 +316,8 @@ export class MemberController {
     } catch (error) {
       return memberError(res, error);
     }
-    const view = req.query?.mode === "view" && typeof mime === "string" && (mime.startsWith("text/") || mime === "application/pdf" || mime.startsWith("image/"));
+    const view = req.query?.mode === "view" && typeof mime === "string"
+      && (mime.startsWith("text/") || mime === "application/pdf" || mime.startsWith("image/") || mime.startsWith("audio/") || mime.startsWith("video/"));
     res.status(200);
     res.setHeader("Content-Type", mime || "application/octet-stream");
     res.setHeader("Content-Length", String(bytes.byteLength));

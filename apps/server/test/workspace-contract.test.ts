@@ -1,11 +1,21 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { createRequire } from "node:module";
 import { sign, generateKeyPairSync, randomUUID } from "node:crypto";
 import type { KeyObject } from "node:crypto";
 import { DEFAULT_CONFIG, createMemoryStore, normalizeConfig } from "@porchlight/shared";
 import { BootstrapService } from "../src/services/bootstrap.service.js";
 import { createServer } from "../src/router.js";
 import type { Probe } from "../src/dependencies.js";
+
+const pExecFile = promisify(execFile);
+/** The npm-delivered ffmpeg binary of record (the media pipeline's own). */
+const ffmpegBin = createRequire(import.meta.url)("ffmpeg-static") as string;
 
 /**
  * PORCH-190/213 transport contract: the member workspace over the running hub
@@ -203,6 +213,96 @@ test("the owner sets per-member quotas and usage renders against them on the gov
 	assert.equal(clear.body.quotaBytes, null);
 	const freed = await world.callIntake({ name: "big2.csv", mime: "text/csv", session: "default", bytes: Buffer.alloc(300, 0x62) });
 	assert.equal(freed.status, 200, freed.text);
+});
+
+async function sampleVideoBytes(): Promise<Buffer> {
+	const dir = await mkdtemp(join(tmpdir(), "porchlight-wc-"));
+	const out = join(dir, "clip.mp4");
+	try {
+		await pExecFile(ffmpegBin, [
+			"-hide_banner", "-loglevel", "error", "-y",
+			"-f", "lavfi", "-i", "testsrc2=size=320x240:rate=12:duration=1",
+			"-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+			"-c:v", "libx264", "-preset", "veryfast", "-crf", "30", "-pix_fmt", "yuv420p",
+			"-c:a", "aac", "-shortest",
+			out,
+		]);
+		return await readFile(out);
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+}
+
+async function sampleImageBytes(): Promise<Buffer> {
+	const dir = await mkdtemp(join(tmpdir(), "porchlight-wc-"));
+	const out = join(dir, "photo.png");
+	try {
+		await pExecFile(ffmpegBin, [
+			"-hide_banner", "-loglevel", "error", "-y",
+			"-f", "lavfi", "-i", "testsrc2=size=480x320:rate=1:duration=0.2,scale=480:320",
+			"-frames:v", "1",
+			out,
+		]);
+		return await readFile(out);
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+}
+
+/** A family-sized WAV of record: real PCM bytes (mono 16 kHz, ~5 s of speech-shaped signal). */
+function sampleWavBytes(): Buffer {
+	const sampleRate = 16000;
+	const samples = sampleRate * 5;
+	const pcm = Buffer.alloc(44 + samples * 2);
+	pcm.write("RIFF", 0);
+	pcm.writeUInt32LE(36 + samples * 2, 4);
+	pcm.write("WAVEfmt ", 8);
+	pcm.writeUInt32LE(16, 16);
+	pcm.writeUInt16LE(1, 20);
+	pcm.writeUInt16LE(1, 22);
+	pcm.writeUInt32LE(sampleRate, 24);
+	pcm.writeUInt32LE(sampleRate * 2, 28);
+	pcm.writeUInt16LE(2, 32);
+	pcm.writeUInt16LE(16, 34);
+	pcm.write("data", 36);
+	pcm.writeUInt32LE(samples * 2, 40);
+	for (let i = 0; i < samples; i++) pcm.writeInt16LE(Math.round(Math.sin((i * 220) / sampleRate) * 9000), 44 + i * 2);
+	return pcm;
+}
+
+test("PORCH-218 the wide intake: real images, video, and audio land through the binary lane with their kind of record", async (t) => {
+	const world = await setupWorld(t);
+	const image = await sampleImageBytes();
+	const landedImage = await world.callIntake({ name: "sunset.png", mime: "image/png", session: "default", bytes: image });
+	assert.equal(landedImage.status, 200, landedImage.text.slice(0, 200));
+	const imageParse = landedImage.body.parse as Json;
+	assert.equal(imageParse.format, "image");
+	assert.equal(imageParse.kind, "image");
+	const servedImage = await world.getBytes(`/api/agent/me/workspace/file?path=${encodeURIComponent((landedImage.body.file as Json).path as string)}&mode=download`);
+	assert.ok(servedImage.bytes.equals(image), "the image serves back byte-identical");
+
+	const video = await sampleVideoBytes();
+	const landedVideo = await world.callIntake({ name: "clip.mp4", mime: "video/mp4", session: "default", bytes: video });
+	assert.equal(landedVideo.status, 200, landedVideo.text.slice(0, 200));
+	const videoParse = landedVideo.body.parse as Json;
+	assert.equal(videoParse.kind, "video");
+	const servedVideo = await world.getBytes(`/api/agent/me/workspace/file?path=${encodeURIComponent((landedVideo.body.file as Json).path as string)}&mode=view`);
+	assert.ok(servedVideo.bytes.equals(video), "the clip serves back intact (inline view class)");
+
+	const wav = sampleWavBytes();
+	const landedWav = await world.callIntake({ name: "voice-memo.wav", mime: "audio/wav", session: "default", bytes: wav });
+	assert.equal(landedWav.status, 200, landedWav.text.slice(0, 200));
+	const wavParse = landedWav.body.parse as Json;
+	assert.equal(wavParse.kind, "audio");
+	const servedWav = await world.getBytes(`/api/agent/me/workspace/file?path=${encodeURIComponent((landedWav.body.file as Json).path as string)}&mode=download`);
+	assert.ok(servedWav.bytes.equals(wav), "the recording serves back byte-identical");
+
+	// The truly unhandled format still refuses in plain language with the
+	// wide handled-set named.
+	const unknown = await world.callIntake({ name: "setup.exe", mime: "application/octet-stream", session: "default", bytes: Buffer.from("MZ stub") });
+	assert.equal(unknown.status, 400);
+	assert.equal(unknown.body.code, "E_PARSE_UNSUPPORTED");
+	assert.match(unknown.body.error as string, /images, video, audio/);
 });
 
 test("PORCH-218 the intake rides the binary lane at real family-file sizes: a multi-MiB document lands intact, never 413", async (t) => {

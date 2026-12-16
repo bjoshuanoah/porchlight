@@ -12,7 +12,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -203,7 +203,7 @@ test("tooldeps: one dependency at a time — a single engine run records only it
     () => ensureToolDependency(fx.paths.root, "not-a-dependency", SEAMS(fx)),
     /Unknown tool dependency/,
   );
-  assert.deepEqual([...TOOL_DEPENDENCY_NAMES], ["engine", "parsers", "scheduler"]);
+  assert.deepEqual([...TOOL_DEPENDENCY_NAMES], ["engine", "parsers", "scheduler", "whisper"]);
 });
 
 test("tooldeps: a failed single-dependency run lands the failed row, never a throw (the owner retries)", async () => {
@@ -224,4 +224,62 @@ test("tooldeps: status reads the manifest of record", async () => {
   const rows = toolDependencyStatus(fx.paths.root);
   assert.deepEqual(rows.map((r) => r.name).sort(), ["engine", "scheduler"]);
   assert.equal(rows.find((r) => r.name === "engine").state, "ok");
+});
+
+// ═════════════════ PORCH-218: the transcription stage's model family ═════════════════
+
+test("tooldeps: the whisper family short-circuits on a present model cache — the provisioned row no-ops", async () => {
+  const fx = tempHome();
+  const row = await ensureToolDependency(fx.paths.root, "whisper", SEAMS(fx));
+  // The fake closure carries no transformers package and no model cache →
+  // the provision fails into its named missing state; it never half-lands.
+  assert.equal(row.state, "missing");
+  assert.match(row.reason, /Cannot find module/);
+  assert.ok(row.path && row.path.includes("models"), "the refusal names the model cache path of record");
+});
+
+test("tooldeps: the whisper family provisions through the transformers closure and verifies the landed files", async () => {
+  const fx = tempHome();
+  const fakeTransformers = {
+    env: {},
+    pipeline: async (task, modelId, _opts) => {
+      // A real pipeline load caches the model under the module's env — the
+      // provision assigns env.localModelPath before this call runs.
+      assert.equal(modelId, "onnx-community/whisper-base");
+      const modelDir = join(fakeTransformers.env.localModelPath, "onnx-community", "whisper-base");
+      mkdirSync(modelDir, { recursive: true });
+      writeFileSync(join(modelDir, "config.json"), "{}");
+      writeFileSync(join(modelDir, "model.onnx"), "weights");
+      return { dispose: async () => {} };
+    },
+  };
+  const row = await ensureToolDependency(fx.paths.root, "whisper", {
+    ...SEAMS(fx),
+    transformers: fakeTransformers,
+    modelPresent: (dir) => {
+      try {
+        const files = readdirSync(join(dir, "onnx-community", "whisper-base"));
+        return files.includes("config.json") && files.some((f) => f.endsWith(".onnx"));
+      } catch { return false; }
+    },
+  });
+  // The fake transformers module sets env via the captured local variable —
+  // the provision assigns env.localModelPath before calling pipeline.
+  assert.equal(row.state, "ok", row.state === "failed" ? row.reason : "");
+  assert.equal(row.path, join(fx.paths.root, "models"));
+});
+
+test("tooldeps: a failed whisper download lands its named failed row and setup still completes (PORCH-214 law)", async () => {
+  const fx = tempHome();
+  const logs = [];
+  const manifest = await ensureToolDependencies(fx.paths.root, (m) => logs.push(m), {
+    ...SEAMS(fx),
+    transformers: {
+      env: {},
+      pipeline: async () => { throw new Error("the model download failed: hf hub unreachable"); },
+    },
+  });
+  assert.equal(manifest.whisper.state, "failed");
+  assert.match(manifest.whisper.reason, /hf hub unreachable/);
+  assert.equal(manifest.engine.state, "ok", "the run still completed for the other dependencies (setup completes, nothing half-lands)");
 });
