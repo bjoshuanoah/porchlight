@@ -1,0 +1,332 @@
+// PORCH-209 (PORCH-I-012 PRD 13 / TS 13): vision on referenced media — the
+// turn-time media resolution step at the hub agent loop. The member's
+// reference is the only grant; each referenced post resolves exactly one
+// read through the injected member-scoped surface; images and sampled video
+// frames ride the inference request as base64 rows and NEVER persist; a
+// non-vision profile receives no media structurally and answers with the
+// loop's plain "can't take a look" direction; and this feature adds no
+// browse/scan/list capability anywhere in the tool registry (absence of the
+// tool is the enforcement).
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+import { MapBackend } from "@porchlight/agent-runtime";
+
+import { makeAgentHub } from "./helpers/fixture.js";
+
+import { createHubInferenceProviders } from "../src/inference/providers.js";
+import { NON_VISION_MEDIA_DIRECTIVE } from "../src/inference/profile-provider.js";
+import { postReferencesOf, visionNotesOf, turnMediaRowsOf, MAX_TURN_MEDIA_ITEMS } from "../src/services/vision.js";
+
+const ADMIN = "did:porch:admin";
+const MEMBER = "did:porch:alice";
+const POST_ID = "post_12345678-1234-1234-1234-123456789abc";
+const POST_B = "post_aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+
+/** A member-scoped fake of the social module's vision media surface. */
+function visionSurface(overrides = {}) {
+  const reads = [];
+  const surface = {
+    reads,
+    resolvePostMedia: async ({ did, postId }) => {
+      reads.push({ did, postId });
+      if (overrides.refuse?.includes(postId)) return null;
+      if (overrides.unreadable?.includes(postId)) {
+        return { postId, networkId: "net_family", media: [{ mediaId: "med_broken", kind: null, unreadable: true, reason: "E_MEDIA_UNDECODABLE" }] };
+      }
+      return {
+        postId,
+        networkId: "net_family",
+        ...(overrides.payload ?? {
+          media: [
+            { mediaId: "med_photo", kind: "image", mime: "image/webp", imageBase64: "cGhvdG8=" },
+            { mediaId: "med_clip", kind: "video", mime: "image/jpeg", frames: ["ZnJhbWUx", "ZnJhbWUy", "ZnJhbWUz"], frameCount: 3 },
+          ],
+        }),
+      };
+    },
+  };
+  return surface;
+}
+
+/** A stub provider recording the seam calls the profile router hands it. */
+function streamingStub(answer = "the photo shows a rowboat at the dock") {
+  const calls = [];
+  return {
+    calls,
+    provider: {
+      name: "stub-local",
+      providerClass: "local-server",
+      complete: async (call) => {
+        calls.push(call);
+        return { text: answer, modelId: call?.modelId };
+      },
+    },
+  };
+}
+
+function multiSessionEmit() {
+  return () => {};
+}
+
+/**
+ * The first-exchange naming call rides the same seam after settle (PORCH-172);
+ * it is text-only. Tests separate the TURN's seam calls from the naming call.
+ */
+const isNamingCall = (call) => call.messages.some((row) => String(row.content).includes("Name this conversation"));
+const turnCalls = (calls) => calls.filter((call) => !isNamingCall(call));
+
+function baseHubOptions({ providers, surface }) {
+  return {
+    admins: [ADMIN],
+    memberBackend: new MapBackend(),
+    conversationEmit: multiSessionEmit(),
+    inferenceProviders: { "local-server": providers, "native-mlx": { name: "stub-mlx", providerClass: "native-mlx", complete: async () => ({ text: "native" }) } },
+    visionMedia: surface,
+  };
+}
+
+async function hubWith({ providers = null, surface, visionInput = false } = {}) {
+  const stub = providers ?? streamingStub().provider;
+  const hub = makeAgentHub(baseHubOptions({ providers: stub, surface }));
+  const { mod } = hub;
+  const profile = await mod.profileService.define({ actorDid: ADMIN, isAdmin: true, name: "Family GLM", providerClass: "local-server", modelId: "glm-5.3", endpointRef: "endpoint_secret_ref", visionInput });
+  await mod.assignmentService.assign({ actorDid: ADMIN, isAdmin: true, target: { agentType: "household-member" }, profileId: profile._id });
+  await mod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
+  return { hub, mod };
+}
+
+/* ---- ac-1 + ac-2: referenced media resolves into the turn's prompt ------ */
+
+test("ac-1/ac-2: a referenced post's image and video frames arrive at the seam as base64 rows beside the turn notes", async () => {
+  const surface = visionSurface();
+  const stub = streamingStub();
+  const { mod } = await hubWith({ providers: stub.provider, surface, visionInput: true });
+
+  const result = await mod.conversationService.send({ did: MEMBER, text: `what's going on in this one — https://porchlight.family/posts/${POST_ID}`, session: "default" });
+  assert.equal(result.answer.text, "the photo shows a rowboat at the dock");
+
+  // Exactly one member-scoped read, granted by the reference, exactly once.
+  assert.deepEqual(surface.reads, [{ did: MEMBER, postId: POST_ID }]);
+
+  assert.equal(turnCalls(stub.calls).length, 1, "exactly one turn round rode the seam (the naming call is separate)");
+  const call = turnCalls(stub.calls)[0];
+  // The turn payload: the image row first, then the clip's frames in
+  // timeline order — four image rows total.
+  const rows = (call.media ?? []).map((m) => m.imageBase64);
+  assert.deepEqual(rows, ["cGhvdG8=", "ZnJhbWUx", "ZnJhbWUy", "ZnJhbWUz"]);
+  const mimes = call.media.map((m) => m.mime);
+  assert.deepEqual(mimes, ["image/webp", "image/jpeg", "image/jpeg", "image/jpeg"]);
+
+  // The resolution outcome's notes ride the system composition — what
+  // resolved (1 photo, 3 frames of 1 video) and how to treat it.
+  const system = call.messages[0].content;
+  assert.match(system, /Referenced media for this turn: post post_12345678/);
+  assert.match(system, /1 photo and 1 video \(3 frames, read like photos\)/);
+  assert.match(system, /Describe only what they actually show/);
+});
+
+/* ---- ac-3: no reference, no media; no browse/scan/list surface ----------- */
+
+test("ac-3: a turn with no reference carries zero media rows and zero vision notes", async () => {
+  const surface = visionSurface();
+  const stub = streamingStub();
+  const { mod } = await hubWith({ providers: stub.provider, surface, visionInput: true });
+
+  await mod.conversationService.send({ did: MEMBER, text: "what's in our family photos generally, without pointing at one?", session: "default" });
+  assert.equal(surface.reads.length, 0, "no reference, no read — nothing resolved");
+  assert.equal(turnCalls(stub.calls).length, 1);
+  assert.equal("media" in turnCalls(stub.calls)[0], false, "zero media entries in the assembled prompt");
+  assert.equal(turnCalls(stub.calls)[0].messages[0].content.includes("Referenced media"), false, "no vision note rode a media-less turn");
+});
+
+test("ac-3: the registry declares no media browse/scan/list surface (absence is the enforcement)", async () => {
+  const surface = visionSurface();
+  const { mod } = await hubWith({ surface, visionInput: true });
+  const names = (await mod.toolRegistry.list({ memberId: MEMBER, scopes: [] })).map((t) => t.name);
+  assert.equal(names.some((name) => /media|browse|scan|archiv/i.test(name)), false, "no media-browsing tool declared in the registry");
+});
+
+/* ---- ac-4: sight is delegation-bounded ---------------------------------- */
+
+test("ac-4: a referenced post the member cannot see resolves nothing — no media, an honest note, no invented content path", async () => {
+  const surface = visionSurface({ refuse: [POST_ID] });
+  const stub = streamingStub();
+  const { mod } = await hubWith({ providers: stub.provider, surface, visionInput: true });
+
+  await mod.conversationService.send({ did: MEMBER, text: `what's in the photo on ${POST_ID}?`, session: "default" });
+  assert.deepEqual(surface.reads, [{ did: MEMBER, postId: POST_ID }]);
+  assert.equal(turnCalls(stub.calls).length, 1);
+  assert.equal("media" in turnCalls(stub.calls)[0], false, "no media rows for an unseeable post");
+
+  const system = turnCalls(stub.calls)[0].messages[0].content;
+  assert.match(system, /but your member cannot see it/);
+  assert.match(system, /Never invent anything about that post/);
+});
+
+/* ---- ac-5: non-vision profiles degrade with the loop's plain copy ------- */
+
+test("ac-5: a non-vision profile receives no media structurally and carries the loop's plain direction", async () => {
+  const surface = visionSurface();
+  const stub = streamingStub();
+  const { mod } = await hubWith({ providers: stub.provider, surface, visionInput: false });
+
+  await mod.conversationService.send({ did: MEMBER, text: `look at ${POST_ID}`, session: "default" });
+  assert.equal(turnCalls(stub.calls).length, 1);
+  const call = turnCalls(stub.calls)[0];
+  assert.equal("media" in call, false, "the resolved profile cannot accept images — it receives none");
+  const directive = call.messages.filter((row) => row.role === "system").map((row) => row.content);
+  assert.equal(directive.at(-1), NON_VISION_MEDIA_DIRECTIVE);
+  assert.match(directive.at(-1), /cannot receive images/);
+  assert.match(directive.at(-1), /Never invent/);
+});
+
+test("ac-5: declaring the profile vision-capable passes the media through with no direction row", async () => {
+  const surface = visionSurface();
+  const stub = streamingStub();
+  const { mod } = await hubWith({ providers: stub.provider, surface, visionInput: true });
+
+  await mod.conversationService.send({ did: MEMBER, text: `look at ${POST_ID}`, session: "default" });
+  assert.equal(turnCalls(stub.calls)[0].media.length, 4, "1 image + 3 frames ride the seam");
+  assert.equal(turnCalls(stub.calls)[0].messages.some((row) => row.content === NON_VISION_MEDIA_DIRECTIVE), false);
+});
+
+/* ---- ac-6: hub-local, turn-scoped — never stored, never dialed out ------ */
+
+test("ac-6: the settled stream carries no media — the memory entries stay text-only after a vision turn", async () => {
+  const surface = visionSurface();
+  const stub = streamingStub();
+  const { mod } = await hubWith({ providers: stub.provider, surface, visionInput: true });
+
+  await mod.conversationService.send({ did: MEMBER, text: `what is in ${POST_ID}?`, session: "default" });
+  await mod.conversationService.send({ did: MEMBER, text: `and the other one — ${POST_B}`, session: "default" });
+  const entries = await mod.conversationService.memberEntity(MEMBER).memory.all();
+  for (const entry of entries) {
+    assert.equal(typeof entry.text, "string");
+    assert.equal(typeof entry.mime, "undefined");
+    assert.equal("media" in entry, false);
+    assert.equal(/(cGhvdG8=|ZnJhbWU)/.test(entry.text), false, "no base64 pixel payload stored on any entry");
+  }
+});
+
+test("ac-6: the resolution path performs zero outbound network calls", async () => {
+  const surface = visionSurface();
+  const stub = streamingStub();
+  const { mod } = await hubWith({ providers: stub.provider, surface, visionInput: true });
+  const originalFetch = globalThis.fetch;
+  let dialed = 0;
+  globalThis.fetch = async (...args) => {
+    dialed += 1;
+    throw new Error(`outbound call attempted during a hub-local resolution: ${args[0]}`);
+  };
+  try {
+    const result = await mod.conversationService.send({ did: MEMBER, text: `look at ${POST_ID} and ${POST_B}`, session: "default" });
+    assert.equal(result.answer.text, "the photo shows a rowboat at the dock");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(dialed, 0, "zero outbound requests during resolution and inference (the stub's inference is the local model's proxy)");
+  // Both references resolved independently, in first-mention order.
+  assert.deepEqual(surface.reads, [
+    { did: MEMBER, postId: POST_ID },
+    { did: MEMBER, postId: POST_B },
+  ]);
+});
+
+test("ac-6: a trigger turn (scheduled fire) never resolves media", async () => {
+  const surface = visionSurface();
+  const stub = streamingStub();
+  const { mod } = await hubWith({ providers: stub.provider, surface, visionInput: true });
+  await mod.conversationService.scheduledTurn({ did: MEMBER, jobId: "job_1", instruction: `review ${POST_ID} in the record` });
+  assert.equal(stub.calls.length, 1);
+  assert.equal("media" in stub.calls[0], false, "no media rides a trigger turn — no member reference exists");
+  assert.equal(stub.calls[0].messages[0].content.includes("Referenced media"), false, "no vision note rides a trigger turn");
+});
+
+/* ---- shape guards ------------------------------------------------------- */
+
+test("the reference grammar: bare ids, /posts deep links, dedupe, no false matches", () => {
+  assert.deepEqual(postReferencesOf(`look at ${POST_ID}`), [POST_ID]);
+  assert.deepEqual(postReferencesOf(`https://hub.porchlight/posts/${POST_ID} and ${POST_ID}`), [POST_ID]);
+  assert.deepEqual(postReferencesOf(`A ${POST_ID}, then B, then A again`), [POST_ID]);
+  assert.deepEqual(postReferencesOf(`post_1234 not a post, not_post_${POST_ID.slice(5)}`), [`post_${POST_ID.slice(5)}`]);
+  assert.deepEqual(postReferencesOf("no media here"), []);
+  assert.deepEqual(postReferencesOf(null), []);
+});
+
+test("the turn cap: payload truncates at the cap and the outcome note names it", () => {
+  const items = Array.from({ length: 20 }, (_, i) => ({ mediaId: `med_${i}`, kind: "image", mime: "image/jpeg", imageBase64: `b${i}` }));
+  const { rows, truncated } = turnMediaRowsOf(items, { max: MAX_TURN_MEDIA_ITEMS });
+  assert.equal(rows.length, MAX_TURN_MEDIA_ITEMS);
+  assert.equal(truncated, true);
+  const notes = visionNotesOf({ resolved: [{ postId: POST_ID, images: 20, videos: 0, frames: 0 }], truncated: true });
+  assert.equal(notes.length, 2);
+  assert.match(notes[1], /more media than one turn can carry/);
+});
+
+test("the unreadable item lands an honest note instead of pixels", () => {
+  const { rows } = turnMediaRowsOf([{ mediaId: "med_x", kind: null, unreadable: true, reason: "E_MEDIA_UNDECODABLE" }]);
+  assert.deepEqual(rows, []);
+  const notes = visionNotesOf({ unread: [{ postId: POST_ID, reason: "E_MEDIA_UNDECODABLE" }] });
+  assert.match(notes[0], /could not be read \(E_MEDIA_UNDECODABLE\)/);
+  assert.match(notes[0], /describe nothing you did not actually see/);
+});
+
+/* ---- the wire: both protocol shapes carry the payload ------------------- */
+
+function ndjsonFetch(lines) {
+  const seen = [];
+  const fetchImpl = async (url, init) => {
+    seen.push({ url: String(url), body: JSON.parse(init.body) });
+    const chunks = [...lines];
+    return { ok: true, body: (async function* () { for (const line of chunks) yield line + "\n"; })(), json: async () => JSON.parse(chunks.at(-1) ?? "{}") };
+  };
+  return { seen, fetchImpl };
+}
+
+test("the local-server wire: media rides the member message row as base64 images", async () => {
+  const rows = [
+    { _id: "endpoint_ref", serviceAddress: "http://127.0.0.1:0", credentialRef: null },
+  ];
+  const endpoints = { findOne: async (q) => ({ ...rows[0], _id: q._id }) };
+  const { fetchImpl, seen } = ndjsonFetch([JSON.stringify({ message: { content: "a rowboat", role: "assistant" }, done: true })]);
+  const providers = createHubInferenceProviders({ endpoints, fetchImpl });
+  await providers["local-server"].complete({
+    modelId: "glm-5.3",
+    endpointRef: "endpoint_ref",
+    messages: [
+      { role: "system", content: "laws" },
+      { role: "user", content: "what's in this photo?" },
+    ],
+    media: [{ mime: "image/jpeg", imageBase64: "aGk=" }],
+  });
+  const messages = seen[0].body.messages;
+  assert.deepEqual(messages[1].images, ["aGk="], "Ollama-class: the row's images array carries the base64 payload");
+});
+
+test("the openai-spec wire: media rides the member message row as content parts", async () => {
+  const endpoints = { findOne: async (q) => ({ _id: q._id, serviceAddress: "http://127.0.0.1:0", credentialRef: null }) };
+  const seen = [];
+  const fetchImpl = async (url, init) => {
+    seen.push({ url: String(url), body: JSON.parse(init.body) });
+    return { ok: true, body: (async function* () { yield `data: ${JSON.stringify({ choices: [{ delta: { content: "" } }] })}\n` })(), json: async () => ({ choices: [{ message: { content: "a rowboat" }, finish_reason: "stop" }] }) };
+  };
+  const providers = createHubInferenceProviders({ endpoints, fetchImpl });
+  await providers["openai-spec"].complete({
+    modelId: "gpt-6",
+    endpointRef: "endpoint_ref",
+    messages: [
+      { role: "system", content: "laws" },
+      { role: "user", content: "what's in this photo?" },
+    ],
+    media: [
+      { mime: "image/webp", imageBase64: "aGk=" },
+      { mime: "image/jpeg", imageBase64: "eWVw" },
+    ],
+  });
+  const content = seen[0].body.messages[1].content;
+  assert.equal(content[0].type, "text");
+  assert.deepEqual(content[1], { type: "image_url", image_url: { url: "data:image/webp;base64,aGk=" } });
+  assert.deepEqual(content[2], { type: "image_url", image_url: { url: "data:image/jpeg;base64,eWVw" } });
+});

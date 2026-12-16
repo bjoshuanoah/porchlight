@@ -369,6 +369,28 @@ export class PostService {
     return { postId, networkId: session.networkId, did: session.did, deviceId: session.deviceId, mediaIds: [...(post.mediaRefs ?? [])] };
   }
 
+  /**
+   * PORCH-209 (vision on referenced media): the agent-vision read of one
+   * referenced post as the acting member — the SAME member-read gates as
+   * `get()` carry, member-scoped, never a special agent path: origin
+   * containment (a post of another origin simply does not exist here) and
+   * group visibility (a private-group post a non-member asks for reads the
+   * same way). Sight rides the delegation law: when the member cannot see
+   * the post, the read refuses exactly as it does for the member's own UI,
+   * and nothing resolves.
+   * @returns {Promise<{ postId: string, mediaIds: string[] }>}
+   */
+  async readVisionPost({ networkId, did, postId } = {}) {
+    if (typeof postId !== "string" || postId.length === 0) {
+      throw typedError("E_POST_NOT_FOUND", POST_MESSAGES.E_POST_NOT_FOUND);
+    }
+    const post = await this.posts.findOne({ _id: postId });
+    if (!post || post.originNetworkId !== networkId || !(await this.#visibleTo(post, did))) {
+      throw typedError("E_POST_NOT_FOUND", POST_MESSAGES.E_POST_NOT_FOUND);
+    }
+    return { postId: post._id, mediaIds: [...(post.mediaRefs ?? [])] };
+  }
+
   /** List the origin network's posts, newest first (base timeline read), with
    *  group posts the viewer does not hold membership in removed (PORCH-068
    *  ac-2, refined: delivery is membership-gated for both visibilities). */

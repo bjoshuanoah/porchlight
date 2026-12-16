@@ -14,6 +14,7 @@ import { GroupService } from "./services/group.service.js";
 import { RankingService, normalizeRankingConfig } from "./services/ranking.service.js";
 import { FeedService } from "./services/feed.service.js";
 import { createSocialConnectorSurface } from "./services/agent-connector-surface.js";
+import { createVisionMediaSurface } from "./services/vision-media.service.js";
 import { MediaService } from "./services/media.service.js";
 import { LinkPreviewService } from "./services/link-preview.service.js";
 import { ExportService } from "./services/export.service.js";
@@ -410,6 +411,19 @@ export function assembleSocialModule(store, options = {}) {
     feed: feedService,
     tombstones,
   });
+  // PORCH-209 (vision on referenced media): the vision media surface — the
+  // member-scoped read path behind the agent's turn-time media resolution.
+  // The post read runs through PostService's own member gates and the media
+  // read through the pipeline's own serving law (rendition images, playable
+  // video bytes sampled to frames); a member who cannot see the post
+  // resolves nothing. One audited row with agent attribution per resolved
+  // post read — the same audit family the connector surface lands.
+  const visionMediaSurface = createVisionMediaSurface({
+    membership: membershipService,
+    posts: postService,
+    media: mediaService,
+    audit: auditService,
+  });
   // Emoji usage memory (PORCH-120): constructed before the interaction
   // service — the reaction add path records into it, the usage read route
   // serves from it.
@@ -583,6 +597,10 @@ export function assembleSocialModule(store, options = {}) {
     // module's social connector tools ride; reads ride the module's own
     // service verticals, audit lands with agent attribution).
     agentConnectorSurface,
+    // PORCH-209: the vision media surface of record (the seam the agent
+    // module's turn-time media resolution rides; one member-scoped read per
+    // member-referenced post, audit lands with agent attribution).
+    visionMediaSurface,
     mediaService,
     mediaVolume: volumeService,
     // PORCH-070: the pipeline's blob store, late-bound by the hub router to

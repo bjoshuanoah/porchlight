@@ -298,7 +298,47 @@ function chatMessages(call, flavor = "openai-spec") {
     if (projectedRole === "assistant") assistantIndex = out.length - 1;
   }
   attach();
+  attachTurnMedia(out, mediaOf(call), flavor);
   return out;
+}
+
+/**
+ * The turn's vision payload (PORCH-209) projects onto the turn's member
+ * message row: the images the member brought into the conversation through
+ * referenced posts ride AS prompt content beside the message text. Both
+ * wire protocols take base64 pixel payloads, each in its own shape:
+ *
+ * - openai-spec: the row's content becomes a text part plus image_url
+ *   parts (data URIs); the protocol's multimodal content-parts array.
+ * - local-server (Ollama-class /api/chat): the row gains `images`, its
+ *   array of base64 strings per message.
+ *
+ * No media row is ever emitted for a system/assistant row: media attaches
+ * to the member's own turn. When the assembled context carries no user row
+ * (a trigger turn never carries media), the payload drops without error.
+ */
+function mediaOf(call) {
+  return Array.isArray(call?.media) ? call.media.filter((m) => m && typeof m.imageBase64 === "string" && m.imageBase64.length > 0) : [];
+}
+
+function attachTurnMedia(rows, media, flavor) {
+  if (!Array.isArray(media) || media.length === 0) return;
+  let userIndex = -1;
+  for (let i = rows.length - 1; i >= 0; i -= 1) {
+    if (rows[i]?.role === "user") {
+      userIndex = i;
+      break;
+    }
+  }
+  if (userIndex === -1) return;
+  if (flavor === "local-server") {
+    rows[userIndex].images = [...(rows[userIndex].images ?? []), ...media.map((m) => m.imageBase64)];
+    return;
+  }
+  rows[userIndex].content = [
+    { type: "text", text: rows[userIndex].content },
+    ...media.map((m) => ({ type: "image_url", image_url: { url: `data:${typeof m.mime === "string" && m.mime ? m.mime : "image/jpeg"};base64,${m.imageBase64}` } })),
+  ];
 }
 
 /** OpenAI tool call → the runtime's {name, args} shape (arguments parse or the turn refuses — never a silent drop). */

@@ -1136,6 +1136,11 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       // audit family with agent attribution) — absent when the hub serves
       // no social surfaces, and the family never registers then.
       socialSurface: socialModule ? socialModule.agentConnectorSurface : undefined,
+      // PORCH-209: the vision media surface — the turn-time media resolution
+      // step rides the social module's OWN member-scoped read path (one read
+      // per member-referenced post; absent when the hub serves no social
+      // surfaces, and referenced posts resolve nothing then).
+      visionMedia: socialModule ? socialModule.visionMediaSurface : undefined,
       // PORCH-201: the assembled jobs surface (the ONE engine: the agent's
       // job tools, the fire wire, and the completion surface all ride it).
       jobs: jobsModule,

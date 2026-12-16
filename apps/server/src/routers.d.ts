@@ -92,6 +92,8 @@ declare module "@porchlight/social" {
     auditService: AuditService;
     /** PORCH-193: the agent connector surface the social connector tools ride (reads ride the module's service verticals; audit lands with agent attribution). */
     agentConnectorSurface: Record<string, unknown>;
+    /** PORCH-209: the vision media surface the turn-time media resolution rides (one member-scoped read per member-referenced post; audit lands with agent attribution). */
+    visionMediaSurface: Record<string, unknown>;
     groupService: GroupService;
     postService: PostService;
     interactionService: InteractionService;
@@ -943,6 +945,8 @@ declare module "@porchlight/agent" {
       homeSurface?: Record<string, unknown>;
       /** PORCH-193: the social module's agent connector surface — the social connector family's injected seam (absent → the family never registers). */
       socialSurface?: Record<string, unknown>;
+      /** PORCH-209: the social module's vision media surface — the turn-time media resolution step's member-scoped read path (absent → referenced posts resolve nothing and the turn says so honestly). */
+      visionMedia?: Record<string, unknown>;
       /** PORCH-151: the per-member storage seam behind migration imports. */
       migrationBackend?: KeyValueBackend;
       /** PORCH-165: the per-member storage seam behind the conversation history; absent → fail closed (E_STORE_NOT_CONFIGURED). */
