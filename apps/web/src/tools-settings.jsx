@@ -15,9 +15,9 @@ import { Alert, Box, Button, Chip, CircularProgress, Paper, Stack, Switch, Typog
 import DownloadOutlined from "@mui/icons-material/DownloadOutlined";
 import RefreshOutlined from "@mui/icons-material/RefreshOutlined";
 import {
-	activityLine,
 	dependencyLine,
 	installDependencyOf,
+	latestActivityLine,
 	provisionStatusLine,
 	toolRowState,
 } from "./tools-settings.js";
@@ -65,7 +65,7 @@ function ToolRow({ row, busy, provisionRunning, onFlip, onInstall }) {
 					</Stack>
 					<Typography variant="body2" color="text.secondary">{row?.capabilityLine ?? ""}</Typography>
 					<Typography variant="caption" color="text.secondary" data-testid="tool-family-activity">
-						{(row?.recentActivity ?? []).map((activity) => activityLine(activity)).join(" · ")}
+						{latestActivityLine(row)}
 					</Typography>
 				</Box>
 				<Typography variant="body2" sx={{ color: state.severity === "error" ? "error.main" : state.severity === "warning" ? "warning.main" : "text.secondary", flex: 1 }}

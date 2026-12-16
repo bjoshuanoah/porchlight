@@ -13,6 +13,7 @@ import {
 	activityLine,
 	dependencyLine,
 	installDependencyOf,
+	latestActivityLine,
 	provisionStatusLine,
 	toolRowState,
 	familyTimeCopy,
@@ -65,10 +66,42 @@ test("the dependency line is the hub's own reason verbatim; provisioned rows car
 	assert.match(dependencyLine(missingRow({ dependency: { state: "missing", reason: null } })), /Install to provision/);
 });
 
-test("recent-activity lines name the verb, the actor, and the time — never an anonymous change", () => {
-	assert.match(activityLine({ type: "gate-flip", by: "did:porch:owner", at: "2026-12-15T10:00:00.000Z", outcome: "recorded" }), /^Gate flipped by did:porch:owner · 2026-12-15 10:00 UTC$/);
-	assert.match(activityLine({ type: "install", by: null, at: "2026-12-15T11:00:00.000Z", outcome: "failed" }), /^Install failed by the owner · 2026-12-15 11:00 UTC$/);
-	assert.match(activityLine({ type: "install", by: "did:porch:owner", at: null, outcome: "succeeded" }), /^Install ran by did:porch:owner$/);
+test("the latest-status line renders the newest row only — display names, never DIDs, no run-on history", () => {
+	// A gate flip names the actor resolved hub-side (a display name of
+	// record, never a DID) and the time.
+	assert.equal(
+		activityLine({ type: "gate-flip", by: "Brian Noah", at: "2026-12-15T10:00:00.000Z", outcome: "recorded" }),
+		"Gate flipped by Brian Noah · 2026-12-15 10:00 UTC",
+	);
+	// A failed install keeps the pattern of record with the resolved name.
+	assert.equal(
+		activityLine({ type: "install", by: "Brian Noah", at: "2026-12-15T11:00:00.000Z", outcome: "failed" }),
+		"Install failed by Brian Noah · 2026-12-15 11:00 UTC",
+	);
+	// A null actor is the hub's own boot/setup attribution — never a DID.
+	assert.equal(
+		activityLine({ type: "install", by: null, at: "2026-12-15T11:00:00.000Z", outcome: "failed" }),
+		"Install failed by the hub · 2026-12-15 11:00 UTC",
+	);
+	// A successful install renders the provisioned status itself — the
+	// stamp is the status, no actor line invented.
+	assert.equal(activityLine({ type: "install", by: "Brian Noah", at: "2026-12-15T13:00:00.000Z", outcome: "succeeded" }), "Provisioned 2026-12-15 13:00 UTC.");
+});
+
+test("latestActivityLine rides the newest row and never duplicates the provisioned stamp", () => {
+	// The newest row only: an older flip beneath a newer flip never renders.
+	assert.equal(
+		latestActivityLine({ dependency: null, recentActivity: [
+			{ type: "gate-flip", by: "Brian Noah", at: "2026-12-15T12:00:00.000Z", outcome: "recorded" },
+			{ type: "gate-flip", by: "Ada", at: "2026-12-15T10:00:00.000Z", outcome: "recorded" },
+		] }),
+		"Gate flipped by Brian Noah · 2026-12-15 12:00 UTC",
+	);
+	// A provisioned family whose latest row is the provisioning success
+	// hides the line: "Provisioned <time>." already rides the dependency
+	// line — the status never renders twice.
+	assert.equal(latestActivityLine(provisionedRow({ recentActivity: [{ type: "install", by: "Brian Noah", at: "2026-12-15T13:00:00.000Z", outcome: "succeeded" }] })), "");
+	assert.equal(latestActivityLine(missingRow()), "");
 });
 
 test("the provisioning status copy names the run, the live flip, and the failure's retry", () => {
@@ -102,6 +135,10 @@ test("the component wiring pins: the ONE read, the ONE gate write path, and the 
 	// The poll rides the surface's own provision status (the ONE read).
 	assert.match(component, /loadToolSurface/);
 	assert.match(component, /setInterval\(\(\) => void read\(\), 1000\)/);
+	// The activity line is the latest status of record (no run-on audit
+	// chain) with the hub-resolved display names — never a DID.
+	assert.match(component, /latestActivityLine\(row\)/);
+	assert.doesNotMatch(component, /did:porch:/);
 	// The gate write and the provision write ride the actions' named paths.
 	assert.match(component, /actions\.setToolGate\(row\.toolKey, checked\)/);
 	assert.match(component, /actions\.provisionToolDependency\(dependency\)/);

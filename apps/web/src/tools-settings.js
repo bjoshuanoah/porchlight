@@ -34,14 +34,41 @@ export function dependencyLine(row) {
 	return dependency.state === "failed" ? "Provisioning failed — Install to try again." : "Not provisioned yet — Install to provision it.";
 }
 
-/** The one recent-activity line for a flip or install row (the audit rows'
- * own actor and time; the outcome rides the verb). */
+/** The one recent-activity line — the family's LATEST status (the owner's
+ * cleanup ruling, Dec 16 2026: no run-on audit history, just the latest
+ * status). A successful install renders the provisioned status itself (no
+ * actor: the stamp is the status); a failure keeps the pattern of record
+ * ("Install failed by <name>") with the hub-resolved display name; a gate
+ * flip names who flipped. The hub resolves the actor at the seam — this
+ * line never renders a DID. */
 export function activityLine(activity) {
 	const row = activity ?? {};
-	const actor = typeof row.by === "string" && row.by.length > 0 ? row.by : "the owner";
-	const when = row.at ? familyTimeCopy(row.at) : "";
-	const verb = row.type === "install" ? (row.outcome === "failed" ? "Install failed" : "Install ran") : row.outcome === "recorded" ? "Gate flipped" : "Gate change";
-	return `${verb} by ${actor}${when ? ` · ${when}` : ""}`;
+	const when = row.at ? ` · ${familyTimeCopy(row.at)}` : "";
+	if (row.type === "install") return row.outcome === "failed" ? `Install failed by ${actorLabel(row.by)}${when}` : `Provisioned ${familyTimeCopy(row.at)}.`;
+	return `${row.outcome === "recorded" ? "Gate flipped" : "Gate change"} by ${actorLabel(row.by)}${when}`;
+}
+
+/** The actor label of record: the hub sends the resolved display name;
+ * a null actor is the hub's own boot/setup attribution ("the hub") —
+ * never a DID, never an invented stand-in. */
+function actorLabel(by) {
+	if (typeof by !== "string" || by.length === 0) return "the hub";
+	return by;
+}
+
+/** The row's latest-status line: the newest audit row only, or "" when
+ * there is no line to render (e.g. an install that provisioned the family
+ * — its "Provisioned <time>." stamp IS the dependency line's status, never
+ * a duplicate). */
+export function latestActivityLine(row) {
+	const latest = (Array.isArray(row?.recentActivity) ? row.recentActivity : [])[0] ?? null;
+	if (!latest) return "";
+	// A successful install never rides the line: the dependency stamp IS
+	// the provisioned status ("Provisioned <time>." on the dependency line),
+	// never a duplicate — and never a provisioned claim when the manifest
+	// says otherwise.
+	if (latest.type === "install" && latest.outcome !== "failed") return "";
+	return activityLine(latest);
 }
 
 /** The provisioning-run status line beside the rows (the poll's read):
