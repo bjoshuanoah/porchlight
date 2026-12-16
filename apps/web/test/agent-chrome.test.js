@@ -175,7 +175,11 @@ test("ac-3: the projects panel renders the member's projects with their member-a
       { id: "s1", label: "Deck quote" }, { id: "s2", label: null }, { id: "s3", label: "Groceries" },
     ],
     loading: false, error: "", busy: null,
-    onCreate: () => {}, onMoveConversation: () => {}, onOpenConversation: () => {}, onReload: () => {},
+    onCreate: () => {}, onMoveConversation: () => {}, onOpenConversation: () => {},
+    onStartConversation: () => {}, onReload: () => {},
+    // Sections minimize by default (PORCH-222 follow-up, Dec 16); this
+    // anatomy assertions render ride the controlled expansion.
+    expandedIds: ["memberproject_1", "general"],
   }));
   assert.match(html, /data-testid="projects-project-row"/, "the member's project renders in the panel");
   assert.match(html, /Lakeside reno/, "the project renders by its name");

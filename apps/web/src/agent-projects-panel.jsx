@@ -26,7 +26,7 @@
 // service unfiles the conversation from every other project.
 // View + download ride every workspace row (the private-eyes sweep law).
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Alert, Box, Button, CircularProgress, IconButton, Menu, MenuItem, Stack, TextField, Typography } from "@mui/material";
 import AddOutlined from "@mui/icons-material/AddOutlined";
 import MoreVert from "@mui/icons-material/MoreVert";
@@ -142,8 +142,12 @@ function FolderBranch({ node, depth = 0, openByDefault = true, onFileAction }) {
 
 /** One compact membership row: clickable (opens the conversation through
  * the deep-link family), draggable (the re-file affordance), its small
- * hover kebab carrying the move actions. */
-function ProjectConversationRow({ row, projects, currentId, busy, onOpen, onMove }) {
+ * hover kebab carrying the move actions. The row the member is viewing
+ * right now (the surface's open conversation) carries the highlight of
+ * record — the active row renders visually distinct wherever it lives
+ * in the panel (Brian, Dec 16, live use: "make sure that the current
+ * conversation is highlighted when viewing it from the projects tab"). */
+function ProjectConversationRow({ row, projects, currentId, active = false, busy, onOpen, onMove }) {
   const [rowMenu, setRowMenu] = useState(null);
   const disabled = Boolean(busy);
   return (
@@ -154,6 +158,8 @@ function ProjectConversationRow({ row, projects, currentId, busy, onOpen, onMove
       justifyContent="space-between"
       data-testid="projects-conversation-row"
       data-conversation-id={row.id}
+      data-active={active ? "true" : undefined}
+      aria-current={active ? "true" : undefined}
       draggable={!disabled}
       onDragStart={(event) => {
         event.dataTransfer.setData("text/plain", row.id);
@@ -166,7 +172,10 @@ function ProjectConversationRow({ row, projects, currentId, busy, onOpen, onMove
       sx={KEBAB_REVEAL}
     >
       <Typography variant="body2"
-        sx={{ fontSize: "0.8rem", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", cursor: "pointer" }}>
+        sx={{ fontSize: "0.8rem",
+          ...(active ? { fontWeight: 600 } : {}),
+          color: active ? "primary.main" : "inherit",
+          minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", cursor: "pointer" }}>
         {rowTitle(row)}
       </Typography>
       <IconButton
@@ -249,14 +258,29 @@ function AddConversationPicker({ conversations, membersOf, busy, onPick }) {
  * clickable conversation rows, and the section's workspace browser. A
  * drop target: dragging a conversation here re-files it through the ONE
  * audited membership move (projectId null for General = the unfiled
- * group).
+ * group). Sections minimize by default (Brian, Dec 16, live use:
+ * "Projects should be minimized by default"): the chevron-titled header
+ * toggles the body — rows, "+ conversation" affordance, browser — open
+ * or closed; the expansion is the panel's controlled state so the
+ * section the member is working in opens with it. The "+ conversation"
+ * affordance (Brian, Dec 16, live use) starts a NEW conversation filed
+ * into this section through the audited move — bottom of each project;
+ * the top of General (the "at the top of the general project" CTA).
  */
-function ProjectSection({ project, conversations, mirrorBucket, busy, onPick, onMove, onOpen, onFileAction, testids }) {
+function ProjectSection({ project, conversations, mirrorBucket, busy, onPick, onMove, onOpen, onStart, onFileAction, open = false, onToggle = null, addCtaPosition = "bottom", activeId = null, testids }) {
   const [projectMenu, setProjectMenu] = useState(null);
   const [picking, setPicking] = useState(false);
   const [draggedOver, setDraggedOver] = useState(false);
   const membersOf = Array.isArray(project.members) ? project.members : [];
   const disabled = Boolean(busy);
+  const startHere = () => onStart?.(project.id ?? null);
+  const addCta = typeof onStart === "function" ? (
+    <Button size="small" disabled={disabled} data-testid={testids.addCta}
+      onClick={startHere}
+      sx={{ textTransform: "none", fontSize: "0.78rem", color: "text.secondary", justifyContent: "flex-start", px: 0.75, minWidth: 0, bgcolor: "transparent", boxShadow: "none" }}>
+      + conversation
+    </Button>
+  ) : null;
   return (
     <Box
       data-testid={testids.section}
@@ -289,9 +313,16 @@ function ProjectSection({ project, conversations, mirrorBucket, busy, onPick, on
       }}
     >
       <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ ...KEBAB_REVEAL, minWidth: 0 }}>
-        <Typography variant="subtitle2" sx={{ fontWeight: 600, fontSize: "0.85rem", display: "flex", alignItems: "center", gap: 0.5, minWidth: 0 }}>
-          <WorkspacesOutlined sx={{ fontSize: "1rem", color: "text.secondary" }} /> {project.name}
-        </Typography>
+        <Stack direction="row" alignItems="center" spacing={0.25} data-testid={testids.toggle}
+          onClick={(event) => { event.stopPropagation(); onToggle?.(); }}
+          sx={{ cursor: "pointer", userSelect: "none", minWidth: 0, py: "2px" }}>
+          {open
+            ? <ExpandMoreOutlined sx={{ fontSize: "1rem", color: "text.secondary" }} />
+            : <ChevronRightOutlined sx={{ fontSize: "1rem", color: "text.secondary" }} />}
+          <Typography variant="subtitle2" sx={{ fontWeight: 600, fontSize: "0.85rem", display: "flex", alignItems: "center", gap: 0.5, minWidth: 0 }}>
+            <WorkspacesOutlined sx={{ fontSize: "1rem", color: "text.secondary" }} /> {project.name}
+          </Typography>
+        </Stack>
         <IconButton
           className="projects-kebab"
           size="small"
@@ -319,45 +350,91 @@ function ProjectSection({ project, conversations, mirrorBucket, busy, onPick, on
           </MenuItem>
         </Menu>
       </Stack>
-      {membersOf.length === 0 ? (
-        <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.25, fontSize: "0.8rem" }} data-testid={testids.empty}>
-          No conversations here yet — drag one onto {project.name}, or ask your agent to file one.
-        </Typography>
-      ) : (
-        <Stack sx={{ mt: 0.25 }}>
-          {membersOf.map((row) => (
-            <ProjectConversationRow key={row.id} row={row} projects={project.others ?? []} currentId={project.id ?? null}
-              busy={busy} onOpen={onOpen} onMove={onMove} />
-          ))}
-        </Stack>
-      )}
-      {picking && (
-        <Box sx={{ pl: 1.5 }} data-testid={testids.addPicker}>
-          <Typography variant="caption" sx={{ color: "text.secondary" }}>Add a conversation to {project.name}</Typography>
-          <AddConversationPicker conversations={conversations} membersOf={membersOf} busy={busy}
-            onPick={(conversationId) => { setPicking(false); onPick?.(conversationId); }} />
-        </Box>
-      )}
-      {mirrorBucket.length > 0 && (
-        <Box sx={{ mt: 0.75, pl: 0.5 }} data-testid={testids.browser}>
-          <FolderBranch node={fileTreeOf(mirrorBucket)} onFileAction={onFileAction} />
-        </Box>
+      {open && (
+        <>
+          {addCtaPosition === "top" && addCta}
+          {membersOf.length === 0 ? (
+            <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.25, fontSize: "0.8rem" }} data-testid={testids.empty}>
+              No conversations here yet — drag one onto {project.name}, or ask your agent to file one.
+            </Typography>
+          ) : (
+            <Stack sx={{ mt: 0.25 }}>
+              {membersOf.map((row) => (
+                <ProjectConversationRow key={row.id} row={row} projects={project.others ?? []} currentId={project.id ?? null}
+                  active={row.id === activeId}
+                  busy={busy} onOpen={onOpen} onMove={onMove} />
+              ))}
+            </Stack>
+          )}
+          {picking && (
+            <Box sx={{ pl: 1.5 }} data-testid={testids.addPicker}>
+              <Typography variant="caption" sx={{ color: "text.secondary" }}>Add a conversation to {project.name}</Typography>
+              <AddConversationPicker conversations={conversations} membersOf={membersOf} busy={busy}
+                onPick={(conversationId) => { setPicking(false); onPick?.(conversationId); }} />
+            </Box>
+          )}
+          {mirrorBucket.length > 0 && (
+            <Box sx={{ mt: 0.75, pl: 0.5 }} data-testid={testids.browser}>
+              <FolderBranch node={fileTreeOf(mirrorBucket)} onFileAction={onFileAction} />
+            </Box>
+          )}
+          {addCtaPosition === "bottom" && addCta}
+        </>
       )}
     </Box>
   );
+}
+
+/** The section the member is currently working in: the open
+ * conversation's owning project ("memberproject_1"), "general" for an
+ * unfiled conversation, null when nothing is open (or the id matches no
+ * row the panel carries). Read-time resolution over the member's own
+ * panels — nothing mints, nothing re-files. */
+function activeSectionOf(activeId, rows, conversationRows) {
+  if (!activeId) return null;
+  for (const project of rows) {
+    const members = Array.isArray(project.conversations) ? project.conversations : [];
+    if (members.some((member) => member?.id === activeId)) return String(project.id);
+  }
+  return conversationRows.some((row) => row?.id === activeId) ? "general" : null;
 }
 
 /**
  * The combined projects + workspace panel of record. Refusals render
  * verbatim in the panel's error row; every write rides the section
  * callbacks the surface wires (all of them the audited membership move
- * or the create vertical).
+ * or the create vertical). Sections minimize by default (Brian, Dec 16,
+ * live use): "Projects should be minimized by default" — the expansion
+ * is uncontrolled state seeded from the open conversation (the section
+ * the member is working in opens with it; the highlight of record is
+ * visible without hunting), resynced when the active conversation
+ * changes; `expandedIds` overrides it (controlled, for deep-link and
+ * render consumers). "+ conversation" starts a NEW conversation filed
+ * into the section through the audited move — bottom of each project,
+ * top of General.
  */
-export function ProjectsPanel({ projects = null, conversations = [], mirror = null, loading = false, error = "", busy = null, onCreate = null, onMoveConversation = null, onOpenConversation = null, onReload = null, onFileAction = null }) {
+export function ProjectsPanel({ projects = null, conversations = [], mirror = null, loading = false, error = "", busy = null, onCreate = null, onMoveConversation = null, onOpenConversation = null, onStartConversation = null, onReload = null, onFileAction = null, activeId = null, expandedIds = null }) {
   const [creating, setCreating] = useState(false);
   const [draft, setDraft] = useState("");
   const rows = Array.isArray(projects) ? projects : [];
   const conversationRows = Array.isArray(conversations) ? conversations : [];
+
+  // The minimized-by-default expansion state of record: keyed by section
+  // (String(project.id), or "general" for the unfiled group). Seeded with
+  // the ACTIVE conversation's section (the working context opens with
+  // the member); toggling is local; a controlled `expandedIds` carries
+  // its Set verbatim when provided.
+  const activeSectionKey = activeSectionOf(activeId, rows, conversationRows);
+  const [expandedState, setExpandedState] = useState(() => new Set(activeSectionKey ? [activeSectionKey] : []));
+  useEffect(() => {
+    setExpandedState(new Set(activeSectionKey ? [activeSectionKey] : []));
+  }, [activeSectionKey]);
+  const expanded = Array.isArray(expandedIds) ? new Set(expandedIds.map(String)) : expandedState;
+  const toggleSection = (key) => setExpandedState((prev) => {
+    const next = new Set(prev);
+    if (next.has(key)) next.delete(key); else next.add(key);
+    return next;
+  });
 
   // The unfiled group of record: the member's conversations belonging to
   // no project ("conversations automatically go into general" — the
@@ -453,7 +530,12 @@ export function ProjectsPanel({ projects = null, conversations = [], mirror = nu
                     onPick={(conversationId) => onMoveConversation?.(conversationId, project.id)}
                     onMove={onMoveConversation}
                     onOpen={onOpenConversation}
+                    onStart={onStartConversation}
                     onFileAction={onFileAction}
+                    open={expanded.has(String(project.id))}
+                    onToggle={() => toggleSection(String(project.id))}
+                    addCtaPosition="bottom"
+                    activeId={activeId}
                     testids={{
                       section: "projects-project-row",
                       menu: "projects-project-menu",
@@ -462,6 +544,8 @@ export function ProjectsPanel({ projects = null, conversations = [], mirror = nu
                       addPicker: "projects-add-picker",
                       empty: "projects-project-empty",
                       browser: "projects-project-browser",
+                      toggle: "projects-project-toggle",
+                      addCta: "projects-project-add-cta",
                     }}
                   />
                 );
@@ -485,7 +569,12 @@ export function ProjectsPanel({ projects = null, conversations = [], mirror = nu
                 onPick={(conversationId) => onMoveConversation?.(conversationId, null)}
                 onMove={onMoveConversation}
                 onOpen={onOpenConversation}
+                onStart={onStartConversation}
                 onFileAction={onFileAction}
+                open={expanded.has("general")}
+                onToggle={() => toggleSection("general")}
+                addCtaPosition="top"
+                activeId={activeId}
                 testids={{
                   section: "projects-unfiled-row",
                   menu: "projects-unfiled-menu",
@@ -494,6 +583,8 @@ export function ProjectsPanel({ projects = null, conversations = [], mirror = nu
                   addPicker: "projects-unfiled-add-picker",
                   empty: "projects-unfiled-empty",
                   browser: "projects-unfiled-browser",
+                  toggle: "projects-unfiled-toggle",
+                  addCta: "projects-unfiled-add-cta",
                 }}
               />
             </>
