@@ -176,13 +176,17 @@ export function createAgentActions({ active } = {}) {
     }),
     deleteJob: (jobId) => request(connection(), `jobs/${enc(jobId)}`, { method: "DELETE" }),
 
-    // PORCH-174: agent personality, member-shaped — the plain editor's read
-    // and the ONE write path (the guided flow's confirm and this editor's
-    // save both ride it). The latest versioned instance applies live; no
-    // second mechanism, no admin path.
+    // PORCH-174 → PORCH-210: agent personality, member-shaped — the
+    // per-key editor's read and the ONE write path (the confirmed KVP set
+    // serializing into the newest versioned instance; the guided flow's
+    // confirm rides the audited update_my_personality tool over the same
+    // seam). The latest applies live; no second mechanism, no admin path.
     loadPersonality: () => request(connection(), "agent/me/personality"),
-    savePersonality: ({ description, guidance } = {}) => request(connection(), "agent/me/personality", {
-      method: "PUT", body: JSON.stringify({ description: String(description ?? ""), ...(Array.isArray(guidance) ? { guidance: guidance.map(String) } : {}) }),
+    savePersonality: ({ keys } = {}) => request(connection(), "agent/me/personality", {
+      method: "PUT",
+      body: JSON.stringify({
+        keys: (Array.isArray(keys) ? keys : []).map((row) => ({ key: String(row?.key ?? ""), value: String(row?.value ?? "") })),
+      }),
     }),
 
     // PORCH-182: the topic tri-state curation of record — remember (promote

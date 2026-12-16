@@ -279,8 +279,15 @@ export class GovernanceController {
       // record); the roster projection carries no description field of
       // its own either way.
       const requested = typeof req.query?.include === "string" ? req.query.include : (typeof req.query?.fields === "string" ? req.query.fields : null);
-      if (requested && requested.split(",").some((field) => field.trim().toLowerCase() === "description")) {
+      // PORCH-210 (pair 8, privacy): no owner read path exists for a
+      // member's agent personality profile either — an owner read attempt
+      // through the roster surface refuses plainly (the refusal of record).
+      const fields = new Set((requested ?? "").split(",").map((field) => field.trim().toLowerCase()));
+      if (fields.has("description")) {
         throw this.agents.ownerDescriptionRefusal();
+      }
+      if (fields.has("personality")) {
+        throw this.agents.ownerPersonalityRefusal();
       }
       return this.roster.list({ actorDid: did, isAdmin: await this.assignments.resolvesAdmin(did) });
     });

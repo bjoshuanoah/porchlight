@@ -338,13 +338,16 @@ test("member agent settings expose rename, personality, and only genuine model c
       { profileId: "p-kids", name: "Kids", providerClass: "native-mlx", modelId: "gemma4:e2b-mlx" },
       { profileId: "p-glm", name: "GLM", providerClass: "local-server", modelId: "glm-5" },
     ],
-    personality: { personality: { description: "Warm and direct.", guidance: ["Keep it brief."], version: 1 } },
+    // PORCH-210: the personality read is the key-value set (per-key editor).
+    personality: { personality: { keys: [{ key: "Tone", value: "Warm and direct." }, { key: "Humor level", value: "7/10." }], version: 1 } },
   };
   const multiple = render(surfaces.MemberAgentSettings, { initial });
   assert.match(multiple, /Agent name/);
   assert.match(multiple, /Save name/);
   assert.match(multiple, /Agent personality/);
-  assert.match(multiple, /How your agent talks/);
+  assert.match(multiple, /Tone/);
+  assert.match(multiple, /Warm and direct\./);
+  assert.match(multiple, /Add key/);
   assert.match(multiple, /Save personality/);
   assert.match(multiple, /Model/);
   assert.match(multiple, /Kids/);

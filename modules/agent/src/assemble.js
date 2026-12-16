@@ -36,6 +36,7 @@ import { createJobsTools } from "./tools/jobs-tools.js";
 import { ToolRegistry, toolContractImplementation } from "@porchlight/agent-runtime";
 import { createGatedTool } from "./tools/gates.js";
 import { createIdentityTools } from "./tools/identity-tools.js";
+import { createPersonalityTools } from "./tools/personality-tools.js";
 import { createBackboneTools } from "./tools/backbone-tools.js";
 import { BackboneService } from "./services/backbone.service.js";
 import { HeartbeatService } from "./services/heartbeat.service.js";
@@ -364,6 +365,17 @@ export function assembleAgentModule(store, options = {}) {
   for (const impl of createIdentityTools({ agents, emit: options.conversationEmit ?? null })) {
     sharedRegistry.register(impl);
   }
+  // PORCH-210 (pair 8): the personality profile tool family —
+  // update_my_personality rides the registry verbatim: always-declared core
+  // tooling (identity-adjacent — never owner-gated, never egress-class), the
+  // guided definition flow's confirmation path, every write audited with
+  // agent attribution and fanned as the brief in-conversation notice. The
+  // profile service is lazily wired (it needs the conversation machinery);
+  // a turn's execution resolves it through the getter.
+  let memberPersonality = null;
+  for (const impl of createPersonalityTools({ personality: () => memberPersonality, emit: options.conversationEmit ?? null })) {
+    sharedRegistry.register(impl);
+  }
   // PORCH-205 (pair 10): the backbone tool family — todo_create,
   // todo_update, goal_propose, goal_achieve, goal_abandon ride the registry
   // verbatim (the agent's own records: always-declared core tooling, never
@@ -569,7 +581,7 @@ export function assembleAgentModule(store, options = {}) {
   // and the ONE versioned-instance write path (the guided flow's confirm
   // and the plain editor's save) over the conversation's ONE runtime; the
   // internal word of record renders nowhere member-side (source-pinned).
-  const memberPersonality = new MemberPersonalityService({
+  memberPersonality = new MemberPersonalityService({
     conversations: conversationService,
     agents,
     audit,

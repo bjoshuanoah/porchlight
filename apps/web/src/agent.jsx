@@ -1567,19 +1567,20 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
 
 
 /**
- * PORCH-174: the plain editor of record — Settings shows the member's
- * agent's current personality in plain language, editable by the member;
- * the save rides the ONE write path and applies live (nothing restarts).
- * No system internals render here: plain text fields, family-facing copy,
- * and the guided flow's entry beside it. Creating-admin edit rights after
- * creation stay an open ruling — the editor carries no admin path.
- * `initial` seeds the read for first paint (the mount read then refreshes;
- * the same pattern MemberAgentEntry rides).
+ * PORCH-210: the per-key editor of record — Settings shows the member's
+ * agent's personality as a key-value set (the seven seeded keys plus any
+ * customs), editable per key with an add-key affordance; the save rides
+ * the ONE write path and applies live (nothing restarts). Plain language
+ * only: plain text fields, family-facing copy — keys and values carry no
+ * template syntax or system internals, and the internal word of record
+ * renders nowhere (the copy-discipline pins). No free-prose authoring
+ * field exists (ac-1). `initial` seeds the read for first paint (the
+ * mount read then refreshes; the same pattern MemberAgentEntry rides).
  */
 export function PersonalityEditor({ actions, navigate, initial = null }) {
   const [view, setView] = useState(initial ? initial : undefined); // undefined = still reading
-  const [description, setDescription] = useState(initial?.personality?.description ?? "");
-  const [guidance, setGuidance] = useState((initial?.personality?.guidance ?? []).join("\n"));
+  const [keys, setKeys] = useState(initial?.personality?.keys ?? null); // null = still reading
+  const [newKey, setNewKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [savedVersion, setSavedVersion] = useState(null);
@@ -1587,7 +1588,8 @@ export function PersonalityEditor({ actions, navigate, initial = null }) {
 
   useEffect(() => {
     if (typeof actions?.loadPersonality !== "function") {
-      setView({ personality: { description: null, guidance: [], version: 0, updatedAt: null } });
+      setView({ personality: { keys: [], version: 0, updatedAt: null } });
+      setKeys([]);
       return undefined;
     }
     let stale = false;
@@ -1596,16 +1598,27 @@ export function PersonalityEditor({ actions, navigate, initial = null }) {
         const read = await actions.loadPersonality();
         if (stale) return;
         setView(read);
-        setDescription(read?.personality?.description ?? "");
-        setGuidance((read?.personality?.guidance ?? []).join("\n"));
+        setKeys((read?.personality?.keys ?? []).map((row) => ({ ...row })));
       } catch (failure) {
         if (stale) return;
-        setView({ personality: { description: null, guidance: [], version: 0, updatedAt: null } });
+        setView({ personality: { keys: [], version: 0, updatedAt: null } });
+        setKeys([]);
         setReadError(messageOf(failure));
       }
     })();
     return () => { stale = true; };
   }, [actions?.loadPersonality]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const setValue = (name, value) => {
+    setKeys((rows) => rows.map((row) => (row.key === name ? { ...row, value } : row)));
+  };
+
+  const addKey = () => {
+    const name = newKey.trim();
+    if (!name) return;
+    setKeys((rows) => (rows.some((row) => row.key === name) ? rows : [...rows, { key: name, value: "" }]));
+    setNewKey("");
+  };
 
   const save = async (event) => {
     event.preventDefault();
@@ -1613,11 +1626,12 @@ export function PersonalityEditor({ actions, navigate, initial = null }) {
     setError("");
     try {
       const result = await actions.savePersonality({
-        description,
-        guidance: guidance.split("\n").map((line) => line.trim()).filter(Boolean),
+        keys: (keys ?? []).map(({ key, value }) => ({ key, value })),
       });
       setView(result);
+      setKeys((result?.personality?.keys ?? []).map((row) => ({ ...row })));
       setSavedVersion(result?.personality?.version ?? null);
+      setNewKey("");
     } catch (failure) {
       setError(messageOf(failure));
     } finally {
@@ -1633,7 +1647,7 @@ export function PersonalityEditor({ actions, navigate, initial = null }) {
       </Paper>
     );
   }
-  const notShaped = !view?.personality?.description;
+  const notShaped = !keys?.length;
   return (
     <Paper elevation={0} sx={surface}>
       <Typography variant="h6" gutterBottom>Agent personality</Typography>
@@ -1644,12 +1658,23 @@ export function PersonalityEditor({ actions, navigate, initial = null }) {
       )}
       {readError && <Alert severity="warning" sx={{ mt: 1 }}>{readError}</Alert>}
       <Box component="form" onSubmit={save} sx={{ mt: 1.5 }}>
-        <TextField fullWidth multiline minRows={4} label="How your agent talks — the plain description"
-          value={description} onChange={(event) => setDescription(event.target.value)} />
-        <TextField fullWidth multiline minRows={2} label="Standing wishes — one per line" sx={{ mt: 1.5 }}
-          value={guidance} onChange={(event) => setGuidance(event.target.value)} />
+        {(keys ?? []).map((row) => (
+          <TextField
+            key={row.key}
+            fullWidth
+            label={row.key}
+            value={row.value}
+            onChange={(event) => setValue(row.key, event.target.value)}
+            sx={{ mt: row.key === (keys?.[0]?.key ?? "") ? 0 : 1.5 }}
+          />
+        ))}
         <Stack direction="row" spacing={1} sx={{ mt: 1.5, alignItems: "center" }}>
-          <Button type="submit" variant="contained" disabled={busy || !String(description).trim()}>Save personality</Button>
+          <TextField size="small" label="Add a key" value={newKey}
+            onChange={(event) => setNewKey(event.target.value)} />
+          <Button variant="outlined" onClick={addKey} disabled={!newKey.trim()}>Add key</Button>
+        </Stack>
+        <Stack direction="row" spacing={1} sx={{ mt: 1.5, alignItems: "center" }}>
+          <Button type="submit" variant="contained" disabled={busy}>Save personality</Button>
           {navigate && typeof navigate === "function" && (
             <Button variant="outlined" onClick={() => navigate("/agent")}>Help me define my agent&apos;s personality</Button>
           )}

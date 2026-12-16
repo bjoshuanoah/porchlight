@@ -8,6 +8,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { fail } from "./errors.js";
+import { DEFAULT_PROFILE_KEYS } from "./personality-defaults.js";
 
 export class MemberAgentService {
   /**
@@ -63,6 +64,18 @@ export class MemberAgentService {
       name: trimmed,
       createdAt: this.now(),
       createdBy: actorDid,
+      // PORCH-210 (pair 8): the personality profile seeds at creation — the
+      // seven Lux-persona defaults, the platform's creation write (never an
+      // agent write), through BOTH creation paths. Start of record, never a
+      // lock: the member overwrites any key through the per-key editor and
+      // the guided flow. Agents created before the ruling keep their
+      // carried personas (this field is simply absent on those rows).
+      personalityKeys: DEFAULT_PROFILE_KEYS.map((seed) => ({
+        key: seed.key,
+        value: seed.value,
+        addedBy: seed.addedBy,
+        updatedAt: this.now(),
+      })),
     };
     await this.memberAgents.insertOne(row);
     await this.audit.record({
@@ -260,7 +273,40 @@ export class MemberAgentService {
   }
 
   /**
+   * PORCH-210 (pair 8): the KVP profile's entity-row write — called ONLY by
+   * the MemberPersonalityService's one save seam. The write replaces the
+   * personalityKeys array on the member agent entity of record; it never
+   * touches identity (the name), history, rename, or any other machinery,
+   * and it lands no audit row of its own — the ONE seam's audit row (with
+   * the agent-or-member attribution and the changed keys) is the write's
+   * row of record.
+   * @returns {Promise<object>} the updated entity row
+   */
+  async replacePersonalityKeys({ memberDid, keys } = {}) {
+    if (!memberDid) {
+      return fail("E_MUST_SIGN_IN", "Sign in first.");
+    }
+    if (!Array.isArray(keys) || keys.length === 0) {
+      return fail("E_VALIDATION", "The profile is a key-value set — an empty set is not a state.");
+    }
+    const existing = await this.memberAgents.findOne({ memberId: memberDid });
+    if (!existing) {
+      return fail("E_AGENT_REQUIRED", "Name your agent first — the personality profile rides the agent of record.");
+    }
+    const update = { personalityKeys: keys };
+    const result = await this.memberAgents.updateOne({ memberId: memberDid }, { $set: update });
+    const saved = result?.matchedCount > 0
+      ? { ...existing, ...update }
+      : await this.memberAgents.findOne({ memberId: memberDid });
+    if (!saved || saved.personalityKeys !== keys) {
+      return fail("E_INTERNAL", "The personality profile could not be written. Nothing was changed.");
+    }
+    return saved;
+  }
+
+  /**
    * PORCH-199 (pair 9): the migration seeding path — the ingestion head's
+
    * user-description material lands as the member's starting description.
    * Unattributable (or over-long) material blocks nothing: it simply does
    * not land. A populated description is never overwritten — the seed only
@@ -294,6 +340,21 @@ export class MemberAgentService {
     return fail(
       "E_NOT_PERMITTED",
       "An agent's description of their member is the member's own store — the hub owner never reads it.",
+    );
+  }
+
+  /**
+   * PORCH-210 (pair 8, privacy): the owner-invisibility refusal of record —
+   * there is no owner read path for the member's agent personality profile,
+   * and an owner read attempt through an owner surface refuses plainly.
+   * Member-scoped, hub-local: the one profile per member renders only on
+   * its member's own surfaces, identically from any device.
+   * @returns {object} the refusal
+   */
+  ownerPersonalityRefusal() {
+    return fail(
+      "E_NOT_PERMITTED",
+      "An agent's personality profile is the member's own store — the hub owner never reads it.",
     );
   }
 }

@@ -148,10 +148,12 @@ export function createAgentRouter({ governance, member }) {
   router.get("/me/memory", member.memoryView);
   router.post("/me/memory/topics", member.memoryCurate);
 
-  // PORCH-174: agent personality, member-shaped — the plain read of record
-  // (the current versioned instance in plain language) and the ONE save
-  // path both the guided flow's confirm and the plain editor ride. The
-  // change applies live (the next turn carries it); no admin path exists.
+  // PORCH-174 → PORCH-210: agent personality, member-shaped — the plain KVP
+  // read of record (the key-value set on the entity of record plus the live
+  // instance version) and the ONE save path (the per-key editor's save; the
+  // guided flow's confirm rides the audited profile tool over the same
+  // seam). The change applies live (the next turn carries it); no admin
+  // path exists.
   router.get("/me/personality", member.myPersonality);
   router.put("/me/personality", member.myPersonalitySave);
 

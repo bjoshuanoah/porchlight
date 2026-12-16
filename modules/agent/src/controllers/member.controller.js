@@ -149,7 +149,7 @@ export class MemberController {
     });
   };
 
-  /** GET /me/personality (PORCH-174) — the member's agent personality read of record (the current versioned instance, plain language) the plain editor renders. */
+  /** GET /me/personality (PORCH-174 → PORCH-210) — the member's agent personality read of record (the KVP set on the entity of record plus the live instance version) the per-key editor renders. */
   myPersonality = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
@@ -157,14 +157,14 @@ export class MemberController {
     });
   };
 
-  /** PUT /me/personality {description, guidance?} (PORCH-174) — the ONE personality write path of record: the guided flow's confirm and the plain editor's save both ride it. The change lands a new versioned instance and applies live (the next turn carries it; nothing restarts) — never a second mechanism, never an admin path. */
+  /** PUT /me/personality {keys} (PORCH-174 → PORCH-210) — the ONE personality write path of record: the per-key editor's save (and, via the audited tool, the guided flow's confirm) ride it. The write merges per key onto the entity of record and lands a new versioned instance (the next turn carries it; nothing restarts) — never a second mechanism, never an admin path. */
   myPersonalitySave = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
       const body = typeof req.body === "object" && req.body !== null ? req.body : {};
       return this.personality.save(did, {
-        description: body.description,
-        guidance: body.guidance,
+        keys: body.keys,
+        via: "settings",
       });
     });
   };
