@@ -88,6 +88,29 @@ test("ac-4: the agent block renders the profile per key with the system keys rea
   assert.ok(rendered.includes("June Parker"), "the settings-resolved name renders beside the stored keys");
   assert.ok(rendered.includes("Last saved"), "the profile's freshness renders");
   assert.ok(!rendered.includes("profileKeys") && !rendered.includes("profileUpdatedAt"), "no internal field names render member-side");
+  // PORCH-221 (rulings 18–20): every editable value field renders as a
+  // multi-line text area; the one-step add renders under the family
+  // wording; the per-key removal affordance rides per editable key and
+  // renders NOWHERE on the read-only system rows (the source pin — exactly
+  // one Remove per stored key, none for Name/Timezone). MUI's multiline
+  // field renders the visible textarea plus its hidden measuring twin.
+  const textareas = [...rendered.matchAll(/<textarea/g)].length;
+  // The read-only system rows (Name, Timezone) render as text areas too,
+  // though nothing stores them in the profile.
+  assert.equal(
+    textareas,
+    2 * (PROFILE_READ.profile.keys.length + 1 + PROFILE_READ.profile.system.length),
+    "one text area per profile value display plus the add form's value field",
+  );
+  const removes = [...rendered.matchAll(/Remove</g)].length;
+  assert.equal(removes, PROFILE_READ.profile.keys.length, "one remove affordance per editable key — the system keys render nowhere removable");
+  assert.ok(rendered.includes("Add new profile detail"), "the one-step add affordance renders in family wording");
+  assert.ok(!rendered.includes("Add a key") && !rendered.includes(">Add key<"), "the retired two-step add renders nowhere");
+  // Source pins: the add saves the whole carried pair once and the removal
+  // rides the same one seam via removedKeys (member-only hub-side).
+  assert.ok(agentSource.includes("keys: [{ key: name, value }]"), "the one-step add saves the carried pair once");
+  assert.match(agentSource, /saveProfile\(\{\s*keys:\s*\[\],\s*removedKeys:\s*\[name\]\s*\}\)/, "removal rides the one profile seam");
+  assert.match(actionsSource, /removedKeys/, "the actions seam carries the member's removal");
   // Route pins: the save and read ride the assembled surfaces of record.
   assert.ok(actionsSource.includes("agent/me/profile"), "the web action rides the assembled /me/profile surface");
   assert.ok(!actionsSource.includes("agent/me/agent/description"), "the retired prose route carries nowhere");

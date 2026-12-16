@@ -186,6 +186,55 @@ test("ac-4: the member's settings write lands the merged KVP set on the entity, 
   await assertDenied(await mod.memberAgentService.saveMyProfile({ actorDid: MEMBER, keys: [{ key: "About {{{me}}}", value: "x" }] }).catch((e) => e), "E_VALIDATION", "template syntax");
 });
 
+test("PORCH-221 ac-3: the member's editor removes a key — the set drops it, the next turn omits it, the audit row carries removedKeys, and nothing else moves", async () => {
+  const { mod, calls, ready } = makeProfileHub();
+  await ready;
+  await mod.memberAgentService.create({ actorDid: MEMBER, name: "Luna" });
+  await mod.memberAgentService.saveMyProfile({ actorDid: MEMBER, keys: [{ key: "Coffee", value: "Oat milk, two sugars." }] });
+  const memoryBefore = (await mod.conversationService.memberEntity(MEMBER).memory.all()).length;
+  const soulBefore = await mod.conversationService.memberEntity(MEMBER).soulInstances();
+
+  const saved = await mod.memberAgentService.saveMyProfile({ actorDid: MEMBER, keys: [], removedKeys: ["Coffee"] });
+  assert.equal(saved.profile.keys.some((pair) => pair.key === "Coffee"), false, "the removed key drops from the stored set");
+  const row = await mod.memberAgentService.forMember(MEMBER);
+  assert.equal((row.profileKeys ?? []).some((pair) => pair.key === "Coffee"), false, "the entity of record drops the removed key");
+
+  const trail = await mod.auditService.list({ limit: 50 });
+  // list() is newest-first: the removal row carries removedKeys, the
+  // earlier update row does not — select by content, not position.
+  const removal = trail.rows.filter((r) => r.type === "agent-user-profile-updated")
+    .find((r) => Array.isArray(r.detail.removedKeys) && r.detail.removedKeys.length > 0);
+  assert.deepEqual(removal.detail.removedKeys, ["coffee"], "the removal rides the audit detail");
+  assert.deepEqual(removal.detail.keys, [], "a removal-only write carries no changed-key set");
+  assert.equal(removal.detail.via, "settings");
+
+  const memoryAfter = (await mod.conversationService.memberEntity(MEMBER).memory.all()).length;
+  assert.equal(memoryAfter, memoryBefore, "history untouched");
+  const soulAfter = await mod.conversationService.memberEntity(MEMBER).soulInstances();
+  assert.equal(JSON.stringify(soulAfter), JSON.stringify(soulBefore), "personality instances untouched");
+
+  // Live effect: the next turn's composed context omits the removed key.
+  await mod.conversationService.send({ did: MEMBER, text: "What do you know about me?" });
+  const system = systemOf(calls.at(-1));
+  assert.ok(!system.includes("Coffee:"), "the removed key composes nowhere from the next turn");
+  assert.ok(!system.includes("Oat milk"), "the removed value composes nowhere either");
+
+  // Guards: removing the whole set refuses (the profile stays a key-value
+  // set), and the agent-tool seam never removes (no agent path removes keys
+  // — the ruling-18 source pin, enforced hub-side, never just client-side).
+  const every = saved.profile.keys.map((pair) => pair.key);
+  await assertDenied(
+    await mod.memberAgentService.saveMyProfile({ actorDid: MEMBER, keys: [], removedKeys: every }).catch((e) => e),
+    "E_VALIDATION",
+    "removing the last key",
+  );
+  await assertDenied(
+    await mod.memberAgentService.saveMyProfile({ actorDid: MEMBER, keys: [{ key: "Coffee", value: "x" }], via: "agent-tool", removedKeys: ["Coffee"] }).catch((e) => e),
+    "E_VALIDATION",
+    "adds and updates keys only",
+  );
+});
+
 test("ac-3: profile edits cannot contradict settings — the system keys refuse outright", async () => {
   const { mod, ready } = makeProfileHub();
   await ready;
@@ -234,6 +283,16 @@ test("ac-4: the settings route PUT /agent/me/profile writes the entity, and the 
     const afterBody = await after.json();
     assert.equal(afterBody.profile.keys.find((pair) => pair.key === "Interests").value, INTEREST, "the member's own read carries the set");
     assert.equal(afterBody.profile.system.find((row) => row.key === "Timezone").value, "America/New_York", "the system key resolves read-only from the settings of record");
+    // PORCH-221 (ruling 18): the REST vertical plumbs the member's explicit
+    // per-key removal through the one write path.
+    const removed = await fetch(`http://127.0.0.1:${port}/agent/me/profile`, {
+      method: "PUT",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ keys: [], removedKeys: ["Interests"] }),
+    });
+    assert.equal(removed.status, 200);
+    const removedBody = await removed.json();
+    assert.equal(removedBody.agent.profile.keys.some((pair) => pair.key === "Interests"), false, "the removed key drops from the stored set over REST");
   } finally {
     server.close();
   }

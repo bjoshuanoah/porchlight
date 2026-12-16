@@ -35,7 +35,12 @@ export const PERSONALITY_TOOL = Object.freeze({
 		"you or confirmed about how you should be — plain language), never a wholesale silent rewrite, and only when they shared " +
 		"durable preferences or confirmed a summary. Plain language only — no template syntax, no system internals. " +
 		"Your member's own edits always win on the same key; every write is audited and shown in conversation. " +
-		"For Non-negotiables, add entries — never replace what stands.",
+		"For Non-negotiables, add entries — never replace what stands. " +
+		// PORCH-221 (ruling 18 source pin): no agent path removes keys — the
+		// schema offers no removal input and the hub-side seam (via="agent-tool")
+		// refuses a removedKeys payload; key removal is the member's own
+		// editor's work.
+		"Removing a key is never yours to do — your tool adds and updates keys only; key removal is your member's own work in Settings.",
 	uiRoute: "PUT /me/personality",
 	parameters: {
 		type: "object",

@@ -145,6 +145,38 @@ function normalizeKeyInputs({ keys, via } = {}) {
   return { pairs, addedBy: via === "agent-tool" ? "agent" : "member" };
 }
 
+/**
+ * PORCH-221 (pairs 8+9, ruling 18): the per-key removal inputs of record —
+ * the member's editor alone removes keys. The agent's audited tool adds
+ * and updates only: no agent path removes keys, enforced hub-side here and
+ * never just client-side (the source pin). Names match the stored set
+ * case-insensitively and dedupe; a name that was never stored removes
+ * nothing silently.
+ * @returns {{ removed: Array<string> }} lowercase names to drop
+ */
+function normalizeRemovedKeys({ removedKeys, via } = {}) {
+  const requested = Array.isArray(removedKeys) ? removedKeys : [];
+  if (requested.length === 0) return { removed: [] };
+  if (via === "agent-tool") {
+    fail(
+      "E_VALIDATION",
+      "The agent's profile tool adds and updates keys only — removing keys is the member's own work in settings.",
+    );
+  }
+  if (requested.length > KEYS_MAX) {
+    fail("E_VALIDATION", `The profile stays a readable set — up to ${KEYS_MAX} keys.`);
+  }
+  const seen = new Set();
+  const removed = [];
+  for (const entry of requested) {
+    const key = typeof entry === "string" ? entry.trim() : "";
+    if (!key || key.length > KEY_MAX || seen.has(key.toLowerCase())) continue;
+    seen.add(key.toLowerCase());
+    removed.push(key.toLowerCase());
+  }
+  return { removed };
+}
+
 export class MemberPersonalityService {
   /**
    * @param {{
@@ -216,20 +248,23 @@ export class MemberPersonalityService {
   }
 
   /**
-   * The ONE personality write path of record (PORCH-210 ac-2/ac-3): the
-   * per-key editor's save (via="settings") and the agent's audited profile
-   * tool (via="agent-tool") both ride it. Validates plain language only,
-   * merges per key onto the entity of record (later write wins; the
-   * member's own edit always stands until they change it — the agent
-   * works from the live entity every turn, never a cached copy), lands
-   * ONE audit row with agent-or-member attribution, and serializes the
-   * confirmed KVP set into a NEW versioned instance through the runtime
-   * seam — live from the next turn, no restart. The instance's identity
-   * of record and any carried pre-KVP standing guidance are never touched:
-   * personality shapes character only, never names, never history.
+   * The ONE personality write path of record (PORCH-210 ac-2/ac-3; amended
+   * PORCH-221): the per-key editor's save (via="settings") and the agent's
+   * audited profile tool (via="agent-tool") both ride it. Validates plain
+   * language only, merges per key onto the entity of record (later write
+   * wins; the member's own edit always stands until they change it — the
+   * agent works from the live entity every turn, never a cached copy),
+   * drops the member's explicitly removed keys (removedKeys — member-only
+   * per ruling 18: the agent-tool via refuses them), lands ONE audit row
+   * with agent-or-member attribution, and serializes the confirmed KVP set
+   * into a NEW versioned instance through the runtime seam — live from the
+   * next turn, no restart. The instance's identity of record and any
+   * carried pre-KVP standing guidance are never touched: personality
+   * shapes character only, never names, never history. Prior versioned
+   * instances are never rewritten — a removal appends the new state.
    * @returns {Promise<{agent: object, personality: object}>}
    */
-  async save(did, { keys, via = "settings" } = {}) {
+  async save(did, { keys, via = "settings", removedKeys } = {}) {
     if (via !== "settings" && via !== "agent-tool") {
       return fail("E_VALIDATION", "A profile write rides the member's editor or the agent's audited tool — nothing else.");
     }
@@ -238,8 +273,14 @@ export class MemberPersonalityService {
     if (!agent) {
       return fail("E_AGENT_REQUIRED", "Name your agent first — its personality opens once it exists.");
     }
+    const removals = normalizeRemovedKeys({ removedKeys, via });
+    const updates = Array.isArray(keys) && keys.length > 0
+      ? normalizeKeyInputs({ keys, via })
+      : null;
+    if (!updates && removals.removed.length === 0) {
+      fail("E_VALIDATION", "Write the profile as key-value pairs — an empty set is not a change.");
+    }
     const entity = this.conversations.memberEntity(did);
-    const input = normalizeKeyInputs({ keys, via });
     // PORCH-219 (the backfill conversion of record): a write resolving an
     // agent still carrying no KVP array converts inside this same write —
     // the conversion's seeds form the merge base and the assembled set
@@ -252,10 +293,21 @@ export class MemberPersonalityService {
       conversionSeeds = await this.#conversionSeeds(entity);
       mergeBase = conversionSeeds.set;
     }
-    const merged = mergeProfileKeys(mergeBase, input.pairs, {
-      addedBy: input.addedBy,
-      now: this.now(),
-    });
+    if (removals.removed.length > 0) {
+      mergeBase = mergeBase.filter((row) => !removals.removed.includes(String(row?.key ?? "").trim().toLowerCase()));
+    }
+    const merged = updates
+      ? mergeProfileKeys(mergeBase, updates.pairs, {
+        addedBy: updates.addedBy,
+        now: this.now(),
+      })
+      : mergeBase;
+    if (merged.length === 0) {
+      fail(
+        "E_VALIDATION",
+        "Your agent's personality is a key-value set — removing the last key is not a state it can hold.",
+      );
+    }
     await this.agents.replacePersonalityKeys({ memberDid: did, keys: merged });
     // The instance of record: the serialized KVP set carries the confirmed
     // values verbatim; the agent's identity and any pre-KVP standing
@@ -286,7 +338,13 @@ export class MemberPersonalityService {
     await this.audit.record({
       type: "agent-personality-updated",
       actorIdentityRef: did,
-      detail: { version: landed.version, via, source: input.addedBy, keys: input.pairs.map((pair) => pair.key) },
+      detail: {
+        version: landed.version,
+        via,
+        source: updates ? updates.addedBy : "member",
+        keys: updates ? updates.pairs.map((pair) => pair.key) : [],
+        ...(removals.removed.length ? { removedKeys: removals.removed } : {}),
+      },
       outcome: "recorded",
     });
     return {

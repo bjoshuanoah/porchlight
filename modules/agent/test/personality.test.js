@@ -200,6 +200,47 @@ test("ac-2: the per-key editor's save merges per key and lands a NEW versioned i
   );
 });
 
+test("PORCH-221 ac-3: the member's editor removes a key — the set drops it, the serialized persona omits it live, the audit row carries removedKeys, and prior instances stay byte-identical", async () => {
+  const { mod } = await setupHub();
+  await mod.memberPersonalityService.save(MEMBER, { keys: [{ key: "Weekend plans", value: "Ask before filling the calendar." }] });
+  const entity = mod.conversationService.memberEntity(MEMBER);
+  const before = await entity.soulInstances();
+  assert.equal(before.length, 1, "one instance before the removal");
+
+  const saved = await mod.memberPersonalityService.save(MEMBER, { keys: [], removedKeys: ["Humor level"] });
+  assert.equal(saved.personality.keys.some((row) => row.key === "Humor level"), false, "the removed key drops from the stored set");
+  assert.ok(saved.personality.keys.some((row) => row.key === "Weekend plans"), "untouched keys carry verbatim");
+  assert.equal(saved.personality.version, 2, "the removal lands a NEW versioned instance — live, append-only");
+
+  const after = await entity.soulInstances();
+  assert.equal(JSON.stringify(after[0]), JSON.stringify(before[0]), "prior versioned instances render byte-identical");
+  assert.ok(!after.at(-1).doc.voice.includes("Humor level:"), "the next serialized persona omits the removed key");
+  assert.ok(after.at(-1).doc.voice.includes("Weekend plans: Ask before filling the calendar."), "untouched keys serialize verbatim");
+
+  const rows = (await mod.auditService.list({ limit: 50 })).rows.filter((r) => r.type === "agent-personality-updated");
+  // list() is newest-first: the removal row carries removedKeys, the
+  // earlier update row does not — select by content, not position.
+  const row = rows.find((r) => Array.isArray(r.detail.removedKeys) && r.detail.removedKeys.length > 0);
+  assert.deepEqual(row.detail.removedKeys, ["humor level"], "the removal rides the audit detail");
+  assert.deepEqual(row.detail.keys, [], "a removal-only write carries no changed-key set");
+  assert.equal(row.detail.via, "settings", "the editor's write attributes the member");
+
+  // Guards: removing the whole set refuses (the profile stays a key-value
+  // set), and the agent's audited tool never removes (no agent path removes
+  // keys — the ruling-18 source pin, enforced hub-side).
+  const every = saved.personality.keys.map((row2) => row2.key);
+  await assertDenied(
+    await mod.memberPersonalityService.save(MEMBER, { keys: [], removedKeys: every }).catch((e) => e),
+    "E_VALIDATION",
+    "removing the last key",
+  );
+  await assertDenied(
+    await mod.memberPersonalityService.save(MEMBER, { keys: [{ key: "Vibe", value: "x" }], via: "agent-tool", removedKeys: ["Vibe"] }).catch((e) => e),
+    "E_VALIDATION",
+    "adds and updates keys only",
+  );
+});
+
 test("ac-2: the confirmed profile rides the NEXT turn — a fresh session over the same store, no restart", async () => {
   const { mod } = await setupHub();
   await mod.memberPersonalityService.save(MEMBER, { keys: [{ key: "Vibe", value: "A little quieter, same warmth." }] });
@@ -383,6 +424,16 @@ test("ac-4: member-visible profile payloads carry no internal word; the REST ver
     assert.equal(saveRes.status, 200);
     const saveBody = await saveRes.json();
     assert.equal(saveBody.personality.version, 2);
+
+    // PORCH-221 (ruling 18): the REST vertical plumbs the member's explicit
+    // per-key removal through the one write path.
+    const removedRes = await fetch(`http://127.0.0.1:${port}/agent/me/personality`, {
+      method: "PUT",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ keys: [], removedKeys: ["Humor level"] }),
+    });
+    assert.equal(removedRes.status, 200);
+    assert.equal((await removedRes.json()).personality.keys.some((row) => row.key === "Humor level"), false, "the removed key drops from the stored set over REST");
 
     const unsigned = await fetch(`http://127.0.0.1:${port}/agent/me/personality`);
     assert.equal(unsigned.status, 401);

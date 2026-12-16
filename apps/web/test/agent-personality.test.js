@@ -131,7 +131,8 @@ test("ac-2: the per-key editor renders the seeded key-value set (defaults plus c
   assert.ok(editor.includes("Vibe"), "the Vibe key renders");
   assert.ok(editor.includes("Non-negotiables"), "the Non-negotiables key renders");
   assert.ok(editor.includes("Remembers the little things that make life at home easier."), "the seeded value renders verbatim");
-  assert.ok(editor.includes("Add key"), "the add-key affordance renders");
+  assert.ok(editor.includes("Add new personality trait"), "the one-step add affordance renders under the ruled label");
+  assert.ok(editor.includes("Trait name") && editor.includes("Describe this trait"), "the one-step add carries key and value together");
   assert.ok(!editor.toLowerCase().includes("soul"), "the internal word renders nowhere in the editor");
   assert.ok(!editor.includes(DRAFT_OPEN), "no template syntax renders in the editor");
 
@@ -150,8 +151,31 @@ test("ac-2: the editor renders the seeded keys and affordances — the save wire
   const editor = renderToString(React.createElement(PersonalityEditor, { actions: { loadPersonality: async () => view, savePersonality: async () => view }, navigate: () => {}, initial: view }));
   assert.ok(editor.includes("Humor level"), "each of the seven keys renders per key");
   assert.ok(editor.includes("Values"), "the Values key renders per key");
-  assert.ok(editor.includes("Add a key"), "the add-key affordance renders");
+  assert.ok(editor.includes("Add new personality trait"), "the one-step add affordance renders under the ruled label");
   assert.ok(editor.includes("Save personality"), "the one save control renders");
+});
+
+test("PORCH-221 ac-1/ac-2/ac-3: every value field renders as a multi-line text area; the one-step add saves the carried pair once; the per-key removal rides the one seam", async () => {
+  const { PersonalityEditor } = await personalitySurface();
+  const view = { agent: AGENT, personality: { keys: SEEDED_KEYS, version: 1, updatedAt: "2026-12-15T10:02:00.000Z" } };
+  const editor = renderToString(React.createElement(PersonalityEditor, { actions: { loadPersonality: async () => view, savePersonality: async () => view }, navigate: () => {}, initial: view }));
+  // ac-1: every profile value field is a multi-line text area — one per
+  // stored key plus the add form's description field (MUI's multiline
+  // field renders the visible textarea plus its hidden measuring twin).
+  const textareas = [...editor.matchAll(/<textarea/g)].length;
+  assert.equal(textareas, 2 * (SEEDED_KEYS.length + 1), "one text area per stored key plus the add form's field");
+  // ac-2: the ruled one-step add; the two-step flow renders nowhere
+  // (source pin).
+  assert.ok(!editor.includes("Add a key") && !editor.includes(">Add key<"), "the retired two-step add renders nowhere");
+  assert.ok(editor.includes("Add new personality trait"), "the label of record renders");
+  // ac-3: one remove affordance per key row.
+  const removes = [...editor.matchAll(/Remove</g)].length;
+  assert.equal(removes, SEEDED_KEYS.length, "each key row carries its remove affordance");
+  // Source pins: the add saves the whole carried pair once and the removal
+  // rides the same one seam via removedKeys (member-only hub-side).
+  assert.ok(agentSource.includes("keys: [{ key: name, value }]"), "the one-step add saves the carried pair once");
+  assert.match(agentSource, /savePersonality\(\{\s*keys:\s*\[\],\s*removedKeys:\s*\[name\]\s*\}\)/, "removal rides the one personality seam");
+  assert.match(actionsSource, /removedKeys/, "the actions seam carries the member's removal");
 });
 
 test("ac-3: the guided flow composes as conversation — the plain-language ask rides the one send path, and the hub's intent detection carries the guided law", async () => {

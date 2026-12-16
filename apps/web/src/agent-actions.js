@@ -65,15 +65,18 @@ export function createAgentActions({ active } = {}) {
     renameMyAgent: (name) => request(connection(), "agent/me/agent", {
       method: "PUT", body: JSON.stringify({ name }),
     }),
-    // PORCH-211 (pair 9, the KVP conversion carrier): the user profile —
-    // the per-key editor's read (the KVP set on the member agent entity
-    // plus the settings-resolved system keys, rendered read-only) and the
-    // ONE write path; the save applies from the agent's next turn.
+    // PORCH-211 (pair 9, the KVP conversion carrier; amended PORCH-221):
+    // the user profile — the per-key editor's read (the KVP set on the
+    // member agent entity plus the settings-resolved system keys, rendered
+    // read-only) and the ONE write path; the save applies from the agent's
+    // next turn. removedKeys is the member's explicit per-key removal
+    // (ruling 18) — the agent-tool seam refuses it, so it rides only here.
     loadProfile: () => request(connection(), "agent/me/profile"),
-    saveProfile: ({ keys } = {}) => request(connection(), "agent/me/profile", {
+    saveProfile: ({ keys, removedKeys } = {}) => request(connection(), "agent/me/profile", {
       method: "PUT",
       body: JSON.stringify({
         keys: (Array.isArray(keys) ? keys : []).map((row) => ({ key: String(row?.key ?? ""), value: String(row?.value ?? "") })),
+        ...(Array.isArray(removedKeys) && removedKeys.length > 0 ? { removedKeys: removedKeys.map((row) => String(row ?? "")) } : {}),
       }),
     }),
 
@@ -228,11 +231,14 @@ export function createAgentActions({ active } = {}) {
     // serializing into the newest versioned instance; the guided flow's
     // confirm rides the audited update_my_personality tool over the same
     // seam). The latest applies live; no second mechanism, no admin path.
+    // PORCH-221: removedKeys is the member's explicit per-key removal
+    // (ruling 18) — the agent-tool seam refuses it, so it rides only here.
     loadPersonality: () => request(connection(), "agent/me/personality"),
-    savePersonality: ({ keys } = {}) => request(connection(), "agent/me/personality", {
+    savePersonality: ({ keys, removedKeys } = {}) => request(connection(), "agent/me/personality", {
       method: "PUT",
       body: JSON.stringify({
         keys: (Array.isArray(keys) ? keys : []).map((row) => ({ key: String(row?.key ?? ""), value: String(row?.value ?? "") })),
+        ...(Array.isArray(removedKeys) && removedKeys.length > 0 ? { removedKeys: removedKeys.map((row) => String(row ?? "")) } : {}),
       }),
     }),
 
