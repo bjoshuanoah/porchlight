@@ -18,6 +18,11 @@ import React from "react";
 import { renderToString } from "react-dom/server";
 
 import { jobsRowsFromRead, jobsIsEmpty, whenCopy, nextRunCopy, jobEditRefusal, parseScheduleCopy, scheduleSpecText, jobsRowsAfterEnvelope } from "../src/agent-jobs.js";
+import {
+	editorDraftOfSpec, specOfEditorDraft, editScheduleDraft, refusalFieldOf, previewCopy, zoneOptions,
+	deliveryDraftOfDelivery, deliveryDraftEmpty, RECURRENCE_CLASSES, WEEKDAY_OPTIONS, ORDINAL_OPTIONS,
+} from "../src/jobs-editor-model.js";
+import { deliveryBody } from "../src/automations-model.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const webRoot = fileURLToPath(new URL("../", import.meta.url));
@@ -40,7 +45,7 @@ async function jobsSurface() {
   await build({
     stdin: {
       contents: [
-        'export { JobsPanel, JobsRow } from "./src/agent-jobs-panel.jsx";',
+        'export { JobsPanel, JobsRow, ScheduleEditor, DeliveryEditor } from "./src/agent-jobs-panel.jsx";',
         'export { AgentChatSurface } from "./src/agent-chat-surface.jsx";',
         'export { ConversationSidebar } from "./src/agent-chat-sidebar.jsx";',
       ].join("\n"),
@@ -119,17 +124,151 @@ test("pure ac: the when caption reads the engine's own readback back with the ro
   assert.equal(nextRunCopy({ ...reminder, active: true, consumedAt: "2026-12-14T18:00:00.000Z" }, now), "Ran once — Today, " + new Date("2026-12-14T18:00:00.000Z").toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }), "a consumed one-time reads as plainly done");
 });
 
-test("pure ac: the edit validation of record — the short display title, the instructions, and a schedule the hub reads, every refusal plain", () => {
-  assert.equal(jobEditRefusal({ title: "Bins out", instructions: "bins", schedule: "every 6 hours" }), null);
-  assert.equal(jobEditRefusal({ title: "Bins out", instructions: "bins", schedule: "the fourth Sunday of each month at 11:00" }), null, "the ordinal rides the validation of record");
-  assert.equal(jobEditRefusal({ title: "Bins out", instructions: "bins", schedule: "monthly on the fourth Sunday at 23:00" }), null, "both ordinal word orders ride the validation of record");
-  assert.equal(jobEditRefusal({ title: "Bins out", instructions: "bins", schedule: "weekly at 18:00 on tues, fri" }), "That schedule is not one this hub reads — recurring jobs say “every 6 hours”, “daily at 09:30”, “weekly at 18:00 on fri” (one day of the week), or an ordinal rule (“the fourth Sunday of each month at 23:00” — also “monthly on the fourth Sunday at 23:00”); a one-time job carries “YYYY-MM-DDTHH:mm”.", "a multi-day weekly copy refuses — the weekly class carries ONE day of the week");
-  assert.match(jobEditRefusal({ title: "Bins out", instructions: "bins", schedule: "weekly at 18:00 on tues, fri" }), /one day of the week/, "the refusal copy names the one-weekday rule");
-  assert.match(jobEditRefusal({ title: "", instructions: "bins", schedule: "every 6 hours" }), /display title/, "the short, friendly display title is its own field — never instruction text");
-  assert.match(jobEditRefusal({ title: "Bins out", instructions: "", schedule: "every 6 hours" }), /what your agent runs/);
-  assert.match(jobEditRefusal({ title: "Bins out", instructions: "bins", schedule: "whenever" }), /not one this hub reads/);
-  assert.match(jobEditRefusal({ title: "Bins out", instructions: "bins", schedule: "whenever" }), /fourth Sunday/, "the refusal names the ordinal rules");
-  assert.match(jobEditRefusal({}), /display title/, "an empty editor refuses on the title first");
+test("pure ac: the edit validation of record — the short display title, the instructions, a structured schedule draft with its kind and class, and the two delivery switches' explicit law, every refusal plain", () => {
+	const onceDraft = { kind: "once", at: "2026-12-20T13:30", timezone: "America/Chicago" };
+	const dailyDraft = { kind: "recurring", class: "daily", time: "15:00" };
+	const weeklyDraft = { kind: "recurring", class: "weekly", weekday: 5, time: "18:00" };
+	assert.equal(jobEditRefusal({ title: "Bins out", instructions: "bins", schedule: onceDraft }), null);
+	assert.equal(jobEditRefusal({ title: "Bins out", instructions: "bins", schedule: dailyDraft }), null);
+	assert.equal(jobEditRefusal({ title: "Bins out", instructions: "bins", schedule: weeklyDraft }), null, "the weekly class carries ONE day of the week — the class controls serialize it");
+	assert.equal(jobEditRefusal({ title: "Bins out", instructions: "bins", schedule: null }), "Pick one — One time, or Recurring with its rule (Every N hours, Daily, Weekly, or Monthly).", "the Schedule section's own kind refusal");
+	assert.match(jobEditRefusal({ title: "Bins out", instructions: "bins", schedule: { kind: "recurring", class: null } }), /Choose a recurrence/, "the recurrence class is its own field — the refusal names it");
+	assert.match(jobEditRefusal({ title: "", instructions: "bins", schedule: dailyDraft }), /display title/, "the short, friendly display title is its own field — never instruction text");
+	assert.match(jobEditRefusal({ title: "Bins out", instructions: "", schedule: dailyDraft }), /what your agent runs/);
+	assert.equal(
+		jobEditRefusal({ title: "Bins out", instructions: "bins", schedule: dailyDraft, delivery: { notifyEnabled: true, notifyRecipients: [] } }),
+		"A notification switch that is on names who receives the notification — no implicit recipients, ever.",
+		"the notify switch refuses without naming its recipients — the engine's own law client-side",
+	);
+	assert.equal(
+		jobEditRefusal({ title: "Bins out", instructions: "bins", schedule: dailyDraft, delivery: { notifyEnabled: false, notifyRecipients: [], channelEnabled: true, channelDestination: "group", channelGroupId: "" } }),
+		"A channel switch that is on names its explicit destination — a channel or the Porchlight timeline. No implicit destination, ever.",
+		"the channel switch refuses without its explicit destination",
+	);
+	assert.equal(jobEditRefusal({ title: "Bins out", instructions: "bins", schedule: dailyDraft, delivery: { notifyEnabled: false, notifyRecipients: [], channelEnabled: true, channelDestination: "timeline", channelGroupId: "" } }), null, "the timeline destination is explicit");
+	assert.match(jobEditRefusal({}), /display title/, "an empty editor refuses on the title first");
+});
+
+/* ---- the schedule editor's pure model -------------------------------------- */
+
+test("pure ac: the schedule editor's class controls map one-to-one onto the structured spec of record — every class both ways, nothing invented, shared values carry", () => {
+	// The stored spec expands into the class controls (the SAME editor
+	// populated from the stored schedule on expansion).
+	assert.deepEqual(
+		editorDraftOfSpec({ class: "once", at: "2026-12-20T13:30" }, "America/New_York"),
+		{ kind: "once", class: "daily", at: "2026-12-20T13:30", hours: "", time: "", weekday: "", ordinal: "first", timezone: "America/New_York" },
+		"a stored once job populates the one-time fields (the hub's existing YYYY-MM-DDTHH:mm wall clock behind the form)",
+	);
+	const weekly = editorDraftOfSpec({ class: "weekly", weekday: 5, time: "18:00" }, "America/New_York");
+	assert.equal(weekly.kind, "recurring");
+	assert.equal(weekly.class, "weekly");
+	assert.equal(weekly.weekday, 5, "the weekly class carries ONE day of the week");
+	assert.equal(weekly.time, "18:00");
+	assert.equal(weekly.timezone, "America/New_York");
+	const monthly = editorDraftOfSpec({ class: "monthly-ordinal", ordinal: "fourth", weekday: 0, time: "23:00" });
+	assert.equal(monthly.ordinal, "fourth");
+	assert.equal(monthly.weekday, 0);
+	assert.equal(monthly.at, "");
+	assert.equal(editorDraftOfSpec({ class: "interval", hours: 6 }).hours, "6", "the every-N-hours rule's number rides as the field's value");
+	assert.equal(editorDraftOfSpec({ class: "daily", time: "09:30" }).time, "09:30");
+	const fresh = editorDraftOfSpec(null, "UTC");
+	assert.equal(fresh.kind, "recurring", "a fresh editor seeds Recurring");
+	assert.equal(fresh.class, "daily");
+	assert.equal(fresh.time, "");
+	assert.equal(fresh.timezone, "UTC");
+	assert.equal(editorDraftOfSpec({ class: "cron", time: "12:00" }, null).class, "daily", "a class outside the spec of record reads the fresh default — nothing invented");
+
+	// Serialization: the draft resolves into the exact spec of record.
+	assert.deepEqual(specOfEditorDraft({ kind: "once", at: "2026-12-20T13:30" }), { class: "once", at: "2026-12-20T13:30" });
+	assert.deepEqual(specOfEditorDraft({ kind: "recurring", class: "interval", hours: "6" }), { class: "interval", hours: "6" });
+	assert.deepEqual(specOfEditorDraft({ kind: "recurring", class: "daily", time: "09:30" }), { class: "daily", time: "09:30" });
+	assert.deepEqual(specOfEditorDraft({ kind: "recurring", class: "weekly", weekday: 5, time: "18:00" }), { class: "weekly", weekday: 5, time: "18:00" });
+	assert.deepEqual(
+		specOfEditorDraft({ kind: "recurring", class: "monthly-ordinal", ordinal: "fourth", weekday: "", time: "23:00" }),
+		{ class: "monthly-ordinal", ordinal: "fourth", weekday: null, time: "23:00" },
+		"a missing field goes to the hub empty — the hub's refusal names the field and lands at it",
+	);
+	assert.equal(specOfEditorDraft({ kind: "recurring", class: "cron" }), null, "a class outside the grammar resolves nothing");
+	assert.equal(specOfEditorDraft(null), null);
+
+	// Class switching carries the shared values (time, weekday) wherever the
+	// classes share them; switching kind seeds the defaults.
+	const carried = editScheduleDraft({ kind: "recurring", class: "weekly", weekday: 5, time: "18:00", ordinal: "first", timezone: null }, { class: "monthly-ordinal" });
+	assert.deepStrictEqual(
+		specOfEditorDraft(carried),
+		{ class: "monthly-ordinal", ordinal: "first", weekday: 5, time: "18:00" },
+		"weekly → monthly carries the weekday AND the time",
+	);
+	const toDaily = editScheduleDraft(carried, { class: "daily" });
+	assert.equal(toDaily.time, "18:00", "the time carries into Daily");
+	assert.equal(toDaily.class, "daily");
+	const seeded = editScheduleDraft({ kind: "recurring", class: null }, {});
+	assert.equal(seeded.class, "daily", "Recurring without a class seeds Daily");
+	const onceSwitch = editScheduleDraft(seeded, { kind: "once" });
+	assert.equal(onceSwitch.kind, "once", "the segmented control is the kind's only set of gates");
+
+	// The engine's refusal field paths land at the controls.
+	assert.equal(refusalFieldOf("schedule.weekday"), "weekday");
+	assert.equal(refusalFieldOf("schedule.at"), "at");
+	assert.equal(refusalFieldOf("schedule.hours"), "hours");
+	assert.equal(refusalFieldOf("schedule.time"), "time");
+	assert.equal(refusalFieldOf("schedule.ordinal"), "ordinal");
+	assert.equal(refusalFieldOf("schedule"), null, "a section-level refusal rides the section");
+	assert.equal(refusalFieldOf(null), null);
+
+	// The preview copy: the engine's own readback + the concrete next
+	// occurrence in the job's zone (read back, never recomputed).
+	assert.equal(previewCopy({ spec: { class: "once" }, readback: "Dec 20 at 1:30 PM" }), "Dec 20 at 1:30 PM", "a one-time readback already carries its date");
+	const recurring = previewCopy(
+		{ spec: { class: "daily" }, readback: "Daily at 9:30 AM", nextRunAt: "2026-12-17T15:30:00.000Z", tz: "America/Chicago" },
+		{ timezone: "America/Chicago" },
+	);
+	assert.match(recurring, /^Daily at 9:30 AM — /, "the recurring preview carries the concrete next occurrence");
+	assert.doesNotMatch(recurring, /2026-12-17T15/, "the stamp reads the stored instant in the zone's language, never a raw ISO");
+	assert.equal(previewCopy(null), null);
+	assert.equal(previewCopy({ readback: null }), null, "a preview without the engine's readback prints nothing");
+
+	// The zone options ride the device's own Intl list (the user-settings
+	// controller's seam), with a stored zone the list lacks riding in front.
+	const zones = zoneOptions(null, "America/Legacy_Alias_Of_Record");
+	assert.equal(zones[0], "America/Legacy_Alias_Of_Record", "a stored zone the Intl list lacks still renders as the editable choice");
+	const deviceZones = zoneOptions(null, null);
+	assert.ok(deviceZones.includes("America/Chicago"), "the device's zone list is the source of record");
+	assert.ok(deviceZones.length > 0, "a device with supported zones offers them — an empty list falls to the honest copy");
+
+	// The controls' enumerations are the engine's own.
+	assert.deepStrictEqual(ORDINAL_OPTIONS.map((entry) => entry.value), ["first", "second", "third", "fourth", "fifth", "last"]);
+	assert.deepStrictEqual(WEEKDAY_OPTIONS.map((entry) => entry.value), [0, 1, 2, 3, 4, 5, 6]);
+	assert.deepStrictEqual(RECURRENCE_CLASSES.map((entry) => entry.value), ["interval", "daily", "weekly", "monthly-ordinal"]);
+});
+
+test("pure ac: the two delivery switches edit the config object only — the Automations builder's OWN serialization, recipients named, destination explicit", () => {
+	const empty = deliveryDraftEmpty();
+	assert.equal(empty.notifyEnabled, false);
+	assert.equal(empty.channelEnabled, false);
+	assert.deepStrictEqual(
+		deliveryBody(empty),
+		{ notify: { enabled: false, recipients: [] }, channel: { enabled: false, destination: null } },
+		"both switches off = the job runs silently and still logs — the run history is the contract",
+	);
+	const stored = deliveryDraftOfDelivery({ notify: { enabled: true, recipients: ["did:porchlight:one", "did:porchlight:two"] }, channel: { enabled: true, destination: "grp_1" } });
+	assert.equal(stored.notifyEnabled, true);
+	assert.deepStrictEqual(stored.notifyRecipients, ["did:porchlight:one", "did:porchlight:two"]);
+	assert.deepStrictEqual(stored.notifyNames, [], "a stored job's recipients carry no names client-side — the chips read 'A family member', never a DID");
+	assert.equal(stored.channelDestination, "group");
+	assert.equal(stored.channelGroupId, "grp_1");
+	assert.deepStrictEqual(
+		deliveryBody(stored),
+		{ notify: { enabled: true, recipients: ["did:porchlight:one", "did:porchlight:two"] }, channel: { enabled: true, destination: "grp_1" } },
+		"the stored config round-trips through the builder's ONE serialization",
+	);
+	const timeline = deliveryDraftOfDelivery({ notify: { enabled: false, recipients: [] }, channel: { enabled: true, destination: "timeline" } });
+	assert.equal(timeline.channelDestination, "timeline");
+	assert.deepStrictEqual(
+		deliveryBody({ ...timeline, notifyEnabled: true, notifyRecipients: ["did:porchlight:one"] }),
+		{ notify: { enabled: true, recipients: ["did:porchlight:one"] }, channel: { enabled: true, destination: "timeline" } },
+		"the timeline is an explicit destination of record",
+	);
 });
 
 /* ---- the jobs panel -------------------------------------------------------- */
@@ -174,6 +313,20 @@ test("pane ac: the compact drawer rows — two lines per job, the overflow menu 
   assert.match(panelSource, /data-testid="jobs-create-editor"/, "the create editor rides the drawer's own editor contract");
   assert.match(panelSource, /data-testid="jobs-new-title"/, "the create's title field is its own field");
   assert.match(panelSource, /data-testid="jobs-new-instructions"/, "the create's instructions field is its own field");
+  // The Schedule section of record (the reopen, Brian, Dec 2026): the
+  // segmented One time / Recurring control, the recurrence class's own
+  // fields, the time zone beside them, and the pre-save Next run preview.
+  assert.match(panelSource, /data-testid="jobs-editor-kind-once"/, "One time is the segmented control's own segment");
+  assert.match(panelSource, /data-testid="jobs-editor-kind-recurring"/, "Recurring is the segmented control's other segment");
+  assert.match(panelSource, /data-testid="jobs-editor-class"/, "the recurrence class select (Every N hours / Daily / Weekly / Monthly) rides the schedule section");
+  assert.match(panelSource, /data-testid="jobs-editor-ordinal"/, "the monthly rule's ordinal control (Fourth → Sunday → 11:00 PM) rides the editor");
+  assert.match(panelSource, /data-testid="jobs-editor-weekday"/, "the day-of-the-week control rides the weekly and monthly classes");
+  assert.match(panelSource, /data-testid="jobs-editor-timezone"/, "the schedule's time zone renders beside the fields");
+  assert.match(panelSource, /data-testid="jobs-editor-preview"/, "the pre-save Next run preview rides the editor — the engine's own resolution, one source");
+  assert.match(panelSource, /data-testid="jobs-editor-notify-switch"/, "Notifications is the delivery config's own independent switch");
+  assert.match(panelSource, /data-testid="jobs-editor-channel-switch"/, "Post to channel is its own independent switch");
+  assert.match(panelSource, /data-testid="jobs-editor-silent"/, "both off = the job still runs and records its work (Runs are still logged)");
+  assert.doesNotMatch(panelSource, /Every N hours \/ daily at HH:MM/, "the interim free-text grammar field is gone from the drawer's editors — the Schedule section is the contract");
   const unwired = renderToString(React.createElement(JobsPanel, {
     jobs: jobsRowsFromRead(JOB_READ),
     onReload: () => {},
@@ -214,7 +367,8 @@ test("pane ac: the compact drawer rows — two lines per job, the overflow menu 
   assert.ok(!expanded.includes("data-testid=\"jobs-row-title\">Set the bins out"), "the title never renders instruction text");
 
   // The editor of record: the title field and the full instructions field
-  // are separate fields by law.
+  // are separate fields by law; expanding a stored job opens the SAME
+  // schedule editor populated from ITS stored spec.
   const editing = renderToString(React.createElement(JobsRow, {
     row: jobsRowsFromRead(JOB_READ)[0],
     expanded: true,
@@ -224,6 +378,88 @@ test("pane ac: the compact drawer rows — two lines per job, the overflow menu 
   assert.match(editing, /data-testid="jobs-row-editor"/);
   assert.match(editing, /data-testid="jobs-row-edit-title"/, "the display title edits in its own field");
   assert.match(editing, /data-testid="jobs-row-edit-instructions"/, "the full agent instructions stay in the editor, separate from the title");
+  assert.match(editing, /data-testid="jobs-editor-schedule"/, "the Schedule section rides the row editor");
+  assert.match(editing, /data-testid="jobs-editor-at"/, "a stored one-time job renders its one-time field");
+  assert.match(editing, /value="2026-12-20T13:30"/, "the stored once wall clock populates the field — the hub's existing YYYY-MM-DDTHH:mm format behind the form");
+  assert.match(editing, /America\/New_York/, "the job's own zone rides beside the schedule fields");
+  assert.match(editing, /data-testid="jobs-editor-delivery"/, "the two delivery switches ride the editor");
+  assert.match(editing, /Runs are still logged/, "the honest silent-run law states itself under the switches");
+
+  // A stored weekly job populates the recurring class controls.
+  const weekRow = jobsRowsFromRead(JOB_READ)[1];
+  const weekEditing = renderToString(React.createElement(JobsRow, {
+    row: weekRow,
+    expanded: true,
+    busy: { action: "edit", jobId: weekRow.jobId, editing: weekRow.jobId },
+    onEdit: () => {},
+  }));
+  assert.match(weekEditing, /data-testid="jobs-editor-class"/, "the recurrence class select rides the editor");
+  assert.match(weekEditing, /data-testid="jobs-editor-weekday"/, "the day-of-the-week control is the weekly class's field");
+  assert.match(weekEditing, /value="18:00"/, "the stored weekly time populates the time field");
+  assert.match(weekEditing, /data-testid="jobs-editor-kind-recurring"/, "the segmented control rides Recurring for a stored weekly job");
+  assert.doesNotMatch(weekEditing, /Every N hours \/ daily at HH:MM/, "no free-text schedule field exists anywhere in the editor family");
+});
+
+/* ---- the editors' sections -------------------------------------------------- */
+
+test("pane ac: the Schedule section's refusals land AT the field (the engine's own paths), the section-level refusal rides the section, and the pre-save preview reads the engine's own resolution", async () => {
+  const { ScheduleEditor } = await jobsSurface();
+  // The weekly class missing its weekday — the hub's ruled copy lands at
+  // the weekday control ("Choose a day of the week").
+  const weekdayRefused = renderToString(React.createElement(ScheduleEditor, {
+    draft: { kind: "recurring", class: "weekly", weekday: "", time: "18:00" },
+    onDraft: () => {},
+    error: { name: "weekday", message: "Choose a day of the week." },
+  }));
+  assert.match(weekdayRefused, /data-testid="jobs-editor-weekday"/, "the weekday control is the refusal's field");
+  assert.ok(weekdayRefused.includes("Choose a day of the week."), "the engine's ruled copy renders AT the field where the member fixes it");
+  // A past one-time moment refuses at the time field ("Pick a time in the
+  // future" — the pre-save preview carries it before saving even fires).
+  const atRefused = renderToString(React.createElement(ScheduleEditor, {
+    draft: { kind: "once", at: "2026-12-10T13:00" },
+    onDraft: () => {},
+    error: { name: "at", message: "Pick a time in the future." },
+  }));
+  assert.ok(atRefused.includes("Pick a time in the future."), "the past-moment refusal lands at the one-time field");
+  // A section-level refusal (the spec's class) rides the section alert.
+  const sectionRefused = renderToString(React.createElement(ScheduleEditor, {
+    draft: { kind: "recurring", class: "daily", time: "15:00" },
+    onDraft: () => {},
+    error: { name: null, message: "A scheduled job carries its schedule as the structured recurrence spec of record." },
+  }));
+  assert.match(sectionRefused, /data-testid="jobs-editor-schedule-error"/, "a section-level refusal rides the Schedule section, never a field");
+  // The pre-save Next run preview: the engine's readback + the concrete
+  // next occurrence in the draft's zone.
+  const previewing = renderToString(React.createElement(ScheduleEditor, {
+    draft: { kind: "recurring", class: "daily", time: "15:00", timezone: "America/Chicago" },
+    onDraft: () => {},
+    preview: { tz: "America/Chicago", spec: { class: "daily", time: "15:00" }, readback: "Daily at 3:00 PM", nextRunAt: "2026-12-17T21:00:00.000Z" },
+  }));
+  assert.match(previewing, /data-testid="jobs-editor-preview"/, "the Next run preview renders before saving");
+  assert.ok(previewing.includes("Next run: Daily at 3:00 PM — "), "the preview reads the engine's readback verbatim and carries the concrete occurrence");
+  // The time zone renders beside the schedule fields (the Select of
+  // record; a device without the zone list falls to the honest copy).
+  assert.match(previewing, /data-testid="jobs-editor-timezone"/, "the zone select rides beside the fields");
+  assert.ok(previewing.includes("Time zone"), "the zone is labeled where the member can fix it");
+});
+
+test("pane ac: the two delivery switches are independent — notify names its recipients, channel names its explicit destination, both off state the silent-run law", async () => {
+  const { DeliveryEditor } = await jobsSurface();
+  const switched = renderToString(React.createElement(DeliveryEditor, {
+    delivery: { notifyEnabled: true, notifyRecipients: ["did:porchlight:one", "did:porchlight:two"], notifyNames: ["Brian"], channelEnabled: true, channelDestination: "timeline", channelGroupId: "" },
+    onDelivery: () => {},
+    actions: { loadMemberNames: () => {} },
+  }));
+  assert.match(switched, /data-testid="jobs-editor-notify-switch"/, "Notifications rides as its own switch");
+  assert.match(switched, /data-testid="jobs-editor-channel-switch"/, "Post to channel rides as its own independent switch");
+  assert.ok(switched.includes("Notifying 2 members."), "the recipients summary reads the member count — never a DID");
+  assert.ok(switched.includes("Brian"), "a named recipient renders its name — the identity law's client half");
+  assert.match(switched, /data-testid="jobs-editor-channel-destination"/, "the channel switch names its explicit destination when on");
+  assert.ok(switched.includes("Runs are still logged"), "both-off law states the job still runs and records its work");
+  const silent = renderToString(React.createElement(DeliveryEditor, { delivery: deliveryDraftEmpty(), onDelivery: () => {}, actions: { loadMemberNames: () => {} } }));
+  assert.doesNotMatch(silent, /data-testid="jobs-editor-notify-summary"/, "an off switch never opens its recipients family");
+  assert.doesNotMatch(silent, /data-testid="jobs-editor-notify-pick"/, "no recipients picker rides an off switch");
+  assert.doesNotMatch(silent, /data-testid="jobs-editor-channel-destination"/, "the destination select only rides a channel switch that is on");
 });
 
 /* ---- the surface swap ------------------------------------------------------- */
@@ -299,19 +535,28 @@ test("chrome ac: the header composition of record — back button, hamburger, jo
 
 /* ---- the actions seam --------------------------------------------------------- */
 
-test("actions ac: the jobs tab's wire seam — the list read and the three management writes ride the engine's routes; the typed copy resolves into the spec of record before the wire; the edit carries its own display title", () => {
+test("actions ac: the jobs tab's wire seam — the list read and the three management writes ride the engine's routes; the editor's structured spec rides the wire as-is; the preview resolves through the engine's own vertical; the two delivery switches ride the write body", () => {
   assert.match(actionsSource, /loadJobs: \(\) => request\(connection\(\), "jobs"\)/, "the list read is the engine's own vertical");
   assert.match(actionsSource, /`jobs\/\$\{enc\(jobId\)\}`/, "the three management writes ride /jobs/:jobId");
-  assert.match(actionsSource, /editJob: \(jobId, \{ title, instructions, schedule, timezone \} = \{\}\) => \{/, "the edit carries the engine's editor body — the display title rides its own field");
+  assert.match(actionsSource, /editJob: \(jobId, \{ title, instructions, schedule, timezone, delivery \} = \{\}\) => \{/, "the edit carries the engine's editor body — the display title rides its own field");
   assert.match(actionsSource, /\.\.\.\(typeof title === "string" \? \{ title \} : \{\}\)/, "the title never conflates with the instructions body");
-  assert.match(actionsSource, /createJob: \(\{ title, instructions, schedule, timezone \} = \{\}\) => \{/, "the create affordance rides the engine's own POST /jobs write");
+  assert.match(actionsSource, /createJob: \(\{ title, instructions, schedule, timezone, delivery \} = \{\}\) => \{/, "the create affordance rides the engine's own POST /jobs write");
   assert.match(actionsSource, /request\(connection\(\), "jobs", \{\s*method: "POST"/, "the create write is the engine's own POST /jobs route");
-  assert.ok((actionsSource.match(/const spec = scheduleSpecOfCopy\(schedule\)/g) ?? []).length === 2, "the typed copy resolves into the structured recurrence spec of record before the wire — on both the create and the edit");
-  assert.ok((actionsSource.match(/schedule: spec \?\? schedule/g) ?? []).length === 2, "the resolved spec rides the body (the raw copy rides only as the backstop the hub refuses authoritatively)");
+  assert.match(actionsSource, /schedule: schedule \?\? null/, "the editor's spec of record rides the wire as-is — no free-text schedule exists on the jobs surface");
+  assert.equal(actionsSource.includes("scheduleSpecOfCopy"), false, "no copy⇄spec grammar rides the jobs wire — the schedule of record is the structured spec, the class controls resolve it");
+  assert.match(actionsSource, /request\(connection\(\), "jobs\/schedule-preview"/, "the pre-save preview is the engine's own preview vertical (one source, never a client-side reimplementation)");
   assert.match(actionsSource, /action: "agent-check"/, "the member-created job asks its assigned agent to run the instructions, the engine's own action type");
-  assert.match(agentSource, /createJob\(\{ title, instructions, schedule, timezone: browserTimezone\(\) \}\)/, "the create re-sends the browser timezone — the new job's zone of record");
+  assert.ok((actionsSource.match(/\.\.\.\(delivery \? \{ delivery \} : \{\}\)/g) ?? []).length === 2, "the two delivery switches ride both the create and the edit body (the config object only — execution is PORCH-204's carrier)");
+  assert.match(agentSource, /timezone: timezone \|\| browserTimezone\(\)/, "the create falls to the browser timezone — the new job's zone of record — when the draft carries none");
+  assert.match(agentSource, /timezone: draft\.timezone, delivery: draft\.delivery/, "the edit rides the editor's zone and the delivery config object only");
+  assert.match(agentSource, /previewJobSchedule\(draft\)/, "the pre-save preview flows through the jobs wiring");
+  assert.match(agentSource, /onPreviewSchedule: \(draft\) => \(typeof actions\?\.previewJobSchedule === "function"/, "the engines' preview rides the jobs object's own seam");
   assert.match(actionsSource, /active: false/, "pause rides the active flag");
   assert.match(actionsSource, /active: true, \.\.\.\(timezone \? \{ timezone \} : \{\}\)/, "resume re-sends the browser timezone (the member's browser is the zone of record)");
+  // The surface carries the picker's identity read and the preview through
+  // BOTH panel slots (the desktop slot and the mobile drawer).
+  assert.equal((surfaceSource.match(/actions=\{jobs\?\.actions \?\? null\}/g) ?? []).length, 2, "the recipients picker rides the hub's identity read through both panel slots");
+  assert.equal((surfaceSource.match(/onPreviewSchedule=\{jobs\?\.onPreviewSchedule \?\? null\}/g) ?? []).length, 2, "the pre-save preview rides both panel slots");
 });
 
 /* ---- the pure live-envelope application ------------------------------------ */

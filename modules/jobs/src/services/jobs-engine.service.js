@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { fail } from "./errors.js";
 import { JobsAuditService } from "./audit.service.js";
-import { assertScheduleSpec, nextOccurrence } from "./schedule.js";
+import { assertScheduleSpec, describeSchedule, nextOccurrence } from "./schedule.js";
 import { jobProjection, runProjection } from "./projection.js";
 import { JobDeliveryService } from "./delivery.service.js";
 
@@ -262,6 +262,24 @@ export class JobEngineService {
 			);
 		}
 		return { tz, spec, nextRunAt: isoAt(next) };
+	}
+
+	/**
+	 * The drawer pair 2's pre-save preview (PORCH-202's schedule editor):
+	 * the draft spec resolves through the SAME resolution the scheduler
+	 * and every write ride (#resolveSchedule — the validate-field-by-field
+	 * refusal naming the field, the tz check, the occurrence compute), and
+	 * the readback is the engine's own describeSchedule. No client-side
+	 * reimplementation exists anywhere (one source, never a parallel
+	 * half); a draft the engine refuses carries the refusal to the
+	 * editor's field with its path.
+	 * @returns {{tz: string, spec: object, readback: string | null, nextRunAt: string}}
+	 */
+	previewSchedule({ schedule = null, timezone = null } = {}) {
+		const nowMs = new Date(this.now()).getTime();
+		const resolved = this.#resolveSchedule({ schedule, timezone }, nowMs);
+		const readback = describeSchedule(resolved.spec, { timezone: resolved.tz, now: nowMs });
+		return { tz: resolved.tz, spec: resolved.spec, readback, nextRunAt: resolved.nextRunAt };
 	}
 
 	/**

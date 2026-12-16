@@ -29,7 +29,14 @@ const STATUS_BY_CODE = {
 export function surfaceError(res, error) {
   const status = STATUS_BY_CODE[error?.code];
   if (status) {
-    return res.status(status).json({ error: error.message, code: error.code });
+    // The editor's field law (PORCH-202): an engine refusal that names its
+    // field ("schedule.weekday", "schedule.at") carries the path on the
+    // body, so the surface rejects at the field, not at the form.
+    return res.status(status).json({
+      error: error.message,
+      code: error.code,
+      ...(typeof error.field === "string" && error.field ? { field: error.field } : {}),
+    });
   }
   return res.status(500).json({ error: "The jobs surface hit an unexpected error." });
 }

@@ -163,19 +163,30 @@ const WEEKDAY_FULL = Object.freeze(["Sunday", "Monday", "Tuesday", "Wednesday", 
 /** The edit field's validation of record (the same surface the hub reads):
  * a non-empty display title (short, friendly — the engine's own law,
  * PORCH-201's E_JOB_BODY), non-empty instructions (what your agent runs
- * when it fires), and a schedule that resolves into the structured
- * recurrence spec of record (jobs-schedule.js scheduleSpecOfCopy — the
- * weekly class carries one day of the week). The title (line one) and the
- * instructions (the editor's contract) are separate fields by law — the
- * title never carries instruction text.
+ * when it fires), and a structured schedule draft with its kind and class
+ * picked (the Schedule section's controls — the engine validates every
+ * field authoritatively and its refusals land at the field through the
+ * pre-save preview). The two delivery switches hold the engine's own
+ * explicit-recipient and explicit-destination law client-side. The title
+ * (line one) and the instructions (the editor's contract) are separate
+ * fields by law — the title never carries instruction text.
  * @returns {string | null} the refusal or null */
-export function jobEditRefusal({ title, instructions, schedule } = {}) {
-  if (typeof title !== "string" || !title.trim()) return "Every job carries its short, friendly display title (\u201CDrink water\u201D) — separate from the full agent instructions.";
-  if (typeof instructions !== "string" || !instructions.trim()) return "A job carries what your agent runs when it fires — the text is required.";
-  if (typeof schedule !== "string" || !scheduleSpecOfCopy(schedule)) {
-    return "That schedule is not one this hub reads — recurring jobs say “every 6 hours”, “daily at 09:30”, “weekly at 18:00 on fri” (one day of the week), or an ordinal rule (“the fourth Sunday of each month at 23:00” — also “monthly on the fourth Sunday at 23:00”); a one-time job carries “YYYY-MM-DDTHH:mm”.";
-  }
-  return null;
+export function jobEditRefusal({ title, instructions, schedule, delivery } = {}) {
+	if (typeof title !== "string" || !title.trim()) return "Every job carries its short, friendly display title (\u201CDrink water\u201D) — separate from the full agent instructions.";
+	if (typeof instructions !== "string" || !instructions.trim()) return "A job carries what your agent runs when it fires — the text is required.";
+	if (!schedule || typeof schedule !== "object" || !schedule.kind) {
+		return "Pick one — One time, or Recurring with its rule (Every N hours, Daily, Weekly, or Monthly).";
+	}
+	if (schedule.kind === "recurring" && !schedule.class) {
+		return "Choose a recurrence — Every N hours, Daily, Weekly, or Monthly.";
+	}
+	if (delivery?.notifyEnabled && !(Array.isArray(delivery.notifyRecipients) && delivery.notifyRecipients.length > 0)) {
+		return "A notification switch that is on names who receives the notification — no implicit recipients, ever.";
+	}
+	if (delivery?.channelEnabled && delivery.channelDestination === "group" && !(typeof delivery.channelGroupId === "string" && delivery.channelGroupId.trim())) {
+		return "A channel switch that is on names its explicit destination — a channel or the Porchlight timeline. No implicit destination, ever.";
+	}
+	return null;
 }
 
 /**

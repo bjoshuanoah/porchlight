@@ -7,19 +7,32 @@
 // menu. The full agent instructions stay in the editor, separate from the
 // display title — the title never renders instruction text.
 //
+// PORCH-202 (the reopen, Brian, Dec 2026: "Fix the New Agent Job schedule
+// editor"): the editor carries the Schedule section — the segmented One
+// time / Recurring control with the recurrence class's own fields mapping
+// one-to-one onto the structured recurrence spec of record (no free-text
+// schedule field exists), the job's time zone beside the fields, and the
+// pre-save Next run preview riding the engine's own preview vertical
+// (POST /jobs/schedule-preview — the scheduler's resolution; one source).
+// The two delivery switches (Notifications / Post to channel) edit the
+// delivery config object only — delivery execution is PORCH-204's
+// carrier. Server refusals land AT the field through the engine's field
+// paths. Expanding an existing job opens this same editor populated from
+// its stored spec. The collapsed row stays two lines.
+//
 // The panel manages the member's own jobs only (jobs assigned to their
 // agent, from the ONE engine — modules/jobs); the server scopes every
 // route, and a cross-member reference resolves NOTHING.
 //
-// Creation is not this panel's affordance (the ruled management list is
-// pause, edit, delete): a job is scheduled in conversation — the member
-// asks their agent, and the job_schedule seam captures the member's
-// browser timezone at creation (the client sends it with its messages).
-// Live updates ride the jobs:subscribe stream (agent-jobs-stream.js) — the
-// panel also keeps its explicit refresh as an affordance, never an
+// Live updates ride the jobs:subscribe stream (agent-jobs-stream.js) —
+// the panel also keeps its explicit refresh as an affordance, never an
 // instruction.
-import React, { useState } from "react";
-import { Alert, Box, Button, CircularProgress, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, Stack, TextField, Typography } from "@mui/material";
+import React, { useEffect, useState } from "react";
+import {
+	Alert, Box, Button, Chip, CircularProgress, FormControl, FormControlLabel, IconButton, InputLabel,
+	ListItemIcon, ListItemText, Menu, MenuItem, Select, Stack, Switch, TextField, ToggleButton,
+	ToggleButtonGroup, Typography,
+} from "@mui/material";
 import AddTaskOutlined from "@mui/icons-material/AddTaskOutlined";
 import AddOutlined from "@mui/icons-material/AddOutlined";
 import ChevronRightOutlined from "@mui/icons-material/ChevronRightOutlined";
@@ -28,169 +41,485 @@ import PauseOutlined from "@mui/icons-material/PauseOutlined";
 import PlayArrowOutlined from "@mui/icons-material/PlayArrowOutlined";
 import EditOutlined from "@mui/icons-material/EditOutlined";
 import DeleteOutlineOutlined from "@mui/icons-material/DeleteOutlineOutlined";
-import { jobsIsEmpty, nextRunCopy, whenCopy, jobEditRefusal, scheduleSpecText } from "./agent-jobs.js";
+import { AddUserPicker } from "./picker.jsx";
+import { jobsIsEmpty, nextRunCopy, whenCopy, jobEditRefusal, browserTimezone } from "./agent-jobs.js";
+import { deliveryBody } from "./automations-model.js";
+import {
+	RECURRENCE_CLASSES, WEEKDAY_OPTIONS, ORDINAL_OPTIONS,
+	editorDraftOfSpec, specOfEditorDraft, editScheduleDraft, refusalFieldOf,
+	previewCopy, zoneOptions, deliveryDraftOfDelivery, deliveryDraftEmpty,
+} from "./jobs-editor-model.js";
+
+/** The editor's refusal state: a field name (the engine's own path mapped
+ * onto the control) plus the plain-language message. */
+function errorOf(failure, fallback = "That did not work. Please try again.") {
+	return { name: refusalFieldOf(failure?.body?.field), message: failure?.message || failure?.error || fallback };
+}
+
+/** The pre-save preview effect of record: the draft spec resolves through
+ * the engine's own preview vertical every time the draft's schedule or
+ * zone changes; the preview (readback + next run in the job's zone) and
+ * the draft's refusals-at-the-field ride the result. Nothing here computes
+ * a schedule — the hub is the ONE source. */
+function useSchedulePreview({ scheduleDraft, onPreviewSchedule, setError }) {
+	const [preview, setPreview] = useState(null);
+	const [resolving, setResolving] = useState(false);
+	const spec = specOfEditorDraft(scheduleDraft);
+	const zone = scheduleDraft?.timezone ?? null;
+	const specKey = spec ? JSON.stringify(spec) : null;
+	useEffect(() => {
+		if (!specKey || typeof onPreviewSchedule !== "function") {
+			setPreview(null);
+			setResolving(false);
+			return undefined;
+		}
+		let stale = false;
+		setResolving(true);
+		void onPreviewSchedule({ schedule: JSON.parse(specKey), timezone: zone })
+			.then((result) => {
+				if (stale) return;
+				setPreview(result?.schedule ?? null);
+				setResolving(false);
+				setError(null);
+			})
+			.catch((failure) => {
+				if (stale) return;
+				setPreview(null);
+				setResolving(false);
+				const field = refusalFieldOf(failure?.body?.field);
+				setError({ name: field, message: failure?.message || "The schedule does not resolve yet." });
+			});
+		return () => { stale = true; };
+	}, [specKey, zone, onPreviewSchedule]); // eslint-disable-line react-hooks/exhaustive-deps
+	return { preview, previewResolving: resolving };
+}
+
+/** The Schedule section of record (shared by the create and the row
+ * editor — the SAME editor on expansion): the segmented One time /
+ * Recurring control, the recurrence class's own fields mapping one-to-one
+ * onto the structured spec, the job's time zone beside the fields, and
+ * the pre-save Next run preview (the engine's readback + next run — the
+ * preview copy derives from the hub's own resolution, never a client-side
+ * reimplementation). */
+export function ScheduleEditor({ draft, onDraft, error = null, preview = null, previewResolving = false }) {
+	const zones = zoneOptions(browserTimezone(), draft?.timezone ?? null);
+	const fieldError = (name) => (error && error.name === name ? error.message : null);
+	const sectionError = error && error.name == null ? error : null;
+	const helper = (name) => fieldError(name) ?? undefined;
+	const timeField = (
+		<TextField
+			size="small" type="time" label="Pick a time" data-testid="jobs-editor-time"
+			value={draft.time ?? ""} error={Boolean(fieldError("time"))} helperText={helper("time")}
+			onChange={(event) => onDraft(editScheduleDraft(draft, { time: event.target.value }))}
+		/>
+	);
+	const weekdayField = (
+		<FormControl size="small" sx={{ minWidth: 150 }}>
+			<InputLabel>Day of the week</InputLabel>
+			<Select
+				data-testid="jobs-editor-weekday" label="Day of the week" value={draft.weekday === "" ? "" : Number(draft.weekday)}
+				error={Boolean(fieldError("weekday"))}
+				onChange={(event) => onDraft(editScheduleDraft(draft, { weekday: event.target.value }))}
+			>
+				{WEEKDAY_OPTIONS.map((entry) => <MenuItem key={entry.value} value={entry.value}>{entry.label}</MenuItem>)}
+			</Select>
+			{fieldError("weekday") && <Typography variant="caption" color="error" data-testid="jobs-editor-field-error">{fieldError("weekday")}</Typography>}
+		</FormControl>
+	);
+	return (
+		<Box data-testid="jobs-editor-schedule" sx={{ mt: 0.5 }}>
+			<Typography variant="subtitle2">Schedule</Typography>
+			<ToggleButtonGroup
+				exclusive size="small" sx={{ my: 1 }}
+				value={draft.kind ?? "recurring"}
+				onChange={(event, next) => { if (next) onDraft(editScheduleDraft(draft, { kind: next })); }}
+			>
+				<ToggleButton value="once" data-testid="jobs-editor-kind-once">One time</ToggleButton>
+				<ToggleButton value="recurring" data-testid="jobs-editor-kind-recurring">Recurring</ToggleButton>
+			</ToggleButtonGroup>
+			{sectionError && <Alert severity="warning" data-testid="jobs-editor-schedule-error" sx={{ borderRadius: 0 }}>{sectionError.message}</Alert>}
+			<Stack direction={{ xs: "column", sm: "row" }} spacing={1} sx={{ flexWrap: "wrap", rowGap: 1 }}>
+				{draft.kind === "recurring" && (
+					<FormControl size="small" sx={{ minWidth: 150 }}>
+						<InputLabel>Repeats</InputLabel>
+						<Select
+							data-testid="jobs-editor-class" label="Repeats" value={draft.class ?? "daily"}
+							onChange={(event) => onDraft(editScheduleDraft(draft, { class: event.target.value }))}
+						>
+							{RECURRENCE_CLASSES.map((entry) => <MenuItem key={entry.value} value={entry.value}>{entry.label}</MenuItem>)}
+						</Select>
+					</FormControl>
+				)}
+				{draft.kind === "once" && (
+					<TextField
+						size="small" type="datetime-local" label="Pick a date and time" data-testid="jobs-editor-at"
+						value={draft.at ?? ""} error={Boolean(fieldError("at"))} helperText={helper("at")}
+						onChange={(event) => onDraft(editScheduleDraft(draft, { at: event.target.value }))}
+					/>
+				)}
+				{draft.kind === "recurring" && draft.class === "interval" && (
+					<TextField
+						size="small" type="number" label="Hours" data-testid="jobs-editor-hours"
+						value={draft.hours ?? ""} error={Boolean(fieldError("hours"))} helperText={helper("hours")}
+						slotProps={{ htmlInput: { min: 1 } }}
+						onChange={(event) => onDraft(editScheduleDraft(draft, { hours: event.target.value }))}
+					/>
+				)}
+				{draft.kind === "recurring" && draft.class === "daily" && timeField}
+				{draft.kind === "recurring" && draft.class === "weekly" && (
+					<React.Fragment>
+						{weekdayField}
+						{timeField}
+					</React.Fragment>
+				)}
+				{draft.kind === "recurring" && draft.class === "monthly-ordinal" && (
+					<React.Fragment>
+						<FormControl size="small" sx={{ minWidth: 130 }}>
+							<InputLabel>Ordinal</InputLabel>
+							<Select
+								data-testid="jobs-editor-ordinal" label="Ordinal" value={draft.ordinal ?? "first"}
+								error={Boolean(fieldError("ordinal"))}
+								onChange={(event) => onDraft(editScheduleDraft(draft, { ordinal: event.target.value }))}
+							>
+								{ORDINAL_OPTIONS.map((entry) => <MenuItem key={entry.value} value={entry.value}>{entry.label}</MenuItem>)}
+							</Select>
+							{fieldError("ordinal") && <Typography variant="caption" color="error" data-testid="jobs-editor-field-error">{fieldError("ordinal")}</Typography>}
+						</FormControl>
+						{weekdayField}
+						{timeField}
+					</React.Fragment>
+				)}
+			</Stack>
+			{/* The job's time zone beside the schedule fields (the zone the
+			    hub schedules in — the engine refuses an unknown zone). */}
+			<Stack direction="row" spacing={1} alignItems="center" sx={{ mt: 1 }}>
+				{zones.length > 0 ? (
+					<FormControl size="small" sx={{ minWidth: 220 }}>
+						<InputLabel>Time zone</InputLabel>
+						<Select
+							data-testid="jobs-editor-timezone" label="Time zone"
+							value={draft.timezone ?? ""}
+							onChange={(event) => onDraft(editScheduleDraft(draft, { timezone: event.target.value }))}
+						>
+							{zones.map((zone) => <MenuItem key={zone} value={zone}>{zone}</MenuItem>)}
+						</Select>
+					</FormControl>
+				) : (
+					<Typography variant="caption" sx={{ color: "text.secondary" }} data-testid="jobs-editor-timezone-copy">
+						{draft.timezone ? `Time zone: ${draft.timezone}` : "Time zone: this browser's"}
+					</Typography>
+				)}
+				{previewResolving && <CircularProgress size={16} data-testid="jobs-editor-preview-busy" />}
+			</Stack>
+			{/* The pre-save Next run preview: the engine's own readback and
+			    next occurrence, resolved through the scheduler's ONE source. */}
+			{preview && previewCopy(preview, { timezone: draft.timezone ?? preview.tz ?? null }) && (
+				<Typography variant="caption" sx={{ display: "block", mt: 0.5, color: "text.secondary" }} data-testid="jobs-editor-preview">
+					{`Next run: ${previewCopy(preview, { timezone: draft.timezone ?? preview.tz ?? null })}`}
+				</Typography>
+			)}
+		</Box>
+	);
+}
+
+/** The delivery section of record: the two INDEPENDENT switches —
+ * Notifications (with its recipients) and Post to channel (with its
+ * explicit destination). Both off = the job still runs and records its
+ * work in Run history (delivery execution is PORCH-204's carrier; this
+ * edits the config object only). */
+export function DeliveryEditor({ delivery, onDelivery, actions = null }) {
+	const [pickOpen, setPickOpen] = useState(false);
+	const recipients = Array.isArray(delivery?.notifyRecipients) ? delivery.notifyRecipients : [];
+	const names = Array.isArray(delivery?.notifyNames) ? delivery.notifyNames : [];
+	return (
+		<Box data-testid="jobs-editor-delivery" sx={{ mt: 1 }}>
+			<Stack direction="row" justifyContent="space-between" alignItems="center">
+				<Typography variant="subtitle2">Notifications</Typography>
+				<Switch
+					data-testid="jobs-editor-notify-switch" checked={Boolean(delivery?.notifyEnabled)}
+					onChange={(event) => onDelivery({ ...delivery, notifyEnabled: event.target.checked })}
+				/>
+			</Stack>
+			{delivery?.notifyEnabled && (
+				<Stack spacing={0.5}>
+					<Stack direction="row" spacing={1} alignItems="center" sx={{ flexWrap: "wrap", rowGap: 1 }}>
+						<Typography variant="body2" sx={{ color: "text.secondary", flex: 1 }} data-testid="jobs-editor-notify-summary">
+							{recipients.length ? `Notifying ${recipients.length} ${recipients.length === 1 ? "member" : "members"}.` : "Choose who receives the notification."}
+						</Typography>
+						{typeof actions?.loadMemberNames === "function" && (
+							<Button size="small" variant="outlined" data-testid="jobs-editor-notify-pick" onClick={() => setPickOpen(true)}>
+								{recipients.length ? "Choose again" : "Choose members…"}
+							</Button>
+						)}
+					</Stack>
+					<Stack direction="row" spacing={0.5} sx={{ flexWrap: "wrap", rowGap: 1 }}>
+						{recipients.map((did, index) => (
+							<Chip
+								key={`${did}-${index}`}
+								size="small" variant="outlined"
+								label={names[index] || "A family member"}
+								onDelete={() => onDelivery({
+									...delivery,
+									notifyRecipients: recipients.filter((_, i) => i !== index),
+									notifyNames: names.filter((_, i) => i !== index),
+								})}
+							/>
+						))}
+					</Stack>
+				</Stack>
+			)}
+			<Stack direction="row" justifyContent="space-between" alignItems="center">
+				<Typography variant="subtitle2">Post to channel</Typography>
+				<Switch
+					data-testid="jobs-editor-channel-switch" checked={Boolean(delivery?.channelEnabled)}
+					onChange={(event) => onDelivery({ ...delivery, channelEnabled: event.target.checked })}
+				/>
+			</Stack>
+			{delivery?.channelEnabled && (
+				<Stack spacing={1}>
+					<FormControl size="small">
+						<InputLabel>Where it posts</InputLabel>
+						<Select
+							data-testid="jobs-editor-channel-destination" label="Where it posts"
+							value={delivery.channelDestination === "group" ? "group" : "timeline"}
+							onChange={(event) => onDelivery({ ...delivery, channelDestination: event.target.value })}
+						>
+							<MenuItem value="timeline">The Porchlight timeline</MenuItem>
+							<MenuItem value="group">One group</MenuItem>
+						</Select>
+					</FormControl>
+					{delivery.channelDestination === "group" && (
+						<TextField
+							size="small" label="The group's id" fullWidth
+							data-testid="jobs-editor-channel-group" value={delivery.channelGroupId ?? ""}
+							onChange={(event) => onDelivery({ ...delivery, channelGroupId: event.target.value })}
+						/>
+					)}
+				</Stack>
+			)}
+			<Typography variant="caption" sx={{ display: "block", mt: 0.5, color: "text.secondary" }} data-testid="jobs-editor-silent">
+				Runs are still logged — with both switches off, the job runs silently and Run history records its work.
+			</Typography>
+			{typeof actions?.loadMemberNames === "function" && (
+				<AddUserPicker
+					open={pickOpen}
+					onClose={() => setPickOpen(false)}
+					title="Who receives the notification"
+					subtitle="Search the hub's identities by name."
+					confirmLabel="Notify these members"
+					loadCandidates={async (q) => {
+						const result = await actions.loadMemberNames(typeof q === "string" ? q : "");
+						return { candidates: (Array.isArray(result?.members) ? result.members : []).map((row) => ({ did: row.did, name: row.name, role: row.role })) };
+					}}
+					onConfirm={(rows) => {
+						onDelivery({
+							...delivery,
+							notifyRecipients: (Array.isArray(rows) ? rows : []).map((row) => row.did),
+							notifyNames: (Array.isArray(rows) ? rows : []).map((row) => row.name),
+						});
+						setPickOpen(false);
+					}}
+				/>
+			)}
+		</Box>
+	);
+}
 
 /** One job row: the compact two lines (the title, the when line), row
  * select expanding the details (the next run and the row's instruction
  * contract), the overflow menu carrying pause/resume, edit, and delete,
  * and the editor surface — the title field and the full instructions are
- * separate fields by law. */
-export function JobsRow({ row, busy, expanded = false, onExpand = null, onToggle = null, onEdit = null, onDelete = null }) {
-  const editing = busy?.editing === row.jobId;
-  const [draft, setDraft] = useState(null);
-  const [draftError, setDraftError] = useState("");
-  const [menuAnchor, setMenuAnchor] = useState(null);
-  // The editor's prefill: the row's own current text (the engine's server
-  // projection), never an invented stand-in. The explicit draft (a member
-  // who already typed) wins; the derivation keeps the editor deterministic
-  // whenever the row is in its editing state.
-  const activeDraft = draft ?? (editing
-    ? { title: row.title ?? "", instructions: row.instructions ?? "", schedule: scheduleSpecText(row) }
-    : null);
-  const startEdit = () => {
-    setDraft({ title: row.title ?? "", instructions: row.instructions ?? "", schedule: scheduleSpecText(row) });
-    setDraftError("");
-    setMenuAnchor(null);
-    onEdit?.(row.jobId, null);
-  };
-  const commitEdit = async () => {
-    const refusal = jobEditRefusal(activeDraft ?? {});
-    if (refusal) {
-      setDraftError(refusal);
-      return;
-    }
-    if (!activeDraft) return;
-    try {
-      await onEdit?.(row.jobId, { title: activeDraft.title, instructions: activeDraft.instructions, schedule: activeDraft.schedule });
-      setDraft(null);
-      setDraftError("");
-    } catch (failure) {
-      setDraftError(failure?.message || "The edit was refused.");
-    }
-  };
-  const missed = Boolean(row.missedAt);
-  const actionBusy = Boolean(busy?.action);
-  return (
-    <Box data-testid="jobs-row" sx={{ py: "8px", borderBottom: "1px solid", borderColor: "divider", minWidth: 0 }}>
-      <Stack direction="row" spacing={0.5} alignItems="flex-start" sx={{ minWidth: 0 }}>
-        <Box
-          data-testid="jobs-row-select"
-          role="button"
-          tabIndex={0}
-          aria-label={(expanded ? "Hide" : "Show") + " details for " + (row.title || "this job")}
-          sx={{ flex: 1, minWidth: 0, cursor: "pointer", py: "2px", "&:hover": { bgcolor: "action.hover" }, borderRadius: 1 }}
-          onClick={() => onExpand?.()}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" || event.key === " ") {
-              event.preventDefault();
-              onExpand?.();
-            }
-          }}
-        >
-          <Typography variant="body2" sx={{ fontWeight: 600, color: row.active ? "text.primary" : "text.secondary" }} data-testid="jobs-row-title">
-            {row.title}
-          </Typography>
-          <Typography variant="caption" sx={{ display: "block", color: "text.secondary" }} data-testid="jobs-row-when">
-            {whenCopy(row)}
-          </Typography>
-        </Box>
-        <IconButton
-          size="small"
-          data-testid="jobs-row-menu"
-          aria-label="Job actions"
-          sx={{ flexShrink: 0 }}
-          disabled={actionBusy}
-          onClick={(event) => setMenuAnchor(event.currentTarget)}
-        >
-          <MoreVertOutlined fontSize="small" />
-        </IconButton>
-        <ChevronRightOutlined
-          data-testid="jobs-row-chevron"
-          fontSize="small"
-          sx={{ flexShrink: 0, mt: "6px", color: "text.disabled", transform: expanded ? "rotate(90deg)" : "none", transition: "transform 150ms" }}
-        />
-        <Menu
-          anchorEl={menuAnchor}
-          open={Boolean(menuAnchor)}
-          onClose={() => setMenuAnchor(null)}
-          anchorOrigin={{ vertical: "bottom", horizontal: "right" }}
-          transformOrigin={{ vertical: "top", horizontal: "right" }}
-        >
-          {row.active ? (
-            <MenuItem
-              data-testid="jobs-row-pause"
-              disabled={actionBusy || missed}
-              onClick={() => { setMenuAnchor(null); onToggle?.(row); }}
-            >
-              <ListItemIcon><PauseOutlined fontSize="small" /></ListItemIcon>
-              <ListItemText>Pause</ListItemText>
-            </MenuItem>
-          ) : (
-            <MenuItem
-              data-testid="jobs-row-resume"
-              disabled={actionBusy || missed}
-              onClick={() => { setMenuAnchor(null); onToggle?.(row); }}
-            >
-              <ListItemIcon><PlayArrowOutlined fontSize="small" /></ListItemIcon>
-              <ListItemText>Resume</ListItemText>
-            </MenuItem>
-          )}
-          <MenuItem data-testid="jobs-row-edit" disabled={actionBusy} onClick={startEdit}>
-            <ListItemIcon><EditOutlined fontSize="small" /></ListItemIcon>
-            <ListItemText>Edit</ListItemText>
-          </MenuItem>
-          <MenuItem
-            data-testid="jobs-row-delete"
-            disabled={actionBusy}
-            onClick={() => { setMenuAnchor(null); if (window.confirm("Delete this scheduled job? This cannot be undone.")) onDelete?.(row.jobId); }}
-          >
-            <ListItemIcon><DeleteOutlineOutlined fontSize="small" /></ListItemIcon>
-            <ListItemText>Delete</ListItemText>
-          </MenuItem>
-        </Menu>
-      </Stack>
-      {expanded && !editing && (
-        <Stack spacing={0.5} sx={{ mt: 1, pl: 1, borderLeft: "2px solid", borderColor: "divider" }} data-testid="jobs-row-details">
-          <Typography variant="caption" sx={{ display: "block", color: row.active ? "text.secondary" : "text.disabled" }} data-testid="jobs-row-next">
-            {row.active && !row.consumedAt ? "Next: " : ""}{nextRunCopy(row)}
-          </Typography>
-          <Typography variant="caption" sx={{ display: "block", color: "text.secondary", whiteSpace: "pre-wrap", wordBreak: "break-word" }} data-testid="jobs-row-instructions">
-            {row.instructions}
-          </Typography>
-        </Stack>
-      )}
-      {editing && activeDraft != null && (
-        <Stack spacing={1} sx={{ mt: 1 }} data-testid="jobs-row-editor">
-          <TextField
-            size="small"
-            label="Title"
-            data-testid="jobs-row-edit-title"
-            value={activeDraft.title}
-            onChange={(event) => setDraft({ ...activeDraft, title: event.target.value })}
-          />
-          <TextField
-            size="small"
-            label="What your agent runs"
-            data-testid="jobs-row-edit-instructions"
-            value={activeDraft.instructions}
-            multiline
-            onChange={(event) => setDraft({ ...activeDraft, instructions: event.target.value })}
-          />
-          <TextField
-            size="small"
-            label="Every N hours / daily at HH:MM / weekly at HH:MM on day / the 4th Fri of each month at HH:MM / YYYY-MM-DDTHH:mm"
-            value={activeDraft.schedule}
-            onChange={(event) => setDraft({ ...activeDraft, schedule: event.target.value })}
-          />
-          {draftError && <Alert severity="warning" data-testid="jobs-row-editor-error" sx={{ borderRadius: 0 }}>{draftError}</Alert>}
-          <Stack direction="row" spacing={1}>
-            <Button size="small" variant="contained" data-testid="jobs-row-save" disabled={actionBusy} onClick={() => void commitEdit()}>Save job</Button>
-            <Button size="small" onClick={() => setDraft(null)}>Cancel</Button>
-          </Stack>
-        </Stack>
-      )}
-    </Box>
-  );
+ * separate fields by law, and expanding opens the SAME schedule editor
+ * populated from the row's stored spec. */
+export function JobsRow({ row, busy, expanded = false, onExpand = null, onToggle = null, onEdit = null, onDelete = null, actions = null, onPreviewSchedule = null }) {
+	const editing = busy?.editing === row.jobId;
+	const [draft, setDraft] = useState(null);
+	const [draftError, setDraftError] = useState(null);
+	const [menuAnchor, setMenuAnchor] = useState(null);
+	// The editor's prefill: the row's own stored spec expanded into the
+	// class controls (the same editor expanded populated from the stored
+	// schedule + the stored delivery config), never an invented stand-in.
+	// The explicit draft (a member who already typed) wins; the derivation
+	// keeps the editor deterministic whenever the row is in its editing
+	// state.
+	const activeDraft = draft ?? (editing
+		? {
+			title: row.title ?? "",
+			instructions: row.instructions ?? "",
+			schedule: editorDraftOfSpec(row?.schedule?.spec, row?.timezone),
+			delivery: deliveryDraftOfDelivery(row?.delivery),
+		}
+		: null);
+	// The preview rides only while the editor is open: the member's own
+	// draft (the activeDraft) resolves through the engine's preview seam,
+	// and its refusals land at the field.
+	const previewState = useSchedulePreview({
+		scheduleDraft: activeDraft?.schedule ?? null,
+		onPreviewSchedule,
+		setError: setDraftError,
+	});
+	const setSchedule = (next) => setDraft({ ...activeDraft, schedule: next });
+	const setDelivery = (next) => setDraft({ ...activeDraft, delivery: next });
+	const startEdit = () => {
+		setDraft({
+			title: row.title ?? "",
+			instructions: row.instructions ?? "",
+			schedule: editorDraftOfSpec(row?.schedule?.spec, row?.timezone),
+			delivery: deliveryDraftOfDelivery(row?.delivery),
+		});
+		setDraftError(null);
+		setMenuAnchor(null);
+		onEdit?.(row.jobId, null);
+	};
+	const commitEdit = async () => {
+		const working = { title: activeDraft?.title, instructions: activeDraft?.instructions, schedule: activeDraft?.schedule, delivery: activeDraft?.delivery };
+		const refusal = jobEditRefusal(working);
+		if (refusal) {
+			setDraftError({ name: null, message: refusal });
+			return;
+		}
+		if (!activeDraft) return;
+		try {
+			await onEdit?.(row.jobId, {
+				title: activeDraft.title,
+				instructions: activeDraft.instructions,
+				schedule: specOfEditorDraft(activeDraft.schedule),
+				timezone: activeDraft.schedule?.timezone ?? null,
+				delivery: deliveryBody(activeDraft.delivery),
+			});
+			setDraft(null);
+			setDraftError(null);
+		} catch (failure) {
+			setDraftError(errorOf(failure, "The edit was refused."));
+		}
+	};
+	const missed = Boolean(row.missedAt);
+	const actionBusy = Boolean(busy?.action);
+	return (
+		<Box data-testid="jobs-row" sx={{ py: "8px", borderBottom: "1px solid", borderColor: "divider", minWidth: 0 }}>
+			<Stack direction="row" spacing={0.5} alignItems="flex-start" sx={{ minWidth: 0 }}>
+				<Box
+					data-testid="jobs-row-select"
+					role="button"
+					tabIndex={0}
+					aria-label={(expanded ? "Hide" : "Show") + " details for " + (row.title || "this job")}
+					sx={{ flex: 1, minWidth: 0, cursor: "pointer", py: "2px", "&:hover": { bgcolor: "action.hover" }, borderRadius: 1 }}
+					onClick={() => onExpand?.()}
+					onKeyDown={(event) => {
+						if (event.key === "Enter" || event.key === " ") {
+							event.preventDefault();
+							onExpand?.();
+						}
+					}}
+				>
+					<Typography variant="body2" sx={{ fontWeight: 600, color: row.active ? "text.primary" : "text.secondary" }} data-testid="jobs-row-title">
+						{row.title}
+					</Typography>
+					<Typography variant="caption" sx={{ display: "block", color: "text.secondary" }} data-testid="jobs-row-when">
+						{whenCopy(row)}
+					</Typography>
+				</Box>
+				<IconButton
+					size="small"
+					data-testid="jobs-row-menu"
+					aria-label="Job actions"
+					sx={{ flexShrink: 0 }}
+					disabled={actionBusy}
+					onClick={(event) => setMenuAnchor(event.currentTarget)}
+				>
+					<MoreVertOutlined fontSize="small" />
+				</IconButton>
+				<ChevronRightOutlined
+					data-testid="jobs-row-chevron"
+					fontSize="small"
+					sx={{ flexShrink: 0, mt: "6px", color: "text.disabled", transform: expanded ? "rotate(90deg)" : "none", transition: "transform 150ms" }}
+				/>
+				<Menu
+					anchorEl={menuAnchor}
+					open={Boolean(menuAnchor)}
+					onClose={() => setMenuAnchor(null)}
+					anchorOrigin={{ vertical: "bottom", horizontal: "right" }}
+					transformOrigin={{ vertical: "top", horizontal: "right" }}
+				>
+					{row.active ? (
+						<MenuItem
+							data-testid="jobs-row-pause"
+							disabled={actionBusy || missed}
+							onClick={() => { setMenuAnchor(null); onToggle?.(row); }}
+						>
+							<ListItemIcon><PauseOutlined fontSize="small" /></ListItemIcon>
+							<ListItemText>Pause</ListItemText>
+						</MenuItem>
+					) : (
+						<MenuItem
+							data-testid="jobs-row-resume"
+							disabled={actionBusy || missed}
+							onClick={() => { setMenuAnchor(null); onToggle?.(row); }}
+						>
+							<ListItemIcon><PlayArrowOutlined fontSize="small" /></ListItemIcon>
+							<ListItemText>Resume</ListItemText>
+						</MenuItem>
+					)}
+					<MenuItem data-testid="jobs-row-edit" disabled={actionBusy} onClick={startEdit}>
+						<ListItemIcon><EditOutlined fontSize="small" /></ListItemIcon>
+						<ListItemText>Edit</ListItemText>
+					</MenuItem>
+					<MenuItem
+						data-testid="jobs-row-delete"
+						disabled={actionBusy}
+						onClick={() => { setMenuAnchor(null); if (window.confirm("Delete this scheduled job? This cannot be undone.")) onDelete?.(row.jobId); }}
+					>
+						<ListItemIcon><DeleteOutlineOutlined fontSize="small" /></ListItemIcon>
+						<ListItemText>Delete</ListItemText>
+					</MenuItem>
+				</Menu>
+			</Stack>
+			{expanded && !editing && (
+				<Stack spacing={0.5} sx={{ mt: 1, pl: 1, borderLeft: "2px solid", borderColor: "divider" }} data-testid="jobs-row-details">
+					<Typography variant="caption" sx={{ display: "block", color: row.active ? "text.secondary" : "text.disabled" }} data-testid="jobs-row-next">
+						{row.active && !row.consumedAt ? "Next: " : ""}{nextRunCopy(row)}
+					</Typography>
+					<Typography variant="caption" sx={{ display: "block", color: "text.secondary", whiteSpace: "pre-wrap", wordBreak: "break-word" }} data-testid="jobs-row-instructions">
+						{row.instructions}
+					</Typography>
+				</Stack>
+			)}
+			{editing && activeDraft != null && (
+				<Stack spacing={1} sx={{ mt: 1 }} data-testid="jobs-row-editor">
+					<TextField
+						size="small"
+						label="Title"
+						data-testid="jobs-row-edit-title"
+						value={activeDraft.title}
+						onChange={(event) => setDraft({ ...activeDraft, title: event.target.value })}
+					/>
+					<TextField
+						size="small"
+						label="What your agent runs"
+						data-testid="jobs-row-edit-instructions"
+						value={activeDraft.instructions}
+						multiline
+						onChange={(event) => setDraft({ ...activeDraft, instructions: event.target.value })}
+					/>
+					<ScheduleEditor
+						draft={activeDraft.schedule}
+						onDraft={setSchedule}
+						error={draftError?.name ? draftError : null}
+						preview={previewState.preview}
+						previewResolving={previewState.previewResolving}
+					/>
+					<DeliveryEditor delivery={activeDraft.delivery} onDelivery={setDelivery} actions={actions} />
+					{draftError?.name == null && draftError?.message && (
+						<Alert severity="warning" data-testid="jobs-row-editor-error" sx={{ borderRadius: 0 }}>{draftError.message}</Alert>
+					)}
+					<Stack direction="row" spacing={1}>
+						<Button size="small" variant="contained" data-testid="jobs-row-save" disabled={actionBusy} onClick={() => void commitEdit()}>Save changes</Button>
+						<Button size="small" onClick={() => { setDraft(null); setDraftError(null); }}>Cancel</Button>
+					</Stack>
+				</Stack>
+			)}
+		</Box>
+	);
 }
 
 /**
@@ -199,115 +528,137 @@ export function JobsRow({ row, busy, expanded = false, onExpand = null, onToggle
  * stream stay where they are). Desktop it renders in the sidebar slot;
  * mobile it renders inside the surface's jobs drawer. New jobs, edits, and
  * run events land live in the list (the jobs:subscribe stream) — the
- * explicit refresh stays an affordance, never an instruction.
+ * explicit refresh stays an affordance, never an instruction. The "+ New
+ * job" affordance (Brian's screenshot; the ownership law — members create
+ * and manage their own agent jobs from their agent's Jobs drawer) opens
+ * the create editor: the SAME contract the row editor rides — the
+ * Schedule section with its class controls, the browser timezone as the
+ * new job's zone of record, and the two delivery switches.
  */
-export function JobsPanel({ jobs = [], loading = false, error = "", busy = null, onReload = null, onToggle = null, onEdit = null, onDelete = null, onCreate = null }) {
-  const empty = jobsIsEmpty(jobs);
-  const [expandedId, setExpandedId] = useState(null);
-  // PORCH-202: the drawer's creation affordance (Brian's screenshot — the
-  // "+ New job" button; the ownership law: members create and manage their
-  // own agent jobs from their agent's Jobs drawer). The create editor rides
-  // the SAME field contract the row editor does: the short, friendly title,
-  // the full agent instructions, and a schedule the hub reads — the browser
-  // timezone rides the create (the job's zone of record).
-  const [creating, setCreating] = useState(false);
-  const [draft, setDraft] = useState(null);
-  const [draftError, setDraftError] = useState("");
-  const startCreate = () => {
-    setCreating(true);
-    setDraft({ title: "", instructions: "", schedule: "daily at 09:00" });
-    setDraftError("");
-  };
-  const commitCreate = async () => {
-    const refusal = jobEditRefusal(draft ?? {});
-    if (refusal) {
-      setDraftError(refusal);
-      return;
-    }
-    try {
-      await onCreate?.({ title: draft.title, instructions: draft.instructions, schedule: draft.schedule });
-      setCreating(false);
-      setDraft(null);
-      setDraftError("");
-    } catch (failure) {
-      setDraftError(failure?.message || "The create was refused.");
-    }
-  };
-  return (
-    <Box data-testid="jobs-panel" sx={{ width: "100%", display: "flex", flexDirection: "column", bgcolor: "background.paper", overflowY: "auto" }}>
-      <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ px: 1.5, py: 1, borderBottom: "1px solid", borderColor: "divider" }}>
-        <Typography variant="subtitle2" sx={{ fontWeight: 600, display: "flex", alignItems: "center", gap: 0.5 }}>
-          <AddTaskOutlined sx={{ fontSize: "1.1rem" }} /> Jobs
-        </Typography>
-        <Stack direction="row" spacing={0.5}>
-          {typeof onCreate === "function" && (
-            <Button size="small" startIcon={<AddOutlined />} data-testid="jobs-new" disabled={Boolean(busy?.action)} onClick={startCreate}>New job</Button>
-          )}
-          <Button size="small" data-testid="jobs-reload" onClick={onReload}>Refresh</Button>
-        </Stack>
-      </Stack>
-      {loading && (
-        <Stack direction="row" alignItems="center" spacing={1} sx={{ p: 2 }} data-testid="jobs-loading">
-          <CircularProgress size={18} />
-          <Typography variant="body2" sx={{ color: "text.secondary" }}>Reading your jobs…</Typography>
-        </Stack>
-      )}
-      {!loading && error && <Alert severity="warning" data-testid="jobs-error" sx={{ borderRadius: 0 }}>{error}</Alert>}
-      {!loading && !error && (
-        <Box sx={{ px: 1.5, py: 1 }}>
-          {creating && draft != null && (
-            <Stack spacing={1} sx={{ mb: 1 }} data-testid="jobs-create-editor">
-              <Typography variant="caption" sx={{ color: "text.secondary" }}>New agent job</Typography>
-              <TextField
-                size="small"
-                label="Title"
-                data-testid="jobs-new-title"
-                value={draft.title}
-                onChange={(event) => setDraft({ ...draft, title: event.target.value })}
-              />
-              <TextField
-                size="small"
-                label="What your agent runs"
-                data-testid="jobs-new-instructions"
-                value={draft.instructions}
-                multiline
-                onChange={(event) => setDraft({ ...draft, instructions: event.target.value })}
-              />
-              <TextField
-                size="small"
-                label="Every N hours / daily at HH:MM / weekly at HH:MM on day / the 4th Fri of each month at HH:MM / YYYY-MM-DDTHH:mm"
-                value={draft.schedule}
-                onChange={(event) => setDraft({ ...draft, schedule: event.target.value })}
-              />
-              {draftError && <Alert severity="warning" data-testid="jobs-create-error" sx={{ borderRadius: 0 }}>{draftError}</Alert>}
-              <Stack direction="row" spacing={1}>
-                <Button size="small" variant="contained" data-testid="jobs-create-save" disabled={Boolean(busy?.action)} onClick={() => void commitCreate()}>Save job</Button>
-                <Button size="small" onClick={() => { setCreating(false); setDraft(null); }}>Cancel</Button>
-              </Stack>
-            </Stack>
-          )}
-          {empty ? (
-            <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid="jobs-empty">
-              You have no jobs yet. Create one with the New job button — or ask your agent in conversation (“remind me to…”, the job_schedule seam) and its jobs land here to pause, edit, or delete.
-            </Typography>
-          ) : (
-            <Stack>{(Array.isArray(jobs) ? jobs : []).map((row) => (
-              <JobsRow
-                key={row.jobId}
-                row={row}
-                busy={busy}
-                expanded={expandedId === row.jobId}
-                onExpand={() => setExpandedId((current) => (current === row.jobId ? null : row.jobId))}
-                onToggle={onToggle}
-                onEdit={onEdit}
-                onDelete={onDelete}
-              />
-            ))}</Stack>
-          )}
-        </Box>
-      )}
-    </Box>
-  );
+export function JobsPanel({ jobs = [], loading = false, error = "", busy = null, onReload = null, onToggle = null, onEdit = null, onDelete = null, onCreate = null, actions = null, onPreviewSchedule = null }) {
+	const empty = jobsIsEmpty(jobs);
+	const [expandedId, setExpandedId] = useState(null);
+	const [creating, setCreating] = useState(false);
+	const [draft, setDraft] = useState(null);
+	const [draftError, setDraftError] = useState(null);
+	const previewState = useSchedulePreview({
+		scheduleDraft: creating ? draft?.schedule ?? null : null,
+		onPreviewSchedule,
+		setError: setDraftError,
+	});
+	const startCreate = () => {
+		setCreating(true);
+		setDraft({
+			title: "",
+			instructions: "",
+			schedule: editorDraftOfSpec(null, browserTimezone()),
+			delivery: deliveryDraftEmpty(),
+		});
+		setDraftError(null);
+	};
+	const commitCreate = async () => {
+		const working = { title: draft?.title, instructions: draft?.instructions, schedule: draft?.schedule, delivery: draft?.delivery };
+		const refusal = jobEditRefusal(working);
+		if (refusal) {
+			setDraftError({ name: null, message: refusal });
+			return;
+		}
+		try {
+			await onCreate?.({
+				title: draft.title,
+				instructions: draft.instructions,
+				schedule: specOfEditorDraft(draft.schedule),
+				timezone: draft.schedule?.timezone ?? null,
+				delivery: deliveryBody(draft.delivery),
+			});
+			setCreating(false);
+			setDraft(null);
+			setDraftError(null);
+		} catch (failure) {
+			setDraftError(errorOf(failure, "The create was refused."));
+		}
+	};
+	return (
+		<Box data-testid="jobs-panel" sx={{ width: "100%", display: "flex", flexDirection: "column", bgcolor: "background.paper", overflowY: "auto" }}>
+			<Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ px: 1.5, py: 1, borderBottom: "1px solid", borderColor: "divider" }}>
+				<Typography variant="subtitle2" sx={{ fontWeight: 600, display: "flex", alignItems: "center", gap: 0.5 }}>
+					<AddTaskOutlined sx={{ fontSize: "1.1rem" }} /> Jobs
+				</Typography>
+				<Stack direction="row" spacing={0.5}>
+					{typeof onCreate === "function" && (
+						<Button size="small" startIcon={<AddOutlined />} data-testid="jobs-new" disabled={Boolean(busy?.action)} onClick={startCreate}>New job</Button>
+					)}
+					<Button size="small" data-testid="jobs-reload" onClick={onReload}>Refresh</Button>
+				</Stack>
+			</Stack>
+			{loading && (
+				<Stack direction="row" alignItems="center" spacing={1} sx={{ p: 2 }} data-testid="jobs-loading">
+					<CircularProgress size={18} />
+					<Typography variant="body2" sx={{ color: "text.secondary" }}>Reading your jobs…</Typography>
+				</Stack>
+			)}
+			{!loading && error && <Alert severity="warning" data-testid="jobs-error" sx={{ borderRadius: 0 }}>{error}</Alert>}
+			{!loading && !error && (
+				<Box sx={{ px: 1.5, py: 1 }}>
+					{creating && draft != null && (
+						<Stack spacing={1} sx={{ mb: 1 }} data-testid="jobs-create-editor">
+							<Typography variant="caption" sx={{ color: "text.secondary" }}>New agent job</Typography>
+							<TextField
+								size="small"
+								label="Title"
+								data-testid="jobs-new-title"
+								value={draft.title}
+								onChange={(event) => setDraft({ ...draft, title: event.target.value })}
+							/>
+							<TextField
+								size="small"
+								label="What your agent runs"
+								data-testid="jobs-new-instructions"
+								value={draft.instructions}
+								multiline
+								onChange={(event) => setDraft({ ...draft, instructions: event.target.value })}
+							/>
+							<ScheduleEditor
+								draft={draft.schedule}
+								onDraft={(next) => setDraft({ ...draft, schedule: next })}
+								error={draftError?.name ? draftError : null}
+								preview={previewState.preview}
+								previewResolving={previewState.previewResolving}
+							/>
+							<DeliveryEditor delivery={draft.delivery} onDelivery={(next) => setDraft({ ...draft, delivery: next })} actions={actions} />
+							{draftError?.name == null && draftError?.message && (
+								<Alert severity="warning" data-testid="jobs-create-error" sx={{ borderRadius: 0 }}>{draftError.message}</Alert>
+							)}
+							<Stack direction="row" spacing={1}>
+								<Button size="small" variant="contained" data-testid="jobs-create-save" disabled={Boolean(busy?.action)} onClick={() => void commitCreate()}>Save job</Button>
+								<Button size="small" onClick={() => { setCreating(false); setDraft(null); setDraftError(null); }}>Cancel</Button>
+							</Stack>
+						</Stack>
+					)}
+					{empty ? (
+						<Typography variant="body2" sx={{ color: "text.secondary" }} data-testid="jobs-empty">
+							You have no jobs yet. Create one with the New job button — or ask your agent in conversation (“remind me to…”, the job_schedule seam) and its jobs land here to pause, edit, or delete.
+						</Typography>
+					) : (
+						<Stack>{(Array.isArray(jobs) ? jobs : []).map((row) => (
+							<JobsRow
+								key={row.jobId}
+								row={row}
+								busy={busy}
+								expanded={expandedId === row.jobId}
+								onExpand={() => setExpandedId((current) => (current === row.jobId ? null : row.jobId))}
+								onToggle={onToggle}
+								onEdit={onEdit}
+								onDelete={onDelete}
+								actions={actions}
+								onPreviewSchedule={onPreviewSchedule}
+							/>
+						))}</Stack>
+					)}
+				</Box>
+			)}
+		</Box>
+	);
 }
 
 export default JobsPanel;

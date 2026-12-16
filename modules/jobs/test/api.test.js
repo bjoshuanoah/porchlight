@@ -148,6 +148,67 @@ test("ac-1 + ac-6: the REST vertical serves the member's own jobs through the ON
 	}
 });
 
+test("PORCH-202: the editor's pre-save preview is the engine's own resolution — the readback + next run of the draft spec, refusals naming their field on the body", async () => {
+	const { engine } = await makeModule();
+	const app = makeApp(engine);
+	const { server, url } = await start(app);
+	try {
+		// The monthly ordinal path (Fourth → Sunday → 11:00 PM) resolves the
+		// engine's canonical readback and the concrete next occurrence in
+		// the draft's zone.
+		const monthly = await call(url, "/jobs/schedule-preview", {
+			method: "POST",
+			body: { schedule: { class: "monthly-ordinal", ordinal: "fourth", weekday: 0, time: "23:00" }, timezone: "America/Chicago" },
+		});
+		assert.equal(monthly.status, 200);
+		assert.equal(monthly.json.schedule.tz, "America/Chicago");
+		assert.deepEqual(monthly.json.schedule.spec, { class: "monthly-ordinal", ordinal: "fourth", weekday: 0, time: "23:00" });
+		assert.equal(monthly.json.schedule.readback, "The fourth Sunday of each month at 23:00", "the engine's own readback — one source, never a client-side mirror");
+		assert.match(monthly.json.schedule.nextRunAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/);
+
+		// A refusal names its field on the body so the editor renders the
+		// refusal AT the control.
+		const missingWeekday = await call(url, "/jobs/schedule-preview", {
+			method: "POST",
+			body: { schedule: { class: "weekly", time: "18:00" }, timezone: "America/Chicago" },
+		});
+		assert.equal(missingWeekday.status, 400);
+		assert.equal(missingWeekday.json.code, "E_JOB_SCHEDULE_INVALID");
+		assert.equal(missingWeekday.json.field, "schedule.weekday");
+		assert.equal(missingWeekday.json.error, "Choose a day of the week.");
+		const pastOnce = await call(url, "/jobs/schedule-preview", {
+			method: "POST",
+			body: { schedule: { class: "once", at: "2026-12-10T13:00" }, timezone: "America/Chicago" },
+		});
+		assert.equal(pastOnce.status, 400);
+		assert.equal(pastOnce.json.field, "schedule.at");
+		assert.equal(pastOnce.json.error, "Pick a time in the future.");
+		const freeText = await call(url, "/jobs/schedule-preview", {
+			method: "POST",
+			body: { schedule: "daily at 09:30", timezone: "America/Chicago" },
+		});
+		assert.equal(freeText.status, 400);
+		assert.equal(freeText.json.field, "schedule");
+		assert.match(freeText.json.error, /never a free-text schedule string/);
+
+		// Unauthenticated nothing resolves — every route rides the same
+		// member scope.
+		const anon = await call(url, "/jobs/schedule-preview", { method: "POST", token: null, body: { schedule: { class: "daily", time: "09:30" } } });
+		assert.equal(anon.status, 401);
+
+		// A valid create still refuses the missing-field shape the same way,
+		// at the field (the create write carries the field on the body too).
+		const createRefused = await call(url, "/jobs", {
+			method: "POST",
+			body: { title: "x", instructions: "y", action: "reminder", schedule: { class: "weekly", time: "18:00" }, timezone: "America/Chicago" },
+		});
+		assert.equal(createRefused.status, 400);
+		assert.equal(createRefused.json.field, "schedule.weekday");
+	} finally {
+		server.close();
+	}
+});
+
 test("the REST layer owns zero domain logic — the engine answers everything", async () => {
 	// Structural fact of the mount: the router wires controller methods only.
 	const { engine } = await makeModule();

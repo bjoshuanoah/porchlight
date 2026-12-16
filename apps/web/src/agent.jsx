@@ -1055,13 +1055,19 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
 
   // The management writes of record: create, pause/resume (one toggle),
   // edit, and delete — each member-scoped, each refusal rendered verbatim
-  // beside the pane (never silently, never invented). Resume of record
-  // re-sends the browser timezone (the member's browser is the zone of
-  // record); the create re-sends it too (the new job's zone of record).
-  const createJobRow = async ({ title, instructions, schedule }) => {
+  // beside the pane (never silently, never invented). PORCH-202 (the
+  // reopened schedule editor): the editors serialize their class controls
+  // into the structured spec of record client-side, the draft's zone rides
+  // the create/edit (the create seeds the browser timezone — the job's
+  // zone of record — and stores it on the draft before the write), and the
+  // two delivery switches send the config object only (execution is
+  // PORCH-204's). Resume of record still re-sends the browser timezone
+  // (the member's browser is the zone of record) because resume
+  // re-derives the next run from now.
+  const createJobRow = async ({ title, instructions, schedule, timezone, delivery }) => {
     if (!actions?.createJob) return;
     try {
-      await actions.createJob({ title, instructions, schedule, timezone: browserTimezone() });
+      await actions.createJob({ title, instructions, schedule, timezone: timezone || browserTimezone(), delivery });
       await reloadJobs();
     } catch (failure) {
       throw failure; // the create editor renders the refusal verbatim
@@ -1090,7 +1096,7 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
     }
     setJobsBusy({ action: "edit", jobId, editing: jobId });
     try {
-      await actions.editJob?.(jobId, { title: draft.title, instructions: draft.instructions, schedule: draft.schedule });
+      await actions.editJob?.(jobId, { title: draft.title, instructions: draft.instructions, schedule: draft.schedule, timezone: draft.timezone, delivery: draft.delivery });
       await reloadJobs();
       setJobsBusy(null);
     } catch (failure) {
@@ -1514,6 +1520,12 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
     onToggleJob: (row) => void toggleJob(row),
     onEdit: (jobId, draft) => void saveJobEdit(jobId, draft),
     onDelete: (jobId) => void deleteJobRow(jobId),
+    // PORCH-202: the editors' pre-save preview rides the engine's own
+    // preview vertical, and the recipients picker reads the hub's
+    // identities through the same actions the every other recipient
+    // surface uses.
+    onPreviewSchedule: (draft) => (typeof actions?.previewJobSchedule === "function" ? actions.previewJobSchedule(draft) : null),
+    actions,
   };
 
   return agent ? (

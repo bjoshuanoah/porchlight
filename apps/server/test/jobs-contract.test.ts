@@ -419,6 +419,7 @@ test("PORCH-201 ac-1: the hub's /api/jobs vertical — member-scoped reads and w
 	assert.equal(noWeekday.status, 400);
 	assert.equal(noWeekday.body.code, "E_JOB_SCHEDULE_INVALID");
 	assert.equal(noWeekday.body.error, "Choose a day of the week.");
+	assert.equal(noWeekday.body.field, "schedule.weekday", "the refusal names its field on the body — the editor renders it AT the control");
 	const pastOnce = await world.callAs("/api/jobs", "POST", {
 		title: "Past once", instructions: "nope", action: "reminder",
 		schedule: { class: "once", at: "2020-01-01T09:00" }, timezone: "America/New_York",
@@ -426,6 +427,7 @@ test("PORCH-201 ac-1: the hub's /api/jobs vertical — member-scoped reads and w
 	assert.equal(pastOnce.status, 400);
 	assert.equal(pastOnce.body.code, "E_JOB_SCHEDULE_INVALID");
 	assert.equal(pastOnce.body.error, "Pick a time in the future.");
+	assert.equal(pastOnce.body.field, "schedule.at");
 
 	// The member's list of record.
 	const listed = await world.callAs("/api/jobs");
@@ -482,6 +484,51 @@ test("PORCH-201 ac-1: the hub's /api/jobs vertical — member-scoped reads and w
 	assert.equal(removed.status, 200);
 	assert.equal(removed.body.deleted, true);
 	assert.deepEqual((await world.callAs("/api/jobs")).body.jobs as Json[], []);
+});
+
+test("PORCH-202: the editor's pre-save preview — POST /api/jobs/schedule-preview resolves through the scheduler's ONE resolution; refusals name their field", async (t) => {
+	const world = await setupWorld(t);
+
+	// The monthly ordinal path the editor's ruled example rides (Fourth →
+	// Sunday → 11:00 PM): the engine's canonical readback + the concrete
+	// next occurrence in the draft's zone.
+	const monthly = await world.callAs("/api/jobs/schedule-preview", "POST", {
+		schedule: { class: "monthly-ordinal", ordinal: "fourth", weekday: 0, time: "23:00" },
+		timezone: "America/Chicago",
+	});
+	assert.equal(monthly.status, 200, JSON.stringify(monthly.body));
+	const preview = monthly.body.schedule as Json;
+	assert.equal(preview.tz, "America/Chicago");
+	assert.deepEqual(preview.spec, { class: "monthly-ordinal", ordinal: "fourth", weekday: 0, time: "23:00" });
+	assert.equal(preview.readback, "The fourth Sunday of each month at 23:00", "the engine's own readback of record");
+	assert.match(preview.nextRunAt as string, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/, "the resolved absolute occurrence of record");
+
+	// The refusal of record names the field on the body — the editor
+	// renders the refusal AT the control.
+	const missingWeekday = await world.callAs("/api/jobs/schedule-preview", "POST", {
+		schedule: { class: "weekly", time: "18:00" },
+		timezone: "America/Chicago",
+	});
+	assert.equal(missingWeekday.status, 400);
+	assert.equal(missingWeekday.body.field, "schedule.weekday");
+	assert.equal(missingWeekday.body.error, "Choose a day of the week.");
+	const pastOnce = await world.callAs("/api/jobs/schedule-preview", "POST", {
+		schedule: { class: "once", at: "2020-01-01T09:00" },
+		timezone: "America/Chicago",
+	});
+	assert.equal(pastOnce.status, 400);
+	assert.equal(pastOnce.body.field, "schedule.at");
+	assert.equal(pastOnce.body.error, "Pick a time in the future.");
+
+	// Free text never resolves — not here either.
+	const freeText = await world.callAs("/api/jobs/schedule-preview", "POST", { schedule: "daily at 09:30", timezone: "America/Chicago" });
+	assert.equal(freeText.status, 400);
+	assert.equal(freeText.body.field, "schedule");
+	assert.match(freeText.body.error as string, /never a free-text schedule string/);
+
+	// Unauthenticated nothing resolves.
+	const anonymous = await world.callAs("/api/jobs/schedule-preview", "POST", { schedule: { class: "daily", time: "09:30" } }, null);
+	assert.equal(anonymous.status, 401);
 });
 
 test("PORCH-201 ac-2: ONE scheduler — app.agentJobsScheduler IS the assembled jobs engine the agent consumed, and no second job vertical survives", async (t) => {

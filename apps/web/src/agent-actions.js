@@ -9,7 +9,6 @@
 // PORCH-148's one assignment path.
 
 import { markUnreachable, request } from "./api.js";
-import { scheduleSpecOfCopy } from "./jobs-schedule.js";
 
 const enc = encodeURIComponent;
 
@@ -156,27 +155,27 @@ export function createAgentActions({ active } = {}) {
     // own vertical (the list read at /jobs and the three management writes
     // at /jobs/:jobId). The engine's row projection carries what (the
     // title), when (the schedule + its plain readback), and the next run;
-    // pause/resume ride the active flag; the edit sends instructions (what
-    // the agent runs), the schedule in plain language, and the timezone.
-    // Every write is owner-scoped; the hub's refusals render verbatim
-    // (never silently, never invented client-side).
+    // pause/resume ride the active flag. Every write is owner-scoped; the
+    // hub's refusals render verbatim (never silently, never invented
+    // client-side).
     loadJobs: () => request(connection(), "jobs"),
-    // PORCH-201 (the structured-schedule ruling): the member's typed copy
-    // resolves into the structured recurrence spec of record BEFORE the
-    // wire (jobs-schedule.js scheduleSpecOfCopy — the ONE copy⇄spec seam);
-    // the browser timezone (the job's zone of record) rides beside it. A
-    // copy nothing resolves into sends nothing — the editor's own refusal
-    // gate already named the accepted forms, and the hub refuses any
-    // unresolvable shape authoritatively.
-    createJob: ({ title, instructions, schedule, timezone } = {}) => {
-      const spec = scheduleSpecOfCopy(schedule);
+    // PORCH-202 (the reopened schedule editor, Brian, Dec 2026): the
+    // editor's class controls resolve into the STRUCTURED recurrence spec
+    // of record client-side (jobs-editor-model.js specOfEditorDraft) and
+    // the spec rides the wire as-is — no free-text schedule exists on the
+    // jobs surface, nothing re-parses. The draft's zone (create: the
+    // browser timezone — the job's zone of record) and the two delivery
+    // switches (the config object only; execution is PORCH-204's carrier)
+    // ride beside it.
+    createJob: ({ title, instructions, schedule, timezone, delivery } = {}) => {
       return request(connection(), "jobs", {
         method: "POST", body: JSON.stringify({
           title: typeof title === "string" ? title : null,
           instructions: typeof instructions === "string" ? instructions : null,
-          ...(typeof schedule === "string" && schedule ? { schedule: spec ?? schedule } : {}),
+          schedule: schedule ?? null,
           action: "agent-check",
           ...(timezone ? { timezone } : {}),
+          ...(delivery ? { delivery } : {}),
         }),
       });
     },
@@ -186,15 +185,27 @@ export function createAgentActions({ active } = {}) {
     resumeJob: (jobId, timezone = null) => request(connection(), `jobs/${enc(jobId)}`, {
       method: "PUT", body: JSON.stringify({ active: true, ...(timezone ? { timezone } : {}) }),
     }),
-    editJob: (jobId, { title, instructions, schedule, timezone } = {}) => {
-      const spec = scheduleSpecOfCopy(schedule);
+    editJob: (jobId, { title, instructions, schedule, timezone, delivery } = {}) => {
       return request(connection(), `jobs/${enc(jobId)}`, {
         method: "PUT", body: JSON.stringify({
           // PORCH-202: the display title rides its own field — the editor's
           // separate short name, never instruction text.
           ...(typeof title === "string" ? { title } : {}),
           ...(typeof instructions === "string" ? { instructions } : {}),
-          ...(typeof schedule === "string" ? { schedule: spec ?? schedule } : {}),
+          ...(schedule ? { schedule } : {}),
+          ...(timezone ? { timezone } : {}),
+          ...(delivery ? { delivery } : {}),
+        }),
+      });
+    },
+    // PORCH-202 (the drawer pair 2 pre-save preview): the draft spec
+    // resolves through the engine's own scheduler resolution — the
+    // plain-language readback + the next run in the job's zone; the one
+    // source, never a client-side reimplementation.
+    previewJobSchedule: ({ schedule, timezone } = {}) => {
+      return request(connection(), "jobs/schedule-preview", {
+        method: "POST", body: JSON.stringify({
+          schedule: schedule ?? null,
           ...(timezone ? { timezone } : {}),
         }),
       });
