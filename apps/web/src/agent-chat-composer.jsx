@@ -5,11 +5,14 @@
 // partial preserved), a live turn makes the composer the Add Context lane
 // (the member's note steers the open turn through the steering seam and
 // shows as queued context until its entry confirms live), a quoted reply
-// rides the quote chip, and the activity indicator names the working turn.
+// rides the quote chip, and the live turn rides the Add Context lane.
 // Pinned to the pane's bottom edge (the last flex child of the column —
-// never scrolled out of view).
+// never scrolled out of view). PORCH-228 (pair 1 status law of record):
+// the composer-attached thinking indicator retired — the pane's one
+// in-flight thinking status is the in-stream agent-state status beside
+// the acting turn; nothing thinking renders here.
 import React, { useState } from "react";
-import { Alert, Box, Button, IconButton, Stack, TextField, Typography, CircularProgress } from "@mui/material";
+import { Alert, Box, Button, IconButton, Stack, TextField, Typography } from "@mui/material";
 import Close from "@mui/icons-material/Close";
 import ReplyOutlined from "@mui/icons-material/ReplyOutlined";
 import StopOutlined from "@mui/icons-material/StopOutlined";
@@ -101,12 +104,12 @@ export function ChatComposer({ agent, responding = false, sendBusy = false, pend
       )}
       {intakeBusy && <Typography data-testid="chat-intake-progress" variant="caption" color="text.secondary" sx={{ mx: "8px" }}>Handing the file over…</Typography>}
       {attachment && <AttachmentChip attachment={attachment} busy={intakeBusy} onClear={() => onClearAttachment?.()} />}
-      {responding && (
-        <Stack data-testid="composer-activity" direction="row" spacing={0.5} alignItems="center" sx={{ mb: "2px", color: "text.secondary" }}>
-          <CircularProgress size={12} color="primary" aria-label="Agent is responding" />
-          <Typography variant="caption">Thinking…</Typography>
-        </Stack>
-      )}
+      {/* PORCH-228 (pair 1 status law of record, Dec 16, 2026): the
+          composer-attached thinking status retires — the pane's ONE
+          in-flight thinking indicator is the in-stream agent-state status
+          beside the acting turn; no second thinking indicator renders
+          attached to or beside the composer in any state (source pin:
+          data-testid="composer-activity" renders nowhere). */}
       <Stack direction="row" spacing={1} alignItems="center" component="form" onSubmit={submit}>
         {/* The attach affordance: selecting a file POSTs it to the intake
             route (the pane owns the upload); the landed file rides the

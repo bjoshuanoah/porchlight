@@ -289,8 +289,8 @@ test("pane ac: the history renders chronologically with the agent name as the su
   const userAt = html.indexOf("What cameras light up tonight?");
   const answerAt = html.indexOf("Two: the front gate floodlight");
   assert.ok(userAt >= 0 && answerAt > userAt, "user and agent rows render in the record's order");
-  assert.ok(html.includes("Used a tool — executed") && !html.includes("overwatch.query"),
-    "the tool row carries its family phrase and outcome (PORCH-220, Brian, Dec 16, 2026 — the raw tool identifier renders nowhere; an unmapped tool renders the bounded family fallback)");
+  assert.ok(html.includes("Used your agent&#x27;s overwatch query — executed") && !html.includes("overwatch.query"),
+    "the tool row names what was used (PORCH-228, Brian, Dec 16, 2026 — an identity outside the phrase banks renders the bounded family derivation; the raw identifier renders nowhere)");
   assert.ok(!html.includes("private-endpoint") && !html.includes("http"),
     "a tool row's settled result text still never renders — the row names its call, never narrates its outcome payload");
   assert.ok(html.includes("glm-5.3"), "the running-model line names the model (multiple options available)");
@@ -371,7 +371,7 @@ test("pane ac: the typed degradation renders NAMED from the 503 E_PROVIDER_DEGRA
   assert.ok(html.includes("What cameras light up tonight?"));
 });
 
-test("pane ac: a transient loss re-arms silently — no error element at any frame until the standing attempts bound is spent (PORCH-102/117)", async () => {
+test("pane ac: a transient loss re-arms silently — the reconnecting affordance renders nothing inside the grace window (PORCH-228) and no error element at any frame until the standing attempts bound is spent (PORCH-102/117)", async () => {
   const { AgentChatSurface } = await paneSurface();
   const render = (streamState) => renderToString(React.createElement(AgentChatSurface, {
     agent: AGENT, conversation: conversationFromEntriesPage(READ_PAGE(), CONVERSATION_DEFAULT_ID), conversations: [],
@@ -381,7 +381,12 @@ test("pane ac: a transient loss re-arms silently — no error element at any fra
     const html = render({ connected: false, established: true, attempts });
     assert.ok(!html.includes("MuiAlert-standardWarning") && !html.includes("unreachable"),
       `no warning renders while the gate is unspent (attempt ${attempts})`);
-    assert.ok(html.includes("Reconnecting…"), "the loss fact renders as the muted loading status");
+    // PORCH-228: earned visibility — the toast never fires on a blip. At
+    // render the grace window has not elapsed, so NO reconnecting
+    // affordance renders anywhere (the inline layout-occupying line is
+    // retired; the toast only mounts once 20s of unresolved failure pass).
+    assert.ok(!html.includes("Reconnecting") && !html.includes("MuiSnackbar-root"),
+      "the blip renders nothing — no banner, no toast, no layout shift");
   }
   const earned = render({ connected: false, established: true, attempts: 3 });
   assert.ok(earned.includes("MuiAlert-standardWarning") && earned.includes("unreachable right now"),
@@ -635,9 +640,9 @@ test("tool ac (PORCH-168): a refused tool call renders its plain language INLINE
   }));
   assert.ok(html.includes("The agent can&#x27;t act in that home — no access for this member is on record there."),
     "the hub's plain-language refusal renders inline");
-  assert.ok(html.includes("Used a tool — executed") && !html.includes("home_list_devices"),
-    "the executed call reads its family phrase and outcome (PORCH-220, Brian, Dec 16, 2026 — the raw identifier renders nowhere; the bounded family fallback covers hub-side descriptor families)");
-  assert.ok(html.includes("Used a tool — failed"),
+  assert.ok(html.includes("Reviewed your devices — executed") && !html.includes("home_list_devices"),
+    "the executed call reads its family phrase and outcome (PORCH-228 — hub-side families resolve through the member-side presentation bank of record; the raw identifier renders nowhere)");
+  assert.ok(html.includes("Checked a device&#x27;s status — failed"),
     "the refused call names its failed outcome honestly");
   assert.ok(!html.includes("used a home tool") && !html.includes("Rosie used")
     && !html.includes("tool usage"),
@@ -730,8 +735,8 @@ test("turn rendering ac (Dec 15): the live path renders the real sequence — me
   }));
   const userAt = html.indexOf("Turn off the porch light please.");
   const m1At = html.indexOf("Checking the porch for you.");
-  const t1At = html.indexOf("Used a tool — executed");
-  const t2At = html.indexOf("Used a tool — executed", t1At + 1);
+  const t1At = html.indexOf("Reviewed your devices — executed");
+  const t2At = html.indexOf("Ran a device command — executed", t1At + 1);
   const finalAt = html.indexOf("The porch light is off.");
   assert.ok(t1At >= 0 && t1At < t2At, "every tool row carries its family phrase and its executed outcome (PORCH-220 — two calls, never the raw identifiers)");
   assert.ok(userAt < m1At && m1At < t1At && t1At < t2At && t2At < finalAt,
@@ -758,7 +763,7 @@ test("turn rendering ac (Dec 15): a mid-turn render shows the prior in-turn mess
     agent: AGENT, conversation: state, conversations: [], degraded: null, onSend: () => {},
   }));
   assert.ok(html.includes("Checking the porch for you."), "the first in-turn message is on the pane mid-turn");
-  assert.ok(html.includes("Used a tool — executed"), "the executed tool row carries its family phrase mid-turn (the raw identifier renders nowhere)");
+  assert.ok(html.includes("Reviewed your devices — executed"), "the executed tool row carries its family phrase mid-turn (the raw identifier renders nowhere)");
   assert.ok(html.includes('data-testid="thinking-row"'), "the running round still composes live");
 });
 
@@ -770,8 +775,8 @@ test("persistence e2e (Dec 15): reload renders the SAME full sequence from the s
   }));
   const userAt = html.indexOf("Turn off the porch light please.");
   const m1At = html.indexOf("Checking the porch for you.");
-  const t1At = html.indexOf("Used a tool — executed");
-  const t2At = html.indexOf("Used a tool — executed", t1At + 1);
+  const t1At = html.indexOf("Reviewed your devices — executed");
+  const t2At = html.indexOf("Ran a device command — executed", t1At + 1);
   const finalAt = html.indexOf("The porch light is off.");
   assert.ok(userAt >= 0 && userAt < m1At && m1At < t1At && t1At < t2At && t2At < finalAt,
     "history replays the real turn structure in the record's order");
@@ -1087,7 +1092,8 @@ test("porch-182 ac (composer): Enter-to-send, the Send-to-Stop morph at the live
   const responding = renderToString(React.createElement(ChatComposer, { agent: AGENT, responding: true, pendingSteers: [] }));
   assert.ok(responding.includes("stop-button"), "the live turn morphs send into the Stop control (the abort seam)");
   assert.ok(responding.includes("steer-send-button"), "the live turn offers the Add Context lane");
-  assert.ok(responding.includes("composer-activity"), "the working turn renders its activity indicator");
+  assert.ok(!responding.includes("composer-activity") && !responding.includes("Thinking…"),
+    "the composer-attached thinking status retired (PORCH-228 ac-1 — the pane's one thinking status is in-stream; no twin attached to the composer renders in any state)");
   const queued = renderToString(React.createElement(ChatComposer, { agent: AGENT, responding: true, pendingSteers: [{ id: "s1", text: "and the garage" }] }));
   assert.ok(queued.includes("add-context-pending") && queued.includes("and the garage"),
     "a queued steer renders as pending context until its entry confirms");
@@ -1402,7 +1408,8 @@ test("titles ac (PORCH-215): the ghost and machinery titles render as the neutra
 /* ---- PORCH-220 (pair 14): markdown tables and family-language tool rows -- */
 
 import { familyVocabularyOk } from "../src/engine-model.js";
-import { TOOL_PHRASES, TOOL_PHRASE_FALLBACK, toolPhrase, toolRowCopy } from "../src/agent-chat-tools.js";
+import { TOOL_PHRASES, PANE_TOOL_PHRASES, toolPhrase, toolRowCopy } from "../src/agent-chat-tools.js";
+import { RECONNECT_GRACE_MS, reconnectToastDue } from "../src/agent-chat-reconnect.js";
 
 const TABLE_TEXT = [
   "Here's tonight's watch:",
@@ -1551,7 +1558,7 @@ test("family-row ac (PORCH-220): the live timeline reads family phrases too — 
   assert.ok(!html.includes("job_read") && !html.includes("job_schedule"), "no raw id rides the live timeline");
 });
 
-test("family-row ac (PORCH-220): a refused call keeps the hub's plain-language refusal; a failed call never renders as success; unmapped tools render the bounded family fallback — never the raw id", async () => {
+test("family-row ac (PORCH-220/228): a refused call keeps the hub's plain-language refusal; a failed call never renders as success; every row names what was used in family language — never the raw id, never the generic placeholder", async () => {
   const { AgentChatSurface } = await paneSurface();
   let state = emptyConversationState();
   state = applyConversationEvent(state, REFUSAL_EVENT);
@@ -1561,27 +1568,94 @@ test("family-row ac (PORCH-220): a refused call keeps the hub's plain-language r
   }));
   assert.ok(html.includes("The agent can&#x27;t act in that home — no access for this member is on record there."),
     "the plain-language refusal body keeps rendering inline");
-  assert.ok(html.includes("Used a tool — failed") && !html.includes("home_status — "),
-    "the refused row names its failed outcome honestly with the bounded fallback");
-  assert.ok(html.includes("Used a tool — executed"), "the unmapped executed call renders the bounded family fallback");
-  assert.ok(!html.includes("home_list_devices") && !html.includes("home_status"),
-    "the raw identifiers of hub-side descriptor families render nowhere");
+  assert.ok(html.includes("Checked a device&#x27;s status — failed") && !html.includes("home_status — "),
+    "the refused row names what was used with its failed outcome honestly");
+  assert.ok(html.includes("Reviewed your devices — executed"), "the hub-side executed call renders its presentation-bank phrase");
+  assert.ok(!html.includes("home_list_devices") && !html.includes("home_status")
+    && !html.includes("Used a tool"),
+    "the raw identifiers and the retired generic placeholder render nowhere");
   assert.ok(!html.includes('{"ok"'), "no raw JSON narrates a failed call as anything");
 });
 
-test("descriptor-phrase ac (PORCH-220): the phrase resolves from the descriptor bank of record — one source beside the parameter schema; a failed row composes 'failed', never success", () => {
+test("descriptor-phrase ac (PORCH-228): the pane names the tool used — the presentation bank covers the registry's hub-side and memory identities; a failed row composes 'failed', never success; the generic placeholder is retired", () => {
   assert.ok(Object.keys(TOOL_PHRASES).includes("job_read"), "the phrase table reads the runtime contract bank");
   assert.equal(toolPhrase("job_read"), "Reviewed your jobs list");
   assert.equal(toolPhrase("web_search"), "Searched the web");
-  assert.equal(toolPhrase("home_list_devices"), TOOL_PHRASE_FALLBACK, "an unmapped tool renders the bounded family fallback");
-  assert.equal(toolPhrase(null), TOOL_PHRASE_FALLBACK);
-  assert.equal(toolRowCopy("job_read", false), "Reviewed your jobs list — executed");
-  assert.equal(toolRowCopy("home_status", true), "Used a tool — failed", "a failed call never composes as a success");
+  // PORCH-228: the member-side presentation bank of record (TS 14) — the
+  // hub-side descriptor families and the runtime's memory tools resolve
+  // through it, keyed on the registry's tool identities.
+  for (const identity of ["social_read_feed", "social_read_groups", "social_read_group", "social_draft_post",
+    "update_my_personality", "update_my_user_profile", "todo_create", "todo_update", "goal_propose",
+    "goal_achieve", "goal_abandon", "project_create", "project_move_conversation", "home_list_homes",
+    "home_list_devices", "home_status", "home_device_command", "home_run_scene", "home_review_events",
+    "get_topic_messages", "search_session_messages", "get_session_messages", "manage_topic_memory",
+    "notes", "important_info"]) {
+    assert.ok(typeof PANE_TOOL_PHRASES[identity] === "string" && PANE_TOOL_PHRASES[identity].length > 0,
+      `the presentation bank covers the registry identity ${identity}`);
+    assert.equal(toolPhrase(identity), PANE_TOOL_PHRASES[identity]);
+  }
+  // An identity outside both banks still names what was used (the bounded
+  // family derivation) — the raw identifier and the generic placeholder
+  // render nowhere.
+  assert.equal(toolPhrase("overwatch.query"), "Used your agent's overwatch query");
+  assert.ok(!toolPhrase("unheard.tool").includes("unheard.tool") && !toolPhrase("unheard.tool").includes("Used a tool"),
+    "the bounded derivation is family-worded — never the raw id, never the generic placeholder");
+  assert.equal(toolRowCopy("home_status", false), "Checked a device's status — executed");
+  assert.equal(toolRowCopy("home_status", true), "Checked a device's status — failed", "a failed call never composes as a success");
 });
 
-test("word-ban and sweep families hold on the composed copy (PORCH-220)", () => {
+test("word-ban and sweep families hold on the composed copy (PORCH-220/228)", () => {
   for (const phrase of Object.values(TOOL_PHRASES)) {
     assert.ok(familyVocabularyOk(phrase), `the family phrase passes the banned-word law: "${phrase}"`);
   }
-  assert.ok(familyVocabularyOk(TOOL_PHRASE_FALLBACK), "the bounded fallback passes the banned-word law");
+  // PORCH-228: the generic placeholder retires — no banked phrase composes
+  // the "Used a tool" label in any state.
+  assert.ok(!Object.values(TOOL_PHRASES).includes("Used a tool"),
+    "the generic placeholder is retired from the row renderer everywhere");
+});
+
+/* ---- PORCH-228: one thinking status, the reconnecting toast ------------- */
+
+test("one-status ac (PORCH-228 ac-1): a turn in flight renders EXACTLY ONE thinking status — the in-stream status beside the acting turn; the composer-attached twin renders nowhere, live and after settle (DOM counts + source pin)", async () => {
+  const { AgentChatSurface, ChatComposer } = await paneSurface();
+  // A live turn opens beside settled history: the acting turn's in-stream
+  // status renders while the older rows are already on the pane.
+  let state = conversationFromEntriesPage(READ_PAGE(), CONVERSATION_DEFAULT_ID);
+  state = applyConversationEvent(state, { type: "conversation.thinking", turnId: "t_live", did: "did:porchlight:member", session: "default" });
+  const midTurn = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: state, conversations: [], degraded: null, onSend: () => {},
+  }));
+  assert.ok(midTurn.includes('data-testid="thinking-row"'), "the in-stream agent-state status renders beside the acting turn");
+  assert.equal(midTurn.split(">Thinking…<").length - 1, 1,
+    "exactly one thinking status renders mid-turn (no second indicator anywhere on the surface)");
+  assert.ok(!midTurn.includes("composer-activity"), "no thinking indicator is attached to the composer");
+  const settled = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: conversationFromEntriesPage(READ_PAGE(), CONVERSATION_DEFAULT_ID), conversations: [],
+    degraded: null, onSend: () => {},
+  }));
+  assert.equal(settled.split(">Thinking…<").length - 1, 0, "after settle no thinking status remains");
+  // The composer's own render carries the retired twin nowhere in any
+  // state (source pin: the composer section's thinking affordance is gone).
+  const composerResponding = renderToString(React.createElement(ChatComposer, { agent: AGENT, responding: true }));
+  assert.ok(!composerResponding.includes("Thinking…") && !composerResponding.includes("composer-activity"),
+    "the composer renders no thinking indicator in any state");
+});
+
+test("reconnect-toast ac (PORCH-228 ac-2): the 20-second grace window of record — a self-healing blip renders nothing; only unresolved failure past the window earns the floating toast, and it is never a layout element (source pin)", () => {
+  assert.equal(RECONNECT_GRACE_MS, 20_000, "the grace window of record is 20 seconds");
+  const t = 1_700_000_000_000;
+  assert.equal(reconnectToastDue({ failingSince: t, now: t + 5_000 }), false,
+    "a blip inside the window never earns the toast");
+  assert.equal(reconnectToastDue({ failingSince: t, now: t + RECONNECT_GRACE_MS }), true,
+    "unresolved failure at the window's edge earns the toast");
+  assert.equal(reconnectToastDue({ failingSince: null, now: t + RECONNECT_GRACE_MS }), false,
+    "no failing state, no toast");
+  // The floating form of record: the toast rides the portal-positioned
+  // overlay — the inline layout-occupying line is retired, so an
+  // appearing/dismissing toast reserves zero layout space and reflows
+  // nothing (a fixed-position overlay cannot push the page down).
+  assert.ok(!surfaceSource.includes('>Reconnecting…</Typography'),
+    "the layout-occupying inline reconnect line is retired (source pin)");
+  assert.match(surfaceSource, /data-testid="reconnect-toast"/,
+    "the floating toast is the reconnecting affordance of record (source pin)");
 });
