@@ -51,18 +51,46 @@ test("owner tool surface: every family renders gate, capability line, dependency
   assert.equal(jobs.dependency.installedAt, "2026-12-15T10:00:00.000Z");
   assert.ok(surface.families.every((f) => typeof f.capabilityLine === "string"), "every family carries its capability line");
 
-  // Recent activity: the flip row on search, the install row on every
-  // engine-consuming family, with actor + outcome — newest first.
+  // Recent activity: the LATEST row only (the owner's Dec 16, 2026
+  // cleanup ruling — one line, the latest status, never a run-on chain),
+  // and the actor resolves through the display-name seam, never a DID.
   const search = surface.families.find((f) => f.toolKey === "search");
   assert.equal(search.recentActivity.length, 1);
   assert.equal(search.recentActivity[0].type, "gate-flip");
-  assert.equal(search.recentActivity[0].by, "did:porch:admin");
+  assert.equal(search.recentActivity[0].by, "Unknown member", "an unresolvable identity renders the fallback, never the DID");
   assert.equal(search.recentActivity[0].outcome, "recorded");
   const pdf = surface.families.find((f) => f.toolKey === "pdf");
   assert.deepEqual(pdf.recentActivity.map((r) => r.type), ["install"]);
   assert.equal(pdf.recentActivity[0].outcome, "failed");
   // The top-level flip history stays the flip rows of record.
   assert.deepEqual(surface.history.map((r) => (r.detail ?? {}).toolKey), ["search"]);
+});
+
+test("owner tool surface: recent-activity actors resolve to display names, and a null actor renders the hub", async () => {
+  const hub = makeAgentHub({
+    admins: ["did:porch:admin"],
+    memberNames: async (dids) => dids.map((did) => ({ did, displayName: did === "did:porch:admin" ? "Brian Noah" : null })),
+  });
+  const mod = hub.mod;
+  // Two rows land before the read: the flip on search (newest of the two
+  // audit writes, resolved to the display name) and an install on the
+  // engine families. A boot/setup-attributed row (no actor DID) rides a
+  // separate dependency: the jobs family carries it as "the hub", never a
+  // DID or an invented member.
+  await mod.toolGateService.set({ actorDid: "did:porch:admin", toolKey: "search", enabled: false });
+  await mod.auditService.record({ type: "tool-dependency-install", actorIdentityRef: "did:porch:admin", detail: { dependency: "engine", state: "failed" }, outcome: "failed" });
+  await mod.auditService.record({ type: "tool-dependency-install", actorIdentityRef: null, detail: { dependency: "scheduler", state: "ok" }, outcome: "succeeded" });
+  const surface = await mod.toolGateService.surface();
+  const search = surface.families.find((f) => f.toolKey === "search");
+  assert.equal(search.recentActivity[0].by, "Brian Noah");
+  // Boot/setup-attributed rows (no actor DID) render "the hub", never a
+  // DID or an invented member.
+  const jobs = surface.families.find((f) => f.toolKey === "jobs");
+  assert.deepEqual(jobs.recentActivity.map((r) => r.type), ["install"]);
+  assert.equal(jobs.recentActivity[0].by, "the hub");
+  const pdf = surface.families.find((f) => f.toolKey === "pdf");
+  assert.deepEqual(pdf.recentActivity.map((r) => r.type), ["install"]);
+  assert.equal(pdf.recentActivity[0].by, "Brian Noah");
 });
 
 test("owner tool surface: the provision trigger runs the hub's provisioning for one dependency — live flip + audit row", async () => {

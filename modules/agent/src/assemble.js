@@ -195,6 +195,10 @@ export function assembleAgentModule(store, options = {}) {
   const toolGates = new ToolGateService(collection("tool_gates"), audit, {
     isAdmin: options.adminFacts?.isAdmin ?? null,
     dependencies: typeof options.toolDependencies === "function" ? options.toolDependencies : null,
+    // PORCH-200: recent-activity actors resolve to display names at the
+    // surface seam (member names, never DIDs) through the same
+    // identity-plane resolver every other identity read rides.
+    names: typeof options.memberNames === "function" ? options.memberNames : null,
   }, now);
   // PORCH-200: the owner Tools surface's provisioning trigger — the ONE
   // wiring surface over the hub's own runtime-setup provisioning functions

@@ -39,15 +39,19 @@ export class ToolGateService {
 	/**
 	 * @param {import("@porchlight/shared").CollectionLike} gates the "tool_gates" collection
 	 * @param {import("./audit.service.js").AgentAuditService} audit
-	 * @param {{ isAdmin: (did: string) => Promise<boolean> | boolean, actorDid: string }} flip identity
-	 * @param {() => string} [now]
-	 * @param {(() => Promise<Array<{ toolKey: string, dependency: string, state: "provisioned" | "missing" | "failed", reason: string | null, installedAt: string | null }>>) | null} [dependencies]
-	 *   The tool-dependency state provider of record (runtime-setup
-	 *   provisioning reports here): when a family's dependency is missing or
-	 *   failed, the gate surface renders that family's disabled-with-reason
-	 *   state — the owner gate never claims a tool that cannot run.
+	 * @param {{ isAdmin: (did: string) => Promise<boolean> | boolean, dependencies?: (() => Promise<Array<{ toolKey: string, dependency: string, state: "provisioned" | "missing" | "failed", reason: string | null, installedAt: string | null }>>) | null, names?: ((dids: string[]) => Promise<Array<{ did: string, displayName: string | null }>>) | null }} seams
+	 *   The seam block: `dependencies` is the tool-dependency state provider
+	 *   of record (runtime-setup provisioning reports here): when a family's
+	 *   dependency is missing or failed, the gate surface renders that
+	 *   family's disabled-with-reason state — the owner gate never claims a
+	 *   tool that cannot run. `names` is the identity-plane display-name
+	 *   resolver (member names, never DIDs — PORCH-169's law carries onto
+	 *   this surface): the recent-activity actor resolves through it before
+	 *   the row reaches the client; an unresolved identity renders "Unknown
+	 *   member" and a null (boot/setup-attributed) actor renders "the hub",
+	 *   never a raw DID.
 	 */
-	constructor(gates, audit, { isAdmin = null, dependencies = null } = {}, now = defaultNow) {
+	constructor(gates, audit, { isAdmin = null, dependencies = null, names = null } = {}, now = defaultNow) {
 		if (!gates || typeof gates.findOne !== "function" || typeof gates.insertOne !== "function") {
 			throw new TypeError("ToolGateService: the tool_gates collection is required");
 		}
@@ -60,10 +64,14 @@ export class ToolGateService {
 		if (dependencies != null && typeof dependencies !== "function") {
 			throw new TypeError("ToolGateService: dependencies must be a () => family dependency-state provider");
 		}
+		if (names != null && typeof names !== "function") {
+			throw new TypeError("ToolGateService: names must be a (dids) => display-names resolver");
+		}
 		this.gates = gates;
 		this.audit = audit;
 		this.isAdmin = isAdmin;
 		this.dependencies = dependencies;
+		this.names = names;
 		this.now = now;
 	}
 
@@ -113,9 +121,27 @@ export class ToolGateService {
 			if (row.type === "tool-dependency-install") return TOOL_DEPENDENCY_CONSUMERS[row.detail?.dependency]?.includes(toolKey) ?? false;
 			return false;
 		};
+		// The recent-activity law of record (the owner's Dec 16, 2026 cleanup
+		// ruling: "we don't need to see everything, just the latest status"):
+		// each family renders ONE line — its latest relevant audit row — with
+		// the actor resolved to a display name at this seam, never a DID.
+		const latestRows = familyRows.map((row) => ({
+			toolKey: row.toolKey,
+			latest: auditRows.find((auditRow) => isFamilyRow(auditRow, row.toolKey)) ?? null,
+		}));
+		const nameByDid = new Map();
+		const dids = new Set(latestRows.map(({ latest }) => latest?.actorIdentityRef).filter((did) => typeof did === "string" && did));
+		if (this.names && dids.size > 0) {
+			const resolved = await this.names([...dids]);
+			for (const row of Array.isArray(resolved) ? resolved : []) {
+				if (row?.did && typeof row.displayName === "string" && row.displayName.trim()) nameByDid.set(row.did, row.displayName.trim());
+			}
+		}
+		const actorLabel = (did) => (did == null ? "the hub" : nameByDid.get(did) || "Unknown member");
 		return {
 			families: familyRows.map((row) => {
 				const dependency = byFamily.get(row.toolKey) ?? null;
+				const latestRow = latestRows.find(({ toolKey }) => toolKey === row.toolKey)?.latest ?? null;
 				return {
 					...row,
 					capabilityLine: TOOL_FAMILY_CAPABILITIES[row.toolKey] ?? null,
@@ -131,17 +157,17 @@ export class ToolGateService {
 							installedAt: dependency.installedAt ?? null,
 						}
 						: null,
-					// The recent flips and installs that touch this family, with
-					// their actor and time (the audit family of record; newest first).
-					recentActivity: auditRows
-						.filter((auditRow) => isFamilyRow(auditRow, row.toolKey))
-						.slice(0, 5)
-						.map((auditRow) => ({
-							type: auditRow.type === "tool-gate-flip" ? "gate-flip" : "install",
-							by: auditRow.actorIdentityRef ?? null,
-							at: auditRow.at,
-							outcome: auditRow.outcome ?? null,
-						})),
+					// The family's latest flip or install with the actor's display
+					// name and time (the audit family of record, newest first;
+					// ONE line — the latest status, never a run-on history).
+					recentActivity: latestRow
+						? [{
+							type: latestRow.type === "tool-gate-flip" ? "gate-flip" : "install",
+							by: actorLabel(latestRow.actorIdentityRef),
+							at: latestRow.at,
+							outcome: latestRow.outcome ?? null,
+						}]
+						: [],
 				};
 			}),
 			history: auditRows.filter((row) => row.type === "tool-gate-flip").slice(0, 20),
