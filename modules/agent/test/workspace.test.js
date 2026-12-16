@@ -422,3 +422,40 @@ function readDirSafe(dir) {
     return [];
   }
 }
+
+// ═════════════════ the live change channel (PORCH-202) ═════════════════
+
+test("one change envelope per jailed write/delete rides the emit seam — added/edited/removed, keyed by the member's own did; deliveries emit nowhere", async (t) => {
+  const root = freshRoots();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const changes = [];
+  const workspace = new WorkspaceService({ root, quotas: null, now: () => `t-${changes.length}`, emit: (did, event) => changes.push({ did, event }), audit: seamAuditor() });
+  // A first landing reads "added".
+  await workspace.write(MEMBER, { path: "drafts/plan.md", content: "one", via: "agent-tool", session: "conv-a" });
+  // An in-place update of the same file reads "edited".
+  await workspace.write(MEMBER, { path: "drafts/plan.md", content: "two", via: "intake" });
+  // A delete reads "removed".
+  await workspace.delete(MEMBER, { path: "drafts/plan.md" });
+  assert.deepEqual(changes.map((row) => row.event.action), ["added", "edited", "removed"], "the closed change vocabulary rides one envelope per storage change");
+  // A delivery writes nothing — it emits nothing.
+  await workspace.write(MEMBER, { path: "letter.md", content: "hi", via: "agent-tool" });
+  await workspace.deliver(MEMBER, { path: "letter.md", note: "here", session: "conv-a" });
+  assert.equal(changes.length, 4, "a delivery emits nowhere — the letter write is the last envelope");
+  assert.ok(changes.every((row) => row.did === MEMBER), "the envelope's routing key is the member's own did — nothing else ever resolves");
+  const [added, edited, removed] = changes.map((row) => row.event);
+  assert.equal(added.type, "workspace.change");
+  assert.equal(added.path, "drafts/plan.md");
+  assert.equal(added.name, "plan.md");
+  assert.equal(added.session, "conv-a");
+  assert.equal(added.via, "agent-tool");
+  assert.equal(added.at, "t-0");
+  assert.equal(edited.via, "intake");
+  assert.equal(removed.type, "workspace.change");
+  assert.equal(removed.bytes, 3, "the removed envelope carries the deleted size");
+  assert.ok(!changes.some((row) => row.event.via === "deliver"), "a delivery writes nothing and emits nothing");
+  // An emit that throws never disturbs the operation (the audit row is the
+  // record; the socket is the courtesy).
+  const broken = new WorkspaceService({ root, quotas: null, now: () => "t0", emit: () => { throw new Error("socket down"); }, audit: seamAuditor() });
+  const row = await broken.write(MEMBER, { path: "ok.md", content: "fine", via: "agent-tool" });
+  assert.equal(row.name, "ok.md", "a dead channel never blocks the jailed write");
+});

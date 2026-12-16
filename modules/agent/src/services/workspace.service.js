@@ -85,6 +85,12 @@ function describePath(rawPath) {
  *     The per-member quota collection of record (documents keyed by member).
  *   audit: { record: (input: object) => Promise<object> },
  *     The agent audit service of record (the mirror's provenance).
+ *   emit?: (memberId: string, event: object) => void,
+ *     PORCH-202: the workspace live-update fan-out seam (the hub's channel
+ *     registry); the service emits the closed workspace change vocabulary
+ *     (one envelope per write/delete, carrying did + path + action) and
+ *     nothing else. Default no-op. A delivery writes nothing — deliveries
+ *     emit nowhere.
  *   now?: () => string,
  * }} deps
  */
@@ -92,9 +98,10 @@ export class WorkspaceService {
 	#root;
 	#quotas;
 	#audit;
+	#emit;
 	#now;
 
-	constructor({ root, quotas, audit, now = defaultNow }) {
+	constructor({ root, quotas, audit, emit = null, now = defaultNow }) {
 		if (quotas && typeof quotas !== "object") throw new TypeError("WorkspaceService: quotas must be the per-member quota collection");
 		if (!audit || typeof audit.record !== "function") {
 			throw new TypeError("WorkspaceService: the agent audit service is required (provenance is never silent)");
@@ -105,7 +112,22 @@ export class WorkspaceService {
 		this.#root = typeof root === "string" && root.trim().length > 0 ? resolve(root) : null;
 		this.#quotas = quotas ?? null;
 		this.#audit = audit;
+		this.#emit = typeof emit === "function" ? emit : null;
 		this.#now = now;
+	}
+
+	/** The live workspace change channel: one envelope per jailed write or
+	 * delete (the drawer's no-refresh law, PORCH-202). Routing key first —
+	 * the member's own did rides every envelope — then the closed change
+	 * vocabulary; an emit failure never disturbs the operation (the audit
+	 * row is the record; the socket is the courtesy). */
+	#change(memberId, event) {
+		if (!this.#emit) return;
+		try {
+			this.#emit(memberId, { type: "workspace.change", did: memberId, at: this.#now(), ...event });
+		} catch {
+			// transport-local delivery failure; the change is already recorded
+		}
 	}
 
 	/** The hub-configurable root of record (or null — storage not configured). */
@@ -349,6 +371,16 @@ export class WorkspaceService {
 			detail: { via: via ?? "unknown", path: jailed.path, bytes: bytes.byteLength, replaced, session: session ?? null },
 			outcome: "recorded",
 		});
+		// The live workspace change (PORCH-202): one envelope per write — a
+		// first landing reads "added", an in-place update reads "edited".
+		this.#change(memberId, {
+			action: existed ? "edited" : "added",
+			path: jailed.path,
+			name: jailed.path.split("/").pop(),
+			bytes: bytes.byteLength,
+			session: session ?? null,
+			via: via ?? "unknown",
+		});
 		return row;
 	}
 
@@ -409,6 +441,7 @@ export class WorkspaceService {
 			detail: { path: jailed.path, bytes: size, session: null },
 			outcome: "recorded",
 		});
+		this.#change(memberId, { action: "removed", path: jailed.path, name: jailed.path.split("/").pop(), bytes: size, session: null, via: "delete" });
 		return { deleted: true, path: jailed.path, size };
 	}
 

@@ -37,6 +37,11 @@ import { publishMatterProgress } from "./matter-progress.js";
 // PORCH-165: the member agent's conversation transport — one app-scope
 // socket; views subscribe through the actions seam, never open sockets.
 import { openConversationStream } from "./agent-chat.js";
+// PORCH-202: the jobs drawer's live transport + the workspace panel's live
+// transport — one app-scope socket each, the SAME seam discipline (views
+// subscribe through the actions seam, never open sockets).
+import { openJobsStream } from "./agent-jobs-stream.js";
+import { openWorkspaceStream } from "./agent-workspace-stream.js";
 // PORCH-102: the bounded freshness-note auto-recovery driver — the
 // beyond-window catch-up re-serves fresh over REST by itself, event-driven
 // on reconnect, bounded retries with exponential backoff, never a cadence.
@@ -270,6 +275,13 @@ function App() {
   // app-scope socket's events fan to subscribed surfaces; no view opens
   // sockets. `state` holds the last stream fact for late subscribers.
   const conversationRegistryRef = useRef({ listeners: new Set(), state: null });
+  // PORCH-202: the jobs drawer's and the workspace panel's reader
+  // registries — the SAME app-scope seam shape (one socket per family,
+  // no view opens sockets, late subscribers get the last fact).
+  const jobsRegistryRef = useRef({ listeners: new Set(), state: null });
+  const workspaceRegistryRef = useRef({ listeners: new Set(), state: null });
+  const jobsStreamRef = useRef(null);
+  const workspaceStreamRef = useRef(null);
   // The nav label's name of record: the member agent's own name once read
   // (the pane reports creations live), the plain "Agent" fallback before.
   const [agentNavName, setAgentNavName] = useState(null);
@@ -959,6 +971,66 @@ function App() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the stream rides the open identity's hub, not the snapshot objects
   }, [identity?.id, membershipEnded, conversationOrigin]);
+  // PORCH-202: the jobs drawer's and the workspace panel's live transports
+  // — ONE socket each at app scope, riding the SAME open identity's hub and
+  // the SAME re-arm law as the conversation stream above (websocket-only,
+  // RECONNECT_CONFIG, the current credential at every (re)handshake; the
+  // token rides each family's subscribe message, never the handshake).
+  // Envelopes fan to subscribed surfaces through the registries; no view
+  // ever opens a socket. The jobs envelopes carry their owner did as
+  // `ownerId` (the engine's fan-out key); the workspace envelopes carry
+  // `did`.
+  useEffect(() => {
+    const jobsRegistry = jobsRegistryRef.current;
+    const workspaceRegistry = workspaceRegistryRef.current;
+    if (!identity?.id || membershipEnded || signedOut.current) {
+      jobsRegistry.state = null;
+      jobsStreamRef.current = null;
+      workspaceRegistry.state = null;
+      workspaceStreamRef.current = null;
+      return undefined;
+    }
+    const streamOrigin = active?.url ? new URL(active.url).origin : origin;
+    const readAuth = () => {
+      const live = readConnections(stored, origin);
+      const match = live.find((item) => item.identity?.id === identity.id
+        && new URL(item.url).origin === streamOrigin && item.identityToken);
+      return match ? { token: match.identityToken } : null;
+    };
+    const jobs = openJobsStream({
+      url: streamOrigin,
+      identityToken: active?.identityToken ?? null,
+      getAuth: readAuth,
+      onEvent: (envelope) => {
+        for (const listener of jobsRegistry.listeners) listener.onEvent?.(envelope);
+      },
+      onState: (state) => {
+        jobsRegistry.state = state;
+        for (const listener of jobsRegistry.listeners) listener.onState?.(state);
+      },
+    });
+    const workspace = openWorkspaceStream({
+      url: streamOrigin,
+      identityToken: active?.identityToken ?? null,
+      getAuth: readAuth,
+      onEvent: (envelope) => {
+        for (const listener of workspaceRegistry.listeners) listener.onEvent?.(envelope);
+      },
+      onState: (state) => {
+        workspaceRegistry.state = state;
+        for (const listener of workspaceRegistry.listeners) listener.onState?.(state);
+      },
+    });
+    jobsStreamRef.current = jobs;
+    workspaceStreamRef.current = workspace;
+    return () => {
+      jobs.close();
+      if (jobsStreamRef.current === jobs) jobsStreamRef.current = null;
+      workspace.close();
+      if (workspaceStreamRef.current === workspace) workspaceStreamRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the streams ride the open identity's hub, not the snapshot objects
+  }, [identity?.id, membershipEnded]); // eslint-disable-line react-hooks/exhaustive-deps
   // Media transport (PORCH-044): the rendition worker registers once at
   // boot; member surfaces render rendition URLs directly (srcset/sizes,
   // video poster/src) once it is live, and fall back to the authorized-
@@ -2026,6 +2098,24 @@ function App() {
     // no view ever opens a socket. Late subscribers get the last fact.
     subscribeConversation: (listener) => {
       const registry = conversationRegistryRef.current;
+      registry.listeners.add(listener);
+      if (registry.state) listener.onState?.(registry.state);
+      return () => registry.listeners.delete(listener);
+    },
+    // PORCH-202: the jobs drawer's live seam — the SAME app-scope registry
+    // shape (the ONE jobs stream hands the engine's envelopes and the
+    // stream fact to subscribing surfaces; no view opens a socket. Late
+    // subscribers get the last fact).
+    subscribeJobs: (listener) => {
+      const registry = jobsRegistryRef.current;
+      registry.listeners.add(listener);
+      if (registry.state) listener.onState?.(registry.state);
+      return () => registry.listeners.delete(listener);
+    },
+    // PORCH-202: the workspace panel's live seam — the workspace stream's
+    // change envelopes fan to the surface; no view opens a socket.
+    subscribeWorkspace: (listener) => {
+      const registry = workspaceRegistryRef.current;
       registry.listeners.add(listener);
       if (registry.state) listener.onState?.(registry.state);
       return () => registry.listeners.delete(listener);

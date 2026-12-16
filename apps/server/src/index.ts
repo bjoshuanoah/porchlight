@@ -79,12 +79,13 @@ export async function bootServer(): Promise<BootResult> {
   // so the SPA fallback and every REST surface are untouched. The gateway
   // closes exactly like the HTTP server at the same graceful shutdown.
   const httpServer = http.createServer(app);
-  // PORCH-047/PORCH-165/PORCH-201: the gateway attaches once, to the hub's
-  // own HTTP server — the social event surface, the member conversation
-  // channels, and the jobs event channels share the SAME socket endpoint.
+  // PORCH-047/PORCH-165/PORCH-201/PORCH-202: the gateway attaches once, to
+  // the hub's own HTTP server — the social event surface, the member
+  // conversation channels, the jobs event channels, and the workspace
+  // change channels share the SAME socket endpoint.
   // Attaches when any surface exists.
-  const io = app.realtime || app.agentChat || app.jobsChat
-    ? attachRealtimeGateway(httpServer, { realtime: app.realtime, agentChat: app.agentChat, jobsChat: app.jobsChat ?? null })
+  const io = app.realtime || app.agentChat || app.jobsChat || app.workspaceChat
+    ? attachRealtimeGateway(httpServer, { realtime: app.realtime, agentChat: app.agentChat, jobsChat: app.jobsChat ?? null, workspaceChat: app.workspaceChat ?? null })
     : null;
   return {
     app,

@@ -106,6 +106,11 @@ import { createIdentityTools } from "./tools/identity-tools.js";
  *     PORCH-165: the conversation fan-out seam (the hub's channel
  *     registry); the module emits the closed conversation event vocabulary
  *     to it and nothing else. Default no-op.
+ *   workspaceEmit?: (memberId: string, event: object) => void,
+ *     PORCH-202: the workspace fan-out seam (the hub's workspace channel
+ *     registry); the module emits the closed workspace change vocabulary
+ *     (one envelope per jailed write/delete) and nothing else. Default
+ *     no-op.
  *   inferenceProviders?: { [providerClass: string]: import("@porchlight/agent-runtime").InferenceProvider },
  *     PORCH-165: per-class provider implementations overriding the hub's
  *     network providers (tests, or a hub that routes a class elsewhere).
@@ -276,6 +281,9 @@ export function assembleAgentModule(store, options = {}) {
     root: options.workspaceRoot ?? null,
     quotas: collection("agent_workspace_quotas"),
     audit,
+    // PORCH-202: the workspace live-update fan-out (the drawer's no-refresh
+    // law) — one change envelope per jailed write/delete; default no-op.
+    emit: options.workspaceEmit ?? null,
     now,
   });
 

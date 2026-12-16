@@ -1,0 +1,356 @@
+// PORCH-202 stage 2 — deployed-hub shape: real daemons (mongo/redis binaries
+// from `porchlight setup`), real hub process (the built apps/server boot the
+// supervisor spawns), real workspace storage, real HTTP + real socket. Every
+// client route the agent Jobs drawer and the workspace panel call, exercised
+// end to end (the Oct 12 verification contract):
+//   GET    /api/jobs                                     (the drawer's list)
+//   POST   /api/jobs                                     (the New-job affordance)
+//   PUT    /api/jobs/:jobId                              (edit title/instructions/schedule; pause/resume)
+//   GET    /api/jobs/:jobId/runs                         (the run history)
+//   DELETE /api/jobs/:jobId                              (delete of record)
+//   WS jobs:subscribe → jobs-event                       (jobs.job.created / run envelopes fan out to the owner only)
+//   WS workspace:subscribe → workspace-event             (one change envelope per jailed write/delete)
+//   GET    /api/agent/me/workspace/mirror                (the workspace panel's browser)
+//   POST   /api/agent/me/workspace/files                 (the intake write → the live change)
+import test from "node:test";
+import { spawn, execFile } from "node:child_process";
+import { createPrivateKey, sign, generateKeyPairSync } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import assert from "node:assert/strict";
+import { io as ioClient } from "socket.io-client";
+import { fileURLToPath } from "node:url";
+
+const BIN = fileURLToPath(new URL("../bin/porchlight.mjs", import.meta.url));
+
+function runStep(name, promise) {
+  return promise.then(
+    (value) => { console.log(`✓ ${name}`); return value; },
+    (error) => { console.error(`✗ ${name}`); console.error(error && (error.message ?? error)); throw error; });
+}
+
+const execFileP = (file, args, opts) => new Promise((resolve, reject) =>
+  execFile(file, args, { maxBuffer: 8 * 1024 * 1024, ...opts }, (err, stdout, stderr) => (err ? reject(Object.assign(err, { stdout, stderr })) : resolve({ stdout, stderr }))));
+
+async function waitHealthy(base, timeoutMs = 90_000) {
+  const startedAt = Date.now();
+  for (;;) {
+    if (Date.now() - startedAt > timeoutMs) throw new Error(`hub not healthy: ${base}`);
+    try {
+      const res = await fetch(`${base}/api/health`);
+      if (res.ok) return res.json();
+    } catch { /* retry */ }
+    await new Promise((wait) => setTimeout(wait, 500));
+  }
+}
+
+const signNonce = (priv, msg) => sign(null, Buffer.from(msg, "utf8"), createPrivateKey({ key: priv, format: "jwk" })).toString("base64url");
+const jwkOf = (pair) => pair.publicKey.export({ format: "jwk" });
+
+async function openSession(base, did, deviceId, pair) {
+  const ch = await (await fetch(`${base}/api/identity/session/challenge`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ did }) })).json();
+  const res = await fetch(`${base}/api/identity/session`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ did, deviceId, nonce: ch.nonce, signature: signNonce(pair.privateKey.export({ format: "jwk" }), ch.nonce) }),
+  });
+  const body = await res.json();
+  assert.equal(res.status, 201, JSON.stringify(body));
+  return body.accessToken;
+}
+
+/** A device-bound socket with one family subscribed. The ack's `did` IS the
+ * verified member — the drawer's routing key of record. */
+function subscribeFamily(base, port, token, family, ackKey) {
+  const done = Promise.withResolvers();
+  const socket = ioClient(`http://127.0.0.1:${port}`, { transports: ["websocket"] });
+  const timer = setTimeout(() => done.reject(new Error(`${family}:subscribe never acked`)), 10_000);
+  socket.on("connect", () => {
+    socket.emit(`${family}:subscribe`, { token }, (ack) => {
+      clearTimeout(timer);
+      if (ack?.ok && ack[ackKey]) done.resolve({ socket, did: ack[ackKey] });
+      else done.reject(new Error(`${family}:subscribe refused: ${JSON.stringify(ack)}`));
+    });
+  });
+  socket.on("connect_error", (error) => { clearTimeout(timer); done.reject(error); });
+  return done.promise;
+}
+
+/** The next envelope event on a subscribed socket. The timeout guard is a
+ * failure bound, never a fixed wait. */
+function nextEnvelope(socket, event, timeoutMs = 10_000) {
+  const done = Promise.withResolvers();
+  const timer = setTimeout(() => done.reject(new Error(`no ${event} arrived`)), timeoutMs);
+  socket.once(event, (envelope) => {
+    clearTimeout(timer);
+    done.resolve(envelope);
+  });
+  return done.promise;
+}
+
+test("agent jobs drawer + workspace panel, deployed-hub stage 2: every client route the two families call", { skip: process.env.PORCHLIGHT_S2 === "1" ? false : "runs only with PORCHLIGHT_S2=1" }, async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "porch202-s2-"));
+  const keep = process.env.PORCHLIGHT_S2_KEEP === "1";
+  let hub = null;
+  try {
+    console.log("stage-2 home:", home);
+    const setup = await runStep("porchlight setup (real daemons downloaded)", execFileP(process.execPath, [BIN, "setup", "--home", home]));
+    process.stdout.write(setup.stdout.split("\n").slice(-4).join("\n") + "\n");
+
+    const seed = 10_000 + (process.pid % 20_000) * 3;
+    const httpPort = 20_400 + (seed % 20_000);
+    const mongoPort = 30_400 + (seed % 20_000);
+    await execFileP(process.execPath, ["-e", `
+      const { loadConfig, saveConfig } = await import("@porchlight/shared");
+      const config = loadConfig(${JSON.stringify(home)});
+      config.daemons.mongoPort = ${mongoPort};
+      config.daemons.redisPort = ${mongoPort + 1};
+      config.hub.httpPort = ${httpPort};
+      saveConfig(${JSON.stringify(home)}, config);
+    `], { cwd: process.cwd() });
+    const base = `http://127.0.0.1:${httpPort}`;
+
+    hub = spawn(process.execPath, [BIN, "start", "--foreground", "--no-tunnel", "--home", home], { stdio: ["ignore", "pipe", "pipe"] });
+    hub.stdout.on("data", (c) => process.env.PORCHLIGHT_S2_VERBOSE && process.stdout.write(`[hub] ${c}`));
+    hub.stderr.on("data", (c) => process.stdout.write(`[hub:err] ${c}`));
+    const health = await runStep("hub healthy (mongo ok, redis ok)", waitHealthy(base));
+    assert.equal(health.deps?.mongo, "ok");
+    assert.equal(health.deps?.redis, "ok");
+    t.after(() => {
+      if (keep) return;
+      hub?.kill();
+      void rm(home, { recursive: true, force: true }).catch(() => {});
+    });
+
+    // Two members on the real membership path: the owner bootstraps, the
+    // network drives, and the member joins through the console link.
+    const ownerPair = generateKeyPairSync("ed25519");
+    const created = await runStep("bootstrap account", (async () => {
+      const res = await fetch(`${base}/api/identity/bootstrap/account`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ firstName: "Brian", lastName: "Noah", device: { deviceId: "dev_a", publicKeyJwk: jwkOf(ownerPair) } }),
+      });
+      const body = await res.json();
+      assert.ok([200, 201].includes(res.status), JSON.stringify(body));
+      return body;
+    })());
+    const ownerDid = created.account.did;
+    const ownerIdentityToken = await runStep("owner identity session", openSession(base, ownerDid, "dev_a", ownerPair));
+    const memberPair = generateKeyPairSync("ed25519");
+
+    await runStep("network bootstrap", execFileP(process.execPath, [BIN, "bootstrap", "--home", home, "--network", "Family"]).then((r) => (process.stdout.write(r.stdout), r)));
+    await rm(join(home, "state", "processes", "hub.json"), { force: true });
+    const ownerToken = await runStep("owner membership session restored", (async () => {
+      const res = await fetch(`${base}/api/social/session/restore`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ identityAccessToken: ownerIdentityToken, deviceId: "dev_a" }),
+      });
+      const body = await res.json();
+      assert.ok([200, 201].includes(res.status), JSON.stringify(body));
+      return body.sessions[0].accessToken;
+    })());
+
+    // The member joins through the real surfaces: the console join link,
+    // the member's identity birth at the join route, then admit — the SAME
+    // real member path every stage-2 file exercises (the drawer's member
+    // rides this, never a seeded row).
+    const invite = await runStep("console join link minted", (async () => {
+      const res = await fetch(`${base}/api/social/console/invites`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${ownerToken}` },
+        body: JSON.stringify({ role: "member", maxUses: 1 }),
+      });
+      const body = await res.json();
+      assert.equal(res.status, 201, JSON.stringify(body));
+      return body.invite;
+    })());
+    const code = invite.code ?? invite.token;
+    assert.ok(code, JSON.stringify(invite));
+    const memberPrivJwk = memberPair.privateKey.export({ format: "jwk" });
+    const joined = await runStep("member identity birth at the join link", (async () => {
+      const res = await fetch(`${base}/api/bootstrap/join-member`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ code, firstName: "Ada", lastName: "Jobs", device: { deviceId: "dev_ws_b", label: "Ada's phone", publicKeyJwk: jwkOf(memberPair) } }),
+      });
+      const body = await res.json();
+      assert.equal(res.status, 201, JSON.stringify(body));
+      return body;
+    })());
+    const memberDid = joined.account.did;
+    await runStep("member admits through the join link", (async () => {
+      const session = await openSession(base, memberDid, "dev_ws_b", memberPair);
+      const res = await fetch(`${base}/api/social/join/admit`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          code,
+          identityAccessToken: session,
+          deviceId: "dev_ws_b",
+          devicePublicKeyJwk: jwkOf(memberPair),
+          signature: signNonce(memberPrivJwk, `porchlight-join:${code}`),
+        }),
+      });
+      const body = await res.json();
+      assert.ok([200, 201].includes(res.status), JSON.stringify(body));
+      return body;
+    })());
+    const memberIdentityToken = await runStep("member identity session", openSession(base, memberDid, "dev_ws_b", memberPair));
+
+    // A second member for the cross-member silence — the same real join
+    // path (one invite per member).
+    const otherPair = generateKeyPairSync("ed25519");
+    const otherPrivJwk = otherPair.privateKey.export({ format: "jwk" });
+    const otherInvite = await runStep("second console invite minted", (async () => {
+      const res = await fetch(`${base}/api/social/console/invites`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${ownerToken}` },
+        body: JSON.stringify({ role: "member", maxUses: 1 }),
+      });
+      const body = await res.json();
+      assert.equal(res.status, 201, JSON.stringify(body));
+      return body.invite;
+    })());
+    const otherCode = otherInvite.code ?? otherInvite.token;
+    const otherJoined = await runStep("second member identity birth", (async () => {
+      const res = await fetch(`${base}/api/bootstrap/join-member`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ code: otherCode, firstName: "June", lastName: "Elsewhere", device: { deviceId: "dev_ws_c", label: "June's phone", publicKeyJwk: jwkOf(otherPair) } }),
+      });
+      const body = await res.json();
+      assert.equal(res.status, 201, JSON.stringify(body));
+      return body;
+    })());
+    const otherDid = otherJoined.account.did;
+    await runStep("second member admits", (async () => {
+      const session = await openSession(base, otherDid, "dev_ws_c", otherPair);
+      const res = await fetch(`${base}/api/social/join/admit`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          code: otherCode,
+          identityAccessToken: session,
+          deviceId: "dev_ws_c",
+          devicePublicKeyJwk: jwkOf(otherPair),
+          signature: signNonce(otherPrivJwk, `porchlight-join:${otherCode}`),
+        }),
+      });
+      const body = await res.json();
+      assert.ok([200, 201].includes(res.status), JSON.stringify(body));
+      return body;
+    })());
+    const otherIdentityToken = await runStep("second member identity session", openSession(base, otherDid, "dev_ws_c", otherPair));
+
+    const memberCall = async (path, method = "GET", payload = null) => {
+      const res = await fetch(`${base}${path}`, {
+        method,
+        headers: { "content-type": "application/json", authorization: `Bearer ${memberIdentityToken}` },
+        ...(payload === null ? {} : { body: JSON.stringify(payload) }),
+      });
+      const text = await res.text();
+      let body;
+      try { body = text ? JSON.parse(text) : {}; } catch { body = { raw: text }; }
+      return { status: res.status, body };
+    };
+
+    // ── The drawer's REST route family ──────────────────────────────
+    const createdJob = await runStep("POST /api/jobs (the New-job affordance)", memberCall("/api/jobs", "POST", {
+      title: "Bins out Sunday", instructions: "Set the bins out before bedtime Sunday.",
+      schedule: "weekly at 18:00 on sun", timezone: "America/Chicago", action: "agent-check",
+    }));
+    assert.ok([200, 201].includes(createdJob.status), JSON.stringify(createdJob.body));
+    const jobId = createdJob.body.job.jobId;
+    assert.equal(createdJob.body.job.scheduleReadback, "Weekly at 6:00 PM on Sunday");
+
+    await runStep("GET /api/jobs (the list)", (async () => {
+      const list = await memberCall("/api/jobs");
+      assert.equal(list.status, 200, JSON.stringify(list.body));
+      assert.deepEqual(list.body.jobs.map((job) => job.jobId), [jobId]);
+    })());
+
+    await runStep("PUT /api/jobs/:jobId (the edit: title rides its own field)", (async () => {
+      const edit = await memberCall(`/api/jobs/${jobId}`, "PUT", { title: "Bins out early", instructions: "Set the bins out by 6 PM.", schedule: "weekly at 17:00 on sun", timezone: "America/Chicago" });
+      assert.equal(edit.status, 200, JSON.stringify(edit.body));
+      assert.equal(edit.body.job.title, "Bins out early", "the display title edited in its own field");
+    })());
+
+    await runStep("PUT /api/jobs/:jobId (pause, then resume)", (async () => {
+      const paused = await memberCall(`/api/jobs/${jobId}`, "PUT", { active: false });
+      assert.equal(paused.status, 200);
+      assert.equal(paused.body.job.active, false, "the when line's · Paused state reads from the engine");
+      const resumed = await memberCall(`/api/jobs/${jobId}`, "PUT", { active: true, timezone: "America/Chicago" });
+      assert.equal(resumed.status, 200);
+      assert.equal(resumed.body.job.active, true);
+    })());
+
+    // ── The socket families ─────────────────────────────────────────
+    const port = httpPort;
+    const mine = await runStep("jobs:subscribe (verified channel)", subscribeFamily(base, port, memberIdentityToken, "jobs", "did"));
+    t.after(() => mine.socket.close());
+    const expectedEvent = nextEnvelope(mine.socket, "jobs-event");
+    await runStep("POST /api/jobs (second job → live envelope)", memberCall("/api/jobs", "POST", {
+      title: "Water the plants", instructions: "Check the plants and water the dry ones.",
+      schedule: "daily at 09:30", timezone: "America/Chicago", action: "agent-check",
+    }));
+    const envelope = await expectedEvent;
+    assert.equal(envelope.type, "jobs.job.created");
+    assert.equal(envelope.ownerId, memberDid, "the member's own channel receives its family's envelopes keyed by the owner did");
+    assert.equal(envelope.job?.title, "Water the plants", "the envelope carries the engine's own projection (the drawer's no-refresh merge)");
+
+    // The unauthenticated perimeter + the cross-member silence.
+    await runStep("refused subscribe (no valid token)", (async () => {
+      const done = Promise.withResolvers();
+      const socket = ioClient(`http://127.0.0.1:${port}`, { transports: ["websocket"] });
+      const timer = setTimeout(() => done.reject(new Error("jobs:subscribe never acked")), 10_000);
+      socket.on("connect", () => socket.emit("jobs:subscribe", { token: "not-a-real-token" }, (ack) => { clearTimeout(timer); done.resolve(ack); }));
+      const ack = await done.promise;
+      socket.close();
+      assert.equal(ack.ok, false);
+      assert.equal(ack.code, "E_MUST_SIGN_IN");
+    })());
+    const others = await runStep("second member's jobs channel", subscribeFamily(base, port, otherIdentityToken, "jobs", "did"));
+    t.after(() => others.socket.close());
+    const crossed = { type: null };
+    others.socket.on("jobs-event", (e) => { crossed.type = e?.type; });
+    await runStep("member-run (no cross member event)", memberCall(`/api/jobs/${jobId}`, "PUT", { title: "Bins out Sunday", instructions: "Set the bins out before bedtime Sunday.", schedule: "weekly at 18:00 on sun", timezone: "America/Chicago" }));
+    await new Promise((wait) => setTimeout(wait, 700));
+    assert.equal(crossed.type, null, "a cross-member channel receives nothing");
+
+    // ── The workspace panel's route family ──────────────────────────
+    const wsChannel = await runStep("workspace:subscribe (verified channel)", subscribeFamily(base, port, memberIdentityToken, "workspace", "did"));
+    t.after(() => wsChannel.socket.close());
+    const expectedChange = nextEnvelope(wsChannel.socket, "workspace-event");
+    await runStep("POST /api/agent/me/workspace/files (the intake write)", (async () => {
+      const res = await memberCall("/api/agent/me/workspace/files", "POST", {
+        name: "plan.txt", mime: "text/plain", session: "conv-a",
+        content: Buffer.from("the plan", "utf8").toString("base64"),
+      });
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+    })());
+    const change = await expectedChange;
+    assert.equal(change.type, "workspace.change");
+    assert.equal(change.action, "added");
+    assert.equal(change.did, memberDid);
+    const mirror = await runStep("GET /api/agent/me/workspace/mirror", memberCall("/api/agent/me/workspace/mirror"));
+    assert.equal(mirror.status, 200, JSON.stringify(mirror.body));
+    assert.ok(JSON.stringify(mirror.body).includes("plan.txt"), "the live change renders in the mirror of record");
+
+    await runStep("GET /api/jobs/:jobId/runs", (async () => {
+      const runs = await memberCall(`/api/jobs/${jobId}/runs`);
+      assert.equal(runs.status, 200, JSON.stringify(runs.body));
+      assert.equal(Array.isArray(runs.body.runs), true);
+    })());
+    await runStep("DELETE /api/jobs/:jobId", (async () => {
+      const gone = await memberCall(`/api/jobs/${jobId}`, "DELETE");
+      assert.equal(gone.status, 200, JSON.stringify(gone.body));
+      const after = await memberCall("/api/jobs");
+      assert.ok(!after.body.jobs.some((job) => job.jobId === jobId), "the deleted job is gone from the list of record");
+    })());
+  } catch (error) {
+    if (hub && !keep) { hub.kill(); void rm(home, { recursive: true, force: true }).catch(() => {}); }
+    throw error;
+  }
+});

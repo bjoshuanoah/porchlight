@@ -61,6 +61,19 @@ export interface JobsChatGatewayOptions {
   registry: JobChannelRegistry;
 }
 
+/**
+ * PORCH-202: the member workspace's socket seam — the conversation/jobs
+ * seam's verbatim shape (`subscribe` verifies a DEVICE-BOUND identity
+ * access token to the member's DID; `unsubscribe` drops a channel; the
+ * registry is the member channel registry the workspace change fan-out
+ * rides).
+ */
+export interface WorkspaceChatGatewayOptions {
+  subscribe(token: string | null): Promise<{ did: string } | null>;
+  unsubscribe(channelId: string): void;
+  registry: MemberChannelRegistry;
+}
+
 export interface RealtimeGatewayOptions {
   /** The social module's realtime service (assembled by createServerRouter). */
   realtime?: RealtimeEndpointLike | null;
@@ -68,6 +81,8 @@ export interface RealtimeGatewayOptions {
   agentChat?: AgentChatGatewayOptions | null;
   /** PORCH-201: the jobs event channels (when the hub serves the jobs engine). */
   jobsChat?: JobsChatGatewayOptions | null;
+  /** PORCH-202: the workspace change channels (when the hub serves the agent workspace). */
+  workspaceChat?: WorkspaceChatGatewayOptions | null;
   /** Auth-failure capture sink (PORCH-019 shape); defaults to console.log. */
   log?: ((line: string) => void) | null;
 }
@@ -194,6 +209,35 @@ export function attachRealtimeGateway(httpServer: HttpServer, deps: RealtimeGate
       }
     });
     socket.on("jobs:unsubscribe", () => deps.jobsChat?.unsubscribe(socket.id));
+    // PORCH-202: the member workspace channels — the jobs seam's verbatim
+    // shape. Delivery: verified channels receive `workspace-event` messages
+    // carrying the workspace service's change envelope.
+    socket.on("workspace:subscribe", async (message: { token?: unknown } = {}, ack?: (result: Record<string, unknown>) => void) => {
+      if (!deps.workspaceChat) {
+        ack?.({ ok: false, code: "E_WORKSPACE_UNAVAILABLE", message: "The workspace events are not available on this hub." });
+        return;
+      }
+      const token = typeof message?.token === "string" ? message.token : null;
+      try {
+        const view = await deps.workspaceChat.subscribe(token);
+        if (!view?.did) {
+          ack?.({ ok: false, code: "E_MUST_SIGN_IN", message: "Sign in to follow your workspace." });
+          return;
+        }
+        deps.workspaceChat.registry.subscribe({
+          did: view.did,
+          id: socket.id,
+          emit: (envelope: unknown) => socket.emit("workspace-event", envelope),
+        });
+        ack?.({ ok: true, did: view.did });
+      } catch (error) {
+        const code = (error as { code?: string }).code ?? "E_NOT_PERMITTED";
+        const message = (error as Error).message;
+        if (deps.log) deps.log(`workspace subscribe refused (${code})`);
+        ack?.({ ok: false, code, message });
+      }
+    });
+    socket.on("workspace:unsubscribe", () => deps.workspaceChat?.unsubscribe(socket.id));
     // PORCH-181: the member turn's send — the socket plane of record (the
     // REST message-send route carries no member sends and returns no
     // settled turn). The handler verifies the SAME device-bound token per
@@ -273,6 +317,7 @@ export function attachRealtimeGateway(httpServer: HttpServer, deps: RealtimeGate
       deps.realtime?.unsubscribe(socket.id);
       deps.agentChat?.unsubscribe(socket.id);
       deps.jobsChat?.unsubscribe(socket.id);
+      deps.workspaceChat?.unsubscribe(socket.id);
     });
   });
   io.engine.on("connection_error", (error) => {
