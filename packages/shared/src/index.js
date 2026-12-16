@@ -8,6 +8,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, 
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 
 export const DOMAIN = "porchlight";
 
@@ -561,6 +562,25 @@ function toolDepsLockPath(root) {
   return join(root, "state", "tooldeps.lock");
 }
 
+/**
+ * The resolveFrom of record arrives either as a plain absolute path (`porchlight
+ * setup` passes the discovered server entry) or as a file:// URL string — the
+ * hub passes `import.meta.url` (PORCH-214 reopened, the live Dec 16 defect:
+ * the closure-present guard's filesystem reads treated the URL string as a
+ * relative path, so every hub boot re-failed the engine/parsers/whisper rows
+ * with "install closure is not present yet" while the runtime sat beside
+ * them). Every filesystem read of resolveFrom runs through this decoder; the
+ * npm closure itself resolves through createRequire, which takes both forms.
+ */
+function resolveFromFsPath(from) {
+  if (typeof from !== "string" || !from.startsWith("file://")) return from;
+  try {
+    return fileURLToPath(from);
+  } catch {
+    return from;
+  }
+}
+
 function pidAlive(pid) {
   try {
     process.kill(pid, 0);
@@ -815,7 +835,7 @@ export async function ensureToolDependencies(root, logger = () => {}, seams = {}
   // step has laid it down. A missing closure lands the named failed rows
   // (the repair is a re-run once the hub's npm install lands) — setup still
   // completes, the affected families render disabled-with-reason.
-  if (resolveFrom && !existsSync(resolveFrom)) {
+  if (resolveFrom && !existsSync(resolveFromFsPath(resolveFrom))) {
     const manifest = loadToolDependencyManifest(root) ?? {};
     const now = new Date().toISOString();
     const landed = saveToolDependencyManifest(root, {
