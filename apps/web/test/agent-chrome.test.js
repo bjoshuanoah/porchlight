@@ -141,9 +141,12 @@ test("ac-2: the left panel renders the ruled icon tabs; the active tab's content
   assert.ok(!home.includes('data-testid="jobs-panel"') && !home.includes('data-testid="workspace-panel"'),
     "the home base holds no other panel's content");
 
-  // The mobile hamburger: one DOM name, only the panel-opening job, in the
-  // ruled drawer floor — the drawer carries the SAME tab surface.
-  assert.match(surfaceSource, /data-testid="panel-hamburger"/, "the floating hamburger opens the left panel on mobile");
+  // The mobile hamburger: one DOM name, only the panel-opening job — it
+  // rides IN the header row, right next to the exit logo (Dec 16: never
+  // floating) — and the ruled drawer floor — the drawer carries the SAME
+  // tab surface.
+  assert.match(surfaceSource, /data-testid="panel-hamburger"/, "the header hamburger opens the left panel on mobile");
+  assert.doesNotMatch(surfaceSource, /position: "fixed", top: 60/, "the hamburger is never a floating overlay");
   assert.match(surfaceSource, /<Drawer data-testid="left-panel-drawer"/, "the left panel rides the drawer on mobile");
   assert.ok(!surfaceSource.includes("data-testid=\"workspace-drawer\"") && !surfaceSource.includes('data-testid="jobs-drawer"'),
     "no per-panel drawers render — one drawer carries the tabs + content");

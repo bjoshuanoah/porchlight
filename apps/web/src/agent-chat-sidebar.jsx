@@ -169,7 +169,10 @@ function TitleEditor({ initial, busy, onCommit, onCancel }) {
  * the shared drawer conversation floor. All mobile gates live here.
  * PORCH-212: in `panel` mode the sidebar renders as the left panel's
  * home-base content inside the ruled tab surface (the tabs are the panel's
- * chrome; the sidebar carries no drawer or floating icon of its own).
+ * chrome; the sidebar carries no drawer or floating icon of its own there)
+ * — and, the Dec 16 amendment, NO minimize/show-hide chrome: the list
+ * maximizes to the full width of the opened panel/drawer, the tabs are the
+ * panel's only nav.
  */
 export function ConversationSidebar({ conversations, selectedId = null, unreadIds = null, respondingIds = null, onOpen, onStart, onRename, mobileOpen = undefined, onMobileClose = null, panel = false }) {
   const [collapsed, setCollapsed] = useState(false);
@@ -258,17 +261,23 @@ export function ConversationSidebar({ conversations, selectedId = null, unreadId
 
   return (
     <>
-      <Box data-testid="conversation-sidebar-expanded" sx={{ width: SIDEBAR_WIDTH, flexShrink: 0, borderRight: "1px solid", borderColor: "divider", display: "flex", flexDirection: "column", bgcolor: "background.paper" }}>
+      <Box data-testid="conversation-sidebar-expanded" sx={{ width: panel ? "100%" : SIDEBAR_WIDTH, flexShrink: 0, borderRight: panel ? "none" : "1px solid", borderColor: "divider", display: "flex", flexDirection: "column", bgcolor: "background.paper" }}>
         <Stack direction="row" spacing={1} alignItems="center" sx={{ p: 1.5, borderBottom: "1px solid", borderColor: "divider" }}>
           <Button data-testid="conversation-new" variant="outlined" startIcon={<AddCommentOutlined />} onClick={onStart}
             sx={{ flex: 1, textTransform: "none" }}>
             New Conversation
           </Button>
-          <Tooltip title="Collapse conversation sidebar">
-            <IconButton size="small" data-testid="conversation-sidebar-collapse" aria-label="Collapse conversation sidebar" onClick={() => setCollapsed(true)}>
-              <ChevronLeft fontSize="small" />
-            </IconButton>
-          </Tooltip>
+          {/* The minimize/show-hide chrome is the standalone two-pane
+              sidebar's own affordance; the ruled panel surface (the tab
+              chrome of record) carries none — the list maximizes to the
+              panel's full width and the tabs are its only nav. */}
+          {!panel && (
+            <Tooltip title="Collapse conversation sidebar">
+              <IconButton size="small" data-testid="conversation-sidebar-collapse" aria-label="Collapse conversation sidebar" onClick={() => setCollapsed(true)}>
+                <ChevronLeft fontSize="small" />
+              </IconButton>
+            </Tooltip>
+          )}
         </Stack>
         <Divider />
         {editing && <TitleEditorHolder conversationId={editing} conversations={rows} busy={busy} onCommit={commitTitle} onCancel={() => setEditing(null)} />}

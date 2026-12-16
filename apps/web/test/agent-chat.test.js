@@ -1112,7 +1112,9 @@ test("porch-182 ac (layout): the two-pane anatomy renders — collapsible sideba
   assert.ok(html.includes("message-list-scroll"), "the stream scrolls inside the column");
   assert.ok(html.includes("chat-composer"), "the composer is pinned (the column's last flex child)");
   // Collapse affordance + the floating mobile gate live in the sidebar:
-  assert.ok(html.includes("conversation-sidebar-collapse"), "the sidebar carries its collapse control");
+  // the two-pane surface renders the ruled panel (PORCH-212) — no minimize
+  // chrome there; the collapse control rides the standalone sidebar.
+  assert.ok(!html.includes("conversation-sidebar-collapse"), "the agent surface's panel carries no minimize chrome");
   // The composer's pin rides flex, never fixed positioning:
   const composer = renderToString(React.createElement(ChatComposer, { agent: AGENT }));
   assert.ok(!composer.includes("position: fixed"), "the composer pins through the flex column, never a fixed overlay");
@@ -1120,6 +1122,32 @@ test("porch-182 ac (layout): the two-pane anatomy renders — collapsible sideba
   const { ConversationSidebar } = await paneSurface();
   assert.match(String(ConversationSidebar), /mobileOpen/, "the hamburger drawer is the controlled mobile floor");
   assert.match(agentSource, /onSurfaceMode/, "the surface reports chat mode (the main-nav-drop gate rides the shell)");
+});
+
+test("porch-212 ac (Dec 16 amendment): the ruled panel surface carries no minimize/show-hide chrome — the conversation list maximizes to the opened panel's full width; the collapse control stays the standalone sidebar's own", async () => {
+  const { ConversationSidebar } = await paneSurface();
+  // The raw source of record (the compiled export strips JSX gating):
+  const sidebarSourceText = await src("agent-chat-sidebar.jsx");
+  // The panel width of record: full width of the opened panel/drawer (the
+  // standalone keeps its 280px column beside the old two-pane anatomy).
+  assert.match(sidebarSourceText, /width: panel \? "100%" : SIDEBAR_WIDTH/,
+    "the panel-mode conversation list maximizes to the opened side nav's full width");
+  // The minimize chrome is the standalone sidebar's own affordance; the
+  // ruled panel surface (mobile drawer + desktop left panel alike) carries
+  // none — the tabs are the panel's only nav.
+  assert.match(sidebarSourceText, /\{!panel && \(/, "the minimize chrome is standalone-only");
+  const panelHtml = renderToString(React.createElement(ConversationSidebar, {
+    conversations: conversationsFromList(LIST_READ), selectedId: "default", panel: true,
+    onOpen: () => {}, onStart: () => {},
+  }));
+  assert.ok(panelHtml.includes("conversation-sidebar-expanded"), "the panel surface renders the conversation list anatomy");
+  assert.ok(!panelHtml.includes("conversation-sidebar-collapse"), "no minimize/show-hide button renders in the panel surface");
+  assert.ok(panelHtml.includes("width:100%") || panelHtml.includes("width: 100%"), "the panel-mode list rides the full width rule");
+  const standaloneHtml = renderToString(React.createElement(ConversationSidebar, {
+    conversations: conversationsFromList(LIST_READ), selectedId: "default",
+    onOpen: () => {}, onStart: () => {},
+  }));
+  assert.ok(standaloneHtml.includes("conversation-sidebar-collapse"), "the standalone sidebar keeps its collapse control (nothing else lost)");
 });
 
 test("porch-182 ac (unread + background turns): the sidebar carries the unread dot and the other conversation's responding spinner", async () => {

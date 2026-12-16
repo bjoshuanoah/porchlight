@@ -531,29 +531,40 @@ test("pane ac: the jobs tab swaps the panel content while the header row never m
 
 /* ---- the header glyph of record --------------------------------------------- */
 
-test("chrome ac: the amended header composition of record — exit affordance, agent's name, topics; no hamburger, jobs, or workspace icon rides the header row", () => {
+test("chrome ac: the amended header composition of record — exit affordance, (mobile) panel opener, agent's name, topics; no jobs or workspace icon rides the header row", () => {
   const icons = surfaceSource.match(/import \w+ from "@mui\/icons-material\/[^"]+"/g) ?? [];
   assert.ok(icons.some((line) => line.includes("CalendarMonthOutlined")), "the jobs glyph is the calendar (the build-time design call of record from the ruled candidates)");
   const headerIndex = surfaceSource.indexOf('data-testid="chat-conversation-header"');
   const exit = surfaceSource.indexOf('data-testid="chat-exit"');
+  const hamburger = surfaceSource.indexOf('data-testid="panel-hamburger"');
   const name = surfaceSource.indexOf('{agent?.name ?? "Agent"}');
   const topics = surfaceSource.indexOf("<TopicSelector");
-  assert.ok(headerIndex > -1 && exit > -1 && exit > headerIndex && name > exit && topics > name,
-    "left to right: the exit affordance, the agent's name, the topics list — both forms");
-  // The exit affordance's forms of record: the back button on mobile, the
-  // porchlight brand icon on desktop (the ruled form; a home icon is the
-  // acceptable alternate) — a form change, never a function change.
-  assert.match(surfaceSource, /mobile \? <ArrowBack fontSize="small" \/> : <LampMark size=\{18\} sx=\{\{ display: "block" \}\} \/>/,
-    "the exit affordance is the back button on mobile and the porchlight icon on desktop");
-  // The header row carries NO hamburger, jobs icon, or workspace icon —
-  // the Dec 15 amendment moved them into the ruled panel tabs.
-  const headerBlock = surfaceSource.slice(headerIndex, surfaceSource.indexOf("</TopicSelector" , topics) + 2);
-  assert.ok(!headerBlock.includes('data-testid="chat-hamburger"'), "no hamburger menu in the header row");
+  assert.ok(headerIndex > -1 && exit > -1 && exit > headerIndex && hamburger > exit && name > hamburger && topics > name,
+    "left to right: the exit affordance, the (mobile) panel opener, the agent's name, the topics list — both forms");
+  // The exit affordance's form of record: the porchlight brand icon on
+  // BOTH forms — the mobile back arrow was replaced with the app logo
+  // (Dec 16; a home icon is the acceptable alternate) — a form change,
+  // never a function change: it exits to the app restoring the main nav.
+  assert.match(surfaceSource, /<LampMark size=\{18\} sx=\{\{ display: "block" \}\} \/>/,
+    "the exit affordance is the porchlight icon on both forms");
+  assert.doesNotMatch(surfaceSource, /ArrowBack/,
+    "the mobile back arrow is retired — the app logo is the exit affordance");
+  // The hamburger rides IN the header row, right next to the logo — mobile-
+  // rendered ({mobile && () and never floating (the fixed-position opener
+  // overlay is retired; the awkward pre-arrow left gap with it). The block
+  // runs from the header box to the topics control (the real anchors —
+  // TopicSelector is self-closing).
+  const headerBlock = surfaceSource.slice(headerIndex, topics);
+  assert.ok(hamburger > exit && hamburger < topics && headerBlock.includes("{mobile && (") && headerBlock.includes('data-testid="panel-hamburger"'),
+    "the mobile hamburger rides in the header row, right next to the exit logo ({mobile && gated)");
+  assert.doesNotMatch(surfaceSource, /position: "fixed", top: 60/,
+    "no floating panel hamburger remains — the opener lives in the header row");
+  assert.ok(!surfaceSource.includes('pl: { xs: "44px"'), "no awkward leading gap before the header's first control (the floating-opener offset is retired)");
+  // The header row carries NO jobs icon or workspace icon — the Dec 15
+  // amendment moved them into the ruled panel tabs.
   assert.ok(!headerBlock.includes('data-testid="chat-jobs"'), "no jobs icon in the header row");
   assert.ok(!headerBlock.includes('data-testid="chat-workspace"'), "no workspace icon in the header row");
   assert.ok(!headerBlock.includes("memberLabel"), "no member or owner label beside the agent's name (the Dec 15 identity law)");
-  assert.match(surfaceSource, /data-testid="panel-hamburger"/,
-    "the hamburger's one job opens the left panel on mobile (never header chrome, never content)");
 });
 
 /* ---- the actions seam --------------------------------------------------------- */
