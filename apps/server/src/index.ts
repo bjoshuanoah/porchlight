@@ -69,6 +69,11 @@ export async function bootServer(): Promise<BootResult> {
   // skip-forward law on a hub resume: a spanned fire time skips forward,
   // zero catch-up messages) and dies exactly with the hub's shutdown.
   if (app.agentJobsScheduler) app.agentJobsScheduler.start();
+  // PORCH-206: the heartbeat wake machine starts with the wiring (its
+  // first beat applies the skip-forward law on a hub resume: every missed
+  // interval consumes with at most one catch-up wake) and dies exactly
+  // with the hub's shutdown.
+  if (app.agentHeartbeatScheduler) app.agentHeartbeatScheduler.start();
   const httpPort = config.hub.httpPort;
   // Operator bind address (hub.host; PORCH-025). "0.0.0.0" adds LAN
   // reachability beside the tunnel; one app pipeline serves every interface,
@@ -128,6 +133,9 @@ export async function start(): Promise<void> {
     // PORCH-194: the scheduler's interval dies with the hub — never a
     // machine outliving its process.
     boot.app.agentJobsScheduler?.stop();
+    // PORCH-206: the heartbeat wake machine's interval dies with the hub
+    // too — never a machine outliving its process.
+    boot.app.agentHeartbeatScheduler?.stop();
     // PORCH-047: every live real-time channel disconnects with the hub —
     // the socket gateway (and its origin channels) die exactly like the
     // HTTP listener, never lingering past process exit.

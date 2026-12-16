@@ -610,3 +610,60 @@ test("the resolver-named session wins when it matches the acting turn", async ()
 	await runtime.agentFor("alice").runTurn({ text: "list", session: "conv-b" });
 	assert.equal(seen[0].sessionId, "conv-b");
 });
+
+// PORCH-206: the heartbeat wake rides the SAME trigger envelope machinery
+// in its own class of record — structured fields (wake id, kind
+// todo_review, review instruction, provenance), never a member message,
+// the instruction rendering nowhere member-visible, provenance bound so
+// the agent never disowns its wake activity.
+test("the heartbeat wake envelope rides invisibly — no member entry, wake provenance bound, never a job shape", async () => {
+	let sawSystem = null;
+	const runtime = new AgentRuntime({
+		inference: {
+			name: "test",
+			providerClass: "openai-spec",
+			complete: async ({ messages }) => {
+				sawSystem = String(messages[0]?.content ?? "");
+				return { text: "" };
+			},
+		},
+	});
+	const entity = runtime.agentFor("alice");
+	const result = await entity.runTurn({
+		trigger: {
+			source: "agent-heartbeat",
+			wakeId: "wake_test-1",
+			kind: "todo_review",
+			conversationId: "cv_default",
+			instruction: "Review your todo and goal posture from the backbone block.",
+			firedAt: "2026-12-15T12:00:00.000Z",
+		},
+		session: "cv_default",
+	});
+	// The quiet close: an empty final composition stores no row — the wake
+	// wrote only its ordinary stream machinery.
+	assert.equal(result.text, "");
+	const entries = await entity.memory.bySession("cv_default");
+	assert.deepEqual(entries.map((e) => e.role), [], "a quiet wake appends nothing — no user row, no agent row");
+	// The wake envelope rode the invisible system composition (never the
+	// transcript) with its structured fields and provenance of record.
+	assert.match(sawSystem, /Heartbeat wake trigger envelope/);
+	assert.match(sawSystem, /"wakeId":"wake_test-1"/);
+	assert.match(sawSystem, /"kind":"todo_review"/);
+	assert.match(sawSystem, /"source":"agent-heartbeat"/);
+	assert.match(sawSystem, /cv_default/);
+	assert.match(sawSystem, /2026-12-15T12:00:00\.000Z/);
+	assert.match(sawSystem, /never disown it/);
+	assert.match(sawSystem, /Review your todo and goal posture/);
+	// One firing of record per envelope; the wake's own shapes refuse.
+	await assert.rejects(
+		() => entity.runTurn({ trigger: { jobId: "j", wakeId: "w", kind: "todo_review", instruction: "x" }, session: "cv_default" }),
+		/one firing of record/,
+	);
+	await assert.rejects(() => entity.runTurn({ trigger: { wakeId: "w", instruction: "x" }, session: "cv_default" }), /kind of record/);
+	await assert.rejects(() => entity.runTurn({ trigger: { wakeId: "", kind: "todo_review", instruction: "x" }, session: "cv_default" }), /non-empty string/);
+	await assert.rejects(
+		() => entity.runTurn({ trigger: { wakeId: "w", kind: "todo_review", instruction: "x", schedule: { ms: 1 } }, session: "cv_default" }),
+		/never a job/,
+	);
+});

@@ -37,6 +37,7 @@ import { createGatedTool } from "./tools/gates.js";
 import { createIdentityTools } from "./tools/identity-tools.js";
 import { createBackboneTools } from "./tools/backbone-tools.js";
 import { BackboneService } from "./services/backbone.service.js";
+import { HeartbeatService } from "./services/heartbeat.service.js";
 
 /**
  * Agent module assembly (PORCH-148). Builds the full route → controller →
@@ -522,6 +523,21 @@ export function assembleAgentModule(store, options = {}) {
     now,
   });
 
+  // PORCH-206 (pair 11): the heartbeat wake — the per-agent cadence
+  // machine (never a jobs component): the scheduler reads the agent
+  // entities of record, defers a due wake whose agent is mid-turn (the
+  // live-loop rule), fires the invisible structured wake turn through the
+  // ONE conversation machine, and lands its owner-visible audit rows.
+  // start()/stop() ride the returned heartbeatScheduler (the hub boot's
+  // shape beside the jobs scheduler).
+  const heartbeat = new HeartbeatService({
+    memberAgents,
+    conversations: conversationService,
+    backbone,
+    audit,
+    now,
+  });
+
   // PORCH-174: agent personality, member-shaped — the plain read of record
   // and the ONE versioned-instance write path (the guided flow's confirm
   // and the plain editor's save) over the conversation's ONE runtime; the
@@ -590,6 +606,8 @@ export function assembleAgentModule(store, options = {}) {
     householdContextService: householdContext,
     /** PORCH-205: the todo/goal backbone service (the record family, the standing block, the directive writes). */
     backboneService: backbone,
+    /** PORCH-206: the heartbeat wake service (the per-agent cadence machine, the owner-visible audit rows). */
+    heartbeatService: heartbeat,
     /** PORCH-174: the member personality service (the plain read + the ONE versioned-instance save path). */
     memberPersonalityService: memberPersonality,
     /** PORCH-190: the member workspace vertical (intake, mirror, member-scoped serving). */
@@ -600,6 +618,10 @@ export function assembleAgentModule(store, options = {}) {
      * null without a jobs surface wired (fail closed: the family never
      * declares, never fires). */
     jobsSurface: options.jobs ?? null,
+    /** PORCH-206: the heartbeat wake's in-process scheduler of record —
+     * start()/stop() by the boot and its graceful shutdown (the jobs
+     * scheduler's shape; its own cadence machine, never a jobs component). */
+    heartbeatScheduler: { start: () => heartbeat.start(), stop: () => heartbeat.stop() },
     /** The profile-routed inference seam consumer (composition seam 1). */
     createProfileInference,
     /** PORCH-149: the MCP-for-the-home registry (null without homeSurface). */

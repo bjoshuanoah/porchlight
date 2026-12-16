@@ -163,6 +163,46 @@ export class MemberAgentService {
   }
 
 
+  /**
+   * PORCH-206: the heartbeat interval's tuning knob of record — the
+   * member's or owner's per-agent cadence ("configurable per agent in
+   * existing agent settings"; stored per agent on the entity row). A
+   * zeroed interval (0) disables the wake — the same zeroing a disabled
+   * or suspended agent carries ("zeroed for disabled or suspended
+   * agents"). The write lands on the entity of record, is audited, and
+   * takes effect on the scheduler's next beat (live, never a restart).
+   * @param {{ actorDid: string, isAdmin?: boolean, memberId?: string | null, minutes: number }} input
+   * @returns {Promise<object>} the updated projection
+   */
+  async setHeartbeatInterval({ actorDid, isAdmin = false, memberId = null, minutes } = {}) {
+    if (!actorDid) {
+      return fail("E_MUST_SIGN_IN", "Sign in first.");
+    }
+    const target = typeof memberId === "string" && memberId.length > 0 ? memberId : actorDid;
+    if (target !== actorDid && !isAdmin) {
+      return fail("E_NOT_PERMITTED", "Only the hub owner tunes another member's agent cadence.");
+    }
+    const value = Number(minutes);
+    if (!Number.isInteger(value) || value < 0 || value > HEARTBEAT_MINUTES_MAX) {
+      return fail("E_VALIDATION", `The wake cadence is a whole number of minutes between 0 and ${HEARTBEAT_MINUTES_MAX} — 0 switches the wake off.`);
+    }
+    const existing = await this.memberAgents.findOne({ memberId: target });
+    if (!existing) {
+      return fail("E_AGENT_REQUIRED", "Name your agent first — the heartbeat cadence rides the agent of record.");
+    }
+    const previous = typeof existing.heartbeatMinutes === "number" ? existing.heartbeatMinutes : null;
+    if (previous === value) {
+      return agentProjection(existing);
+    }
+    await this.memberAgents.updateOne({ memberId: target }, { $set: { heartbeatMinutes: value } });
+    await this.audit.record({
+      type: "agent-heartbeat-interval",
+      actorIdentityRef: actorDid,
+      detail: { agentId: existing._id, memberId: target, from: previous, to: value, ownerAction: target !== actorDid },
+    });
+    return agentProjection({ ...existing, heartbeatMinutes: value });
+  }
+
   /** The agent entities for a set of members (assignment rows name the member's chosen agent, never the schema key). */
   async forMembers(memberIds) {
     const wanted = (memberIds ?? []).filter((id) => typeof id === "string" && id.length > 0);
@@ -282,6 +322,9 @@ export function memberAgentView(row) {
  * bounded, nothing structured.
  */
 const DESCRIPTION_MAX = 4000;
+
+/** PORCH-206: the heartbeat interval's top bound (one day), in minutes. Zero disables. */
+const HEARTBEAT_MINUTES_MAX = 1440;
 
 function defaultNow() {
   return new Date().toISOString();
