@@ -11,7 +11,8 @@
   "main": "src/index.js",
   "exports": {
     ".": "./src/index.js",
-    "./mcp": "./src/mcp/client.js"
+    "./mcp": "./src/mcp/client.js",
+    "./tool-contracts": "./src/tool-contracts.js"
   },
   "scripts": {
     "build": "echo 'agent-runtime ships plain JS (no build)'",

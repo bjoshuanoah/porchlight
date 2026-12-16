@@ -24,6 +24,11 @@ import { workspaceDeliveryFile } from "./agent-workspace.js";
 import { draftHandoff, draftHandoffPreview } from "./agent-social.js";
 import EditOutlined from "@mui/icons-material/EditOutlined";
 import { webActivityLine } from "./agent-web.js";
+// PORCH-220: the activity rows' family-language copy — the descriptor
+// phrase of record (packages/agent-runtime's contract bank, one phrase
+// beside each parameter schema) plus the honest outcome; the raw tool
+// identifier renders nowhere.
+import { toolRowCopy, toolPhrase } from "./agent-chat-tools.js";
 // PORCH-111: the repo's constrained markdown parser — structured blocks and
 // runs, pure data, no HTML anywhere. Agent answers render through this
 // shared path (the same law the release-notes card rides): no renderer in
@@ -68,8 +73,9 @@ function Runs({ runs, bubbleUser }) {
 
 /** An agent answer rendered markdown — the structured block renderer over
  * the shared constrained parser: headings, lists (one nesting level),
- * paragraphs, code fences, and rules; anything else stays literal text
- * data (the parser never emits markup). */
+ * paragraphs, code fences, rules, and tables (real tables in the message
+ * column, wide ones scrolling inside the block); anything else stays
+ * literal text data (the parser never emits markup). */
 function MessageHtml({ content }) {
   const blocks = React.useMemo(() => parseMarkdownBlocks(stripPersonalityDrafts(content)), [content]);
   if (!blocks.length) return null;
@@ -94,6 +100,50 @@ function MessageHtml({ content }) {
       );
     } else if (block.kind === "rule") {
       rendered.push(<Box key={`rule-${index}`} component="hr" sx={{ borderTop: "1px solid", borderColor: "divider", margin: "4px 0", border: 0, borderTopWidth: "1px", borderTopStyle: "solid" }} />);
+    } else if (block.kind === "table") {
+      // PORCH-220 (pair 14): a pipe-table composes to a REAL table —
+      // header, columns, rows — inside the message column; a wide table
+      // scrolls horizontally within the message block (overflow-x on the
+      // wrapper), never overflowing the pane. The same composition pass
+      // runs for live streamed deltas, the settled entry, and history
+      // replay: one renderer, three states.
+      const align = Array.isArray(block.align) ? block.align : [];
+      const cellSx = (at, head) => ({
+        border: "1px solid",
+        borderColor: "divider",
+        px: "8px",
+        py: "4px",
+        textAlign: align[at] === "center" ? "center" : align[at] === "right" ? "right" : "left",
+        minWidth: 0,
+        ...(head ? { fontWeight: 600 } : {}),
+      });
+      rendered.push(
+        <Box key={`table-${index}`} data-testid="chat-table"
+          style={{ maxWidth: "100%", overflowX: "auto", margin: "4px 0" }} sx={{ minWidth: 0 }}>
+          <Box component="table" sx={{ borderCollapse: "collapse", fontSize: "0.8125rem", lineHeight: 1.4, minWidth: 0, tableLayout: "auto" }}>
+            <Box component="thead">
+              <Box component="tr">
+                {block.head.map((cell, cellIndex) => (
+                  <Box key={`th-${cellIndex}`} component="th" scope="col" sx={cellSx(cellIndex, true)}>
+                    <Runs runs={cell} />
+                  </Box>
+                ))}
+              </Box>
+            </Box>
+            <Box component="tbody">
+              {block.rows.map((row, rowIndex) => (
+                <Box key={`tr-${rowIndex}`} component="tr">
+                  {row.map((cell, cellIndex) => (
+                    <Box key={`td-${cellIndex}`} component="td" sx={cellSx(cellIndex, false)}>
+                      <Runs runs={cell} />
+                    </Box>
+                  ))}
+                </Box>
+              ))}
+            </Box>
+          </Box>
+        </Box>
+      );
     } else if (block.kind === "list") {
       const items = Array.isArray(block.items) ? block.items : [];
       rendered.push(
@@ -150,9 +200,12 @@ function TurnTimeline({ events }) {
   rows.forEach((event, index) => {
     if (!event || typeof event !== "object" || typeof event.type !== "string") return;
     if (event.type === "tool_call_start" || event.type === "tool_call_end") {
+      // PORCH-220 (pair 14): the live rows read the descriptor's family
+      // phrase, never the raw tool identifier.
+      const phrase = toolPhrase(event.tool);
       const text = event.type === "tool_call_end" && event.durationMs != null
-        ? `${event.tool} — done in ${Math.round(event.durationMs / 100) / 10}s`
-        : `${typeof event.tool === "string" ? event.tool : "tool"} — running`;
+        ? `${phrase} — done in ${Math.round(event.durationMs / 100) / 10}s`
+        : `${phrase} — running`;
       rendered.push(
         <Stack key={`tool-${index}`} direction="row" spacing={0.5} alignItems="center" sx={{ color: "text.secondary" }}>
           <BuildOutlined sx={{ fontSize: "0.875rem" }} />
@@ -242,9 +295,10 @@ function ToolRow({ entry, onFileAction = null, onDraftAction = null }) {
       <Box data-testid="tool-refusal-row" sx={{ maxWidth: "90%", alignSelf: "flex-start", display: "flex", gap: "4px", alignItems: "flex-start" }}>
         <GavelGlyph />
         <Box sx={{ minWidth: 0 }}>
-          {/* The named call and its failed outcome head the refusal (Dec 15:
-              every tool row carries the tool name and its outcome). */}
-          <Typography variant="caption" sx={{ display: "block", color: "text.secondary" }}>{`${entry.tool ?? "tool"} — failed`}</Typography>
+          {/* PORCH-220 (pair 14): the family phrase heads the refusal — the
+              raw tool identifier renders nowhere; the failed outcome stays
+              honest. (Dec 15: every tool row carries its outcome.) */}
+          <Typography variant="caption" sx={{ display: "block", color: "text.secondary" }}>{`${toolPhrase(entry.tool)} — failed`}</Typography>
           <Typography variant="body2" sx={{ whiteSpace: "pre-wrap", color: "text.secondary" }}>{refusal}</Typography>
         </Box>
       </Box>
@@ -261,9 +315,13 @@ function ToolRow({ entry, onFileAction = null, onDraftAction = null }) {
   // unrendered, the refusal's plain language carries the failed story.
   const failed = toolOutcomeFailed(entry);
   const webLine = webActivityLine(entry);
+  // PORCH-220 (pair 14): the row composes the descriptor's family phrase
+  // plus its honest outcome (executed / failed) — one phrase source beside
+  // the parameter schema, never a per-render guess; the raw tool
+  // identifier and the "tool usage:" framing render nowhere.
   return (
     <Typography data-testid="tool-row" variant="caption" sx={{ color: "text.secondary", display: "inline-flex", alignItems: "center", gap: "4px", maxWidth: "90%" }}>
-      <BuildOutlined sx={{ fontSize: "0.875rem" }} /> {webLine ?? `${entry.tool ?? "home tool"} — ${failed ? "failed" : "executed"}`}
+      <BuildOutlined sx={{ fontSize: "0.875rem" }} /> {webLine ?? toolRowCopy(entry.tool, failed)}
     </Typography>
   );
 }

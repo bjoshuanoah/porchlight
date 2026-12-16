@@ -96,3 +96,24 @@ test("toolContractImplementation projects the contract of record and refuses off
 		/family gate of record is search/,
 	);
 });
+
+/* ---- PORCH-220 (pair 14): the presentation phrase field of record -------- */
+
+test("every contract tool carries its presentation phrase beside the schema (PORCH-220)", () => {
+	for (const [name, descriptor] of Object.entries(TOOL_CONTRACT_TOOLS)) {
+		assert.equal(typeof descriptor.phrase, "string", `${name} carries a phrase beside its parameter schema`);
+		assert.ok(descriptor.phrase.trim().length > 0, `${name}'s phrase is non-empty family copy`);
+		assert.ok(!TOOL_GATE_FAMILIES.includes(descriptor.phrase), `${name}'s phrase is family LANGUAGE, never a family key`);
+	}
+});
+
+test("the jobs family's exemplar phrases render verbatim (PORCH-220, ruling of record)", () => {
+	assert.equal(TOOL_CONTRACT_TOOLS.job_read.phrase, "Reviewed your jobs list");
+	assert.equal(TOOL_CONTRACT_TOOLS.job_schedule.phrase, "Scheduled a job");
+	assert.equal(TOOL_CONTRACT_TOOLS.job_complete.phrase, "Marked the job done");
+});
+
+test("toolContractImplementation projects the presentation phrase with the descriptor (PORCH-220)", () => {
+	const projected = toolContractImplementation({ name: "job_read", run: async () => ({}) });
+	assert.equal(projected.phrase, "Reviewed your jobs list");
+});

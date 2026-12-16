@@ -62,6 +62,25 @@ export function parseMarkdownBlocks(markdown) {
       blocks.push({ kind: "rule" });
       continue;
     }
+    // PORCH-220: a pipe-table composes to a real table block — a header
+    // row, the delimiter row beneath it, and the body rows following. A
+    // candidate that fails validation (mismatched column counts, a
+    // delimiter that never follows) is not a table: its lines degrade to
+    // their literal text, never an error state.
+    if (line.includes("|") && index + 1 < lines.length && isTableDelimiter(lines[index + 1])) {
+      const tableLines = [line];
+      while (index + 1 < lines.length && lines[index + 1].trim() !== "" && lines[index + 1].includes("|")) {
+        tableLines.push(lines[index + 1]);
+        index += 1;
+      }
+      const table = tableBlock(tableLines);
+      if (table) {
+        blocks.push(table);
+        continue;
+      }
+      for (const degraded of tableLines) paragraph.push(degraded.trim());
+      continue;
+    }
     const bullet = line.match(LIST_LINE);
     if (bullet) {
       flushParagraph();
@@ -74,8 +93,11 @@ export function parseMarkdownBlocks(markdown) {
           continue;
         }
         // A list may soft-wrap its item text; continuation lines ride the
-        // item above them.
-        if (indentLevel(lines[index + 1]) > gathered[gathered.length - 1].indent) {
+        // item above them (the continuation is indented deeper than the
+        // item — a non-indented following block starts its own block, so a
+        // table or paragraph right beneath a list composes itself, PORCH-
+        // 220).
+        if (indentLevel((lines[index + 1].match(/^\s*/)?.[0]) ?? "") > gathered[gathered.length - 1].indent) {
           gathered[gathered.length - 1].text += " " + lines[index + 1].trim();
           index += 1;
           continue;
@@ -112,6 +134,67 @@ function list(gathered) {
     }
   }
   return { kind: "list", ordered, start, items: items };
+}
+
+/** A pipe-table's cells: one leading and trailing pipe stripped, unescaped
+ * `\|` pipes kept literal, the rest splitting cells. */
+function tableCells(line) {
+  let text = line.trim();
+  if (text.startsWith("|")) text = text.slice(1);
+  if (text.endsWith("|") && !text.endsWith("\\|")) text = text.slice(0, -1);
+  const cells = [];
+  let cell = "";
+  for (let at = 0; at < text.length; at += 1) {
+    const ch = text[at];
+    if (ch === "\\" && text[at + 1] === "|") {
+      cell += "|";
+      at += 1;
+    } else if (ch === "|") {
+      cells.push(cell);
+      cell = "";
+    } else {
+      cell += ch;
+    }
+  }
+  cells.push(cell);
+  return cells.map((part) => part.trim());
+}
+
+const DELIM_CELL = /^:?-{3,}:?$/;
+
+/** The delimiter row: every cell is a dash run (with optional alignment
+ * colons). The row must carry a pipe and at least one cell. */
+function isTableDelimiter(line) {
+  if (!line.includes("|")) return false;
+  const cells = tableCells(line);
+  return cells.length >= 1 && cells.every((cell) => DELIM_CELL.test(cell));
+}
+
+function tableAlignment(cell) {
+  const both = cell.startsWith(":") && cell.endsWith(":");
+  if (both) return "center";
+  return cell.startsWith(":") ? "left" : cell.endsWith(":") ? "right" : null;
+}
+
+/** One table candidate (header, delimiter, body rows) → a `table` block:
+ * { kind, align, head, rows } with runs per cell — pure data like every
+ * other shape. Malformed (a column-count mismatch anywhere) → null: the
+ * caller degrades the candidate's lines to their text. */
+function tableBlock(lines) {
+  const header = tableCells(lines[0]);
+  if (header.length === 0) return null;
+  const delimiter = tableCells(lines[1]);
+  if (delimiter.length !== header.length) return null;
+  const align = delimiter.map(tableAlignment);
+  for (const row of lines.slice(2)) {
+    if (tableCells(row).length !== header.length) return null;
+  }
+  return {
+    kind: "table",
+    align,
+    head: header.map((cell) => inline(cell)),
+    rows: lines.slice(2).map((row) => tableCells(row).map((cell) => inline(cell))),
+  };
 }
 
 /** Inline markdown → run objects. Runs carry text data, never markup. */
