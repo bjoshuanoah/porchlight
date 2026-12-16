@@ -175,7 +175,7 @@ test("ac-3: the projects panel renders the member's projects with their member-a
       { id: "s1", label: "Deck quote" }, { id: "s2", label: null }, { id: "s3", label: "Groceries" },
     ],
     loading: false, error: "", busy: null,
-    onCreate: () => {}, onAddConversation: () => {}, onRemoveConversation: () => {}, onReload: () => {},
+    onCreate: () => {}, onMoveConversation: () => {}, onOpenConversation: () => {}, onReload: () => {},
   }));
   assert.match(html, /data-testid="projects-project-row"/, "the member's project renders in the panel");
   assert.match(html, /Lakeside reno/, "the project renders by its name");
@@ -189,8 +189,12 @@ test("ac-3: the projects panel renders the member's projects with their member-a
   assert.match(html, /data-testid="projects-conversation-menu"/, "the membership row carries its small ... trigger");
   assert.ok(!html.includes('data-testid="projects-conversation-remove"') && !html.includes('data-testid="projects-add-conversation"'),
     "no remove or add control sits always-visible in the resting UI — both live behind the hover kebabs");
-  assert.match(projectsSource, /data-testid="projects-add-conversation"/, "the add-conversation affordance rides the project's kebab menu");
-  assert.match(projectsSource, /data-testid="projects-conversation-remove"/, "the remove affordance rides the membership row's kebab menu");
+  assert.match(projectsSource, /add: "projects-add-conversation"/, "the add-conversation affordance rides the project's kebab menu");
+  // PORCH-222 (the reshape): the membership menus move — the audited
+  // membership move is the ONE write path (the same write path the agent's
+  // self-management and the drag ride; nothing mints or duplicates).
+  assert.match(projectsSource, /data-testid="projects-conversation-move"/, "the membership row's kebab menu carries the move-to-project actions");
+  assert.match(projectsSource, /data-testid="projects-conversation-unfile"/, "the membership row's kebab menu carries the move-to-General action");
   assertKebabReveal(html);
   assert.match(html, /projects-kebab/, "the kebab triggers carry the reveal-scope class");
   assert.match(projectsSource, /opacity: 0/, "the kebab rests invisible — hover-gated per Brian's chrome call");

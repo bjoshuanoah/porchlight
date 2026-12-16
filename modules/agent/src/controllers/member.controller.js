@@ -347,22 +347,22 @@ export class MemberController {
     });
   };
 
-  /** POST /me/projects/:projectId/conversations {conversationId} — the member adds one of their own conversations to the project (the membership rides the sessions model's real ids). */
+  /** POST /me/projects/:projectId/conversations {conversationId} — the member re-files one of their own conversations into the project; the audited membership move is the same write path the agent's self-management moves ride (one project per conversation at a time). */
   addProjectConversation = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
       const body = typeof req.body === "object" && req.body !== null ? req.body : {};
-      const project = await this.projects.addConversation({ memberId: did, projectId: req.params?.projectId, conversationId: body.conversationId });
-      return { project, added: true };
+      const moved = await this.projects.moveConversation({ memberId: did, projectId: req.params?.projectId, conversationId: body.conversationId });
+      return { moved };
     });
   };
 
-  /** DELETE /me/projects/:projectId/conversations/:conversationId — the member removes the conversation from the project (the conversation and its history stay). */
+  /** DELETE /me/projects/:projectId/conversations/:conversationId — the member unfiles the conversation (to the unfiled group: the conversation and its history stay, the membership row is what moves). */
   removeProjectConversation = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
-      const project = await this.projects.removeConversation({ memberId: did, projectId: req.params?.projectId, conversationId: req.params?.conversationId });
-      return { project, removed: true };
+      const moved = await this.projects.moveConversation({ memberId: did, projectId: null, conversationId: req.params?.conversationId });
+      return { moved };
     });
   };
 }

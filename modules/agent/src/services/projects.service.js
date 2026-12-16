@@ -97,16 +97,6 @@ export class MemberProjectsService {
     return value.trim().replace(/\s+/g, " ").slice(0, PROJECT_NAME_MAX);
   }
 
-  /** The member's own project of record — a foreign id resolves nothing. */
-  async #projectOf(memberId, projectId) {
-    const agent = await this.#agentOf(memberId);
-    const row = await this.projects.findOne({ memberId, agentId: agent._id, _id: String(projectId ?? "") });
-    if (!row) {
-      return fail("E_VALIDATION", "That project is not one of yours — nothing was changed.");
-    }
-    return { agent, row };
-  }
-
   /**
    * Create a project ([Assumed]: 80 plain words is a name; duplicates
    * refuse plainly — no second project of one name muddies filing).
@@ -162,74 +152,89 @@ export class MemberProjectsService {
   }
 
   /**
-   * Add one of the member's conversations to one project: the membership
-   * rides the sessions model by its real id — a conversation that is not
-   * the member's own refuses plainly, never a leak, never an invented
-   * row.
+   * The membership move of record (PORCH-222, the Dec 16 reshape): ONE
+   * audited write path for every re-file — the member's panel menu, the
+   * drag onto a project section, and the agent's self-management moves
+   * all re-file through this method, nothing else. Moving onto a project
+   * unfiles the conversation from every other project (one project per
+   * conversation at a time carries); moving with no target project
+   * unfiles it to the unfiled group (the conversations belonging to no
+   * project). Idempotent: a conversation already exactly where the move
+   * puts it reads back unchanged, no duplicate write, no extra audit row.
+   * The membership rides the sessions model by its real id — a
+   * conversation that is not the member's own refuses plainly, never a
+   * leak, never an invented row; the move never mints a conversation.
    */
-  async addConversation({ memberId, projectId, conversationId }) {
-    const { agent, row } = await this.#projectOf(memberId, projectId);
+  async moveConversation({ memberId, conversationId, projectId = null }) {
+    const agent = await this.#agentOf(memberId);
     const conversation = String(conversationId ?? "").trim();
     if (!conversation) {
-      return fail("E_VALIDATION", "Name the conversation you're adding to the project.");
+      return fail("E_VALIDATION", "Name the conversation you're filing.");
     }
+    // The sessions model's real ids are the only conversations that
+    // re-file — a foreign id refuses plainly (never a leak).
+    let known = [];
     if (this.conversations) {
-      const known = (await this.conversations.conversations(memberId)).conversations ?? [];
+      known = (await this.conversations.conversations(memberId)).conversations ?? [];
       if (!known.some((entry) => entry?.id === conversation)) {
         return fail("E_VALIDATION", "That conversation is not one of yours — projects hold the conversations of your own stream.");
       }
-      this.#knownConversations = known;
-    } else {
-      this.#knownConversations = [];
     }
-    const ids = Array.isArray(row.conversationIds) ? row.conversationIds : [];
-    // Idempotent add: already filed under the project reads back unchanged.
-    if (ids.includes(conversation)) {
-      return projectProjection(row, this.#knownConversations);
+    const rows = (await this.projects.find({ memberId, agentId: agent._id }) ?? []);
+    const from = rows.filter((row) => (row.conversationIds ?? []).includes(conversation));
+    const wanted = String(projectId ?? "").trim();
+    const target = wanted ? rows.find((row) => row._id === wanted) ?? null : null;
+    if (wanted && !target) {
+      return fail("E_VALIDATION", "That project is not one of yours — nothing was changed.");
     }
-    const at = this.now();
-    await this.projects.updateOne({ _id: row._id }, { $set: { conversationIds: [...ids, conversation], updatedAt: at } });
-    await this.audit.record({
-      type: "member-project.conversation.add",
-      actorIdentityRef: memberId,
-      detail: { agentId: agent._id, projectId: row._id, conversationId: conversation },
-      outcome: "recorded",
-    });
-    return projectProjection({ ...row, conversationIds: [...ids, conversation], updatedAt: at }, this.#knownConversations);
+    // Idempotent move: already exactly where the move puts it (in the
+    // target and nowhere else, or unfiled and in no project) reads back
+    // unchanged — no duplicate write, no extra audit row.
+    const already = from.length === (target ? 1 : 0) && (!target || from[0]._id === target._id);
+    if (!already) {
+      const at = this.now();
+      for (const row of rows) {
+        const had = (row.conversationIds ?? []).includes(conversation);
+        const gains = target && row._id === target._id && !had;
+        const loses = had && (!target || row._id !== target._id);
+        if (!gains && !loses) continue;
+        const ids = had
+          ? (row.conversationIds ?? []).filter((id) => id !== conversation)
+          : [...(row.conversationIds ?? []), conversation];
+        await this.projects.updateOne({ _id: row._id }, { $set: { conversationIds: ids, updatedAt: at } });
+      }
+      await this.audit.record({
+        type: "member-project.conversation.move",
+        actorIdentityRef: memberId,
+        detail: {
+          agentId: agent._id,
+          conversationId: conversation,
+          fromProjectIds: from.map((row) => row._id),
+          toProjectId: target?._id ?? null,
+        },
+        outcome: "recorded",
+      });
+    }
+    return { moved: !already, conversationId: conversation, projectId: target?._id ?? null };
   }
 
-  /** @type {Array<object>} The conversation list read the add projection joined (never a second read). */
-  #knownConversations = [];
-
-  /** Remove one conversation from one project: the conversation and its
-   * history stay — the membership row is the only thing that moves. */
-  async removeConversation({ memberId, projectId, conversationId }) {
-    const { agent, row } = await this.#projectOf(memberId, projectId);
+  /**
+   * Open a conversation's project of record: one project per conversation
+   * at a time, so the resolution is a read; the unfiled group (no
+   * membership anywhere) resolves null. Reads the projects records ONLY —
+   * never the conversation list join, so a turn-composition read never
+   * mints the standing conversation (the pair-1 containment law rides the
+   * read path too). The project-context block consumes the returned
+   * conversationIds; a foreign id resolves null the same way (the
+   * member's own world is the only one that resolves).
+   * @returns {Promise<{ id: string, name: string, conversationIds: string[] } | null>}
+   */
+  async projectForConversation(memberId, conversationId) {
+    const agent = await this.#agentOf(memberId);
+    const rows = (await this.projects.find({ memberId, agentId: agent._id }) ?? []);
     const conversation = String(conversationId ?? "").trim();
-    if (!conversation) {
-      return fail("E_VALIDATION", "Name the conversation you're removing from the project.");
-    }
-    const ids = Array.isArray(row.conversationIds) ? row.conversationIds : [];
-    if (!ids.includes(conversation)) {
-      return fail("E_VALIDATION", "That conversation is not in this project — nothing was changed.");
-    }
-    const at = this.now();
-    await this.projects.updateOne({ _id: row._id }, { $set: { conversationIds: ids.filter((id) => id !== conversation), updatedAt: at } });
-    await this.audit.record({
-      type: "member-project.conversation.remove",
-      actorIdentityRef: memberId,
-      detail: { agentId: agent._id, projectId: row._id, conversationId: conversation },
-      outcome: "recorded",
-    });
-    let joined = [];
-    if (this.conversations) {
-      try {
-        joined = (await this.conversations.conversations(memberId)).conversations ?? [];
-      } catch (cause) {
-        if (!["E_AGENT_REQUIRED", "E_STORE_NOT_CONFIGURED"].includes(cause?.code)) throw cause;
-      }
-    }
-    return projectProjection({ ...row, conversationIds: ids.filter((id) => id !== conversation), updatedAt: at }, joined);
+    const hit = rows.find((row) => (row.conversationIds ?? []).includes(conversation));
+    return hit ? { id: hit._id, name: hit.name, conversationIds: [...(hit.conversationIds ?? [])] } : null;
   }
 
   /**

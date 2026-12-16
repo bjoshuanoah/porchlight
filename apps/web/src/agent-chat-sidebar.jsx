@@ -58,9 +58,13 @@ function rowTitle(row) {
  * One conversation row: title, last-message preview, local-day stamp; the
  * unread dot at its leading edge, the background-turn spinner in its
  * actions, and the hover-gated 3-dot menu (Edit Title — the member rename;
- * no delete renders, the V1 rule).
+ * no delete renders, the V1 rule). PORCH-222 (pair 1, the Dec 16 reshape):
+ * a conversation belonging to a project carries the small project-name
+ * pill under the chat title ("conversation tab list should have a project
+ * name pill under the chat title"); unfiled rows carry no pill; display
+ * only — never a control.
  */
-function ConversationRow({ row, active, unread, responding, onOpen, menuOpen, onMenuOpen, onMenuClose, onEditTitle }) {
+function ConversationRow({ row, active, unread, responding, project = null, onOpen, menuOpen, onMenuOpen, onMenuClose, onEditTitle }) {
   return (
     <ListItem
       disablePadding
@@ -78,7 +82,19 @@ function ConversationRow({ row, active, unread, responding, onOpen, menuOpen, on
         sx={{ py: 1, pr: 7, borderLeft: "2px solid", borderLeftColor: active ? "primary.main" : "transparent", borderRadius: 1 }}>
         {unread && <UnreadDot />}
         <ListItemText
-          primary={<Typography component="span" variant="body2" noWrap sx={{ fontWeight: 500 }}>{rowTitle(row)}</Typography>}
+          primary={
+            <Box component="span" sx={{ display: "block", minWidth: 0 }}>
+              <Typography component="span" variant="body2" noWrap sx={{ fontWeight: 500, display: "block" }}>{rowTitle(row)}</Typography>
+              {project?.name && (
+                <Typography component="span" variant="caption" color="text.secondary"
+                  data-testid="conversation-project-pill"
+                  noWrap
+                  sx={{ mt: "1px", display: "inline-block", px: 0.75, borderRadius: 10, border: "1px solid", borderColor: "divider", bgcolor: "action.hover", lineHeight: 1.5 }}>
+                  {project.name}
+                </Typography>
+              )}
+            </Box>
+          }
           secondary={
             <>
               <Typography component="span" variant="caption" color="text.secondary" sx={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
@@ -174,7 +190,7 @@ function TitleEditor({ initial, busy, onCommit, onCancel }) {
  * maximizes to the full width of the opened panel/drawer, the tabs are the
  * panel's only nav.
  */
-export function ConversationSidebar({ conversations, selectedId = null, unreadIds = null, respondingIds = null, onOpen, onStart, onRename, mobileOpen = undefined, onMobileClose = null, panel = false }) {
+export function ConversationSidebar({ conversations, selectedId = null, unreadIds = null, respondingIds = null, projectByConversation = null, onOpen, onStart, onRename, mobileOpen = undefined, onMobileClose = null, panel = false }) {
   const [collapsed, setCollapsed] = useState(false);
   const [mobileAnchor, setMobileAnchor] = useState(null); // {id, anchorEl}
   const [menuAnchor, setMenuAnchor] = useState(null); // collapsed strip's floating menu
@@ -288,7 +304,8 @@ export function ConversationSidebar({ conversations, selectedId = null, unreadId
             <List dense>
               {rows.map((row) => (
                 <ConversationRow key={row.id} row={row} active={row.id === selectedId} unread={unread(row.id)}
-                  responding={responding(row.id)} onOpen={onOpen}
+                  responding={responding(row.id)} project={projectByConversation?.get?.(row.id) ?? null}
+                  onOpen={onOpen}
                   menuOpen={mobileAnchor?.id === row.id ? mobileAnchor.anchorEl : null}
                   onMenuOpen={(id, anchorEl) => setMobileAnchor({ id, anchorEl })}
                   onMenuClose={() => setMobileAnchor(null)}

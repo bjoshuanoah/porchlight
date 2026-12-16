@@ -526,7 +526,7 @@ test("pane ac: the jobs tab swaps the panel content while the header row never m
   // tab active, the URL per tab, the deep links keeping it consistent.
   assert.match(agentSource, /const \[panel, setPanel\] = useState\(/, "the panel rides ONE tab state (the one-at-a-time law by construction)");
   assert.match(agentSource, /if \(typeof navigate === "function"\) navigate\(tab === "conversations" \? "\/agent" : `\/agent\/\$\{tab\}`\);/, "one URL per tab (the URL is the tab's state of record)");
-  assert.match(agentSource, /setPanel\(workspaceActive \? "workspace" : jobsActive \? "jobs" : projectsActive \? "projects" : "conversations"\)/, "the deep links keep the family one-at-a-time on arrival");
+  assert.match(agentSource, /setPanel\(workspaceActive \? "workspace" : jobsActive \? "jobs" : projectsActive \? "projects" : "projects"\)/, "the deep links keep the family one-at-a-time on arrival (the entry default: projects, the Dec 16 reshape)");
 });
 
 /* ---- the header glyph of record --------------------------------------------- */
@@ -691,8 +691,7 @@ test("wire ac: the deep link of record — /agent/jobs seeds the jobs panel and 
     "the deep link seeds the jobs panel (the URL is the panel's state of record)");
   assert.match(mainSource, /projectsActive=\{route\.startsWith\("\/agent\/projects"\)\}/,
     "the projects deep link seeds the projects tab (the same route family, PORCH-212)");
-  assert.match(agentSource, /setPanel\(workspaceActive \? "workspace" : jobsActive \? "jobs" : projectsActive \? "projects" : "conversations"\)/,
-    "the deep links seed the ONE tab state on arrival");
+  assert.match(agentSource, /setPanel\(workspaceActive \? "workspace" : jobsActive \? "jobs" : projectsActive \? "projects" : "projects"\)/, "the deep links seed the ONE tab state on arrival (the reshaped default panel: projects)");
   assert.match(agentSource, /navigate\(tab === "conversations" \? "\/agent" : `\/agent\/\$\{tab\}`\)/,
     "the tab swaps ride the surface's own history");
   // The browser timezone rides every send (the creation seam).
