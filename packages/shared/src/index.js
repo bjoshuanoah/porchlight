@@ -5,6 +5,7 @@
  */
 
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { createRequire } from "node:module";
@@ -431,9 +432,50 @@ export const TOOL_DEPENDENCY_CONSUMERS = Object.freeze({
   // carries only the stages that belong to the workspace family). Its
   // posture renders in-conversation through the TranscriptionService, and
   // its repair is the standing machinery of record: setup and every boot's
-  // idempotent ensure re-provision the row.
+  // ensure re-provision the row.
   whisper: [],
+  // PORCH-229 (pair 8): the code family's Python runtime — the pinned
+  // python-build-standalone install of record below provisions into the
+  // hub home, and the run/install tools refuse plainly until the row is ok.
+  python: ["code"],
 });
+
+/**
+ * The pinned python-build-standalone release of record (PORCH-229, pair 8).
+ * Verified 2026-12-16: the release's assets follow
+ * cpython-<version>+<tag>-<triple>-install_only.tar.gz and ship a SHA256SUMS
+ * manifest beside them at
+ * https://github.com/astral-sh/python-build-standalone/releases/download/<tag>/SHA256SUMS.
+ */
+export const PYTHON_STANDALONE_TAG = "20261215";
+export const PYTHON_STANDALONE_VERSION = "3.12.16";
+
+const PYTHON_STANDALONE_TRIPLES = Object.freeze({
+  darwin: Object.freeze({ arm64: "aarch64-apple-darwin", x64: "x86_64-apple-darwin" }),
+  linux: Object.freeze({ arm64: "aarch64-unknown-linux-gnu", x64: "x86_64-unknown-linux-gnu" }),
+});
+
+/** The Python runtime directory of record under the hub home root. */
+export function pythonRuntimeDir(root) {
+  return join(root, "bin", "python-runtime");
+}
+
+/** The interpreter path of record inside the provisioned runtime. */
+export function pythonInterpreterPath(root) {
+  return join(pythonRuntimeDir(root), "bin", "python3");
+}
+
+/**
+ * The install_only asset filename of record for this machine, or null when
+ * the build carries no provisioned build for the platform/arch (the
+ * dependency lands its named failed state — the code family never
+ * improvises a download outside the pinned release).
+ */
+export function pythonStandaloneAsset({ platform, arch } = {}) {
+  const triple = PYTHON_STANDALONE_TRIPLES[platform]?.[arch];
+  if (!triple) return null;
+  return `cpython-${PYTHON_STANDALONE_VERSION}+${PYTHON_STANDALONE_TAG}-${triple}-install_only.tar.gz`;
+}
 
 /* PORCH-200: runtime-setup provisioning of the tools' dependencies — the
  * same functions `porchlight setup` runs (the CLI stays the full entrance),
@@ -539,6 +581,48 @@ const defaultRunInstall = async (file, args, options) => {
     });
   });
 };
+
+/**
+ * The system-tar extractor of record for the Python runtime asset
+ * (PORCH-229's pinned install_only layout: the tarball wraps one
+ * top-level directory, and --strip-components=1 unpacks its contents
+ * straight into the destination). The execFile-once helper pattern: one
+ * call, output captured, the caller names the refusal.
+ */
+async function defaultPythonExtract(archivePath, destDir) {
+  const { execFile } = await import("node:child_process");
+  return await new Promise((resolve, reject) => {
+    execFile("tar", ["-xzf", archivePath, "-C", destDir, "--strip-components=1"], { encoding: "utf8" }, (cause, stdout, stderr) => {
+      if (cause) {
+        cause.stdout = String(stdout ?? "");
+        cause.stderr = String(stderr ?? "");
+        reject(cause);
+        return;
+      }
+      resolve({ status: 0, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") });
+    });
+  });
+}
+
+/** The release's SHA256SUMS line of record for one asset (`<hex> <filename>`). */
+function expectedPythonSha256(sumsText, assetName) {
+  const match = String(sumsText)
+    .split(/\r?\n/)
+    .map((row) => /^([0-9a-fA-F]{64})\s+(\S+)\s*$/.exec(row))
+    .find((found) => found && found[2] === assetName);
+  if (!match) {
+    throw new Error("the pinned release's checksum manifest carries no entry for the downloaded asset — the runtime installs only against the checksums of record");
+  }
+  return match[1].toLowerCase();
+}
+
+/** The manifest-reason tail of record: plain language, at most 400 characters of output, never a raw command line. */
+function plainReasonTail(message, output = "") {
+  let reason = String(message ?? "").replace(/\s+/g, " ").trim();
+  const tail = String(output ?? "").replace(/\s+/g, " ").trim();
+  if (tail) reason = `${reason} — output ended with: ${tail}`;
+  return reason.length > 400 ? reason.slice(0, 400) : reason;
+}
 
 /* PORCH-214: the per-hub provisioning single-flight guard of record — the
  * ONE lock every provisioning run takes before touching the tooldeps
@@ -653,13 +737,15 @@ async function withToolDepsProvisionLock(root, fn, { waitMs = TOOLDEPS_LOCK_DEFA
  * full-entrance wrapper below applies the setup law for `porchlight setup`.
  *
  * @param {string} root the porchlight home root (manifest + bin live under it)
- * @param {"engine" | "parsers" | "scheduler"} dependency
+ * @param {"engine" | "parsers" | "scheduler" | "whisper" | "python"} dependency
  * @param {{
  *   resolveFrom?: string | null,          // resolve base for the runtime's npm closure (the CLI passes the hub server's entry)
  *   resolveRuntime?: (from: string) => string, // @porchlight/agent-runtime entry
  *   resolveCore?: (from: string) => string,    // playwright-core/package.json
  *   resolveParser?: (from: string, pkg: string) => string,
  *   run?: (file: string, args: string[], options: object) => Promise<{ status: number, stderr?: string }>,
+ *   pythonFetch?: (url: string) => Promise<{ ok?: boolean, status?: number, arrayBuffer: () => Promise<ArrayBuffer> }>, // the pinned Python runtime fetch seam (defaults the platform fetch) — faked in tests, zero network
+ *   pythonExtract?: (archivePath: string, destDir: string) => void | Promise<void>, // the pinned Python runtime unpack seam (defaults the system tar with strip-components) — faked in tests
  *   logger?: (message: string) => void,
  *   now?: () => string,
  *   env?: Record<string, string | undefined>,
@@ -737,6 +823,77 @@ async function ensureToolDependencyUnlocked(root, dependency, seams = {}) {
     }
   }
 
+  // PORCH-229 (pair 8): the code family's Python runtime — the pinned
+  // python-build-standalone install of record. One download into
+  // <root>/bin/python-runtime, verified against the release's SHA256SUMS
+  // before anything extracts (the never-half-lands law), then the
+  // interpreter's presence is what makes the row ok. Idempotent: a present
+  // interpreter no-ops; a failed row re-provisions on the next ensure.
+  if (dependency === "python") {
+    const runtimeDir = pythonRuntimeDir(root);
+    const interpreter = pythonInterpreterPath(root);
+    if (existsSync(interpreter)) {
+      log("python: interpreter present");
+      return save(manifest, record, { state: "ok", path: interpreter }, root);
+    }
+    const asset = pythonStandaloneAsset({ platform: process.platform, arch: process.arch });
+    if (!asset) {
+      return save(manifest, record, {
+        state: "failed",
+        reason: `the code family's Python runtime has no provisioned build for this machine yet (${process.platform}/${process.arch}) — the code family renders unavailable with this named reason until a build of record lands`,
+      }, root);
+    }
+    const archivePath = join(runtimeDir, "..", `python-runtime-${asset}`);
+    const pythonFetch = seams.pythonFetch ?? ((url) => globalThis.fetch(url));
+    const pythonExtract = seams.pythonExtract ?? defaultPythonExtract;
+    try {
+      const releaseUrl = `https://github.com/astral-sh/python-build-standalone/releases/download/${PYTHON_STANDALONE_TAG}`;
+      log(`python: downloading the pinned Python runtime (${PYTHON_STANDALONE_VERSION}, build ${PYTHON_STANDALONE_TAG}) — one-time local install`);
+      const archiveResponse = await pythonFetch(`${releaseUrl}/${asset}`);
+      if (archiveResponse.ok === false) {
+        throw new Error(`the Python runtime download would not answer — the pinned release asset came back not-found (HTTP ${archiveResponse.status ?? "unknown"})`);
+      }
+      const sumsResponse = await pythonFetch(`${releaseUrl}/SHA256SUMS`);
+      if (sumsResponse.ok === false) {
+        throw new Error(`the release's checksum manifest would not answer (HTTP ${sumsResponse.status ?? "unknown"}) — the runtime installs only against the checksums of record`);
+      }
+      const archiveBytes = Buffer.from(await archiveResponse.arrayBuffer());
+      const sumsText = Buffer.from(await sumsResponse.arrayBuffer()).toString("utf8");
+      const expected = expectedPythonSha256(sumsText, asset);
+      const actual = createHash("sha256").update(archiveBytes).digest("hex");
+      if (actual !== expected) {
+        throw new Error("the Python runtime download did not verify against the release's SHA256SUMS — the fetched bytes are not the pinned build, and provisioning refuses anything unverified");
+      }
+      mkdirSync(runtimeDir, { recursive: true });
+      writeFileSync(archivePath, archiveBytes);
+      try {
+        await pythonExtract(archivePath, runtimeDir);
+      } finally {
+        try {
+          unlinkSync(archivePath);
+        } catch {
+          /* already gone — cleanup only */
+        }
+      }
+      if (!existsSync(interpreter)) {
+        throw new Error("the Python runtime download reported success but no interpreter is on disk — provisioning refuses the half-landed state");
+      }
+      log(`python ready: interpreter at ${interpreter}`);
+      return save(manifest, record, { state: "ok", path: interpreter }, root);
+    } catch (cause) {
+      if (cause?.code === "ENOENT") {
+        return save(manifest, record, {
+          state: "failed",
+          reason: "this machine's tar utility did not answer — the system tar is what unpacks the one-time Python runtime install, and no answer means the runtime could not land. Use the Install button on the Tools surface to retry.",
+        }, root);
+      }
+      return save(manifest, record, {
+        state: "failed",
+        reason: plainReasonTail(cause?.message ?? "unknown python provision failure"),
+      }, root);
+    }
+  }
+
   // parsers + engine both resolve from the runtime package's npm closure.
   let runtimeModule = null;
   try {
@@ -811,8 +968,9 @@ function save(manifest, record, row, root) {
 /**
  * The full-entrance provisioning `porchlight setup` runs — and, since
  * PORCH-214, the SAME function every hub boot re-runs over the manifest
- * (the boot-time ensure). Every dependency of record, in order; provisioned
- * rows no-op, missing or failed rows re-provision.
+ * (the boot-time ensure). Every dependency of record, in order (scheduler,
+ * parsers, whisper, python, engine); provisioned rows no-op, missing or
+ * failed rows re-provision.
  *
  * The setup law, per PORCH-214 (Brian, Dec 15, 2026 — "the user doesn't
  * ever hit the Tools surface and have it not installed" and "setup still
@@ -825,7 +983,9 @@ function save(manifest, record, row, root) {
  *
  * @param {string} root the porchlight home root
  * @param {(message: string) => void} [logger]
- * @param {{ resolveFrom?: string | null, env?: Record<string, string | undefined>, lockWaitMs?: number }} [seams]
+ * @param {{ resolveFrom?: string | null, env?: Record<string, string | undefined>, lockWaitMs?: number, pythonFetch?: (url: string) => Promise<{ ok?: boolean, arrayBuffer: () => Promise<ArrayBuffer> }>, pythonExtract?: (archivePath: string, destDir: string) => void | Promise<void> }} [seams]
+ *   The pythonFetch / pythonExtract seams fake the pinned Python runtime's
+ *   download and unpack for tests — zero network, zero toolchain.
  */
 export async function ensureToolDependencies(root, logger = () => {}, seams = {}) {
   const log = (message) => logger(`tooldeps: ${message}`);
@@ -843,6 +1003,7 @@ export async function ensureToolDependencies(root, logger = () => {}, seams = {}
       engine: { state: "failed", reason: "the hub runtime's install closure is not present yet — use the Install button on the Tools surface to retry once the hub lands", at: now },
       parsers: { state: "failed", reason: "the runtime package's parse seam could not resolve — use the Install button on the Tools surface to retry", at: now },
       whisper: { state: "failed", reason: "the runtime package's transcription stage could not resolve — the hub re-provisions it on its next boot", at: now },
+      python: { state: "failed", reason: "the hub runtime's install closure is not present yet, so the pinned Python runtime did not provision — use the Install button on the Tools surface to retry once the hub lands", at: now },
       scheduler: { state: "ok", at: now },
     });
     log("tool dependency provisioning refused: the hub runtime is not installed yet — run `porchlight setup` again after the hub's npm install lands");
@@ -865,6 +1026,7 @@ export async function ensureToolDependencies(root, logger = () => {}, seams = {}
   await ensureOne("scheduler", seams);
   await ensureOne("parsers", seams);
   await ensureOne("whisper", seams);
+  await ensureOne("python", seams);
   const engine = await ensureOne("engine", seams);
   const manifest = loadToolDependencyManifest(root);
   if (engine.state !== "ok") {

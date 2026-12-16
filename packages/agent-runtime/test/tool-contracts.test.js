@@ -13,14 +13,16 @@ import {
 	WEB_TOOL_CONTRACT,
 	ARTIFACTS_TOOL_CONTRACT,
 	JOBS_TOOL_CONTRACT,
+	CODE_TOOL_CONTRACT,
 	toolContractImplementation,
 } from "../src/tool-contracts.js";
 
-test("the four generic families declare contracts with real parameter schemas", () => {
-	assert.deepEqual(Object.keys(TOOL_CONTRACTS).sort(), ["artifacts", "jobs", "web", "workspace"]);
+test("the five generic families declare contracts with real parameter schemas", () => {
+	assert.deepEqual(Object.keys(TOOL_CONTRACTS).sort(), ["artifacts", "code", "jobs", "web", "workspace"]);
 	assert.equal(WEB_TOOL_CONTRACT.family, "web");
 	assert.equal(ARTIFACTS_TOOL_CONTRACT.family, "artifacts");
 	assert.equal(JOBS_TOOL_CONTRACT.family, "jobs");
+	assert.equal(CODE_TOOL_CONTRACT.family, "code");
 	// The workspace contract carries the full behavior contract: list, read,
 	// create + update (write), delete, parse, deliver.
 	assert.deepEqual(WORKSPACE_TOOL_CONTRACT.methods, ["list", "read", "create", "update", "delete", "parse", "deliver"]);
@@ -73,8 +75,10 @@ test("the family gate keys of record ride the contracts and match the owner-gate
 	assert.equal(byTool.job_schedule, "jobs");
 	assert.equal(byTool.job_complete, "jobs");
 	assert.equal(byTool.job_read, "jobs");
+	assert.equal(byTool.run_code, "code");
+	assert.equal(byTool.install_libraries, "code");
 	assert.equal(byTool.workspace_write, "workspace");
-	assert.deepEqual([...TOOL_GATE_FAMILIES], ["workspace", "search", "fetch", "reader", "pdf", "image", "social", "jobs"]);
+	assert.deepEqual([...TOOL_GATE_FAMILIES], ["workspace", "search", "fetch", "reader", "pdf", "image", "social", "jobs", "code"]);
 	// A deployed contract key is never invented beyond the family list.
 	assert.ok(Object.values(byTool).every((gateKey) => TOOL_GATE_FAMILIES.includes(gateKey)));
 });

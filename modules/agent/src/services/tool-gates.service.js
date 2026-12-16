@@ -15,6 +15,7 @@ export const TOOL_FAMILY_CAPABILITIES = Object.freeze({
 	image: "Generates images locally and lands model file output in the workspace.",
 	social: "Reads what the member can see and drafts posts the member publishes.",
 	jobs: "Reminders and recurring agent turns on schedules the member manages.",
+	code: "Runs the agent's own Python venv beside the workspace — agent-written scripts and pip installs, jailed, bounded, audited.",
 });
 
 /**
@@ -31,7 +32,7 @@ export const TOOL_FAMILY_CAPABILITIES = Object.freeze({
  * { toolKey, from, to }).
  *
  * The family list of record is the runtime package's TOOL_GATE_FAMILIES:
- * workspace, search, fetch, reader, pdf, image, social, jobs. (The home
+ * workspace, search, fetch, reader, pdf, image, social, jobs, code. (The home
  * families are registry tools of the already-shipped vertical and are not
  * owner-gateable in pair 1.)
  */

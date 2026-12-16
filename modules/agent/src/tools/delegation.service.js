@@ -74,7 +74,7 @@ export class ToolDelegationService {
 	 *     project argument refuses plainly.
 	 * }} opts
 	 */
-	constructor({ surface, audit, registry = null, gates = null, workspace = null, projects = null, web = null, artifacts = null, social = null, jobs = null } = {}) {
+	constructor({ surface, audit, registry = null, gates = null, workspace = null, projects = null, web = null, artifacts = null, social = null, jobs = null, code = null } = {}) {
 		if (!surface || typeof surface !== "object") {
 			throw new TypeError("ToolDelegationService: the home tool surface is required (the MCP-for-the-home seams ride the home module's services)");
 		}
@@ -169,6 +169,18 @@ export class ToolDelegationService {
 				throw new TypeError("ToolDelegationService: jobs must be the scheduled-jobs family's contract implementations (createJobsTools output)");
 			}
 			for (const impl of jobs) {
+				this.registerGatedTool(impl);
+			}
+		}
+		// PORCH-229 (pair 8): the code family rides the same gated
+		// registration — run_code and install_libraries under their contract
+		// gateKey (`code`); the jail, ceilings, env sweep, and egress law
+		// live in the hub implementation the service carries.
+		if (code) {
+			if (!Array.isArray(code) || code.length === 0 || code.some((impl) => !impl || typeof impl.name !== "string" || typeof impl.run !== "function")) {
+				throw new TypeError("ToolDelegationService: code must be the code family's contract implementations (createCodeTools output)");
+			}
+			for (const impl of code) {
 				this.registerGatedTool(impl);
 			}
 		}

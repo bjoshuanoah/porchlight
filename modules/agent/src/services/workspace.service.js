@@ -169,6 +169,25 @@ export class WorkspaceService {
 		return realpathExisting(join(this.#root, key)) ?? join(this.#root, key);
 	}
 
+	/** Alias of record for the member-root read (the code family's run
+	 * composes its jailed script resolution over this read; same root). */
+	workspacePath(memberId) {
+		return this.memberRoot(memberId);
+	}
+
+	/**
+	 * The code family's script-resolution seam (PORCH-229, pair 8): one
+	 * jailed resolve through the pair-2 jail — the ONLY path a run_code
+	 * script may enter by. { mustExist: true } applies every containment
+	 * guarantee the write/read paths ride: traversal refusal (raw AND
+	 * percent-decoded variants), null-byte refusal, absolute-path refusal,
+	 * and symlink containment. Any escape refuses fail-closed with the
+	 * jail's plain language — the caller audits and rethrows, never wraps.
+	 */
+	resolveJailed(memberId, rawPath, { mustExist = false } = {}) {
+		return this.#jail(memberId, rawPath, { mustExist });
+	}
+
 	// ───────────────────────────── the jail ─────────────────────────────
 
 	/**

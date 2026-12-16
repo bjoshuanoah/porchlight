@@ -64,7 +64,9 @@ export class ToolProvisionService {
 
   /** The dependencies the surface may provision (the runtime-setup set of record). */
   static names() {
-    return ["engine", "parsers", "scheduler"];
+    // PORCH-229 (pair 8): the code family's Python runtime is owner-installable
+    // through the same surface affordance (the boot ensure converges it too).
+    return ["engine", "parsers", "scheduler", "python"];
   }
 
   /**

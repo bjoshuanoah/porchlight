@@ -46,6 +46,10 @@ export const PANE_TOOL_PHRASES = Object.freeze({
 	// projects family (projects-tools.js, PORCH-222)
 	project_create: "Created a project",
 	project_move_conversation: "Filed a conversation into a project",
+	// skills family (skills-tools.js, PORCH-229) — manage_skills lands its
+	// family row; skill_load never renders a row at the hub fan-out (skills
+	// are loaded, never executed)
+	manage_skills: "Updated your skill library",
 	// home family (home-tools.js, the pair-14 e2e exemplar family)
 	home_list_homes: "Reviewed your homes",
 	home_list_devices: "Reviewed your devices",
