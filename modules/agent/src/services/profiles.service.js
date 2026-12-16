@@ -152,6 +152,36 @@ export class ProfileService {
    * targets — the gate is on member self-selection and member-facing
    * availability, never on the admin's own assignment power.
    */
+  /**
+   * PORCH-209: the vision declaration flip. visionInput is the capability
+   * declaration the profile-routed provider gate consumes (media rides only
+   * when the resolved profile declares image input) — admin-declared at
+   * define, correctable here. The live defect this closes: every profile
+   * predating the PORCH-209 schema field (and every profile defined through
+   * a surface that never declared it) carries visionInput false forever, so
+   * a multimodal model's agent could never receive reference-resolved media.
+   * Audited exactly like the availability flip; published live.
+   */
+  async updateVisionInput({ actorDid, isAdmin, profileId, visionInput } = {}) {
+    await requireAdmin({ actorDid, isAdmin, audit: this.audit, action: "profile-vision-input" });
+    if (typeof visionInput !== "boolean") {
+      return fail("E_VALIDATION", "visionInput must be true or false.");
+    }
+    const profile = await this.get(profileId);
+    if (!profile) return fail("E_PROFILE_NOT_FOUND", "That profile does not exist.");
+    const from = profile.visionInput;
+    if (from === visionInput) return adminProjection(profile);
+    const updated = { ...profile, visionInput };
+    await this.profiles.updateOne({ _id: profile._id }, { $set: { visionInput } });
+    await this.audit.record({
+      type: "profile-vision-input",
+      actorIdentityRef: actorDid,
+      detail: { profileId: profile._id, name: profile.name, from, to: visionInput },
+    });
+    this.#publish({ type: "profile-changed", profileId: profile._id });
+    return adminProjection(updated);
+  }
+
   async updateAvailability({ actorDid, isAdmin, profileId, memberSelectable } = {}) {
     await requireAdmin({ actorDid, isAdmin, audit: this.audit, action: "profile-availability" });
     if (typeof memberSelectable !== "boolean") {

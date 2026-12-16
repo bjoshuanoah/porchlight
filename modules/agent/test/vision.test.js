@@ -409,3 +409,62 @@ test("PORCH-218: attachment notes carry the turn even when the seam returns them
   assert.match(system, /entry manifest/);
   assert.equal((call.media ?? []).length, 0, "an archive carries no media rows");
 });
+
+/* ---- PORCH-209 remediation (Brian, Dec 16): the vision declaration flip -- */
+
+test("the vision declaration flip: a profile defined without the capability (every shipped define body) is declared vision-capable live and its next turn rides the media", async () => {
+  const surface = visionSurface();
+  const stub = streamingStub();
+  const { hub, mod } = await hubWith({ providers: stub.provider, surface });
+  const [profile] = await mod.profileService.adminList();
+  assert.equal(profile.visionInput, false, "shipped surfaces define without the declaration — default false");
+
+  // Before the flip: exactly the live behavior — no media reaches the seam
+  // and the turn carries the plain can't-look direction.
+  await mod.conversationService.send({ did: MEMBER, text: `what's in ${POST_ID}?`, session: "default" });
+  let turn = turnCalls(stub.calls)[0];
+  assert.equal(turn.media ?? null, null, "undeclared capability — no pixels structurally");
+  assert.ok(turn.messages.some((row) => row.content === NON_VISION_MEDIA_DIRECTIVE), "the non-vision direction rode the composition");
+
+  // The flip corrects the declaration live; the NEXT turn sees the media.
+  const flipped = await mod.profileService.updateVisionInput({ actorDid: ADMIN, isAdmin: true, profileId: profile._id, visionInput: true });
+  assert.equal(flipped.visionInput, true);
+  await mod.conversationService.send({ did: MEMBER, text: `and this one — ${POST_ID}?`, session: "default" });
+  turn = turnCalls(stub.calls)[1];
+  assert.equal(turn.media.length, 4, "1 image + 3 frames ride the seam after the declaration lands");
+  assert.ok(!JSON.stringify(turn.messages).includes(NON_VISION_MEDIA_DIRECTIVE), "the non-vision direction leaves the composition");
+
+  // The flip is audited (who, from, to) and published for live-apply.
+  const trail = await mod.auditService.list({ limit: 50 });
+  const row = trail.rows.find((r) => r.type === "profile-vision-input" && r.detail.profileId === profile._id);
+  assert.equal(row.actorIdentityRef, ADMIN);
+  assert.equal(row.detail.from, false);
+  assert.equal(row.detail.to, true);
+  assert.ok(hub.events.some((e) => e.type === "profile-changed" && e.profileId === profile._id));
+
+  // Member-only law: a member can never widen their own agent's sight.
+  await assert.rejects(
+    () => mod.profileService.updateVisionInput({ actorDid: MEMBER, isAdmin: false, profileId: profile._id, visionInput: true }),
+    /Only the hub admin/,
+  );
+
+  // A no-op flip returns the unchanged projection without another row.
+  const noOp = await mod.profileService.updateVisionInput({ actorDid: ADMIN, isAdmin: true, profileId: profile._id, visionInput: true });
+  assert.equal(noOp.visionInput, true);
+  const trailAfter = await mod.auditService.list({ limit: 50 });
+  assert.equal(trailAfter.rows.filter((r) => r.type === "profile-vision-input" && r.detail?.profileId).length, 1, "no flip record on a no-op attempt (the admin gate's attempt row aside)");
+});
+
+test("the vision declaration flip refuses a non-boolean and a missing profile", async () => {
+  const surface = visionSurface();
+  const { mod } = await hubWith({ surface });
+  const [profile] = await mod.profileService.adminList();
+  await assert.rejects(
+    () => mod.profileService.updateVisionInput({ actorDid: ADMIN, isAdmin: true, profileId: profile._id, visionInput: "yes" }),
+    /visionInput must be true or false/,
+  );
+  await assert.rejects(
+    () => mod.profileService.updateVisionInput({ actorDid: ADMIN, isAdmin: true, profileId: "iprofile_missing", visionInput: true }),
+    /That profile does not exist/,
+  );
+});

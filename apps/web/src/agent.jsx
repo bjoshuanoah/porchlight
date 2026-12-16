@@ -142,10 +142,12 @@ export function MyAgentCard({ agentName, memberLabel = null, model, profiles, bu
 
 /** One admin profile row: name, model, class, endpointRef reference (admin
  * projection only — the member-facing surfaces never receive this field),
- * the availability flip whose withholding is the hub's audited ceiling, and
- * the PORCH-169 removal control (the hub's guarded delete — refusals render
+ * the availability flip whose withholding is the hub's audited ceiling, the
+ * PORCH-209 vision declaration flip (a profile whose model receives image
+ * input must declare it, or referenced media never rides the turn), and the
+ * PORCH-169 removal control (the hub's guarded delete — refusals render
  * in place on the list, naming every reference in plain language). */
-export function ProfileRow({ profile, busy, onAvailability, onDelete }) {
+export function ProfileRow({ profile, busy, onAvailability, onVision, onDelete }) {
   return (
     <Stack direction={{ xs: "column", sm: "row" }} spacing={{ xs: 0.5, sm: 1.5 }} sx={{ py: 0.75, borderBottom: "1px solid", borderColor: "var(--porch-border)" }} alignItems={{ sm: "center" }}>
       <Typography variant="body2" sx={{ fontWeight: 600, minWidth: { sm: 160 } }}>{profile.name}</Typography>
@@ -158,6 +160,13 @@ export function ProfileRow({ profile, busy, onAvailability, onDelete }) {
           onChange={(event) => onAvailability(profile, event.target.checked)} />}
         label={<Typography variant="body2" sx={{ color: "text.secondary" }}>
           {profile.memberSelectable ? "Members can use" : "Withheld from members"}
+        </Typography>}
+      />
+      <FormControlLabel
+        control={<Switch size="small" checked={Boolean(profile.visionInput)} disabled={busy}
+          onChange={(event) => onVision?.(profile, event.target.checked)} />}
+        label={<Typography variant="body2" sx={{ color: "text.secondary" }}>
+          {profile.visionInput ? "Takes images (vision)" : "Text only"}
         </Typography>}
       />
       <Button size="small" color="error" disabled={busy} onClick={() => onDelete(profile)}>Remove</Button>
@@ -229,7 +238,7 @@ export function DiscoveryCandidateList({ discovery, pick, pickModel, onPick }) {
  * candidate into the endpoint of record; the profile carries its REFERENCE,
  * never the address. */
 export function CreateProfileDialog({ open, busy, error, onClose, onSubmit, loadDiscovery, confirmDiscoveryEndpoint }) {
-  const emptyAdvanced = { name: "", providerClass: "local-server", modelId: "", endpointRef: "", memberSelectable: true };
+  const emptyAdvanced = { name: "", providerClass: "local-server", modelId: "", endpointRef: "", memberSelectable: true, visionInput: false };
   const [draft, setDraft] = useState(emptyAdvanced);
   const [pick, setPick] = useState(null);
   const [pickModel, setPickModel] = useState("");
@@ -276,14 +285,14 @@ export function CreateProfileDialog({ open, busy, error, onClose, onSubmit, load
         setConfirmError("The picked service could not be confirmed as the endpoint of record.");
         return;
       }
-      submit(event, candidatePayload({ name: pick.name.trim(), candidate: pick, modelId: pickModel, endpointRef: endpoint._id, memberSelectable: pick.memberSelectable }));
+      submit(event, candidatePayload({ name: pick.name.trim(), candidate: pick, modelId: pickModel, endpointRef: endpoint._id, memberSelectable: pick.memberSelectable, visionInput: pick.visionInput }));
     } catch (failure) {
       setConfirmError(messageOf(failure));
     }
   };
 
   const pickCandidate = (candidate) => {
-    setPick({ ...candidate, name: "", memberSelectable: true });
+    setPick({ ...candidate, name: "", memberSelectable: true, visionInput: false });
     setPickModel("");
     setAdvancedOpen(false);
   };
@@ -310,6 +319,11 @@ export function CreateProfileDialog({ open, busy, error, onClose, onSubmit, load
                     control={<Switch checked={Boolean(pick.memberSelectable)}
                       onChange={(event) => setPick((value) => ({ ...value, memberSelectable: event.target.checked }))} />}
                     label={<Typography variant="body2">Available to members — members can select this profile for their own agents (the flip is audited).</Typography>}
+                  />
+                  <FormControlLabel
+                    control={<Switch checked={Boolean(pick.visionInput)}
+                      onChange={(event) => setPick((value) => ({ ...value, visionInput: event.target.checked }))} />}
+                    label={<Typography variant="body2">Takes images (vision) — declare this when the model can receive image input; a member referencing a post lets their agent see its media.</Typography>}
                   />
                   {(pick.models ?? []).length === 0 && (
                     <Alert severity="info">
@@ -355,6 +369,11 @@ export function CreateProfileDialog({ open, busy, error, onClose, onSubmit, load
                     control={<Switch checked={Boolean(draft.memberSelectable)}
                       onChange={(event) => setDraft((value) => ({ ...value, memberSelectable: event.target.checked }))} />}
                     label={<Typography variant="body2">Available to members — members can select this profile for their own agents (the flip is audited).</Typography>}
+                  />
+                  <FormControlLabel
+                    control={<Switch checked={Boolean(draft.visionInput)}
+                      onChange={(event) => setDraft((value) => ({ ...value, visionInput: event.target.checked }))} />}
+                    label={<Typography variant="body2">Takes images (vision) — declare this when the model can receive image input; a member referencing a post lets their agent see its media.</Typography>}
                   />
                 </Stack>
               </Box>
@@ -696,7 +715,7 @@ export function EditEndpointDialog({ open, endpoint, busy, error, onClose, onSav
 /** The hub-admin profiles card: every defined profile (including withheld
  * ones — availability is the admin's ruling to make, not hide) and the
  * define action. A non-admin's read refuses hub-side; the refusal renders. */
-export function ProfilesAdmin({ profiles, error, busy, deleteError, onAvailability, onOpenCreate, onDelete }) {
+export function ProfilesAdmin({ profiles, error, busy, deleteError, onAvailability, onVision, onOpenCreate, onDelete }) {
   return (
     <Paper elevation={0} sx={surface}>
       <SectionHeader title="Model profiles" action={(
@@ -711,7 +730,7 @@ export function ProfilesAdmin({ profiles, error, busy, deleteError, onAvailabili
         <EmptyLine>No profiles defined yet — define one to assign it to an agent type or member.</EmptyLine>
       )}
       {(profiles ?? []).map((profile) => (
-        <ProfileRow key={profile._id} profile={profile} busy={busy} onAvailability={onAvailability} onDelete={onDelete} />
+        <ProfileRow key={profile._id} profile={profile} busy={busy} onAvailability={onAvailability} onVision={onVision} onDelete={onDelete} />
       ))}
     </Paper>
   );
@@ -2297,6 +2316,20 @@ export function Agent({ data = null, actions, scope = "all" }) {
     }
   };
 
+  // PORCH-209: the vision declaration flip — a profile whose model receives
+  // image input must declare it, or the turn's media never rides the seam.
+  const flipVision = async (profile, visionInput) => {
+    setAdminBusy(true);
+    try {
+      await actions.setProfileVision(profile._id, visionInput);
+      await reloadAdmin();
+    } catch (failure) {
+      setAdminError(messageOf(failure));
+    } finally {
+      setAdminBusy(false);
+    }
+  };
+
   // PORCH-164: the endpoints acts — re-check, add (scan or manual), edit,
   // guarded removal. Every refusal is the hub's own plain language, rendered
   // verbatim in the section's error slot.
@@ -2552,6 +2585,7 @@ export function Agent({ data = null, actions, scope = "all" }) {
             busy={adminBusy}
             deleteError={deleteProfileError}
             onAvailability={flipAvailability}
+            onVision={flipVision}
             onOpenCreate={() => { setCreateError(""); setDeleteProfileError(""); setCreateOpen(true); }}
             onDelete={deleteProfileRow}
           />

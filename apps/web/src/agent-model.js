@@ -61,13 +61,14 @@ export function discoveryShape(result) {
 /** A picked candidate yields the define payload: provider class and model
  * from the discovered list, endpoint REFERENCE from the confirmed endpoint
  * (never the address), and the availability default. */
-export function candidatePayload({ name, candidate, modelId, memberSelectable = true, endpointRef }) {
+export function candidatePayload({ name, candidate, modelId, memberSelectable = true, endpointRef, visionInput = false }) {
   return {
     name,
     providerClass: candidate?.providerClass ?? "",
     modelId,
     endpointRef: endpointRef ?? null,
     memberSelectable,
+    visionInput: Boolean(visionInput),
   };
 }
 

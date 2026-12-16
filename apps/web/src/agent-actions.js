@@ -302,11 +302,19 @@ export function createAgentActions({ active } = {}) {
         modelId: profile?.modelId ?? "",
         endpointRef: (profile?.endpointRef ?? "") || null,
         memberSelectable: profile?.memberSelectable !== false,
+        visionInput: Boolean(profile?.visionInput),
       }),
     }),
     setProfileAvailability: (profileId, memberSelectable) =>
       request(connection(), `agent/profiles/${enc(profileId)}/availability`, {
         method: "PUT", body: JSON.stringify({ memberSelectable: Boolean(memberSelectable) }),
+      }),
+    // PORCH-209: the vision declaration flip (audited) — a profile whose
+    // model receives image input must declare it, or the turn's media never
+    // rides. The flip corrects a profile's declaration live.
+    setProfileVision: (profileId, visionInput) =>
+      request(connection(), `agent/profiles/${enc(profileId)}/vision-input`, {
+        method: "PUT", body: JSON.stringify({ visionInput: Boolean(visionInput) }),
       }),
     // PORCH-169: guarded profile removal — the hub's refusal names every
     // referencing assignment or family setting in plain language and renders
