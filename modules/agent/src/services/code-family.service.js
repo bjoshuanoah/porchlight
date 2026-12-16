@@ -85,7 +85,7 @@ export const JAIL_INSTALL_MARKER = "the code family's jail could not be installe
  * `python3 -c <this> <allowlist-json> -- <script> <args...>`.
  */
 export const RUN_CODE_PREAMBLE = [
-	"import json, os, resource, runpy, sys",
+	"import json, os, resource, runpy, sys, sysconfig",
 	"",
 	`_JAIL = ${JSON.stringify(JAIL_INSTALL_MARKER)}`,
 	"try:",
@@ -95,6 +95,15 @@ export const RUN_CODE_PREAMBLE = [
 	"    # roots and targets — so a /tmp→/private/tmp-style symlink can never",
 	"    # make an outside path read as inside (the workspace seam's law).",
 	"    _roots = [os.path.realpath(str(root)) for root in _config[\"allow\"]]",
+	"    # The interpreter's OWN runtime is part of the family's world of",
+	"    # record: the prefixes it resolves, its stdlib, and its site trees —",
+	"    # a stdlib import (a runner's 3.14 runpy reads pkgutil.py) is the",
+	"    # interpreter running, never an escape. A system interpreter's roots",
+	"    # are still outside the hub's own world (its home, its config, the",
+	"    # workspace, the other members) — those refuse exactly as ever.",
+	"    for _runtime in (sys.prefix, getattr(sys, \"base_prefix\", None), sysconfig.get_path(\"stdlib\"), sysconfig.get_path(\"platstdlib\"), sysconfig.get_path(\"purelib\"), sysconfig.get_path(\"platlib\")):",
+	"        if _runtime:",
+	"            _roots.append(os.path.realpath(str(_runtime)))",
 	"    _inside = False",
 	"",
 	"    def _contained(raw):",
