@@ -117,8 +117,9 @@ export declare const TOOL_DEPENDENCY_NAMES: readonly ("engine" | "parsers" | "sc
 /**
  * One dependency's ensure step (PORCH-200): bring the named dependency to
  * provisioned state and record its manifest row. Never throws for a failed
- * install — the failed row + reason carry it (nothing half-lands); the
- * PORCHLIGHT setup law rides ensureToolDependencies below.
+ * install — the failed row + reason carry it (nothing half-lands). Every
+ * run takes the per-hub single-flight provision lock (PORCH-214); a lock
+ * held past `lockWaitMs` refuses with the named E_TOOLDEPS_LOCKED state.
  */
 export declare function ensureToolDependency(
   root: string,
@@ -132,14 +133,23 @@ export declare function ensureToolDependency(
     logger?: (message: string) => void;
     now?: () => string;
     env?: Record<string, string | undefined>;
+    lockWaitMs?: number;
   },
 ): Promise<ToolDependencyState>;
 
-/** The full-entrance provisioning `porchlight setup` runs (all dependencies; setup law throws on engine failure). */
+/**
+ * The full-entrance provisioning `porchlight setup` runs, and (PORCH-214)
+ * the same function every hub boot re-runs over the manifest: provisioned
+ * rows no-op, missing or failed rows re-provision. A failed dependency
+ * lands its named failed state in the manifest and the run still completes
+ * (the setup law since PORCH-214: setup never aborts on a provision
+ * failure; the repair is a re-run, the owner Install button, or the next
+ * boot's ensure).
+ */
 export declare function ensureToolDependencies(
   root: string,
   logger?: (message: string) => void,
-  seams?: { resolveFrom?: string | null; env?: Record<string, string | undefined> },
+  seams?: { resolveFrom?: string | null; env?: Record<string, string | undefined>; lockWaitMs?: number },
 ): Promise<ToolDependencyManifest>;
 
 /** The manifest state rows for `porchlight status`. */

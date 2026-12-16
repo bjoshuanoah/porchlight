@@ -23,7 +23,8 @@ import { assembleHomeModule, createHttpEngineAdapter, createMqttEngineConsumer, 
 import type { DeviceAdapterManager, EngineAdapter, EngineSeamConfig, HomeModule } from "@porchlight/home";
 import { TRACKED_CLASSES, extendTrackedVocabulary } from "@porchlight/overwatch";
 import mqtt from "mqtt";
-import { loadConfig, saveConfig, loadToolDependencyManifest, ensureToolDependency, TOOL_DEPENDENCY_CONSUMERS } from "@porchlight/shared";
+import { loadConfig, saveConfig, loadToolDependencyManifest, ensureToolDependency, ensureToolDependencies, TOOL_DEPENDENCY_CONSUMERS } from "@porchlight/shared";
+import { createBootTooldepsEnsure, type BootTooldepsEnsureOutcome } from "./services/tooldeps-boot.service.js";
 import { HealthService } from "./services/health.service.js";
 import { UpdateService, npmInstaller, npmRegistry } from "./services/update.service.js";
 import { spawnMigrator } from "./services/migration.service.js";
@@ -60,6 +61,8 @@ export interface ExpressWithRealtime extends Express {
     status(): { dependency: string; startedAt: string; finishedAt?: string; state?: string; reason?: string | null; running: boolean } | null;
     settling: Promise<{ dependency: string; state: string; reason: string | null; startedAt: string; finishedAt: string }> | null;
   };
+  /** PORCH-214: the boot-time tooldeps ensure starter (the boot fires it fire-and-forget; never blocks traffic readiness). */
+  bootTooldepsEnsure?: () => Promise<BootTooldepsEnsureOutcome | null>;
 }
 
 export interface ServerOptions {
@@ -157,6 +160,13 @@ export interface ServerOptions {
    */
   imagesFetch?: typeof fetch | null;
   /**
+   * PORCH-214: the boot-time tooldeps ensure's provisioning entrance override
+   * (tests inject a fake; production rides the shared ensureToolDependencies
+   * — the SAME functions `porchlight setup` runs). Contract-test seam through
+   * the SAME wiring — never a parallel injection path.
+   */
+  tooldepsEnsure?: typeof ensureToolDependencies | null;
+  /**
    * PORCH-203: the device adapter registrations for the home module's
    * adapter registry (the contract-test seam through the SAME assemble
    * options — never a parallel injection path; production rides the hub's
@@ -226,7 +236,7 @@ export interface OgTagSet {
  * module routers so bootstrap progress is recorded without any module
  * depending on the system layer.
  */
-export function createServerRouter(options: ServerOptions): { api: Router; wellKnown: Router | null; realtime: unknown; ogTags: ((path: string) => Promise<OgTagSet | null>) | null; agentChat: AgentChatGatewayOptions | null; jobsChat: JobsChatGatewayOptions | null; workspaceChat: WorkspaceChatGatewayOptions | null; jobsScheduler: { start: () => void; stop: () => void } | null; heartbeatScheduler: { start: () => void; stop: () => void } | null; agentToolProvisionService: ExpressWithRealtime["agentToolProvisionService"] } {
+export function createServerRouter(options: ServerOptions): { api: Router; wellKnown: Router | null; realtime: unknown; ogTags: ((path: string) => Promise<OgTagSet | null>) | null; agentChat: AgentChatGatewayOptions | null; jobsChat: JobsChatGatewayOptions | null; workspaceChat: WorkspaceChatGatewayOptions | null; jobsScheduler: { start: () => void; stop: () => void } | null; heartbeatScheduler: { start: () => void; stop: () => void } | null; agentToolProvisionService: ExpressWithRealtime["agentToolProvisionService"]; bootTooldepsEnsure: ExpressWithRealtime["bootTooldepsEnsure"] } {
   const router: Router = Router();
   // PORCH-170: the assembled home module reference the front door's
   // machine-local engine connect route reads (null when home serving is off).
@@ -341,6 +351,10 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
   // PORCH-200: the route-level provision trigger's service of record — the
   // boot/tests observe the ONE run. Null without the agent assembly.
   let agentToolProvisionService: ExpressWithRealtime["agentToolProvisionService"];
+  // PORCH-214: the boot-time tooldeps ensure's starter of record — the boot
+  // fires it fire-and-forget after the stores are reachable. Null without
+  // the agent assembly (the attempt rows ride the agent audit family).
+  let bootTooldepsEnsure: ExpressWithRealtime["bootTooldepsEnsure"];
   // PORCH-070: the member avatar plane — identity stores its rendition bytes
   // through the media pipeline's content-addressed blob store (same root,
   // same re-point) and SERVES to a member token of this hub; social
@@ -1173,6 +1187,21 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
     // PORCH-200: the route-level provision trigger's service of record rides
     // the router factory's seam (the boot/tests observe the ONE run).
     agentToolProvisionService = agentModule.toolProvisionService;
+    // PORCH-214: the boot-time tooldeps ensure — the SAME provisioning
+    // functions `porchlight setup` runs, over the full manifest, started
+    // once by the boot after the stores are reachable (never blocking boot
+    // or traffic readiness). Failed rows keep their named states (the shared
+    // single-flight provision lock serializes it with the owner Install
+    // button and any setup rerun); boot-attempt rows land system attribution
+    // through the agent audit family. The entrance override is the
+    // contract-test seam — never a parallel injection path.
+    bootTooldepsEnsure = createBootTooldepsEnsure({
+      configDir: options.bootstrap.configDir,
+      audit: agentModule.auditService,
+      resolveFrom: import.meta.url,
+      ...(options.tooldepsEnsure ? { ensure: options.tooldepsEnsure } : {}),
+      log: (line: string) => process.stdout.write(`${line}\n`),
+    });
     // PORCH-206: the heartbeat wake's cadence machine of record (the ONE
     // scheduler over the agent entities — never a jobs component).
     heartbeatScheduler = agentModule.heartbeatScheduler;
@@ -1357,6 +1386,9 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
     // PORCH-200: the route-level provision trigger's service of record —
     // the boot/tests observe the ONE run.
     agentToolProvisionService,
+    // PORCH-214: the boot-time tooldeps ensure's starter of record — the
+    // boot fires it fire-and-forget; tests may drive it directly.
+    bootTooldepsEnsure,
   };
 }
 
@@ -1447,6 +1479,9 @@ export function createServer(options: ServerOptions) {
   // PORCH-200: the route-level provision trigger rides the app seam too —
   // the boot/tests observe the ONE run of record.
   app.agentToolProvisionService = routers.agentToolProvisionService ?? undefined;
+  // PORCH-214: the boot-time tooldeps ensure rides the app seam the same
+  // way — the boot fires it fire-and-forget after the stores are reachable.
+  app.bootTooldepsEnsure = routers.bootTooldepsEnsure ?? undefined;
   if (routers.wellKnown) {
     // RFC-style discovery paths live at the host root, not under /api.
     app.use("/", routers.wellKnown);

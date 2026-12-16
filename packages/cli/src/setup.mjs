@@ -36,11 +36,18 @@ export async function run(args = {}) {
   log(paths, `cloudflared ready: ${cloudflared}`);
 
   // PORCH-189: the tools' dependencies provision beside the daemons (the
-  // green-field law — nothing pre-deployed, no sidecars; a failed install
-  // refuses setup completion with its explicit state). The provisioning
-  // functions of record live in shared since PORCH-200 (the hub's own
-  // provision trigger runs these SAME functions in-process).
-  await ensureToolDependencies(paths.root, (m) => log(paths, m), { resolveFrom: serverEntryPath() });
+  // green-field law — nothing pre-deployed, no sidecars). PORCH-214: the
+  // provisioning functions of record live in shared (the hub's own provision
+  // trigger and every boot ensure run these SAME functions), and a failed
+  // dependency never aborts setup — its named state lands in the tooldeps
+  // manifest (nothing half-lands), the affected families render
+  // disabled-with-reason on the Tools surface, and a re-run is the repair.
+  const manifest = await ensureToolDependencies(paths.root, (m) => log(paths, m), { resolveFrom: serverEntryPath() });
+  for (const [dependency, row] of Object.entries(manifest ?? {})) {
+    if (row.state !== "ok") {
+      log(paths, `tools: ${dependency} ${row.state} — ${row.reason ?? "unavailable"} (the affected families render disabled-with-reason; re-run \`porchlight setup\` to repair)`);
+    }
+  }
 
   process.stdout.write(
     `setup complete.\nNext: run \`porchlight start\` — the server starts with this config and prints the hub URL for remote bootstrap.\n` +
