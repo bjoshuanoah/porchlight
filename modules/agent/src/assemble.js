@@ -48,6 +48,14 @@ import { BackboneService } from "./services/backbone.service.js";
 // PORCH-212: the member projects service — the member's projects of record
 // (create, member-added conversations, the agent's filing seam).
 import { MemberProjectsService } from "./services/projects.service.js";
+// PORCH-229 (pair 8): the code family — the agent's own Python venv beside
+// the workspace, the jailed run machinery, and the registry tool family.
+import { CodeFamilyService } from "./services/code-family.service.js";
+import { createCodeTools } from "./tools/code-tools.js";
+// PORCH-229 (pair 9): the agent-created skills library — the member-keyed
+// record family, the audited authoring seam, and the registry tool family.
+import { SkillsService } from "./services/skills.service.js";
+import { createSkillsTools } from "./tools/skills-tools.js";
 import { HeartbeatService } from "./services/heartbeat.service.js";
 
 /**
@@ -195,6 +203,9 @@ export function assembleAgentModule(store, options = {}) {
   // PORCH-212: the member projects of record — one document per project,
   // conversation membership riding the sessions model by real session ids.
   const memberProjects = collection("member_projects");
+  // PORCH-229 (pair 9): the agent's own skill library — one member-keyed
+  // document family (the backbone storage law), never a parallel store.
+  const agentSkills = collection("agent_skills");
 
   const audit = new AgentAuditService(agentAudit, now);
   // PORCH-189: the owner tool gates (one ToolGate document per family) and
@@ -280,6 +291,10 @@ export function assembleAgentModule(store, options = {}) {
   // record family (todos + goals), every mutation audited under the
   // delegation law.
   const backbone = new BackboneService(backboneTodos, backboneGoals, audit, agents, now);
+  // PORCH-229 (pair 9): the agent's own skill library — the member-keyed
+  // record family the composition's skills header block and the audited
+  // manage_skills seam ride; skills are records, never tool executions.
+  const skills = new SkillsService(agentSkills, audit, agents, now);
   const profiles = new ProfileService(inferenceProfiles, audit, {
     publishChange,
     // PORCH-169: the removal guardrail's reference stores — the assignment
@@ -332,6 +347,23 @@ export function assembleAgentModule(store, options = {}) {
     emit: options.workspaceEmit ?? null,
     now,
   });
+
+  // PORCH-229 (pair 8): the code family's hub machinery — the per-member
+  // venv under the hub's machinery paths (never inside the workspace
+  // store), the jailed run through the pair-2 workspace seam, the ceilings
+  // and environment sweep, pip's managed-egress legs, and the per-run
+  // audit rows. Scripts resolve ONLY at the workspace seam and the run
+  // refuses fail-closed where no confinement mechanism exists.
+  const codeFamily = new CodeFamilyService({
+    workspace,
+    egress,
+    audit,
+    agents,
+    toolDepsRoot: typeof options.toolDepsRoot === "string" && options.toolDepsRoot.length > 0 ? options.toolDepsRoot : null,
+    now,
+    ...(options.log ? { log: options.log } : {}),
+  });
+  const codeTools = createCodeTools({ code: codeFamily });
 
   // PORCH-151: the per-member nanobot-class migration service. The export
   // artifact is the ONLY input surface (one-time artifact, never a bridge,
@@ -424,6 +456,14 @@ export function assembleAgentModule(store, options = {}) {
   for (const impl of createBackboneTools({ backbone })) {
     sharedRegistry.register(impl);
   }
+  // PORCH-229 (pair 9): the skills registry tool family — manage_skills
+  // (create/update/retire, the audited authoring seam) and skill_load (the
+  // on-demand body load into the acting turn). Always-declared core tooling
+  // (the profile-family class: member-scoped, audited on writes, never
+  // owner-gated; skills are loaded, never executed).
+  for (const impl of createSkillsTools({ skills })) {
+    sharedRegistry.register(impl);
+  }
   // PORCH-222: the projects tool family — project_create and
   // project_move_conversation ride the registry verbatim (the agent's
   // self-management of the member's projects: create a project; file or
@@ -454,8 +494,11 @@ export function assembleAgentModule(store, options = {}) {
   // disabled state. No jobs surface wired → the family never registers and
   // nothing fires (gate-off existence decision, fail closed).
   const jobsTools = createJobsTools({ jobs: options.jobs?.engine ?? null });
+  // PORCH-229 (pair 8): the code family's contract implementations under
+  // the `code` owner gate (default ON — Brian's ruling of record, Dec 16,
+  // 2026; no gate document = the family's enabled default).
   const delegation = options.homeSurface
-    ? new ToolDelegationService({ surface: options.homeSurface, audit, now, gates: toolGates, registry: sharedRegistry, workspace, projects: projectsGet, web: webTools, artifacts: artifactsTools, social: socialTools, jobs: jobsTools.length ? jobsTools : null })
+    ? new ToolDelegationService({ surface: options.homeSurface, audit, now, gates: toolGates, registry: sharedRegistry, workspace, projects: projectsGet, web: webTools, artifacts: artifactsTools, social: socialTools, jobs: jobsTools.length ? jobsTools : null, code: codeTools })
     : null;
   if (!delegation) {
     // No home surface wired: the workspace family still registers through
@@ -484,6 +527,12 @@ export function assembleAgentModule(store, options = {}) {
     // (pause/edit/delete) stays the member's ruled jobs-tab surface, never
     // agent tools.
     for (const impl of jobsTools) {
+      sharedRegistry.register(createGatedTool({ tool: toolContractImplementation(impl), gates: toolGates, audit }));
+    }
+    // PORCH-229 (pair 8): the code family — run_code and install_libraries
+    // under the `code` owner gate. Without a home surface the family still
+    // registers through the contract + gate composition.
+    for (const impl of codeTools) {
       sharedRegistry.register(createGatedTool({ tool: toolContractImplementation(impl), gates: toolGates, audit }));
     }
   }
@@ -617,6 +666,10 @@ export function assembleAgentModule(store, options = {}) {
     // composes the active session's project membership and the project's
     // other conversations' topic summaries beside the identity line.
     projects: projectsGet,
+    // PORCH-229 (pair 9): the agent's skill library — the standing block's
+    // header composition rides it (name + description + when-to-use ONLY,
+    // never a body) and the on-demand skill_load seam reads through it.
+    skills,
   });
 
   // PORCH-173: member memory management — the history and topic view plus
@@ -750,6 +803,10 @@ export function assembleAgentModule(store, options = {}) {
     memberWorkspaceService: memberWorkspace,
     /** PORCH-212: the member projects service (create/list, member-added conversations, the filing seam). */
     memberProjectsService: projectsService,
+    /** PORCH-229 (pair 9): the agent's skill library service (the member-keyed record family, the audited authoring seam, the load seam). */
+    skillsService: skills,
+    /** PORCH-229 (pair 8): the code family service (the per-member venv machinery, the jailed run, the pip egress legs). */
+    codeFamilyService: codeFamily,
     /** PORCH-194 → PORCH-201: the scheduled-jobs machinery of record — the
      * injected assembled jobs-module surface ({ engine, audit, controllers,
      * api }); the engine is the start()/stop()/bindFire scheduler holder.

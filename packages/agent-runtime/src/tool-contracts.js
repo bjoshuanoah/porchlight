@@ -25,6 +25,7 @@ export const TOOL_GATE_FAMILIES = Object.freeze([
 	"image",
 	"social",
 	"jobs",
+	"code",
 ]);
 
 const SCHEMA_ADDITIONAL = false;
@@ -273,6 +274,56 @@ export const JOBS_TOOL_CONTRACT = Object.freeze({
 });
 
 /**
+ * The code family (PORCH-I-013 pair 8, PORCH-229, Brian's Dec 16, 2026
+ * ruling): the agent's own Python venv beside the member's workspace,
+ * executing only agent-written scripts that live in the member's
+ * workspace — "I think it would be beneficial for the agent to have its
+ * own python venv that it can run from the workspace. That way it can run
+ * tools that it creates as it needs." The hub implements the family
+ * behind these interfaces: the jail (the pair-2 workspace seam), the
+ * resource ceilings, the environment sweep, and the managed egress path
+ * for pip all live there; the interface of record lives here.
+ *
+ * Autonomy of record (Brian, Dec 16, 2026): "User uploads csv or excel
+ * doc, agent can create a script to parse it with pandas or whatever" —
+ * the canonical create-and-run flow; intake stays execution-free, deeper
+ * analysis is the composed script running jailed.
+ */
+export const CODE_TOOL_CONTRACT = Object.freeze({
+	family: "code",
+	gateKey: "code",
+	methods: Object.freeze(["run", "installLibraries"]),
+	tools: Object.freeze({
+		run_code: Object.freeze({
+			phrase: "Ran a script in your workspace", name: "run_code",
+			description: "Run one script the agent wrote in the member's workspace through the agent's own Python venv. The script path resolves inside the member's workspace and nowhere else — anything outside it refuses. Returns the script's captured output.",
+			parameters: Object.freeze({
+				type: "object",
+				properties: {
+					script: { type: "string", description: "The script's workspace path (the file the agent wrote there)." },
+					args: { type: "array", items: { type: "string" }, description: "The script's argv tokens. Use FULL WORKSPACE PATHS for the input/output files the script should touch — the run can read and write only inside the member's workspace." },
+					project: { type: "string", description: "The member project's name of record the run's outputs file under, when one applies." },
+				},
+				required: ["script"],
+				additionalProperties: SCHEMA_ADDITIONAL,
+			}),
+		}),
+		install_libraries: Object.freeze({
+			phrase: "Installed Python libraries", name: "install_libraries",
+			description: "Install Python libraries into the agent's own venv with pip, so a workspace script can import them. The install rides the hub's managed egress path.",
+			parameters: Object.freeze({
+				type: "object",
+				properties: {
+					packages: { type: "array", items: { type: "string" }, description: "The package specifiers to install (e.g. \"pandas\" or \"pandas==2.2.1\"). At least one." },
+				},
+				required: ["packages"],
+				additionalProperties: SCHEMA_ADDITIONAL,
+			}),
+		}),
+	}),
+});
+
+/**
  * The runtime-package contracts of record. The social family is
  * deliberately ABSENT: Porchlight's connectors are hub-side only (the agent
  * module rides the social module's service verticals) — they never enter
@@ -283,6 +334,7 @@ export const TOOL_CONTRACTS = Object.freeze({
 	web: WEB_TOOL_CONTRACT,
 	artifacts: ARTIFACTS_TOOL_CONTRACT,
 	jobs: JOBS_TOOL_CONTRACT,
+	code: CODE_TOOL_CONTRACT,
 });
 
 /** The contract tools' descriptor bank: name → { gateKey, description, parameters, phrase }.
@@ -321,7 +373,7 @@ export function toolContractImplementation(impl) {
 	const contract = TOOL_CONTRACT_TOOLS[impl.name];
 	if (!contract) {
 		throw new TypeError(
-			`toolContractImplementation: ${String(impl?.name)} is not a contract tool of record — generic tool families declare through the runtime package's contracts (workspace, web, artifacts, jobs); the social connectors are hub-side and never ride these contracts`,
+			`toolContractImplementation: ${String(impl?.name)} is not a contract tool of record — generic tool families declare through the runtime package's contracts (workspace, web, artifacts, jobs, code); the social connectors are hub-side and never ride these contracts`,
 		);
 	}
 	if (typeof impl.run !== "function") {

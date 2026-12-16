@@ -12,9 +12,10 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 
 import {
@@ -22,6 +23,11 @@ import {
   ensureToolDependency,
   homePaths,
   loadToolDependencyManifest,
+  pythonInterpreterPath,
+  pythonRuntimeDir,
+  pythonStandaloneAsset,
+  PYTHON_STANDALONE_TAG,
+  PYTHON_STANDALONE_VERSION,
   saveToolDependencyManifest,
   TOOL_DEPENDENCY_CONSUMERS,
   TOOL_DEPENDENCY_NAMES,
@@ -230,7 +236,7 @@ test("tooldeps: one dependency at a time — a single engine run records only it
     () => ensureToolDependency(fx.paths.root, "not-a-dependency", SEAMS(fx)),
     /Unknown tool dependency/,
   );
-  assert.deepEqual([...TOOL_DEPENDENCY_NAMES], ["engine", "parsers", "scheduler", "whisper"]);
+  assert.deepEqual([...TOOL_DEPENDENCY_NAMES], ["engine", "parsers", "scheduler", "whisper", "python"]);
 });
 
 test("tooldeps: a failed single-dependency run lands the failed row, never a throw (the owner retries)", async () => {
@@ -337,14 +343,14 @@ test("tooldeps ac-10: the transcription stage reads no family row beside the gat
   // setup + the boot ensure).
   assert.deepEqual(TOOL_DEPENDENCY_CONSUMERS.whisper, []);
   assert.ok(!TOOL_DEPENDENCY_CONSUMERS.workspace, "the map is keyed by dependency");
-  assert.deepEqual([...TOOL_DEPENDENCY_NAMES], ["engine", "parsers", "scheduler", "whisper"], "the whisper row keeps its provision machinery");
+  assert.deepEqual([...TOOL_DEPENDENCY_NAMES], ["engine", "parsers", "scheduler", "whisper", "python"], "the whisper row keeps its provision machinery; the code family's runtime joins of record");
 });
 
 test("tooldeps ac-8: every landed manifest reason names its cause — none instructs a terminal command", async () => {
   const fx = tempHome();
   // Path 1: the hub runtime closure absent (the live Dec 16 rows).
   const closed = await ensureToolDependencies(fx.paths.root, () => {}, { resolveFrom: join(fx.paths.root, "missing", "index.js") });
-  assert.deepEqual(Object.keys(closed), ["engine", "parsers", "whisper", "scheduler"]);
+  assert.deepEqual(Object.keys(closed), ["engine", "parsers", "whisper", "python", "scheduler"]);
   // Path 2: a transitory engine download failure.
   const engineRow = await ensureToolDependency(fx.paths.root, "engine", {
     ...SEAMS(fx),
@@ -375,4 +381,184 @@ test("tooldeps ac-8: every landed manifest reason names its cause — none instr
   // The whisper row's repair of record is the standing machinery (setup +
   // the boot ensure) — named, never a CLI instruction.
   assert.match(closed.whisper.reason, /re-provisions it on its next boot/);
+});
+
+// ═══════════ PORCH-229 (pair 8): the code family's pinned Python runtime ═══════════
+
+/** The ArrayBuffer of record for a seamed fetch body (zero network, zero toolchain). */
+function asArrayBuffer(buffer) {
+  return buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength);
+}
+
+function seedInterpreter(root) {
+  const interpreter = pythonInterpreterPath(root);
+  mkdirSync(join(interpreter, ".."), { recursive: true });
+  writeFileSync(interpreter, "#!/bin/sh\nexit 0\n");
+  chmodSync(interpreter, 0o755);
+  return interpreter;
+}
+
+test("tooldeps python: the pinned release of record maps the provisioned triples and refuses the rest", () => {
+  const version = `cpython-${PYTHON_STANDALONE_VERSION}+${PYTHON_STANDALONE_TAG}`;
+  assert.equal(PYTHON_STANDALONE_VERSION, "3.12.16");
+  assert.equal(PYTHON_STANDALONE_TAG, "20261215");
+  assert.equal(pythonStandaloneAsset({ platform: "darwin", arch: "arm64" }), `${version}-aarch64-apple-darwin-install_only.tar.gz`);
+  assert.equal(pythonStandaloneAsset({ platform: "darwin", arch: "x64" }), `${version}-x86_64-apple-darwin-install_only.tar.gz`);
+  assert.equal(pythonStandaloneAsset({ platform: "linux", arch: "arm64" }), `${version}-aarch64-unknown-linux-gnu-install_only.tar.gz`);
+  assert.equal(pythonStandaloneAsset({ platform: "linux", arch: "x64" }), `${version}-x86_64-unknown-linux-gnu-install_only.tar.gz`);
+  assert.equal(pythonStandaloneAsset({ platform: "win32", arch: "x64" }), null, "no provisioned build — the dependency lands its named failed state");
+  assert.equal(pythonStandaloneAsset({ platform: "darwin", arch: "ppc64" }), null);
+  assert.equal(pythonStandaloneAsset({}), null);
+  // The consumers map of record: the code family is the Python runtime's one consumer.
+  assert.deepEqual(TOOL_DEPENDENCY_CONSUMERS.python, ["code"]);
+});
+
+test("tooldeps python: an interpreter already on disk lands the ok row idempotently — nothing downloads", async () => {
+  const fx = tempHome();
+  const interpreter = seedInterpreter(fx.paths.root);
+  let fetched = 0;
+  const row = await ensureToolDependency(fx.paths.root, "python", {
+    ...SEAMS(fx),
+    pythonFetch: async () => { fetched += 1; throw new Error("no download may ride a provisioned interpreter"); },
+  });
+  assert.equal(row.state, "ok");
+  assert.equal(row.path, interpreter);
+  assert.equal(fetched, 0, "the provisioned runtime no-ops — never a re-download");
+  assert.equal(loadToolDependencyManifest(fx.paths.root).python.state, "ok");
+});
+
+test("tooldeps python: the pinned runtime downloads through the seams, verifies against SHA256SUMS, and lands the interpreter at the runtime dir", async () => {
+  const fx = tempHome();
+  const asset = pythonStandaloneAsset({ platform: process.platform, arch: process.arch });
+  assert.ok(asset, "this test host carries a provisioned triple of record");
+  const archiveBytes = Buffer.from("fake python-build-standalone archive bytes");
+  const sums = `${createHash("sha256").update(archiveBytes).digest("hex")}  ${asset}\n`;
+  const fetches = [];
+  const extracts = [];
+  const row = await ensureToolDependency(fx.paths.root, "python", {
+    ...SEAMS(fx),
+    pythonFetch: async (url) => {
+      fetches.push(url);
+      if (url.endsWith(`/${asset}`)) return { arrayBuffer: async () => asArrayBuffer(archiveBytes) };
+      if (url.endsWith("/SHA256SUMS")) return { arrayBuffer: async () => asArrayBuffer(Buffer.from(sums)) };
+      throw new Error(`unexpected fetch target: ${url}`);
+    },
+    pythonExtract: async (archivePath, destDir) => {
+      extracts.push({ archivePath, destDir });
+      seedInterpreter(fx.paths.root); // the "extract" lands the interpreter, like the real unpack
+    },
+  });
+  assert.equal(row.state, "ok", row.state === "failed" ? row.reason : "");
+  assert.equal(row.path, pythonInterpreterPath(fx.paths.root));
+  assert.deepEqual(fetches, [
+    `https://github.com/astral-sh/python-build-standalone/releases/download/${PYTHON_STANDALONE_TAG}/${asset}`,
+    `https://github.com/astral-sh/python-build-standalone/releases/download/${PYTHON_STANDALONE_TAG}/SHA256SUMS`,
+  ], "the archive and its checksum manifest ride the pinned release of record");
+  assert.equal(extracts.length, 1);
+  assert.equal(extracts[0].destDir, pythonRuntimeDir(fx.paths.root), "the unpack of record lands at the runtime dir");
+  assert.equal(existsSync(extracts[0].archivePath), false, "the fetched archive never stays on disk after the extract");
+});
+
+test("tooldeps python: a checksum mismatch refuses the download — nothing half-lands, the row names the verification failure", async () => {
+  const fx = tempHome();
+  const asset = pythonStandaloneAsset({ platform: process.platform, arch: process.arch });
+  const mismatched = `${createHash("sha256").update("tampered bytes").digest("hex")}  ${asset}\n`;
+  const row = await ensureToolDependency(fx.paths.root, "python", {
+    ...SEAMS(fx),
+    pythonFetch: async (url) => ({
+      arrayBuffer: async () => asArrayBuffer(Buffer.from(url.endsWith("/SHA256SUMS") ? mismatched : "hostile archive bytes")),
+    }),
+  });
+  assert.equal(row.state, "failed");
+  assert.match(row.reason, /did not verify|checksum|SHA256S?UMS|not the pinned build/);
+  assert.equal(existsSync(pythonInterpreterPath(fx.paths.root)), false, "an unverified download never extracts");
+});
+
+test("tooldeps python: a failing download lands the named failed row in plain language — never a raw command line", async () => {
+  const fx = tempHome();
+  const row = await ensureToolDependency(fx.paths.root, "python", {
+    ...SEAMS(fx),
+    pythonFetch: async () => { throw new Error("network unreachable: the hub's egress path refused the pinned release host"); },
+  });
+  assert.equal(row.state, "failed");
+  assert.match(row.reason, /network unreachable/);
+  assert.doesNotMatch(row.reason, /tar -xzf|execFile|--strip-components|node:child_process/, "no raw command line renders");
+  assert.ok(row.reason.length <= 420, "the reason's tail stays bounded of record");
+});
+
+test("tooldeps python: a failing unpack lands the named failed row — the engine's own output tail rides, bounded", async () => {
+  const fx = tempHome();
+  const asset = pythonStandaloneAsset({ platform: process.platform, arch: process.arch });
+  const sums = `${createHash("sha256").update("real bytes").digest("hex")}  ${asset}\n`;
+  const row = await ensureToolDependency(fx.paths.root, "python", {
+    ...SEAMS(fx),
+    pythonFetch: async (url) => ({
+      arrayBuffer: async () => asArrayBuffer(Buffer.from(url.endsWith("/SHA256SUMS") ? sums : "real bytes")),
+    }),
+    pythonExtract: async () => { throw new Error("the unpack ended with status 2: gzip: invalid archive"); },
+  });
+  assert.equal(row.state, "failed");
+  assert.match(row.reason, /unpack ended with status 2/);
+  assert.ok(row.reason.length <= 420, "the tail stays at or under the 400-of-record bound");
+  assert.doesNotMatch(row.reason, /tar -xzf|execFile|node:child_process/, "no raw command line renders");
+});
+
+test("tooldeps python: a machine without a working system tar lands the named tar refusal, never a shell line", async () => {
+  const fx = tempHome();
+  const asset = pythonStandaloneAsset({ platform: process.platform, arch: process.arch });
+  const sums = `${createHash("sha256").update("real bytes").digest("hex")}  ${asset}\n`;
+  const row = await ensureToolDependency(fx.paths.root, "python", {
+    ...SEAMS(fx),
+    pythonFetch: async (url) => ({
+      arrayBuffer: async () => asArrayBuffer(Buffer.from(url.endsWith("/SHA256SUMS") ? sums : "real bytes")),
+    }),
+    pythonExtract: async () => {
+      const cause = new Error("spawn tar ENOENT");
+      cause.code = "ENOENT";
+      throw cause;
+    },
+  });
+  assert.equal(row.state, "failed");
+  assert.match(row.reason, /tar utility did not answer/);
+  assert.doesNotMatch(row.reason, /-xzf|spawn|ENOENT/, "the plain-language refusal replaces the raw failure");
+});
+
+test("tooldeps python: the full-entrance ensure provisions python in order — after whisper's slot, before engine", async () => {
+  const fx = tempHome();
+  const order = [];
+  const manifest = await ensureToolDependencies(fx.paths.root, () => {}, {
+    ...SEAMS(fx),
+    pythonExtract: async (_archivePath, _destDir) => {
+      order.push("python");
+      seedInterpreter(fx.paths.root);
+    },
+    run: async (file, args, options) => {
+      order.push("engine");
+      return SEAMS(fx).run(file, args, options);
+    },
+  });
+  assert.equal(manifest.python.state, "ok", manifest.python.reason ?? "");
+  assert.equal(manifest.engine.state, "ok");
+  assert.deepEqual(order, ["python", "engine"], "python provisions after whisper's slot and before engine — one order of record");
+  assert.equal(loadToolDependencyManifest(fx.paths.root).python.path, pythonInterpreterPath(fx.paths.root));
+});
+
+test("tooldeps python: the boot ensure re-provisions a failed python row and no-ops a provisioned one (convergence of record)", async () => {
+  const fx = tempHome();
+  saveToolDependencyManifest(fx.paths.root, {
+    python: { state: "failed", reason: "the pinned release host refused the download" },
+    scheduler: { state: "ok" },
+  });
+  const manifest = await ensureToolDependencies(fx.paths.root, () => {}, {
+    ...SEAMS(fx),
+    pythonExtract: async () => seedInterpreter(fx.paths.root),
+  });
+  assert.equal(manifest.python.state, "ok", "the failed row re-provisioned — the home converged with zero owner action");
+  // Now a satisfied interpreter: the second run fetches nothing.
+  let fetched = 0;
+  await ensureToolDependencies(fx.paths.root, () => {}, {
+    ...SEAMS(fx),
+    pythonFetch: async () => { fetched += 1; throw new Error("no re-download of a provisioned runtime"); },
+  });
+  assert.equal(fetched, 0, "the provisioned python row no-oped on the next ensure");
 });

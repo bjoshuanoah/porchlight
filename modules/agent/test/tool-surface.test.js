@@ -37,7 +37,7 @@ test("owner tool surface: every family renders gate, capability line, dependency
   const surface = await mod.toolGateService.surface();
   assert.deepEqual(
     surface.families.map((f) => f.toolKey).sort(),
-    ["fetch", "image", "jobs", "pdf", "reader", "search", "social", "workspace"],
+    ["code", "fetch", "image", "jobs", "pdf", "reader", "search", "social", "workspace"],
   );
   const reader = surface.families.find((f) => f.toolKey === "reader");
   assert.ok(reader.capabilityLine && reader.capabilityLine.length > 0, "the plain-language capability line rides the row");

@@ -31,7 +31,7 @@ test("owner gates: every family of record renders enabled by default with its em
   const surface = await gates.surface();
   assert.deepEqual(
     surface.families.map((f) => f.toolKey).sort(),
-    ["fetch", "image", "jobs", "pdf", "reader", "search", "social", "workspace"],
+    ["code", "fetch", "image", "jobs", "pdf", "reader", "search", "social", "workspace"],
   );
   assert.deepEqual(surface.history, []);
 });

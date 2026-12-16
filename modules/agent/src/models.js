@@ -421,6 +421,34 @@ export const agentModels = {
       updatedAt: { type: "string" },
     },
   },
+
+  /**
+   * SkillRecord — PORCH-229 (pair 9): the per-member-agent skill record
+   * of record: { memberId, agentId, name, description, whenToUse,
+   * instructions, status: active | retired, updatedBy, createdAt,
+   * updatedAt }. Member-keyed documents in the agent_skills collection
+   * (the storage law: no parallel chat store, no memory-stream entries);
+   * names are unique within the member's library, a re-created name
+   * updates the record in place; retire is soft (the record stays as the
+   * audit trail). Skills are loaded, never executed.
+   */
+  skillRecord: {
+    type: "object",
+    required: ["_id", "memberId", "agentId", "name", "description", "whenToUse", "instructions", "status", "updatedBy", "createdAt", "updatedAt"],
+    properties: {
+      _id: { type: "string" },
+      memberId: { type: "string" },
+      agentId: { type: "string" },
+      name: { type: "string" },
+      description: { type: "string" },
+      whenToUse: { type: "string" },
+      instructions: { type: "string" },
+      status: { type: "string", enum: ["active", "retired"] },
+      updatedBy: { type: "string" },
+      createdAt: { type: "string" },
+      updatedAt: { type: "string" },
+    },
+  },
 };
 
 export default agentModels;

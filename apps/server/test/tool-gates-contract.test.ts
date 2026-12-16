@@ -209,7 +209,7 @@ test("PORCH-189 ac-1: the owner's tool-gate surface renders every family, the fl
 	const families = read.body.families as Json[];
 	assert.deepEqual(
 		families.map((f) => f.toolKey as string).sort(),
-		["fetch", "image", "jobs", "pdf", "reader", "search", "social", "workspace"],
+		["code", "fetch", "image", "jobs", "pdf", "reader", "search", "social", "workspace"],
 	);
 	// Defaults: every family's gate of record is enabled; every family
 	// carries its plain-language capability line. The dependency states
@@ -346,7 +346,9 @@ test("PORCH-200 ac-1: an unprovisioned engine renders the pdf + reader (and work
 	// The hub has provisioned nothing (no manifest): the engine-consuming
 	// families render their honest disabled-with-reason state — the Install
 	// affordance's job is exactly this state (provision route below).
-	for (const key of ["pdf", "reader", "workspace"]) {
+	// PORCH-229: the code family (pair 8) rides the same honest state
+	// through its 'python' runtime dependency.
+	for (const key of ["code", "pdf", "reader", "workspace"]) {
 		const row = byKey.get(key) as Json;
 		assert.equal(row.runnable, false, `${key} cannot render provisioned here`);
 		const dependency = row.dependency as Json;

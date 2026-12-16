@@ -51,6 +51,17 @@ import { BACKBONE_TOOL_NAMES } from "../tools/backbone-tools.js";
 import { MAX_TURN_MEDIA_ITEMS, postReferencesOf, turnMediaRowsOf, visionNotesOf } from "./vision.js";
 
 /**
+ * PORCH-229 (pair 9): the skill library's on-demand load tool of record
+ * (modules/agent/src/tools/skills-tools.js carries the implementation).
+ * Skills are loaded, never executed: a load's body rides the load tool's
+ * result into the acting turn's context alone, and NO activity row rides
+ * it either live (the onTool/onEvent fan-out drops it below) or in the
+ * settled payload (the toolEntries filter drops it below). The memory
+ * stream still records the load (the turn's context needs the body).
+ */
+const SKILL_LOAD_TOOL = "skill_load";
+
+/**
  * PORCH-168: the honest-capability law of record — the standing context
  * every conversation turn rides. It names no capability set (advertisement
  * derives ONLY from the live registry verdicts a tool call returns): the
@@ -358,7 +369,7 @@ export class ConversationService {
   *     composes (the graceful pattern the household block carries).
   * }} deps
   */
-  constructor({ inference, backend, agents, resolution, provenance, tools = null, authority = null, emit = null, curate = null, loopCap = null, memberNames = null, memberTimezones = null, now = null, attachmentNotes = null, household = null, migrated = null, backbone = null, notifyAgentEntry = null, vision = null, projects = null }) {
+  constructor({ inference, backend, agents, resolution, provenance, tools = null, authority = null, emit = null, curate = null, loopCap = null, memberNames = null, memberTimezones = null, now = null, attachmentNotes = null, household = null, migrated = null, backbone = null, notifyAgentEntry = null, vision = null, projects = null, skills = null }) {
     if (!agents || typeof agents.forMember !== "function") {
       throw new TypeError("ConversationService: the member agent entity service is required — creation gates the conversation");
     }
@@ -409,6 +420,11 @@ export class ConversationService {
     // refresh it within the turn, and the /goal-class directive writes
     // through it. Absent → none of the three ride (nothing invented).
     this.#backbone = typeof backbone?.standingNotes === "function" ? backbone : null;
+    // PORCH-229 (pair 9): the agent's skill library — the standing block's
+    // header composition (name + description + when-to-use ONLY; never a
+    // body) and the on-demand load seam's member scoping ride it. Absent →
+    // no skills block (nothing invented).
+    this.#skills = typeof skills?.header === "function" && typeof skills?.load === "function" ? skills : null;
     // PORCH-207: the settled agent-entry notification seam (the general
     // agent-message law) — one emission point per settled reply.
     this.#notifyAgentEntry = typeof notifyAgentEntry === "function" ? notifyAgentEntry : null;
@@ -504,6 +520,9 @@ export class ConversationService {
 
   /** PORCH-205 (pair 10): the todo/goal backbone service (absent → nothing rides). */
   #backbone;
+
+  /** PORCH-229 (pair 9): the agent's skill library service (absent → no block, no load). */
+  #skills;
 
   /** PORCH-207: the settled agent-entry notification seam (absent → nothing notifies). */
   #notifyAgentEntry;
@@ -1037,11 +1056,23 @@ export class ConversationService {
     } catch {
       backboneLine = null;
     }
+    // PORCH-229 (pair 9): the skills header block composes beside the
+    // backbone block at the same turn-composition seam — active skills'
+    // name + description + when-to-use ONLY (never an instruction body;
+    // the body loads on demand with skill_load into the acting turn and
+    // never rides the standing carry). Nothing recorded → no block.
+    let skillsLine = null;
+    try {
+      skillsLine = this.#skills ? await this.#skillsNote(did) : null;
+    } catch {
+      skillsLine = null;
+    }
     const notes = [
       ...(guided ? [PERSONALITY_GUIDE_LAW] : []),
       ...(await this.#turnNotes()),
       ...(await this.#identityLine(did, identity?.name ?? null)),
       ...(backboneLine ? [backboneLine] : []),
+      ...(skillsLine ? [skillsLine] : []),
       // PORCH-196 (pair 3, Brian Dec 13): the household/role block
       // composes beside the identity line at the same turn-composition
       // seam, fresh per turn — households, roles, stated
@@ -1101,6 +1132,10 @@ export class ConversationService {
     const liveEvent = (event) => {
       const { type: kind, ...fields } = event ?? {};
       if (typeof kind !== "string") return;
+      // PORCH-229 (pair 9): skills are loaded, never executed — a skill
+      // load's mechanics render no activity row (no tool row, no
+      // start/end activity family row).
+      if (kind.startsWith("tool_call") && fields.tool === SKILL_LOAD_TOOL) return;
       sink({ type: `conversation.${kind}`, did, session, turnId, ...fields });
     };
     // PORCH-181 ac-9: the pending-steer drain rides the loop's iteration
@@ -1125,7 +1160,12 @@ export class ConversationService {
         // PORCH-168: every tool entry reports AS the loop appends it —
         // successes and hub-side refusals alike — so the pane renders the
         // turn's real tool activity live and a refusal never sits silent.
-        onTool: ({ entry }) => sink({ type: "conversation.tool", did, session, turnId, entry }),
+        // PORCH-229 (pair 9): a skill load never renders an activity row —
+        // the body rides its result into the turn's context alone.
+        onTool: ({ entry }) => {
+          if (entry?.tool === SKILL_LOAD_TOOL) return;
+          sink({ type: "conversation.tool", did, session, turnId, entry });
+        },
         // PORCH-165 reopen (Brian, Dec 15, 2026 — the turn rendering of
         // record): EVERY agent entry the loop appends reports AS it
         // appends — the per-round narration rows and the final answer
@@ -1171,7 +1211,7 @@ export class ConversationService {
     const fresh = (await entity.memory.bySession(session)).slice(before);
     const answer = [...fresh].reverse().find((entry) => entry.role === "agent") ?? null;
     const user = fresh.find((entry) => entry.role === "user") ?? null;
-    const settled = { turnId, session, user, answer, provenance: { provider: result.provenance.provider, providerClass: result.provenance.providerClass, modelId: result.provenance.modelId, at: result.provenance.at }, toolsUsed: Array.isArray(result.toolsUsed) ? result.toolsUsed : [], toolEntries: fresh.filter((entry) => entry.role === "tool"), ...(result.stopped ? { stopped: true, stopReason: result.stopReason ?? "member" } : {}), ...(result.capped ? { capped: true } : {}), ...(trigger != null ? { trigger } : {}) };
+    const settled = { turnId, session, user, answer, provenance: { provider: result.provenance.provider, providerClass: result.provenance.providerClass, modelId: result.provenance.modelId, at: result.provenance.at }, toolsUsed: (Array.isArray(result.toolsUsed) ? result.toolsUsed : []).filter((name) => name !== SKILL_LOAD_TOOL), toolEntries: fresh.filter((entry) => entry.role === "tool" && entry.tool !== SKILL_LOAD_TOOL), ...(result.stopped ? { stopped: true, stopReason: result.stopReason ?? "member" } : {}), ...(result.capped ? { capped: true } : {}), ...(trigger != null ? { trigger } : {}) };
     // The topic this turn actually rode: a member turn's own entry, or —
     // for a trigger turn (no user entry, PORCH-194) — the conversation's
     // own topic as the settled entries carried it. "general" only when
@@ -1499,6 +1539,29 @@ export class ConversationService {
   async #backboneNote(did, session) {
     const lines = await this.#backbone.standingNotes({ memberId: did, sessionId: session });
     return lines.length > 0 ? lines.join("\n") : null;
+  }
+
+  /**
+   * PORCH-229 (pair 9): the skills header block of record — the agent's own
+   * skill library composed straight from the active records each turn,
+   * headers ONLY (name, description, when-to-use). A skill's full
+   * instructions never ride the standing context anywhere (source pin);
+   * the on-demand load is the skill_load registry tool, whose result
+   * re-enters this turn alone. Absent service or an unreachable seam →
+   * no block.
+   * @returns {Promise<string|null>}
+   */
+  async #skillsNote(did) {
+    const headers = await this.#skills.header({ memberId: did });
+    if (!Array.isArray(headers) || headers.length === 0) return null;
+    const lines = headers.map((skill) =>
+      `- ${skill.name} — ${skill.description}${skill.whenToUse ? ` (when to use: ${skill.whenToUse})` : ""}`,
+    );
+    return [
+      "Your skill library — skills you wrote and keep for this member. Each line is a skill's header: name, description, and when to use it.",
+      "When the moment matches a skill's when-to-use, load its full instructions with the skill_load tool; the body rides that turn alone and never persists here.",
+      ...lines,
+    ].join("\n");
   }
 
   /**
