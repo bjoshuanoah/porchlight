@@ -440,7 +440,7 @@ function typeset(blocks) {
 			if (size < MIN_MONO_SIZE) {
 				throw Object.assign(
 					new Error(
-						`The native render can't honor this composition at readable fidelity: a monospace row of ${maxLen} characters can't fit the page width even at the smallest readable size (${MIN_MONO_SIZE}pt). The degraded render would be unreadable, so it refuses — nothing lands. Compose the monospace content shorter, or render this document as a rich layout through the hub's provisioned engine (porchlight setup).`,
+						`The native render can't honor this composition at readable fidelity: a monospace row of ${maxLen} characters can't fit the page width even at the smallest readable size (${MIN_MONO_SIZE}pt). The degraded render would be unreadable, so it refuses — nothing lands. Compose the monospace content shorter, or render this document as a rich layout through the hub's provisioned engine.`,
 					),
 					{ code: "E_PDF_FIDELITY" },
 				);

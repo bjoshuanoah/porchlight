@@ -217,6 +217,9 @@ export function assembleAgentModule(store, options = {}) {
     provision: typeof options.provisionToolDependency === "function" ? options.provisionToolDependency : null,
     audit,
     now,
+    // PORCH-214 ac-9: the settled run record names the manifest of record's
+    // still-failed rows — the same state root the reader/engine state reads.
+    manifestRoot: typeof options.toolDepsRoot === "string" && options.toolDepsRoot.length > 0 ? options.toolDepsRoot : null,
   });
   const egress = new ManagedEgressService({
     audit,

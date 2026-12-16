@@ -58,8 +58,8 @@ export interface ExpressWithRealtime extends Express {
   agentHeartbeatScheduler?: { start: () => void; stop: () => void };
   /** PORCH-200: the hub's own provision trigger service (tests observe the route-level run's status/settling). */
   agentToolProvisionService?: {
-    status(): { dependency: string; startedAt: string; finishedAt?: string; state?: string; reason?: string | null; running: boolean } | null;
-    settling: Promise<{ dependency: string; state: string; reason: string | null; startedAt: string; finishedAt: string }> | null;
+    status(): { dependency: string; startedAt: string; finishedAt?: string; state?: string; reason?: string | null; failedRows?: Array<{ dependency: string; reason: string | null }>; running: boolean } | null;
+    settling: Promise<{ dependency: string; state: string; reason: string | null; startedAt: string; finishedAt: string; failedRows?: Array<{ dependency: string; reason: string | null }> }> | null;
   };
   /** PORCH-214: the boot-time tooldeps ensure starter (the boot fires it fire-and-forget; never blocks traffic readiness). */
   bootTooldepsEnsure?: () => Promise<BootTooldepsEnsureOutcome | null>;
@@ -1030,8 +1030,8 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
           : raw?.state === "failed"
             ? raw?.reason ?? `${JSON.stringify(dependency)} provisioning failed — use the Install button to retry.`
             : raw?.path
-              ? `The provisioned ${dependency} is not present where runtime setup installed it — use the Install button to re-provision, or re-run \`porchlight setup\`.`
-              : `${JSON.stringify(dependency)} has not been provisioned yet — run \`porchlight setup\`, or use the Install button on the Tools surface.`;
+              ? `The provisioned ${dependency} is not present where runtime setup installed it — use the Install button to re-provision.`
+              : `${JSON.stringify(dependency)} has not been provisioned yet — use the Install button on the Tools surface.`;
         for (const toolKey of toolKeys) {
           rows.push({ toolKey, dependency, state, reason, installedAt: provisioned ? raw?.at ?? null : null });
         }

@@ -24,7 +24,7 @@ export function engineExecutable(manifest, { family }) {
 	const engine = manifest && typeof manifest === "object" ? manifest.engine : null;
 	if (!engine || engine.state !== "ok" || typeof engine.path !== "string" || engine.path.length === 0 || !existsSync(engine.path)) {
 		throw new Error(
-			`${family} isn't available on this hub: the headless browser engine is not provisioned. Run \`porchlight setup\` to install it, then try again.`,
+			`${family} isn't available on this hub: the headless browser engine is not provisioned yet — the owner can install it from the Tools surface (Install).`,
 		);
 	}
 	return engine.path;

@@ -10,11 +10,19 @@
  * remains for retry). Every attempt lands an audit row (actor, dependency,
  * outcome).
  *
+ * PORCH-214 ac-9: the settled run record carries `failedRows` — the manifest
+ * of record's failed rows read AFTER the run lands — so the surface's run
+ * report never renders a finished/success line while a failed row stands
+ * (the live Dec 16 case: a "finished" announcement beside a failed family).
+ *
  * Per-hub single flight: one provisioning run at a time. A second call
  * while one runs refuses with plain language and the running run completes
  * uncorrupted (the guard is a plain in-memory flag — the run record keeps
  * the current/last run's state for the surface's poll).
  */
+
+import { loadToolDependencyManifest } from "@porchlight/shared";
+
 export class ToolProvisionService {
   /**
    * @param {{
@@ -24,9 +32,17 @@ export class ToolProvisionService {
    *     with the named unavailability state (never a fake success).
    *   audit: import("./audit.service.js").AgentAuditService
    *   now?: () => string
+   *   manifestRoot?: string | null,
+   *     PORCH-214 ac-9: the hub state root the tooldeps manifest of record
+   *     loads from (the same root the reader/engine state reads). When
+   *     present, the settled run record names the manifest's still-failed
+   *     rows with their reasons.
+   *   loadManifest?: ((root: string) => unknown) | null,
+   *     The manifest loader seam (defaults to the shared loader; tests
+   *     inject their own).
    * }} deps
    */
-  constructor({ provision, audit, now = defaultNow }) {
+  constructor({ provision, audit, now = defaultNow, manifestRoot = null, loadManifest = null }) {
     if (!audit || typeof audit.record !== "function") {
       throw new TypeError("ToolProvisionService: the agent audit service is required (attempts are audited, never silent)");
     }
@@ -36,6 +52,8 @@ export class ToolProvisionService {
     this.provision = provision ?? null;
     this.audit = audit;
     this.now = now;
+    this.manifestRoot = typeof manifestRoot === "string" && manifestRoot.length > 0 ? manifestRoot : null;
+    this.loadManifest = typeof loadManifest === "function" ? loadManifest : defaultLoadManifest;
     /** One provisioning run per hub: null when idle; the run record while running. */
     this.running = null;
     /** The settled outcome of the last completed run (the poll's read of record). */
@@ -66,7 +84,7 @@ export class ToolProvisionService {
       throw e;
     }
     if (!this.provision) {
-      const e = new Error("Provisioning is not available on this hub — run `porchlight setup` to provision the tool dependencies.");
+      const e = new Error("Provisioning is not available on this hub — the hub's provisioning seam is not wired.");
       e.code = "E_PROVISION_UNAVAILABLE";
       throw e;
     }
@@ -93,7 +111,24 @@ export class ToolProvisionService {
       row = { state: "failed", reason: cause?.message ?? "unknown provisioning failure", at: this.now() };
     }
     const finishedAt = this.now();
-    this.last = { dependency, startedAt, finishedAt, state: row.state, reason: row.reason ?? null };
+    // PORCH-214 ac-9: the report of record names the WHOLE landed state —
+    // the manifest of record's still-failed rows read after the run (their
+    // plain causes ride with them), so the surface never renders a finished
+    // announcement against a failed row. A read failure degrades to the
+    // empty list, never a false success claim (the touched row's own state
+    // still carries the report).
+    let failedRows = [];
+    if (this.manifestRoot) {
+      try {
+        const manifest = this.loadManifest(this.manifestRoot) ?? {};
+        failedRows = Object.entries(manifest)
+          .filter(([, manifestRow]) => manifestRow?.state === "failed")
+          .map(([failedDependency, manifestRow]) => ({ dependency: failedDependency, reason: manifestRow?.reason ?? null }));
+      } catch {
+        failedRows = [];
+      }
+    }
+    this.last = { dependency, startedAt, finishedAt, state: row.state, reason: row.reason ?? null, failedRows };
     this.running = null;
     await this.audit.record({
       type: "tool-dependency-install",
@@ -120,4 +155,9 @@ export class ToolProvisionService {
 
 function defaultNow() {
   return new Date().toISOString();
+}
+
+/** The manifest loader of record (the shared tooldeps loader; tests inject). */
+function defaultLoadManifest(root) {
+  return loadToolDependencyManifest(root);
 }

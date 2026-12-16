@@ -116,7 +116,7 @@ export class TranscriptionService {
 		if (row?.state === "ok") return { provisioned: true };
 		return {
 			provisioned: false,
-			reason: row?.reason ?? "the transcription stage is not provisioned on this hub yet — run `porchlight setup` to install it",
+			reason: row?.reason ?? "the transcription stage is not provisioned on this hub yet — the hub provisions it at runtime setup and re-provisions it on every boot",
 		};
 	}
 

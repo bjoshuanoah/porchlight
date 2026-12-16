@@ -1064,8 +1064,8 @@ declare module "@porchlight/agent" {
     /** PORCH-200: the owner Tools surface's provisioning trigger (single-flight, audited). */
     toolProvisionService: {
       run(input: { actorDid: string; dependency: string }): { dependency: string; startedAt: string };
-      status(): { dependency: string; startedAt: string; finishedAt?: string; state?: string; reason?: string | null; running: boolean } | null;
-      settling: Promise<{ dependency: string; state: string; reason: string | null; startedAt: string; finishedAt: string }> | null;
+      status(): { dependency: string; startedAt: string; finishedAt?: string; state?: string; reason?: string | null; failedRows?: Array<{ dependency: string; reason: string | null }>; running: boolean } | null;
+      settling: Promise<{ dependency: string; state: string; reason: string | null; startedAt: string; finishedAt: string; failedRows?: Array<{ dependency: string; reason: string | null }> }> | null;
     };
     /** PORCH-189: the single managed egress path (guards, ceilings, hub-local audit). */
     egressService: unknown;

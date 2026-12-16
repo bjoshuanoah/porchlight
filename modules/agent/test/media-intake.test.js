@@ -85,7 +85,8 @@ test("PORCH-218 the transcription stage's decode turns a real WAV into 16 kHz mo
 	});
 	const refusal = await stageWithFakeEngine.transcribe({ bytes: wavBytes(), fileName: "memo.wav" });
 	assert.equal(refusal.text, null);
-	assert.match(refusal.refused, /porchlight setup/i, "the unprovisioned posture is the stage's plain-language answer");
+	assert.match(refusal.refused, /not provisioned on this hub yet/i, "the unprovisioned posture is the stage's plain-language answer");
+	assert.doesNotMatch(refusal.refused, /porchlight setup|re-run/i, "no reason text ever instructs a terminal command (PORCH-214 ac-8)");
 
 	// The provisioned posture with a real decode and a stub engine: the
 	// stage's decode shape (16 kHz mono f32) drives the stub's answer.
