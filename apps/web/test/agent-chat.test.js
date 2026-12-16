@@ -289,8 +289,8 @@ test("pane ac: the history renders chronologically with the agent name as the su
   const userAt = html.indexOf("What cameras light up tonight?");
   const answerAt = html.indexOf("Two: the front gate floodlight");
   assert.ok(userAt >= 0 && answerAt > userAt, "user and agent rows render in the record's order");
-  assert.ok(html.includes("overwatch.query — executed"),
-    "the tool row names its call and its outcome (Brian, Dec 15, 2026 — the anonymous line retired)");
+  assert.ok(html.includes("Used a tool — executed") && !html.includes("overwatch.query"),
+    "the tool row carries its family phrase and outcome (PORCH-220, Brian, Dec 16, 2026 — the raw tool identifier renders nowhere; an unmapped tool renders the bounded family fallback)");
   assert.ok(!html.includes("private-endpoint") && !html.includes("http"),
     "a tool row's settled result text still never renders — the row names its call, never narrates its outcome payload");
   assert.ok(html.includes("glm-5.3"), "the running-model line names the model (multiple options available)");
@@ -635,12 +635,13 @@ test("tool ac (PORCH-168): a refused tool call renders its plain language INLINE
   }));
   assert.ok(html.includes("The agent can&#x27;t act in that home — no access for this member is on record there."),
     "the hub's plain-language refusal renders inline");
-  assert.ok(html.includes("home_list_devices — executed"),
-    "the executed call names its tool and its outcome — never the anonymous 'used a home tool' line");
-  assert.ok(html.includes("home_status — failed"),
-    "the refused call names its tool and its failed outcome");
-  assert.ok(!html.includes("used a home tool") && !html.includes("Rosie used"),
-    "the anonymous activity line is retired as the defect class of record");
+  assert.ok(html.includes("Used a tool — executed") && !html.includes("home_list_devices"),
+    "the executed call reads its family phrase and outcome (PORCH-220, Brian, Dec 16, 2026 — the raw identifier renders nowhere; the bounded family fallback covers hub-side descriptor families)");
+  assert.ok(html.includes("Used a tool — failed"),
+    "the refused call names its failed outcome honestly");
+  assert.ok(!html.includes("used a home tool") && !html.includes("Rosie used")
+    && !html.includes("tool usage"),
+    "the anonymous pre-Dec-15 line and the technical framing render nowhere");
   assert.ok(!html.includes("Porch light"),
     "tool results are never narrated — the record stays in the stream");
   assert.ok(!html.includes('{"ok"'), "no raw JSON renders on the surface");
@@ -729,10 +730,10 @@ test("turn rendering ac (Dec 15): the live path renders the real sequence — me
   }));
   const userAt = html.indexOf("Turn off the porch light please.");
   const m1At = html.indexOf("Checking the porch for you.");
-  const t1At = html.indexOf("home_list_devices — executed");
-  const t2At = html.indexOf("home_device_command — executed");
+  const t1At = html.indexOf("Used a tool — executed");
+  const t2At = html.indexOf("Used a tool — executed", t1At + 1);
   const finalAt = html.indexOf("The porch light is off.");
-  assert.ok(t1At < t2At, "every tool row carries its tool name and its executed outcome");
+  assert.ok(t1At >= 0 && t1At < t2At, "every tool row carries its family phrase and its executed outcome (PORCH-220 — two calls, never the raw identifiers)");
   assert.ok(userAt < m1At && m1At < t1At && t1At < t2At && t2At < finalAt,
     "the rendered sequence is the real turn: message / tool calls / message / tool calls / final message");
   const agentBubbles = html.split('data-testid="agent-message-row"').length - 1;
@@ -757,7 +758,7 @@ test("turn rendering ac (Dec 15): a mid-turn render shows the prior in-turn mess
     agent: AGENT, conversation: state, conversations: [], degraded: null, onSend: () => {},
   }));
   assert.ok(html.includes("Checking the porch for you."), "the first in-turn message is on the pane mid-turn");
-  assert.ok(html.includes("home_list_devices — executed"), "the executed tool row carries its name mid-turn");
+  assert.ok(html.includes("Used a tool — executed"), "the executed tool row carries its family phrase mid-turn (the raw identifier renders nowhere)");
   assert.ok(html.includes('data-testid="thinking-row"'), "the running round still composes live");
 });
 
@@ -769,8 +770,8 @@ test("persistence e2e (Dec 15): reload renders the SAME full sequence from the s
   }));
   const userAt = html.indexOf("Turn off the porch light please.");
   const m1At = html.indexOf("Checking the porch for you.");
-  const t1At = html.indexOf("home_list_devices — executed");
-  const t2At = html.indexOf("home_device_command — executed");
+  const t1At = html.indexOf("Used a tool — executed");
+  const t2At = html.indexOf("Used a tool — executed", t1At + 1);
   const finalAt = html.indexOf("The porch light is off.");
   assert.ok(userAt >= 0 && userAt < m1At && m1At < t1At && t1At < t2At && t2At < finalAt,
     "history replays the real turn structure in the record's order");
@@ -1353,4 +1354,191 @@ test("titles ac (PORCH-215): the ghost and machinery titles render as the neutra
   const triggerHtml = rts(React.createElement(TopicSelector, { topics: GHOST_TOPICS }));
   assert.doesNotMatch(triggerHtml, /Later in this conversation/, "the header topics list never renders the ghost");
   assert.ok(triggerHtml.includes("Topics"), "the selector presents its unnamed state while no content title exists");
+});
+
+/* ---- PORCH-220 (pair 14): markdown tables and family-language tool rows -- */
+
+import { familyVocabularyOk } from "../src/engine-model.js";
+import { TOOL_PHRASES, TOOL_PHRASE_FALLBACK, toolPhrase, toolRowCopy } from "../src/agent-chat-tools.js";
+
+const TABLE_TEXT = [
+  "Here's tonight's watch:",
+  "",
+  "| Room | Fixture | Status |",
+  "| --- | --- | --- |",
+  "| Porch | floodlight | off |",
+  "| Side door | sensor | on |",
+  "",
+  "Say the word and I'll turn the porch light on.",
+].join("\n");
+
+const tableEntryEvent = {
+  type: "conversation.entry", did: "did:porchlight:member",
+  entry: { id: "e_tab", role: "agent", text: TABLE_TEXT, topic: "porch", at: "2026-12-16T10:00:00.000Z" },
+};
+
+test("table ac (PORCH-220): a markdown table renders a REAL table live, at settle, and on replay — one renderer, three states; raw pipe text renders nowhere", async () => {
+  const { AgentChatSurface } = await paneSurface();
+  // LIVE: the streamed deltas compose as the turn runs (the pending bubble
+  // rides the same MessageHtml pass as everything else).
+  let state = emptyConversationState();
+  const push = (envelope) => { state = applyConversationEvent(state, envelope); };
+  push(token("| Room | Fixture | Status |", "turn_tab"));
+  push(token("\n| --- | --- | --- |\n| Porch | floodlight | off |", "turn_tab"));
+  const live = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: state, conversations: [], degraded: null, onSend: () => {},
+  }));
+  assert.ok(live.includes('data-testid="chat-table"'), "the streaming bubble composes the table live");
+  assert.ok(!live.includes("| --- |"), "live streaming renders no raw pipe delimiter text");
+
+  // SETTLE: the folded entry.
+  push(tableEntryEvent);
+  const settled = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: state, conversations: [], degraded: null, onSend: () => {},
+  }));
+  assert.ok(settled.includes('data-testid="chat-table"'), "the settled entry composes the table");
+  assert.ok(settled.includes("Fixture") && settled.includes("floodlight") && settled.includes("on"),
+    "header, columns, and rows render as table content");
+  assert.ok(!settled.includes("| --- |") && !settled.includes("| Porch | floodlight | off |"),
+    "raw pipe-delimited text renders nowhere");
+  assert.ok(settled.includes("overflow-x:auto"), "the table composes inside its message block wrapper");
+
+  // HISTORY REPLAY: the same record read back from the store renders the
+  // SAME composition.
+  const history = conversationFromEntriesPage(
+    { entries: [tableEntryEvent.entry], hasMore: false, session: { id: "default", label: null } }, "default",
+  );
+  const replayed = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: history, conversations: [], degraded: null, onSend: () => {},
+  }));
+  assert.ok(replayed.includes('data-testid="chat-table"') && replayed.includes("floodlight") && !replayed.includes("| --- |"),
+    "history replay composes the identical table");
+
+  // STORE UNTOUCHED: the record's text is byte-identical through rendering
+  // (the composition is render-layer only).
+  assert.equal(state.entries.at(-1).entry.text, TABLE_TEXT, "the store carries exactly what the loop wrote");
+  assert.equal(history.entries.at(-1).entry.text, TABLE_TEXT, "the history read carries the record byte-identical");
+});
+
+test("table ac (PORCH-220): malformed tables degrade to their text — never an error state, never a broken structure", async () => {
+  const { AgentChatSurface } = await paneSurface();
+  const malformed = { type: "conversation.entry", did: "did:porchlight:member", entry: {
+    id: "e_tab2", role: "agent", text: "| A | B |\n| --- |\n| x | y | z |", topic: "porch", at: "2026-12-16T10:01:00.000Z",
+  } };
+  let state = emptyConversationState();
+  state = applyConversationEvent(state, malformed);
+  const html = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: state, conversations: [], degraded: null, onSend: () => {},
+  }));
+  assert.ok(!html.includes("chat-table"), "a malformed table never composes a broken table");
+  assert.ok(html.includes("| A | B |"), "the degraded text renders as the entry's literal text");
+  assert.equal(state.entries.at(-1).entry.text, "| A | B |\n| --- |\n| x | y | z |", "the store keeps the bytes");
+});
+
+test("table ac (PORCH-220): a WIDE table composes inside the message column — horizontal scroll within the message block, never pane overflow", async () => {
+  const { AgentChatSurface } = await paneSurface();
+  const wide = { type: "conversation.entry", did: "did:porchlight:member", entry: {
+    id: "e_wide", role: "agent",
+    text: "| Room | Fixture | Status | Note |\n| --- | --- | --- | --- |\n| Porch | floodlight | off | bulbs replaced last week |",
+    topic: "porch", at: "2026-12-16T10:02:00.000Z",
+  } };
+  const history = conversationFromEntriesPage(
+    { entries: [wide.entry], hasMore: false, session: { id: "default", label: null } }, "default",
+  );
+  const html = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: history, conversations: [], degraded: null, onSend: () => {},
+  }));
+  const at = html.indexOf('data-testid="chat-table"');
+  assert.ok(at > -1, "the wide table composes");
+  assert.match(html.slice(at, at + 400), /overflow-x:\s*auto/, "the wide table scrolls horizontally within the message block");
+});
+
+const JOBS_ROW_EVENT = { type: "conversation.tool", did: "did:porchlight:member", entry: {
+  id: "e_jr", role: "tool", text: JSON.stringify({ ok: true, result: { jobs: [] } }), topic: "general",
+  at: "2026-12-16T10:03:00.000Z", tool: "job_read",
+} };
+const JOB_FAILED_EVENT = { type: "conversation.tool", did: "did:porchlight:member", entry: {
+  id: "e_jf", role: "tool", text: JSON.stringify({ ok: true, result: {} }), topic: "general",
+  at: "2026-12-16T10:03:01.000Z", tool: "job_schedule",
+} };
+
+test("family-row ac (PORCH-220): a jobs turn's rows read the descriptor's family phrase plus the honest outcome — the raw id and the 'tool usage:' framing render nowhere (source pin)", async () => {
+  const { AgentChatSurface } = await paneSurface();
+  let state = emptyConversationState();
+  state = applyConversationEvent(state, JOBS_ROW_EVENT);
+  state = applyConversationEvent(state, JOB_FAILED_EVENT);
+  const html = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: state, conversations: [], degraded: null, onSend: () => {},
+  }));
+  assert.ok(html.includes("Reviewed your jobs list — executed"), "the jobs-read exemplar of record renders verbatim");
+  assert.ok(html.includes("Scheduled a job — executed"), "the jobs schedule exemplar renders verbatim");
+  assert.ok(!html.includes("job_read") && !html.includes("job_schedule"),
+    "the raw tool identifier renders nowhere on the rows (source pin)");
+  assert.ok(!html.includes("tool usage"), "the technical 'tool usage:' framing renders nowhere (source pin)");
+  // RELOAD: history replays the identical rows.
+  const reload = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: conversationFromEntriesPage(
+      { entries: [JOBS_ROW_EVENT.entry, JOB_FAILED_EVENT.entry], hasMore: false, session: { id: "default", label: null } }, "default",
+    ), conversations: [], degraded: null, onSend: () => {},
+  }));
+  assert.ok(reload.includes("Reviewed your jobs list — executed") && reload.includes("Scheduled a job — executed"),
+    "reload replays the identical family rows");
+});
+
+test("family-row ac (PORCH-220): the live timeline reads family phrases too — the running and done rows carry the descriptor phrase with the honest state", async () => {
+  const { AgentChatSurface } = await paneSurface();
+  // The timeline rides the row's event stream (entry.events) — the rows
+  // here carry the timeline shape directly so the composition pass renders
+  // at every state the rows are built, live and replayed alike.
+  const state = {
+    ...emptyConversationState(),
+    entries: [{ entry: {
+      id: "e_ev", role: "agent", text: "Done.", topic: "general", at: "2026-12-16T10:04:00.000Z",
+      events: [
+        { type: "tool_call_start", tool: "job_schedule", at: "2026-12-16T10:03:50.000Z" },
+        { type: "tool_call_end", tool: "job_read", durationMs: 1500, at: "2026-12-16T10:03:52.000Z" },
+      ],
+    } }],
+  };
+  const html = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: state, conversations: [], degraded: null, onSend: () => {},
+  }));
+  assert.ok(html.includes("Scheduled a job — running"), "the running row reads the family phrase");
+  assert.ok(html.includes("Reviewed your jobs list — done in 1.5s"), "the done row reads the phrase with its duration");
+  assert.ok(!html.includes("job_read") && !html.includes("job_schedule"), "no raw id rides the live timeline");
+});
+
+test("family-row ac (PORCH-220): a refused call keeps the hub's plain-language refusal; a failed call never renders as success; unmapped tools render the bounded family fallback — never the raw id", async () => {
+  const { AgentChatSurface } = await paneSurface();
+  let state = emptyConversationState();
+  state = applyConversationEvent(state, REFUSAL_EVENT);
+  state = applyConversationEvent(state, TOOL_EVENT);
+  const html = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: state, conversations: [], degraded: null, onSend: () => {},
+  }));
+  assert.ok(html.includes("The agent can&#x27;t act in that home — no access for this member is on record there."),
+    "the plain-language refusal body keeps rendering inline");
+  assert.ok(html.includes("Used a tool — failed") && !html.includes("home_status — "),
+    "the refused row names its failed outcome honestly with the bounded fallback");
+  assert.ok(html.includes("Used a tool — executed"), "the unmapped executed call renders the bounded family fallback");
+  assert.ok(!html.includes("home_list_devices") && !html.includes("home_status"),
+    "the raw identifiers of hub-side descriptor families render nowhere");
+  assert.ok(!html.includes('{"ok"'), "no raw JSON narrates a failed call as anything");
+});
+
+test("descriptor-phrase ac (PORCH-220): the phrase resolves from the descriptor bank of record — one source beside the parameter schema; a failed row composes 'failed', never success", () => {
+  assert.ok(Object.keys(TOOL_PHRASES).includes("job_read"), "the phrase table reads the runtime contract bank");
+  assert.equal(toolPhrase("job_read"), "Reviewed your jobs list");
+  assert.equal(toolPhrase("web_search"), "Searched the web");
+  assert.equal(toolPhrase("home_list_devices"), TOOL_PHRASE_FALLBACK, "an unmapped tool renders the bounded family fallback");
+  assert.equal(toolPhrase(null), TOOL_PHRASE_FALLBACK);
+  assert.equal(toolRowCopy("job_read", false), "Reviewed your jobs list — executed");
+  assert.equal(toolRowCopy("home_status", true), "Used a tool — failed", "a failed call never composes as a success");
+});
+
+test("word-ban and sweep families hold on the composed copy (PORCH-220)", () => {
+  for (const phrase of Object.values(TOOL_PHRASES)) {
+    assert.ok(familyVocabularyOk(phrase), `the family phrase passes the banned-word law: "${phrase}"`);
+  }
+  assert.ok(familyVocabularyOk(TOOL_PHRASE_FALLBACK), "the bounded fallback passes the banned-word law");
 });

@@ -36,7 +36,7 @@ export const WORKSPACE_TOOL_CONTRACT = Object.freeze({
 	methods: Object.freeze(["list", "read", "create", "update", "delete", "parse", "deliver"]),
 	tools: Object.freeze({
 		workspace_list: Object.freeze({
-			name: "workspace_list",
+			phrase: "Listed the files in your workspace", name: "workspace_list",
 			description: "List the member's workspace files (names and sizes), under an optional subpath of their workspace.",
 			parameters: Object.freeze({
 				type: "object",
@@ -48,7 +48,7 @@ export const WORKSPACE_TOOL_CONTRACT = Object.freeze({
 			}),
 		}),
 		workspace_read: Object.freeze({
-			name: "workspace_read",
+			phrase: "Opened one of your files", name: "workspace_read",
 			description: "Read one member workspace file's content into the turn.",
 			parameters: Object.freeze({
 				type: "object",
@@ -60,7 +60,7 @@ export const WORKSPACE_TOOL_CONTRACT = Object.freeze({
 			}),
 		}),
 		workspace_write: Object.freeze({
-			name: "workspace_write",
+			phrase: "Wrote one of your files", name: "workspace_write",
 			description: "Create or update one file in the member's workspace (create and update are the writing half). The optional project names one of the member's projects — material filed there renders under that project.",
 			parameters: Object.freeze({
 				type: "object",
@@ -74,7 +74,7 @@ export const WORKSPACE_TOOL_CONTRACT = Object.freeze({
 			}),
 		}),
 		workspace_delete: Object.freeze({
-			name: "workspace_delete",
+			phrase: "Removed one of your files", name: "workspace_delete",
 			description: "Delete one file from the member's workspace (audited; in V1 a delete is irreversible).",
 			parameters: Object.freeze({
 				type: "object",
@@ -86,7 +86,7 @@ export const WORKSPACE_TOOL_CONTRACT = Object.freeze({
 			}),
 		}),
 		workspace_parse: Object.freeze({
-			name: "workspace_parse",
+			phrase: "Read inside one of your files", name: "workspace_parse",
 			description: "Parse one member workspace file (text, CSV, spreadsheet, PDF) into structured content the turn reasons over. Produces content only — never code execution.",
 			parameters: Object.freeze({
 				type: "object",
@@ -98,7 +98,7 @@ export const WORKSPACE_TOOL_CONTRACT = Object.freeze({
 			}),
 		}),
 		workspace_deliver: Object.freeze({
-			name: "workspace_deliver",
+			phrase: "Brought a file to the conversation", name: "workspace_deliver",
 			description: "Deliver one workspace file to the member in conversation: it renders as a file row with view and download. Files always live in the workspace — delivery never copies. The optional project files the delivery under one of the member's projects of record.",
 			parameters: Object.freeze({
 				type: "object",
@@ -121,7 +121,7 @@ export const WEB_TOOL_CONTRACT = Object.freeze({
 	tools: Object.freeze({
 		web_search: Object.freeze({
 			gateKey: "search",
-			name: "web_search",
+			phrase: "Searched the web", name: "web_search",
 			description: "Search the web for <query>. Returns bounded results: titles, links, and snippets.",
 			parameters: Object.freeze({
 				type: "object",
@@ -135,7 +135,7 @@ export const WEB_TOOL_CONTRACT = Object.freeze({
 		}),
 		web_fetch: Object.freeze({
 			gateKey: "fetch",
-			name: "web_fetch",
+			phrase: "Fetched a page from the web", name: "web_fetch",
 			description: "Fetch one URL with a full HTTP request (method, headers, body) and return the bounded response.",
 			parameters: Object.freeze({
 				type: "object",
@@ -151,7 +151,7 @@ export const WEB_TOOL_CONTRACT = Object.freeze({
 		}),
 		web_read: Object.freeze({
 			gateKey: "reader",
-			name: "web_read",
+			phrase: "Read a page from the web", name: "web_read",
 			description: "Load one page (including JavaScript-heavy pages), wait for render, and return its readable content.",
 			parameters: Object.freeze({
 				type: "object",
@@ -172,7 +172,7 @@ export const ARTIFACTS_TOOL_CONTRACT = Object.freeze({
 	tools: Object.freeze({
 		pdf_render: Object.freeze({
 			gateKey: "pdf",
-			name: "pdf_render",
+			phrase: "Created a PDF for you", name: "pdf_render",
 			description: "Compose a PDF document for the member from text or markdown (native) or a rich layout document, landing it in their workspace.",
 			parameters: Object.freeze({
 				type: "object",
@@ -187,7 +187,7 @@ export const ARTIFACTS_TOOL_CONTRACT = Object.freeze({
 		}),
 		image_generate: Object.freeze({
 			gateKey: "image",
-			name: "image_generate",
+			phrase: "Created an image for you", name: "image_generate",
 			description: "Compose an image from a prompt and land it in the member's workspace. When the hub has no image-capable model, the answer says so honestly.",
 			parameters: Object.freeze({
 				type: "object",
@@ -216,7 +216,7 @@ export const JOBS_TOOL_CONTRACT = Object.freeze({
 	methods: Object.freeze(["schedule", "complete", "read"]),
 	tools: Object.freeze({
 		job_schedule: Object.freeze({
-			name: "job_schedule",
+			phrase: "Scheduled a job", name: "job_schedule",
 			description: "Create a scheduled job for the member: a reminder (fires once at a time) or a recurring job (fires on a recurring schedule). Resolve the member's plain-language request into the structured schedule fields below — if a field the member's words do not name is required (a time, a day of the week, an ordinal), ask the member for it and schedule nothing. The member manages their jobs in the jobs panel.",
 			parameters: Object.freeze({
 				type: "object",
@@ -246,7 +246,7 @@ export const JOBS_TOOL_CONTRACT = Object.freeze({
 			}),
 		}),
 		job_complete: Object.freeze({
-			name: "job_complete",
+			phrase: "Marked the job done", name: "job_complete",
 			description: "Mark the scheduled job's run complete through the dedicated completion surface: record its outcome (success or failure) with a short log. Only a scheduled fire that you are running carries an open run.",
 			parameters: Object.freeze({
 				type: "object",
@@ -259,7 +259,7 @@ export const JOBS_TOOL_CONTRACT = Object.freeze({
 			}),
 		}),
 		job_read: Object.freeze({
-			name: "job_read",
+			phrase: "Reviewed your jobs list", name: "job_read",
 			description: "Read your assigned scheduled jobs live from the engine, never memory: with no arguments, list every job assigned to you (title, plain-language schedule, status, next run); with a jobId, read that job's full contract (title, instructions, schedule spec, action, delivery, status, provenance) and its run history. Use it to answer what is on the list, what a job's contract is after an edit, and what a job last did — the same reads the jobs panel serves.",
 			parameters: Object.freeze({
 				type: "object",
@@ -285,13 +285,18 @@ export const TOOL_CONTRACTS = Object.freeze({
 	jobs: JOBS_TOOL_CONTRACT,
 });
 
-/** The contract tools' descriptor bank: name → { gateKey, description, parameters }. */
+/** The contract tools' descriptor bank: name → { gateKey, description, parameters, phrase }.
+ * PORCH-220 (pair 14): the presentation phrase field of record rides each
+ * descriptor beside its parameter schema — the tool activity rows' one
+ * family-language source (the jobs-read exemplar: "Reviewed your jobs
+ * list"). Presentation copy only: it never rides the inference seam's
+ * descriptor projection (the model reads name/description/parameters). */
 export const TOOL_CONTRACT_TOOLS = Object.freeze(
 	Object.fromEntries(
 		Object.values(TOOL_CONTRACTS).flatMap((contract) =>
 			Object.values(contract.tools).map((tool) => [
 				tool.name,
-				{ family: contract.family, gateKey: tool.gateKey ?? contract.gateKey ?? null, description: tool.description, parameters: tool.parameters },
+				{ family: contract.family, gateKey: tool.gateKey ?? contract.gateKey ?? null, description: tool.description, parameters: tool.parameters, phrase: tool.phrase },
 			]),
 		),
 	),
@@ -330,6 +335,10 @@ export function toolContractImplementation(impl) {
 		description: contract.description,
 		parameters: contract.parameters,
 		gateKey: contract.gateKey,
+		// PORCH-220 (pair 14): the presentation phrase rides beside the
+		// schema everywhere the descriptor is projected — the rows' one
+		// family-language source.
+		phrase: contract.phrase,
 		run: impl.run,
 	};
 }
