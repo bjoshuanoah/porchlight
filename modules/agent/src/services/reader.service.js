@@ -82,7 +82,7 @@ export class ReaderService {
 			browser = await this.#launchBrowser(enginePath);
 		} catch (cause) {
 			throw new Error(
-				`The web reader failed to open its engine: ${cause?.message ?? "unknown launch failure"}. Re-run \`porchlight setup\` if the engine's binary is missing, then try again.`,
+				`The web reader failed to open its engine: ${cause?.message ?? "unknown launch failure"}. If the engine's binary is missing, the owner can install it from the Tools surface (Install).`,
 			);
 		}
 		try {
@@ -138,7 +138,7 @@ export class ReaderService {
 		const chromium = await loadChromium();
 		if (!chromium) {
 			throw new Error(
-				"The web reader isn't available on this hub: the headless browser engine (playwright-core) is not installed. Run `porchlight setup` to install it, then try again.",
+				"The web reader isn't available on this hub: the headless browser engine (playwright-core) is not installed — the owner can install it from the Tools surface (Install).",
 			);
 		}
 		return chromium.launch({

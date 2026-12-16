@@ -367,6 +367,12 @@ test("PORCH-200 ac-1: an unprovisioned engine renders the pdf + reader (and work
 		assert.ok(Array.isArray(row.recentActivity));
 	}
 
+	// PORCH-214 ac-10: every family row carries only the dependency stages
+	// that belong to its family — the transcription stage (audio machinery,
+	// the live Dec 16 defect) reads no family row beside the gates and can
+	// never fail the Workspace row again.
+	assert.ok(!families.some((row) => (row.dependency as Json | null)?.dependency === "whisper"), "no family renders the transcription stage's state");
+
 	// An engine install that FAILED (manifest row of record) renders the
 	// failed-with-reason state — nothing claims provisioned at half-landing.
 	saveToolDependencyManifest(world.hub.configDir, {
@@ -455,6 +461,26 @@ test("PORCH-200 ac-3: after a failed engine run the failed-with-reason state sta
 	const jobs = (((read.body.families as Json[]).find((f) => f.toolKey === "jobs")) ?? {}) as Json;
 	assert.equal((jobs.dependency as Json).state, "provisioned", "the provisioned dependency renders provisioned");
 	assert.equal(jobs.runnable, true);
+
+	// PORCH-214 ac-9: the run report matches the landed states — a run that
+	// completes while a failed row stands names it (its manifest reason of
+	// record) instead of a bare success line; the surface's read carries it.
+	const ac9 = await world.call("/api/agent/tool-gates/provision", "POST", { dependency: "scheduler" });
+	assert.equal(ac9.status, 200);
+	await world.hub.provisionService!.settling;
+	const ac9Status = world.hub.provisionService!.status()!;
+	assert.equal(ac9Status.state, "ok", "the scheduler run itself provisioned");
+	assert.deepEqual(
+		ac9Status.failedRows,
+		[{ dependency: "engine", reason: "the headless browser engine could not install: the download is unreachable" }],
+		"the settled report names the standing failure with its cause",
+	);
+	const ac9Read = await world.call("/api/agent/tool-gates");
+	assert.deepEqual(
+		(ac9Read.body.provision as Json).failedRows,
+		[{ dependency: "engine", reason: "the headless browser engine could not install: the download is unreachable" }],
+		"the surface's poll payload carries the still-failed rows",
+	);
 });
 
 test("PORCH-200 ac-5: member sessions refuse the surface read, the gate write, and the provision call", async (t) => {

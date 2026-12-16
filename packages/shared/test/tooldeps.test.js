@@ -22,6 +22,7 @@ import {
   homePaths,
   loadToolDependencyManifest,
   saveToolDependencyManifest,
+  TOOL_DEPENDENCY_CONSUMERS,
   TOOL_DEPENDENCY_NAMES,
   toolDependencyStatus,
 } from "../src/index.js";
@@ -282,4 +283,70 @@ test("tooldeps: a failed whisper download lands its named failed row and setup s
   assert.equal(manifest.whisper.state, "failed");
   assert.match(manifest.whisper.reason, /hf hub unreachable/);
   assert.equal(manifest.engine.state, "ok", "the run still completed for the other dependencies (setup completes, nothing half-lands)");
+});
+
+// ═════════ PORCH-214 reopened (ac-8 / ac-10, the live Dec 16 defects) ═════════
+
+test("tooldeps ac-10: the parsers stage list is exactly the workspace family's spec — a foreign stage never rides the bundle", async () => {
+  const fx = tempHome();
+  const parserStage = [];
+  const row = await ensureToolDependency(fx.paths.root, "parsers", {
+    ...SEAMS(fx),
+    resolveParser: (_from, parserPackage) => {
+      parserStage.push(parserPackage);
+      return join(fx.parserDir, parserPackage);
+    },
+  });
+  assert.equal(row.state, "ok");
+  // The stage list of record (PORCH-I-013 pair 2): xlsx (excel) +
+  // pdf-parse (PDF); CSV and text ride Node's stdlib. The transcription
+  // stage (the live Dec 16 class) belongs to NO family bundle — never here.
+  assert.deepEqual(parserStage, ["xlsx", "pdf-parse"]);
+});
+
+test("tooldeps ac-10: the transcription stage reads no family row beside the gates — it never fails the Workspace row", () => {
+  // The live Dec 16 defect: a failed whisper row rendered ON the Workspace
+  // family row. The consumers map of record no longer maps whisper to any
+  // owner-gate family (its posture renders in-conversation; its repair is
+  // setup + the boot ensure).
+  assert.deepEqual(TOOL_DEPENDENCY_CONSUMERS.whisper, []);
+  assert.ok(!TOOL_DEPENDENCY_CONSUMERS.workspace, "the map is keyed by dependency");
+  assert.deepEqual([...TOOL_DEPENDENCY_NAMES], ["engine", "parsers", "scheduler", "whisper"], "the whisper row keeps its provision machinery");
+});
+
+test("tooldeps ac-8: every landed manifest reason names its cause — none instructs a terminal command", async () => {
+  const fx = tempHome();
+  // Path 1: the hub runtime closure absent (the live Dec 16 rows).
+  const closed = await ensureToolDependencies(fx.paths.root, () => {}, { resolveFrom: join(fx.paths.root, "missing", "index.js") });
+  assert.deepEqual(Object.keys(closed), ["engine", "parsers", "whisper", "scheduler"]);
+  // Path 2: a transitory engine download failure.
+  const engineRow = await ensureToolDependency(fx.paths.root, "engine", {
+    ...SEAMS(fx),
+    run: async () => ({ status: 1, stderr: "download failed: no prebuilt engine bottle" }),
+  });
+  // Path 3: the parser packages missing from the closure.
+  const parsersRow = await ensureToolDependency(fx.paths.root, "parsers", {
+    resolveFrom: fx.serverEntry,
+    resolveRuntime: () => fx.runtimePath,
+    resolveParser: () => { throw new Error("Cannot find module 'xlsx'"); },
+  });
+  // Path 4: the runtime package itself unresolvable.
+  const unresolvable = await ensureToolDependency(fx.paths.root, "parsers", {
+    resolveFrom: fx.serverEntry,
+    resolveRuntime: () => { throw new Error("Cannot find module '@porchlight/agent-runtime'"); },
+  });
+  for (const reason of [closed.engine.reason, closed.parsers.reason, closed.whisper.reason, engineRow.reason, parsersRow.reason, unresolvable.reason]) {
+    assert.match(reason, /.+/);
+    assert.doesNotMatch(reason, /porchlight setup|re-run|run `/, `no command-line instruction renders: ${reason}`);
+  }
+  // The repair path the surface presents is the surface itself: rows the
+  // owner acts on name the Install affordance (the engine row's own
+  // transitory failure already carries its output tail — the row-level
+  // failed state falls back to the Install line).
+  for (const reason of [closed.engine.reason, closed.parsers.reason, parsersRow.reason, unresolvable.reason]) {
+    assert.match(reason, /Install button|Tools surface/, `the surface repair rides the reason: ${reason}`);
+  }
+  // The whisper row's repair of record is the standing machinery (setup +
+  // the boot ensure) — named, never a CLI instruction.
+  assert.match(closed.whisper.reason, /re-provisions it on its next boot/);
 });

@@ -141,6 +141,7 @@ test("owner tool surface: a failed provisioning run lands the failed-with-reason
   const root = mkdtempSync(join(tmpdir(), "porch-tool-surface-fail-"));
   const hub = makeAgentHub({
     admins: ["did:porch:admin"],
+    toolDepsRoot: root,
     provisionToolDependency: async () => {
       saveToolDependencyManifest(root, {
         ...(loadToolDependencyManifest(root) ?? {}),
@@ -163,6 +164,50 @@ test("owner tool surface: a failed provisioning run lands the failed-with-reason
   assert.equal(status.state, "failed");
   assert.match(status.reason, /could not install/);
   assert.equal(status.running, false, "the affordance is free for retry");
+  // ac-9: the failed run's own report names the failure — the manifest of
+  // record read after the run carries the engine row still failed.
+  assert.deepEqual(status.failedRows, [{ dependency: "engine", reason: "the headless browser engine could not install: the download is unreachable" }]);
+});
+
+test("PORCH-214 ac-9: the settled run record names the manifest's still-failed rows — no clean success against a failed row", async () => {
+  const root = mkdtempSync(join(tmpdir(), "porch-tool-surface-ac9-"));
+  // The live Dec 16 layout of record: a previous run left the transcription
+  // stage's row failed (audio machinery, never a workspace parser).
+  saveToolDependencyManifest(root, {
+    whisper: { state: "failed", reason: "the runtime package's transcription stage could not resolve — the hub re-provisions it on its next boot" },
+  });
+  const hub = makeAgentHub({
+    admins: ["did:porch:admin"],
+    toolDepsRoot: root,
+    provisionToolDependency: async (dependency) => {
+      saveToolDependencyManifest(root, {
+        ...(loadToolDependencyManifest(root) ?? {}),
+        [dependency]: { state: "ok", at: "2026-12-16T17:00:00.000Z" },
+      });
+      return { state: "ok", at: "2026-12-16T17:00:00.000Z" };
+    },
+  });
+  const mod = hub.mod;
+  mod.toolProvisionService.run({ actorDid: "did:porch:admin", dependency: "parsers" });
+  await mod.toolProvisionService.settling;
+  let status = mod.toolProvisionService.status();
+  assert.equal(status.state, "ok");
+  assert.deepEqual(
+    status.failedRows,
+    [{ dependency: "whisper", reason: "the runtime package's transcription stage could not resolve — the hub re-provisions it on its next boot" }],
+    "the run report names the standing failure with its cause — never a bare finished line",
+  );
+  // The repair lands (the boot ensure's or a rerun's work): the report
+  // carries no failed rows and the success copy applies.
+  saveToolDependencyManifest(root, {
+    ...(loadToolDependencyManifest(root) ?? {}),
+    whisper: { state: "ok", path: join(root, "models"), at: "2026-12-16T17:05:00.000Z" },
+  });
+  mod.toolProvisionService.run({ actorDid: "did:porch:admin", dependency: "scheduler" });
+  await mod.toolProvisionService.settling;
+  status = mod.toolProvisionService.status();
+  assert.equal(status.state, "ok");
+  assert.deepEqual(status.failedRows, [], "a converged manifest reports no failed rows");
 });
 
 test("owner tool surface: single flight — the second call refuses plainly while the running run completes uncorrupted", async () => {
@@ -207,7 +252,8 @@ test("owner tool surface: unknown dependencies and seam-less hubs refuse with th
     () => noSeamHub.mod.toolProvisionService.run({ actorDid: "did:porch:admin", dependency: "engine" }),
     (error) => {
       assert.equal(error.code, "E_PROVISION_UNAVAILABLE");
-      assert.match(error.message, /run `porchlight setup` to provision/);
+      assert.match(error.message, /provisioning seam is not wired/);
+      assert.doesNotMatch(error.message, /porchlight setup|re-run/, "no reason text ever instructs a terminal command (PORCH-214 ac-8)");
       assert.equal(noSeamHub.mod.toolProvisionService.status(), null, "a run never started — the status stays null");
       return true;
     },

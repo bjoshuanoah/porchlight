@@ -73,13 +73,24 @@ export function latestActivityLine(row) {
 
 /** The provisioning-run status line beside the rows (the poll's read):
  * running names the dependency, a settled run names the outcome, idle
- * renders nothing. */
+ * renders nothing. PORCH-214 ac-9: no finished/success line renders while
+ * a failed row stands — the report names the still-failed rows' causes
+ * (the hub reads them from the manifest of record after the run); success
+ * copy renders only when nothing failed. */
 export function provisionStatusLine(provision) {
 	const run = provision ?? null;
 	if (!run) return null;
 	if (run.running === true) return `Provisioning ${run.dependency}… this can take a couple of minutes; the families flip live when it lands.`;
-	if (run.state === "ok") return `Provisioning ${run.dependency} finished ${familyTimeCopy(run.finishedAt)} — the affected families are live on the next read.`;
-	return `Provisioning ${run.dependency} failed: ${run.reason ?? "the run did not land."} Install again to retry.`;
+	if (run.state !== "ok") return `Provisioning ${run.dependency} failed: ${run.reason ?? "the run did not land."} Install again to retry.`;
+	const stillFailed = (Array.isArray(run.failedRows) ? run.failedRows : [])
+		.filter((failedRow) => typeof failedRow?.dependency === "string" && failedRow.dependency.length > 0);
+	if (stillFailed.length > 0) {
+		const named = stillFailed
+			.map((failedRow) => `${failedRow.dependency} — ${failedRow.reason ?? "the cause is not available"}`)
+			.join("; ");
+		return `Provisioning ${run.dependency} finished ${familyTimeCopy(run.finishedAt)}, but not everything is provisioned yet — still failed: ${named}.`;
+	}
+	return `Provisioning ${run.dependency} finished ${familyTimeCopy(run.finishedAt)} — the affected families are live on the next read.`;
 }
 
 /** The date rendering of record for stamps (the hub's UTC stamp in plain

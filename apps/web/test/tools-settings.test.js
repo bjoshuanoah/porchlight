@@ -37,7 +37,7 @@ const missingRow = (extra = {}) => ({
 	enabled: true,
 	runnable: false,
 	capabilityLine: "Composes text and rich-layout documents as PDFs into the workspace.",
-	dependency: { dependency: "engine", state: "missing", reason: "the headless browser engine has not been provisioned yet — run `porchlight setup`, or use the Install button on the Tools surface.", installedAt: null },
+	dependency: { dependency: "engine", state: "missing", reason: "the headless browser engine has not been provisioned yet — use the Install button on the Tools surface.", installedAt: null },
 	recentActivity: [],
 	...extra,
 });
@@ -113,6 +113,41 @@ test("the provisioning status copy names the run, the live flip, and the failure
 	assert.match(failed, /the engine could not install/);
 	assert.match(failed, /Install again to retry/);
 	assert.equal(provisionStatusLine(null), null, "an idle hub renders no provisioning line");
+});
+
+test("PORCH-214 ac-9: no finished/success line renders while a failed row stands — the report names the failures", () => {
+	// The live Dec 16 case of record: a finished announcement beside a
+	// failed family. With failed rows standing, the run report names them
+	// with their causes and never claims the families are live.
+	const mixed = provisionStatusLine({
+		dependency: "parsers",
+		running: false,
+		state: "ok",
+		finishedAt: "2026-12-16T16:25:00.000Z",
+		failedRows: [
+			{ dependency: "whisper", reason: "the runtime package's transcription stage could not resolve — the hub re-provisions it on its next boot" },
+		],
+	});
+	assert.match(mixed, /still failed: whisper — the runtime package's transcription stage could not resolve/);
+	assert.doesNotMatch(mixed, /the affected families are live/, "no success line against a failed row");
+	assert.doesNotMatch(mixed, /porchlight|re-run|terminal/, "no command-line instruction renders anywhere");
+	// A run whose touched row failed keeps the failure line — never a
+	// finished announcement.
+	const touchedFailed = provisionStatusLine({
+		dependency: "engine",
+		running: false,
+		state: "failed",
+		reason: "the headless browser engine could not install (exit 1): download failed",
+		failedRows: [{ dependency: "engine", reason: "the headless browser engine could not install (exit 1): download failed" }],
+	});
+	assert.match(touchedFailed, /Provisioning engine failed/);
+	assert.doesNotMatch(touchedFailed, /finished/, "a failed run never announces finished");
+	// Missing/empty failedRows (an older hub or an unresolvable manifest)
+	// keeps the honest success line — nothing invented.
+	const clean = provisionStatusLine({ dependency: "parsers", running: false, state: "ok", finishedAt: "2026-12-16T17:00:00.000Z" });
+	assert.match(clean, /the affected families are live on the next read/);
+	const noRows = provisionStatusLine({ dependency: "parsers", running: false, state: "ok", finishedAt: "2026-12-16T17:00:00.000Z", failedRows: [] });
+	assert.match(noRows, /the affected families are live on the next read/);
 });
 
 test("the Install affordance targets the FAMILY'S dependency key, never the family key", () => {

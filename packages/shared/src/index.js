@@ -423,8 +423,15 @@ export const TOOL_DEPENDENCY_CONSUMERS = Object.freeze({
   parsers: ["workspace"],
   scheduler: ["jobs"],
   // PORCH-218: the member audio attachment's transcription stage — the
-  // whisper-class local model the hub's media intake rides.
-  whisper: ["workspace"],
+  // whisper-class local model the hub's media intake rides, gated by its own
+  // manifest row. PORCH-214 ac-10 (the live Dec 16 defect): transcription is
+  // audio-event machinery (PORCH-I-009), never a workspace parser — it reads
+  // NO family row beside the gates and never fails one (the workspace row
+  // carries only the stages that belong to the workspace family). Its
+  // posture renders in-conversation through the TranscriptionService, and
+  // its repair is the standing machinery of record: setup and every boot's
+  // idempotent ensure re-provision the row.
+  whisper: [],
 });
 
 /* PORCH-200: runtime-setup provisioning of the tools' dependencies — the
@@ -442,6 +449,13 @@ const ENGINE_MARKER = "chrome-headless-shell";
  * no sidecars). Resolved as ENTRY specifiers, never `…/package.json`
  * subpaths: pdf-parse's exports map carries no package.json subpath, so the
  * manifest-subpath resolution would false-miss a present closure.
+ *
+ * The stage list of record is exactly the workspace family's dependency set
+ * per PORCH-I-013 pair 2: xlsx (excel) + pdf-parse (PDF) here; CSV and text
+ * ride Node's stdlib (no package). A stage belonging to another family —
+ * the live class was the transcription stage resolving inside this set and
+ * failing the Workspace row (PORCH-214 ac-10, Dec 16) — never rides this
+ * bundle; the transcription stage has its own dependency row.
  */
 const PARSER_PACKAGES = ["xlsx", "pdf-parse"];
 
@@ -710,7 +724,7 @@ async function ensureToolDependencyUnlocked(root, dependency, seams = {}) {
   } catch {
     return save(manifest, record, {
       state: dependency === "engine" ? "failed" : "missing",
-      reason: "the runtime package could not resolve from the hub's install closure — re-run `porchlight setup`",
+      reason: "the runtime package could not resolve from the hub's install closure — use the Install button on the Tools surface to retry",
       ...(dependency === "engine" ? {} : { path: null }),
     }, root);
   }
@@ -730,7 +744,7 @@ async function ensureToolDependencyUnlocked(root, dependency, seams = {}) {
       log(`parsers: ${failures.join(", ")} missing from the runtime install closure`);
       return save(manifest, record, {
         state: "missing",
-        reason: "the workspace's parser package(s) of record are missing from the hub's install closure — re-run `porchlight setup`.",
+        reason: "the workspace's parser package(s) of record are missing from the hub's install closure — use the Install button on the Tools surface to retry",
         path: runtimeModule,
       }, root);
     }
@@ -806,9 +820,9 @@ export async function ensureToolDependencies(root, logger = () => {}, seams = {}
     const now = new Date().toISOString();
     const landed = saveToolDependencyManifest(root, {
       ...manifest,
-      engine: { state: "failed", reason: "the hub runtime's install closure is not present yet — re-run `porchlight setup` after the hub lands", at: now },
-      parsers: { state: "failed", reason: "the runtime package's parse seam could not resolve — re-run `porchlight setup`", at: now },
-      whisper: { state: "failed", reason: "the runtime package's transcription stage could not resolve — re-run `porchlight setup`", at: now },
+      engine: { state: "failed", reason: "the hub runtime's install closure is not present yet — use the Install button on the Tools surface to retry once the hub lands", at: now },
+      parsers: { state: "failed", reason: "the runtime package's parse seam could not resolve — use the Install button on the Tools surface to retry", at: now },
+      whisper: { state: "failed", reason: "the runtime package's transcription stage could not resolve — the hub re-provisions it on its next boot", at: now },
       scheduler: { state: "ok", at: now },
     });
     log("tool dependency provisioning refused: the hub runtime is not installed yet — run `porchlight setup` again after the hub's npm install lands");
