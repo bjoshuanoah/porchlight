@@ -24,11 +24,17 @@ function identityConnection(active) {
 // ride the authorized-GET pattern of record (identity/avatars
 // loadAvatarRendition's shape: bearer in the header, bytes as a blob,
 // refusals parsed and thrown named).
+// PORCH-225: the bytes fetch joins the /api mount the same way api.js's
+// attempt() composes every other call (the bare path fell outside the
+// hub's /api reserved class, so the static/SPA fallback answered
+// index.html with a 200 — the view face opened the app's boot lantern
+// instead of the file, and the download face saved the shell's bytes).
 async function authorizedBlob(connection, path) {
   const base = new URL(connection.url || window.location.origin);
+  const target = new URL(`/api/${path.replace(/^\/+/, "")}`, base);
   let response;
   try {
-    response = await fetch(new URL(path, base), {
+    response = await fetch(target, {
       headers: { ...(connection.token ? { authorization: `Bearer ${connection.token}` } : {}) },
     });
   } catch (cause) {

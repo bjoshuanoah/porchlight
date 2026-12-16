@@ -11,6 +11,7 @@
 //   WS jobs:subscribe → jobs-event                       (jobs.job.created / run envelopes fan out to the owner only)
 //   WS workspace:subscribe → workspace-event             (one change envelope per jailed write/delete)
 //   GET    /api/agent/me/workspace/mirror                (the workspace panel's browser)
+//   GET    /api/agent/me/workspace/file?path=&mode=      (the open/download serving route — PORCH-225)
 //   POST   /api/agent/me/workspace/files                 (the intake write → the live change)
 import test from "node:test";
 import { spawn, execFile } from "node:child_process";
@@ -444,6 +445,7 @@ test("agent jobs drawer + workspace panel, deployed-hub stage 2: every client ro
     const wsChannel = await runStep("workspace:subscribe (verified channel)", subscribeFamily(base, port, memberIdentityToken, "workspace", "did"));
     t.after(() => wsChannel.socket.close());
     const expectedChange = nextEnvelope(wsChannel.socket, "workspace-event");
+    let planPath = null;
     await runStep("POST /api/agent/me/workspace/files (the intake write, the PORCH-218 binary lane at a real size)", (async () => {
       // Raw file bytes + headers — the exact wire shape the member chat
       // composer sends (never base64-in-JSON, which 413'd real files). A
@@ -462,6 +464,7 @@ test("agent jobs drawer + workspace panel, deployed-hub stage 2: every client ro
       const body = await res.json();
       assert.equal(res.status, 200, JSON.stringify(body));
       assert.equal(body.file?.name, "plan.txt");
+      planPath = body.file?.path;
     })());
     const change = await expectedChange;
     assert.equal(change.type, "workspace.change");
@@ -528,6 +531,42 @@ test("agent jobs drawer + workspace panel, deployed-hub stage 2: every client ro
     const mirror = await runStep("GET /api/agent/me/workspace/mirror", memberCall("/api/agent/me/workspace/mirror"));
     assert.equal(mirror.status, 200, JSON.stringify(mirror.body));
     assert.ok(JSON.stringify(mirror.body).includes("plan.txt"), "the live change renders in the mirror of record");
+
+    // ── PORCH-225: the open/download face's serving route, re-verified ──
+    // The member workspace's open and download both ride this ONE route
+    // (GET /api/agent/me/workspace/file?path=&mode=). The defect Brian hit
+    // lived client-side (the fetch that skipped the /api join), and its
+    // symptom was the SPA shell standing in for the file — the blank app
+    // surface with the loading lantern. This step proves the route itself
+    // never serves shell bytes and that both modes resolve honestly.
+    await runStep("GET /api/agent/me/workspace/file (view serves the file's bytes inline; download serves the attachment disposition)", (async () => {
+      const view = await fetch(`${base}/api/agent/me/workspace/file?path=${encodeURIComponent(planPath)}&mode=view`, {
+        headers: { authorization: `Bearer ${memberIdentityToken}` },
+      });
+      const viewBytes = Buffer.from(await view.arrayBuffer());
+      assert.equal(view.status, 200, `view: ${view.status}`);
+      assert.notEqual(viewBytes.subarray(0, 15).toString("utf8"), "<!doctype html>", "the SPA shell never substitutes for the file's bytes");
+      assert.equal(view.headers.get("content-type")?.startsWith("text/plain"), true, "the view face serves the file's own content type");
+      assert.equal(view.headers.get("content-disposition"), "inline; filename*=UTF-8''plan.txt", "the view face serves inline");
+      const download = await fetch(`${base}/api/agent/me/workspace/file?path=${encodeURIComponent(planPath)}&mode=download`, {
+        headers: { authorization: `Bearer ${memberIdentityToken}` },
+      });
+      const downloadBytes = Buffer.from(await download.arrayBuffer());
+      assert.equal(download.status, 200, `download: ${download.status}`);
+      assert.deepEqual(downloadBytes.length, viewBytes.length, "download serves the same real bytes view serves");
+      assert.match(download.headers.get("content-disposition") ?? "", /^attachment;/, "the download face serves the attachment disposition — a real download, never a navigation");
+      // Unauthorized reads refuse on the deployed hub (the fail-closed carry).
+      const anonymous = await fetch(`${base}/api/agent/me/workspace/file?path=${encodeURIComponent(planPath)}&mode=view`);
+      assert.equal(anonymous.status, 401, `anonymous: ${anonymous.status}`);
+      // A path outside the member's own workspace resolves nothing (the
+      // jail carries: the escaped path refuses E_WORKSPACE_PATH_ESCAPED).
+      const escaped = await fetch(`${base}/api/agent/me/workspace/file?path=${encodeURIComponent("../outside/x")}&mode=view`, {
+        headers: { authorization: `Bearer ${memberIdentityToken}` },
+      });
+      const escapedBody = await escaped.json();
+      assert.equal(escaped.status, 400, `escaped path: ${escaped.status} ${JSON.stringify(escapedBody)}`);
+      assert.equal(escapedBody.code, "E_WORKSPACE_PATH_ESCAPED", "the escaped path fails closed at the jail");
+    })());
 
     await runStep("GET /api/jobs/:jobId/runs", (async () => {
       const runs = await memberCall(`/api/jobs/${jobId}/runs`);
