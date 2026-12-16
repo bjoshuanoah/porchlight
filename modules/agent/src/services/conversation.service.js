@@ -543,7 +543,7 @@ export class ConversationService {
    * the hold lands the scheduler's own audited failure row.
    * @returns {Promise<{turnId: string, session: string, answer: object | null, user: null, provenance: object, toolsUsed: string[], toolEntries: object[], trigger: object}>}
    */
-  async scheduledTurn({ did, jobId, conversationId = null, instruction, firedAt = null } = {}) {
+  async scheduledTurn({ did, jobId, conversationId = null, instruction, firedAt = null, jobKind = null, schedule = null, action = null } = {}) {
     if (typeof did !== "string" || did.length === 0) {
       return fail("E_VALIDATION", "Every scheduled fire names its member.");
     }
@@ -560,11 +560,17 @@ export class ConversationService {
     this.#requireStore();
     const sid = await this.#resolveSession(did, conversationId ?? undefined);
     const trigger = {
-      source: "member-jobs-scheduler",
+      source: "jobs-engine",
       jobId: jobId.trim(),
       conversationId: sid,
       instruction: instruction.trim(),
       ...(typeof firedAt === "string" && firedAt.trim() ? { firedAt: firedAt.trim() } : {}),
+      // PORCH-201: the fired job's kind, schedule, and action ride the
+      // envelope's provenance (job kind + schedule readable in-turn, so the
+      // agent never disowns the fire) — carried when the engine carries them.
+      ...(typeof jobKind === "string" && jobKind.trim() ? { jobKind: jobKind.trim() } : {}),
+      ...(schedule != null && typeof schedule === "object" && !Array.isArray(schedule) ? { schedule } : {}),
+      ...(action != null && typeof action === "object" && !Array.isArray(action) ? { action } : {}),
     };
     const pending = (this.#pending.get(did) ?? Promise.resolve()).catch(() => {});
     const result = pending.then(() => this.#runTurn({ did, session: sid, onEvent: null, trigger }));

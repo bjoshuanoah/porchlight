@@ -130,6 +130,9 @@ test("the trigger envelope rides invisibly — no member entry, provenance bound
 			jobId: "job_test-1",
 			conversationId: "cv_evening",
 			instruction: "Deliver the member's scheduled bins reminder plainly",
+			jobKind: "scheduled",
+			schedule: { tz: "America/New_York", spec: { class: "reminder" }, nextRunAt: "2026-12-14T18:30:00.000Z" },
+			action: { type: "reminder", payload: { message: "bins out" } },
 		},
 		session: "cv_evening",
 	});
@@ -144,14 +147,23 @@ test("the trigger envelope rides invisibly — no member entry, provenance bound
 	);
 	assert.ok(!entries.some((e) => String(e.text).includes("Deliver the member's scheduled bins reminder")), "the instruction renders nowhere");
 	// The structured envelope rode the invisible system composition with
-	// its provenance of record (job id + originating conversation id).
+	// its provenance of record (job id + originating conversation id). The
+	// fired job's kind and structured schedule ride the envelope too
+	// (PORCH-201: provenance readable in-turn, so the agent never disowns).
 	assert.match(sawSystem, /Scheduled-job trigger envelope/);
 	assert.match(sawSystem, /job_test-1/);
 	assert.match(sawSystem, /cv_evening/);
+	assert.match(sawSystem, /"jobKind":"scheduled"/);
+	assert.match(sawSystem, /America\/New_York/);
 	// text and trigger never ride one turn; one of them is required.
 	await assert.rejects(() => entity.runTurn({ text: "hi", trigger: { jobId: "j", instruction: "x" }, session: "cv_evening" }), /mutually exclusive/);
 	await assert.rejects(() => entity.runTurn({ session: "cv_evening" }), /text required/);
 	await assert.rejects(() => entity.runTurn({ trigger: { instruction: "without a job id" }, session: "cv_evening" }), /jobId/);
+	// A carried provenance field rides its own shape — a schedule blob or a
+	// kindless action refuses rather than smuggling a fake string.
+	await assert.rejects(() => entity.runTurn({ trigger: { jobId: "j", instruction: "x", schedule: "every hour" }, session: "cv_evening" }), /schedule/);
+	await assert.rejects(() => entity.runTurn({ trigger: { jobId: "j", instruction: "x", action: "bins" }, session: "cv_evening" }), /action/);
+	await assert.rejects(() => entity.runTurn({ trigger: { jobId: "j", instruction: "x", jobKind: "   " }, session: "cv_evening" }), /jobKind/);
 });
 
 test("a tool error lands as the refused tool outcome, and the loop settles", async () => {

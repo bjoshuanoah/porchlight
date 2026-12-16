@@ -81,6 +81,17 @@ export function fakeMigrationStore(seed: Record<string, Row[]> = {}) {
       async countDocuments(filter: Row = {}) {
         return rows.filter((row) => matchesFilter(row, filter)).length;
       },
+      async deleteMany(filter: Row = {}) {
+        const kept: Row[] = [];
+        let deleted = 0;
+        for (const row of rows) {
+          if (matchesFilter(row, filter)) deleted += 1;
+          else kept.push(row);
+        }
+        rows.length = 0;
+        rows.push(...kept);
+        return { deletedCount: deleted };
+      },
     };
   };
   return {

@@ -72,6 +72,9 @@ export interface MigrationCollectionLike {
     update: MigrationWrite,
   ): Promise<{ matchedCount: number; modifiedCount: number }>;
   countDocuments(filter?: Record<string, unknown>): Promise<number>;
+  /** The cutover steps' collection retirement (member_jobs → jobs): the step
+   *  deletes its in-place source only after the faithful copy completed. */
+  deleteMany(filter?: Record<string, unknown>): Promise<{ deletedCount: number }>;
 }
 
 export interface MigrationStore {

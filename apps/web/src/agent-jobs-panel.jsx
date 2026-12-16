@@ -15,17 +15,18 @@ import PauseOutlined from "@mui/icons-material/PauseOutlined";
 import PlayArrowOutlined from "@mui/icons-material/PlayArrowOutlined";
 import EditOutlined from "@mui/icons-material/EditOutlined";
 import DeleteOutlineOutlined from "@mui/icons-material/DeleteOutlineOutlined";
-import { jobsIsEmpty, kindCopy, nextRunCopy, whenCopy, jobEditRefusal } from "./agent-jobs.js";
+import { jobsIsEmpty, nextRunCopy, whenCopy, jobEditRefusal, scheduleSpecText } from "./agent-jobs.js";
 
-/** One job row: what (the prompt), when (the schedule in plain language
- * with the zone it rides), next run (the stored stamp), and the three
- * management affordances — pause/resume, edit, delete. */
+/** One job row: what (the title), when (the engine's plain-language
+ * schedule readback and the row's own status), next run (the stored
+ * stamp), and the three management affordances — pause/resume, edit,
+ * delete. */
 function JobsRow({ row, busy, onToggle, onEdit, onDelete }) {
   const editing = busy?.editing === row.jobId;
   const [draft, setDraft] = useState(null);
   const [draftError, setDraftError] = useState("");
   const startEdit = () => {
-    setDraft({ prompt: row.prompt, schedule: row.schedule });
+    setDraft({ instructions: row.instructions ?? "", schedule: scheduleSpecText(row) });
     setDraftError("");
     onEdit?.(row.jobId, null);
   };
@@ -36,7 +37,7 @@ function JobsRow({ row, busy, onToggle, onEdit, onDelete }) {
       return;
     }
     try {
-      await onEdit?.(row.jobId, { prompt: draft.prompt, schedule: draft.schedule });
+      await onEdit?.(row.jobId, { instructions: draft.instructions, schedule: draft.schedule });
       setDraft(null);
       setDraftError("");
     } catch (failure) {
@@ -49,13 +50,13 @@ function JobsRow({ row, busy, onToggle, onEdit, onDelete }) {
       <Stack direction="row" spacing={1} alignItems="flex-start" sx={{ minWidth: 0 }}>
         <Box sx={{ flex: 1, minWidth: 0 }}>
           <Typography variant="body2" sx={{ fontWeight: 600, color: row.active ? "text.primary" : "text.secondary" }}>
-            {row.prompt}
+            {row.title}
           </Typography>
           <Typography variant="caption" sx={{ display: "block", color: "text.secondary" }}>
-            {kindCopy(row.kind)} · {whenCopy(row)}
+            {whenCopy(row)}
           </Typography>
           <Typography variant="caption" sx={{ display: "block", color: row.active ? "text.secondary" : "text.disabled" }} data-testid="jobs-row-next">
-            {row.active ? "Next: " : ""}{nextRunCopy(row)}
+            {row.active && !row.consumedAt ? "Next: " : ""}{nextRunCopy(row)}
           </Typography>
         </Box>
         <Stack direction="row" spacing={0.5} sx={{ flexShrink: 0 }}>
@@ -87,13 +88,13 @@ function JobsRow({ row, busy, onToggle, onEdit, onDelete }) {
           <TextField
             size="small"
             label="What your agent runs"
-            value={draft.prompt}
+            value={draft.instructions}
             multiline
-            onChange={(event) => setDraft({ ...draft, prompt: event.target.value })}
+            onChange={(event) => setDraft({ ...draft, instructions: event.target.value })}
           />
           <TextField
             size="small"
-            label={row.kind === "reminder" ? "When (YYYY-MM-DDTHH:mm)" : "Every N hours / daily at HH:MM / weekly at HH:MM on day"}
+            label="Every N hours / daily at HH:MM / weekly at HH:MM on day / the 4th Fri of each month at HH:MM / YYYY-MM-DDTHH:mm"
             value={draft.schedule}
             onChange={(event) => setDraft({ ...draft, schedule: event.target.value })}
           />

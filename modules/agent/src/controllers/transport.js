@@ -66,6 +66,10 @@ const STATUS_BY_CODE = {
   E_JOB_SCHEDULE_INVALID: 400,
   E_JOB_TIMEZONE_INVALID: 400,
   E_JOB_BODY: 400,
+  // PORCH-201: the completion surface's vocabulary — completing a fire with
+  // no open run (not a scheduled fire you are running) resolves nothing, a
+  // 404 in plain language, never 200.
+  E_RUN_NOT_FOUND: 404,
   // PORCH-200: the owner Tools surface's provisioning vocabulary — an
   // unknown dependency is a 400 in plain language, a run already in
   // flight is a 409 (single flight, the running run completes), and the

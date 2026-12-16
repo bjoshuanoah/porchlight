@@ -765,8 +765,12 @@ declare module "@porchlight/agent-runtime" {
 		list(context?: { memberId?: string; sessionId?: string | null } | null): Promise<Array<{ name: string; description?: string; parameters?: object; gateKey?: string | null }>>;
 		execute(name: string, args?: unknown, authority?: { memberId: string; scopes: string[]; sessionId?: string | null }): Promise<unknown>;
 	}
-	export class MapBackend {
+	export class MapBackend implements KeyValueBackend {
 		constructor(seed?: Map<string, string>);
+		get(key: string): Promise<unknown>;
+		set(key: string, value: unknown): Promise<unknown>;
+		delete(key: string): Promise<unknown>;
+		list(prefix: string): Promise<Array<{ key: string; value: unknown }>>;
 	}
 	export interface RuntimeEntity {
 		runTurn(input: { text: string; topic?: string; maxToolTurns?: number }): Promise<{ text: string; provenance: object; toolsUsed: string[] }>;
@@ -784,6 +788,81 @@ declare module "@porchlight/agent-runtime" {
 		});
 		agentFor(memberId: string): RuntimeEntity;
 	}
+}
+
+declare module "@porchlight/jobs" {
+  /** PORCH-201: the jobs engine's live-event envelope (the socket channel's payload). */
+  export interface JobsEventEnvelope {
+    type: "jobs.job.created" | "jobs.job.updated" | "jobs.job.removed" | "jobs.run.fired" | "jobs.run.settled";
+    ownerId: string;
+    houseId?: string | null;
+    jobId?: string;
+    job?: Record<string, unknown>;
+    runId?: string;
+    firedAt?: string;
+    outcome?: string | null;
+  }
+  /** PORCH-201: the ONE shared job engine's services of record (plain-JS, typed once at the hub boundary). */
+  export interface JobEngineServiceLike {
+    createJob(input: {
+      ownerId: string;
+      networkId?: string | null;
+      houseId?: string | null;
+      title?: string | null;
+      instructions?: string | null;
+      kind?: "scheduled" | "event";
+      action?: { type: string; payload?: Record<string, unknown> } | string | null;
+      schedule?: { spec: string; tz?: string | null } | string | null;
+      timezone?: string | null;
+      trigger?: Record<string, unknown> | null;
+      delivery?: Record<string, unknown> | null;
+      conversationId?: string | null;
+      via?: string | null;
+      createdAgentRefs?: string[];
+    }): Promise<{ job: Record<string, unknown> }>;
+    updateJob(input: { actorDid: string; jobId: string; title?: string | null; instructions?: string | null; schedule?: string | null; timezone?: string | null; delivery?: Record<string, unknown> | null; active?: boolean | null }): Promise<{ job: Record<string, unknown> }>;
+    removeJob(input: { actorDid: string; jobId: string }): Promise<{ deleted: true }>;
+    getJob(input: { actorDid: string; jobId: string }): Promise<{ job: Record<string, unknown>; projection: Record<string, unknown> }>;
+    listJobs(actorDid: string): Promise<Array<Record<string, unknown>>>;
+    listRuns(input: { actorDid: string; jobId: string; limit?: number | string; offset?: number | string; day?: string | null }): Promise<{ runs: Array<Record<string, unknown>>; total: number; limit: number; offset: number }>;
+    recordCompletion(input: { memberId: string; jobId: string; outcome: "success" | "failure"; log?: string | null; actorAgentRef?: string | null }): Promise<{ run: Record<string, unknown> }>;
+    tick(nowInput?: string | number | null): Promise<{ fired: number; skipped: number; held: string | null }>;
+    start(): void;
+    stop(): void;
+    bindFire(fire: (job: Record<string, unknown>) => Promise<object>): void;
+    /** The bound fire seam (the agent assembly's trigger-envelope wire — the only writer). */
+    fire: ((job: Record<string, unknown>) => Promise<object>) | null;
+    fireEvent(input: { jobId: string; event?: Record<string, unknown> | null }): Promise<{ fired: true }>;
+    readonly now: () => string;
+  }
+  /** PORCH-201: the jobs audit trail of record (rows _id-prefixed "jaudit_" in "job_audit"). */
+  export interface JobsAuditServiceLike {
+    record(input: { type: string; actorIdentityRef?: string | null; detail?: Record<string, unknown>; outcome?: string }): Promise<Record<string, unknown>>;
+    list(input?: { limit?: number; offset?: number }): Promise<Array<Record<string, unknown>>>;
+  }
+  /** The assembled jobs module's surface of record (what the hub injects into the agent and mounts). */
+  export interface JobsModuleSurface {
+    engine: JobEngineServiceLike;
+    audit: JobsAuditServiceLike;
+    controllers: unknown;
+    api: import("express").Router;
+  }
+  export const jobModels: unknown;
+  export function assembleJobsModule(
+    store: { collection(name: string): unknown },
+    options?: {
+      now?: () => string;
+      /** The device-bound identity verifier (the agent REST surface's seam). */
+      verifySession: (token: string | null) => Promise<{ did: string } | null>;
+      log?: ((line: string) => void) | null;
+      networkId?: string | null;
+      /** The owner tool gates (family "jobs"); a thunk defers to the agent module's gate service — resolved live per check. */
+      gates?: { enabled: (key: string) => Promise<boolean> } | (() => { enabled: (key: string) => Promise<boolean> } | null | undefined);
+      fire?: ((job: Record<string, unknown>) => Promise<object>) | null;
+      /** The live-events seam: the hub's job channel registry fan-out closure. */
+      emit?: ((envelope: JobsEventEnvelope) => void) | null;
+    },
+  ): JobsModuleSurface;
 }
 
 declare module "@porchlight/agent" {
@@ -843,6 +922,8 @@ declare module "@porchlight/agent" {
       toolDepsRoot?: string | null;
       /** PORCH-191: the reader's engine launch seam (tests inject their own browser). */
       readerLaunch?: () => Promise<object>;
+      /** PORCH-201: the assembled @porchlight/jobs surface the hub injects — the fire wire, the job tools, and the ONE engine ride it. */
+      jobs?: import("@porchlight/jobs").JobsModuleSurface;
       now?: () => string;
     },
   ): AgentModuleServices;
@@ -884,15 +965,10 @@ declare module "@porchlight/agent" {
       createConversation(did: string, options?: { label?: string | null }): Promise<{ agent: unknown; conversation: { id: string; label: string | null; updatedAt: string } }>;
       renameConversation(did: string, sessionId: string, label: string): Promise<{ agent: unknown; conversation: { id: string; label: string | null; updatedAt: string } }>;
       /** PORCH-194: the scheduled-fire seam of record (the trigger envelope — never a member message; the reply lands in the originating conversation). */
-      scheduledTurn(input: { did: string; jobId: string; conversationId?: string | null; instruction: string; firedAt?: string | null }): Promise<{ turnId: string; session: string; user: null; answer: object | null; provenance: { provider: string; providerClass: string; modelId: string | null; at: string }; toolsUsed: string[]; toolEntries: Array<object>; trigger: object }>;
+      scheduledTurn(input: { did: string; jobId: string; conversationId?: string | null; instruction: string; firedAt?: string | null; jobKind?: string | null; schedule?: object | null; action?: object | null }): Promise<{ turnId: string; session: string; user: null; answer: object | null; provenance: { provider: string; providerClass: string; modelId: string | null; at: string }; toolsUsed: string[]; toolEntries: Array<object>; trigger: object }>;
     };
-    /** PORCH-194: the scheduled-jobs machinery (the in-process scheduler + the member's jobs of record). */
-    jobsService: {
-      list(did: string): Promise<Array<Record<string, unknown>>>;
-      tick(nowInput?: string | number | null): Promise<{ fired: number; skipped: number; held: string | null }>;
-      start(): void;
-      stop(): void;
-    };
+    /** PORCH-201: the injected @porchlight/jobs surface — the ONE jobs engine of record rides it (the hub's scheduler holder is its engine; null when the hub serves no jobs engine). */
+    jobsSurface: import("@porchlight/jobs").JobsModuleSurface | null;
     /** The profile-routed inference seam consumer (composition seam 1). */
     createProfileInference(input: { providers?: Record<string, { name: string; providerClass: string; complete(r: object): Promise<object> }>; log?: (memberId: string, line: string) => void }): unknown;
     /** PORCH-149: the MCP-for-the-home registry (null without homeSurface). */

@@ -73,6 +73,10 @@ export function mongoMigrationStore(db: Db): MigrationStore {
         async countDocuments(filter: Record<string, unknown> = {}) {
           return await raw.countDocuments(filter as Filter<Document>);
         },
+        async deleteMany(filter: Record<string, unknown> = {}) {
+          const result = await raw.deleteMany(filter as Filter<Document>);
+          return { deletedCount: result.deletedCount };
+        },
       };
     },
   };

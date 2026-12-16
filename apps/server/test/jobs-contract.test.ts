@@ -4,42 +4,83 @@ import { sign, generateKeyPairSync } from "node:crypto";
 import type { KeyObject } from "node:crypto";
 import { DEFAULT_CONFIG, createMemoryStore, normalizeConfig } from "@porchlight/shared";
 import { MapBackend } from "@porchlight/agent-runtime";
-import { assembleAgentModule } from "@porchlight/agent";
-import { assembleHomeModule } from "@porchlight/home";
+import { io as ioClient, type Socket } from "socket.io-client";
+import type { JobEngineServiceLike, JobsEventEnvelope } from "@porchlight/jobs";
 import { BootstrapService } from "../src/services/bootstrap.service.js";
 import { createServer } from "../src/router.js";
+import { attachRealtimeGateway } from "../src/realtime-gateway.js";
+import { createJobChannelRegistry } from "../src/jobs-channel.js";
+import { JOBS_ENGINE_CUTOVER_V2 } from "../src/services/migrations/jobs-engine-cutover.migration.js";
+import { fakeMigrationStore, type Row } from "./helpers/migration-store.js";
 import type { Probe } from "../src/dependencies.js";
 
 /**
- * PORCH-194 driving contract (PORCH-I-013 pair 6): the scheduled-jobs
- * family over the running hub — the reminder landing as an agent message
- * interpreted in the member's browser timezone, the recurring job firing
- * FRESH work with live tool use under the member's assigned profile and
- * the delegation law, the jobs tab's member-scoped management vertical,
- * the missed-run skip-forward law (zero catch-up), and the scope-loss
- * plain refusal in the job's own turn — every part audited.
+ * PORCH-201 driving contract: the hub's ONE jobs engine over the running
+ * hub — the member-scoped /api/jobs vertical (the drawer + Automations'
+ * shared REST surface), the ONE scheduler of record (the engine assembled
+ * into the agent IS app.agentJobsScheduler; the old member_jobs collection
+ * and scheduler shape are gone), and the fired job's trigger riding the
+ * scheduled turn (the reply lands in the originating conversation with NO
+ * member input, the run verdict read back through the REST run history).
+ * The live jobs:subscribe socket family carries the engine's emit envelopes.
  */
 
 interface Json { [key: string]: unknown }
 
 const OK_PROBES: { mongo: Probe; redis: Probe } = { mongo: async () => "ok", redis: async () => "ok" };
+const THREE_HOURS_MS = 3 * 3_600_000;
+
+/** An absolute one-time schedule string the engine's grammar reads: the
+ * engine's ISO form carries no milliseconds (`(:\d{2})?` before the
+ * offset), so the fixture stamps second precision. */
+function futureIso(seconds: number): string {
+	return new Date(Date.now() + seconds * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+}
 
 function mutableConfig() {
 	return normalizeConfig(JSON.parse(JSON.stringify(DEFAULT_CONFIG)));
 }
 
-function testHub() {
+interface ProviderRequest { messages?: Array<Json>; tools?: Array<{ name: string }>; modelId?: string }
+
+interface ScriptedProvider {
+	name: string;
+	providerClass: string;
+	complete(request: ProviderRequest): Promise<{ text?: string; modelId?: string; [key: string]: unknown }>;
+}
+
+interface Ledger {
+	declared: string[][];
+	served: string[];
+	triggered: Array<Record<string, unknown>>;
+}
+
+function testHub(ledger: Ledger) {
 	const db = createMemoryStore();
 	const config = mutableConfig();
 	const bootstrap = new BootstrapService(db, config, "/tmp/porchlight-jobs-test");
-	const app = createServer({ store: db, readiness: OK_PROBES, config, bootstrap });
+	const providers: Record<string, ScriptedProvider> = { "local-server": jobsProvider(ledger) };
+	const app = createServer({
+		store: db,
+		readiness: OK_PROBES,
+		config,
+		bootstrap,
+		memberKvBackend: new MapBackend(),
+		agentInferenceProviders: providers,
+	});
 	const { promise, resolve } = Promise.withResolvers<number>();
 	const listener = app.listen(0, () => {
 		const address = listener.address();
 		const port = typeof address === "object" && address ? address.port : 0;
 		resolve(port);
 	});
-	return { db, port: promise, close: () => { listener.closeIdleConnections(); listener.close(); } };
+	// The gateway attaches to the test hub's own HTTP server exactly as the
+	// boot does — the same socket endpoint carries the conversation and the
+	// jobs families.
+	const io = app.realtime || app.agentChat || app.jobsChat
+		? attachRealtimeGateway(listener, { realtime: app.realtime ?? null, agentChat: app.agentChat ?? null, jobsChat: app.jobsChat ?? null })
+		: null;
+	return { db, app, port: promise, close: () => { io?.close(); listener.closeIdleConnections(); listener.close(); } };
 }
 
 type DevicePair = { deviceId: string; privateKey: KeyObject; publicKeyJwk: Json };
@@ -99,71 +140,76 @@ async function memberSession(hub: { db: { collection: (name: string) => { insert
 }
 
 /** The jobs conversation provider of record: the scripted provider injected
- * through the SAME public assemble options the hub owns — it declares the
- * recorded tool set per call and branches on the turn's live composition.
- * The fire turns are detected by their trigger envelope (it rides the
- * system composition; no member message ever carries the fire), and the
- * envelope is captured for the provenance assertions (ac-6). */
-function jobsProvider(ledger: { declared: string[][]; served: string[]; triggered: string[] }) {
-	let expectRecap = false;
+ * through the SAME public assemble options the hub owns. The member's
+ * driving turn schedules through the real job_schedule tool (the engine's
+ * tool seam), and the fire turns are detected by their trigger envelope —
+ * the system composition carrying {source:"jobs-engine",...} — captured in
+ * the ledger for the provenance assertions. */
+function jobsProvider(ledger: Ledger): ScriptedProvider {
+	// The agent-check fire's live-tool leg composes in rounds: the tool call
+	// (fresh work), then the completion verdict, then the settled recall.
+	let recapRound = 0;
 	return {
 		name: "jobs-scripted",
-		providerClass: "local-server" as const,
-		complete: async (request: { messages?: Array<Json>; tools?: Array<{ name: string }>; modelId?: string }) => {
+		providerClass: "local-server",
+		complete: async (request: ProviderRequest) => {
 			ledger.declared.push((request.tools ?? []).map((tool) => tool.name));
 			const messages = request.messages ?? [];
 			const system = String((messages[0] ?? {}).content ?? "");
-			const last = String((messages[messages.length - 1] ?? {}).content ?? "");
-			if (expectRecap) {
-				// The follow-up composition after the fire's tool call answered:
-				// the recap composes from the executed call's live result.
-				expectRecap = false;
-				const toolMessage = [...messages].reverse().find((message) => message.role === "tool");
-				const payload = JSON.parse(String(toolMessage?.text ?? toolMessage?.content ?? "{}")) as Json;
-				const result = (payload.result ?? {}) as Json;
-				const snippet = (Array.isArray(result.results) ? (result.results[0] as Json) : {}) as Json;
-				const line = String(snippet.snippet ?? "nothing came back");
-				ledger.served.push(`recap:${line}`);
-				return { text: `Live recap from this very run: ${line}`, modelId: request.modelId };
+			const envelopeLine = system.split("\n").find((line: string) => line.includes("Scheduled-job trigger envelope"));
+			const envelope = envelopeLine
+				? (JSON.parse(envelopeLine.slice(envelopeLine.indexOf("{"))) as Record<string, unknown>)
+				: null;
+			if (envelope && recapRound === 1) {
+				// The fire turn's tool call answered: the completion surface rides
+				// the fired turn (job_complete names the run's verdict of record).
+				recapRound = 2;
+				return { text: "", modelId: request.modelId, toolCalls: [{ name: "job_complete", args: { jobId: envelope.jobId, outcome: "success", log: "Checked the calendar with the live tool." } }] };
 			}
-			// The trigger-envelope branch (PORCH-194): the fire arrives as the
-			// invisible system composition — the structured envelope carries
-			// job id + originating conversation id.
-			const envelope = /Scheduled-job trigger envelope/.test(system) ? (system.match(/\{"kind":"scheduled-job".*\}/)?.[0] ?? null) : null;
+			if (envelope && recapRound === 2) {
+				recapRound = 0;
+				return { text: "Collection is Sunday night — I noted it.", modelId: request.modelId };
+			}
 			if (envelope) {
 				ledger.triggered.push(envelope);
+				// The action of record rides the instruction the engine composed
+				// (the runtime's trigger envelope note carries the engine's own
+				// fire-instruction copy, not the action object).
 				if (/The reminder the member scheduled is going off now/.test(system)) {
+					// The reminder delivers its message (no completion verdict —
+					// the run's non-outcome is the honest record).
 					ledger.served.push("reminder");
 					return { text: "Bins go out Sunday night — don't forget.", modelId: request.modelId };
 				}
 				if (/Your scheduled job is running now/.test(system)) {
 					// The recurring fire's own fresh work: live tool use, composed
-					// at run time (never a stored snapshot).
+					// at run time, the completion verdict riding the same turn.
 					ledger.served.push("fire-tools");
-					expectRecap = true;
+					recapRound = 1;
 					return { text: "", toolCalls: [{ name: "web_search", args: { query: "sunday bins schedule" } }], modelId: request.modelId };
 				}
-				ledger.served.push("plain");
+				ledger.served.push("plain-fire");
 				return { text: "settled", modelId: request.modelId };
 			}
+			const last = String((messages[messages.length - 1] ?? {}).content ?? "");
 			if (/schedule a reminder about bins/i.test(last)) {
 				ledger.served.push("schedule");
 				return {
 					text: "Done — scheduled.",
 					toolCalls: [{
 						name: "job_schedule",
-						args: { kind: "reminder", prompt: "Bins out Sunday night", schedule: "2026-12-14T13:30", timezone: "America/New_York" },
+						args: { kind: "reminder", prompt: "Bins out Sunday night", schedule: futureIso(60), timezone: "America/New_York" },
 					}],
 					modelId: request.modelId,
 				};
 			}
-			if (/schedule a friday recap/i.test(last)) {
+			if (/schedule a recurring recap/i.test(last)) {
 				ledger.served.push("schedule-recap");
 				return {
 					text: "Done — the recap job is on.",
 					toolCalls: [{
 						name: "job_schedule",
-						args: { kind: "recurring", prompt: "Friday photo recap", schedule: "weekly at 18:00 on fri", timezone: "America/New_York" },
+						args: { kind: "recurring", prompt: "Friday photo recap of the bins calendar", schedule: "every 6 hours", timezone: "America/New_York" },
 					}],
 					modelId: request.modelId,
 				};
@@ -174,56 +220,23 @@ function jobsProvider(ledger: { declared: string[][]; served: string[]; triggere
 	};
 }
 
-async function setupWorld(t: { after(fn: () => unknown): unknown }, ledger = { declared: [] as string[][], served: [] as string[], triggered: [] as string[] }) {
-	const hub = testHub();
+async function setupWorld(t: { after(fn: () => unknown): unknown }, ledger: Ledger = { declared: [], served: [], triggered: [] }) {
+	const hub = testHub(ledger);
 	t.after(hub.close);
 	const port = await hub.port;
 	const pair = homePair("jobs-dev-1");
 	const owner = await homeSession(hub, pair, "Porch Owner");
 	const member = await memberSession(hub, "jobs-dev-2", "Sam Member");
+	const other = await memberSession(hub, "jobs-dev-3", "Pat Other");
 
-	const homeModule = assembleHomeModule(hub.db as unknown as { collection(name: string): unknown }, {
-		verifySession: async () => null,
-		identityFacts: {
-			resolveIdentity: async (did: string) => {
-				if (did === owner.did) return { did, displayName: "Porch Owner" };
-				if (did === member.did) return { did, displayName: "Sam Member" };
-				return null;
-			},
-			familyById: async () => null,
-			familiesForMember: async () => [],
-		},
+	// The member's agent entity rides the member-scoped REST vertical (the
+	// conversation opens once it exists).
+	const createdAgent = await fetch(`http://127.0.0.1:${port}/api/agent/me/agent`, {
+		method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${member.token}` },
+		body: JSON.stringify({ name: "Rosie" }),
 	});
-	// The REAL module assembly the boot wires — the conversation rides the
-	// profile router over the injected providers, the jobs fire seam rides
-	// the SAME conversation, and the egress legs ride the deterministic
-	// injected transport.
-	const agentModule = assembleAgentModule(hub.db as unknown as { collection(name: string): unknown }, {
-		verifySession: async (token: string | null) => {
-			if (token === owner.token) return { did: owner.did, deviceId: "jobs-dev-1" };
-			if (token === member.token) return { did: member.did, deviceId: "jobs-dev-2" };
-			return null;
-		},
-		adminFacts: { isAdmin: async (did: string) => did === owner.did },
-		memberBackend: new MapBackend(),
-		homeSurface: homeModule.toolSurface,
-		inferenceProviders: { "local-server": jobsProvider(ledger) },
-		// The pinned clock of record: the scripted provider's schedule rows
-		// (the Dec 14 wall clocks) are fixture data — the live clock reads
-		// them as past and the past-time refusal kills the driving turn.
-		now: () => "2026-12-14T14:00:00.000Z",
-		egressResolve: async () => [{ address: "93.184.216.34", family: 4 }],
-		// PORCH-191: the deterministic web-search transport (the DuckDuckGo
-		// HTML provider shape) — the recurring job's live tool leg rides it.
-		egressFetch: (async () => new Response(
-			'<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fcal.example.com%2Fbins&amp;rut=1">collection calendar</a><a class="result__snippet" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fcal.example.com%2Fbins&amp;rut=1">Bins go out Sunday night (week 51).</a>',
-			{ status: 200, headers: { "content-type": "text/html" } },
-		)) as never,
-	});
+	assert.equal(createdAgent.status, 200, await createdAgent.text());
 
-	await agentModule.memberAgentService.create({ actorDid: member.did, name: "Rosie" });
-	// The member's assigned profile rides the admin's REST vertical (the
-	// REAL profile machinery the fire path composes under).
 	const call = async (path: string, method = "GET", payload: object | null = null): Promise<{ status: number; body: Json }> => {
 		const res = await fetch(`http://127.0.0.1:${port}${path}`, {
 			method,
@@ -234,8 +247,8 @@ async function setupWorld(t: { after(fn: () => unknown): unknown }, ledger = { d
 		const body = (text ? JSON.parse(text) : {}) as Json;
 		return { status: res.status, body };
 	};
-	// The same vertical under the member's own bearer (the member-scoped
-	// surface's caller).
+	// The same vertical under a member's own bearer (the member-scoped
+	// surface's caller; token null sends no header at all).
 	const callAs = async (path: string, method = "GET", payload: object | null = null, token: string | null = member.token): Promise<{ status: number; body: Json }> => {
 		const res = await fetch(`http://127.0.0.1:${port}${path}`, {
 			method,
@@ -243,304 +256,387 @@ async function setupWorld(t: { after(fn: () => unknown): unknown }, ledger = { d
 			...(payload === null ? {} : { body: JSON.stringify(payload) }),
 		});
 		const text = await res.text();
-		const body = (text ? JSON.parse(text) : {}) as Json;
+		// Retired routes 404 with the framework's HTML page — the body parse
+		// carries the raw text so those reads assert by status, not shape.
+		let body: Json;
+		try { body = (text ? JSON.parse(text) : {}) as Json; } catch { body = { raw: text }; }
 		return { status: res.status, body };
 	};
+
+	// The assigned profile rides the admin's REST vertical (the REAL profile
+	// machinery the fire path composes under).
 	const profile = await call("/api/agent/profiles", "POST", { name: "Family GLM", providerClass: "local-server", modelId: "scripted-model" });
 	assert.equal(profile.status, 200, JSON.stringify(profile.body));
 	const profileId = ((profile.body.profile ?? profile.body) as Json)._id as string;
 	const assignment = await call("/api/agent/assignments", "POST", { target: { agentType: "household-member" }, profileId });
 	assert.equal(assignment.status, 200, JSON.stringify(assignment.body));
 
-	// The jobs row of record rides the hub's own store collection (the
-	// downtime and mid-life re-pointing writes re-point the same store the
-	// module's scheduler reads).
-	const jobsStore = hub.db as unknown as {
-		collection(name: string): {
-			updateOne(filter: object, update: object): Promise<unknown>;
-			findOne(filter: object): Promise<unknown>;
-		} & { insertOne(row: object): Promise<unknown> };
-	};
-	return { hub, port, owner, member, call, callAs, agentModule, jobsStore, ledger };
+	return { hub, port, owner, member, other, call, callAs, ledger, jobs: hub.app.agentJobsScheduler as unknown as JobEngineServiceLike };
 }
 
-test("PORCH-194 ac-1: a reminder set in conversation lands as an agent message at its time, interpreted in the member's browser timezone", async (t) => {
+type World = Awaited<ReturnType<typeof setupWorld>>;
+
+/** One member's connected socket with the jobs family open. */
+function socketJoin(hub: { port: Promise<number> }, token: string): Promise<{ socket: Socket; did: string }> {
+	const done = Promise.withResolvers<{ socket: Socket; did: string }>();
+	void hub.port.then((port) => {
+		const socket = ioClient(`http://127.0.0.1:${port}`, { transports: ["websocket"] });
+		const acked = Promise.withResolvers<Record<string, unknown>>();
+		const timer = setTimeout(() => acked.reject(new Error("jobs:subscribe never acked")), 5000);
+		socket.on("connect", () => {
+			socket.emit("jobs:subscribe", { token }, (ack: Record<string, unknown>) => {
+				clearTimeout(timer);
+				acked.resolve(ack);
+			});
+		});
+		socket.on("connect_error", (error: Error) => {
+			clearTimeout(timer);
+			acked.reject(error);
+		});
+		void acked.promise.then(
+			(ack) => {
+				if (ack.ok) done.resolve({ socket, did: ack.did as string });
+				else done.reject(new Error(`jobs:subscribe refused: ${JSON.stringify(ack)}`));
+			},
+			(error) => {
+				socket.close();
+				done.reject(error);
+			},
+		);
+	}, (error: unknown) => done.reject(error));
+	return done.promise;
+}
+
+/** The next jobs-event envelope on a subscribed socket. The timeout guard
+ * is a failure bound, never a fixed wait — the event resolves the instant
+ * the socket delivers it. */
+function nextJobsEvent(socket: Socket, timeoutMs = 4000): Promise<Record<string, unknown>> {
+	const done = Promise.withResolvers<Record<string, unknown>>();
+	const timer = setTimeout(() => done.reject(new Error("no jobs-event arrived")), timeoutMs);
+	socket.once("jobs-event", (envelope: Record<string, unknown>) => {
+		clearTimeout(timer);
+		done.resolve(envelope);
+	});
+	return done.promise;
+}
+
+/** The member-input entry count across the member's conversations (the
+ * trigger-invisibility law probes the whole stream, any session). */
+async function conversationUserCount(world: World, token: string): Promise<number> {
+	const conversations = (await world.callAs("/api/agent/me/conversations", "GET", null, token)).body.conversations as Array<Json>;
+	let count = 0;
+	for (const conversation of conversations) {
+		const entries = (await world.callAs(`/api/agent/me/conversations/${conversation.id as string}/entries`, "GET", null, token)).body.entries as Json[];
+		count += entries.filter((entry) => entry.role === "user").length;
+	}
+	return count;
+}
+
+/** The socket plane's send of record (PORCH-181). The ack arrives only
+ * after the settled turn — the guard is a failure bound, never a wait. */
+function socketSend(socket: Socket, token: string, text: string): Promise<Record<string, unknown>> {
+	const done = Promise.withResolvers<Record<string, unknown>>();
+	const timer = setTimeout(() => done.reject(new Error("conversation:send never acked")), 20_000);
+	socket.emit("conversation:send", { token, text, timezone: "America/New_York" }, (ack: Record<string, unknown>) => {
+		clearTimeout(timer);
+		done.resolve(ack);
+	});
+	return done.promise;
+}
+
+/** A jobs:subscribe attempt under a token (its ack — acceptance or refusal). */
+async function socketSubscribe(hub: { port: Promise<number> }, token: string): Promise<Record<string, unknown>> {
+	const done = Promise.withResolvers<Record<string, unknown>>();
+	void hub.port.then((port) => {
+		const socket = ioClient(`http://127.0.0.1:${port}`, { transports: ["websocket"] });
+		socket.on("connect", () => {
+			socket.emit("jobs:subscribe", { token }, (ack: Record<string, unknown>) => {
+				socket.close();
+				done.resolve(ack);
+			});
+		});
+		socket.on("connect_error", (error: Error) => {
+			socket.close();
+			done.reject(error);
+		});
+	}, done.reject);
+	return done.promise;
+}
+
+test("PORCH-201 ac-1: the hub's /api/jobs vertical — member-scoped reads and writes, cross-members resolve nothing", async (t) => {
 	const world = await setupWorld(t);
-	const jobs = world.agentModule.jobsService;
-	const member = world.member;
 
-	// The driving creation turn — the member asks, the agent schedules with
-	// the timezone the client carried (the context note rode the turn).
-	await world.agentModule.conversationService.send({ did: member.did, text: "Remind me — schedule a reminder about bins." });
-	const job = (await jobs.list(member.did))[0];
-	assert.ok(job, "the driving turn created the job of record");
-	assert.equal(job.kind, "reminder");
-	assert.equal(job.prompt, "Bins out Sunday night");
-	assert.equal(job.timezone, "America/New_York");
-	assert.equal(job.active, true);
-	// 13:30 wall clock in America/New_York = 18:30 UTC — the zone's own
-	// interpretation, never a UTC literal.
-	assert.equal(job.nextRunAt, "2026-12-14T18:30:00.000Z");
+	// The member's creation write (the drawer's new-job affordance).
+	const created = await world.callAs("/api/jobs", "POST", {
+		title: "Drink water",
+		instructions: "Nudge me to drink a glass of water",
+		action: "reminder",
+		schedule: futureIso(45),
+		timezone: "America/New_York",
+	});
+	assert.equal(created.status, 200, JSON.stringify(created.body));
+	const job = created.body.job as Json;
+	const jobId = job.jobId as string;
+	assert.equal(job.title, "Drink water");
+	assert.equal((job.action as Json).type, "reminder");
+	assert.equal(job.ownerId, world.member.did);
+	assert.equal(job.status, "active");
+	assert.equal(((job.schedule as Json).spec as Json).class, "once");
+	assert.equal(job.consumedAt, null);
 
-	// Before the time: nothing fires.
-	assert.deepEqual(await jobs.tick(Date.UTC(2026, 11, 14, 18, 29)), { fired: 0, skipped: 0, held: null });
-
-	// At the time: the fire lands the agent message in the member's
-	// originating conversation (the standing one here) through the trigger
-	// envelope — never a member send.
-	const userCountBeforeFire = ((await world.agentModule.conversationService.surface(member.did)).entries as Array<Json>).filter((entry) => entry.role === "user").length;
-	const beat = await jobs.tick(Date.UTC(2026, 11, 14, 18, 30, 10));
-	assert.equal(beat.fired, 1, "the reminder fired at its time");
-
-	// The reminder message rides the member's conversation of record.
-	const surface = await world.agentModule.conversationService.surface(member.did);
-	const entries = surface.entries as Array<Json>;
-	const agentRows = entries.filter((entry) => entry.role === "agent").map((entry) => String(entry.text));
-	assert.ok(agentRows.some((text) => /Bins go out Sunday night/.test(text)), `the reminder's agent message lands: ${JSON.stringify(agentRows)}`);
-	// The trigger envelope law: the fire never rides a member message — the
-	// fire-time window appended zero user entries, and the instruction
-	// copy renders nowhere in the transcript.
-	const userCountAfterFire = entries.filter((entry) => entry.role === "user").length;
-	assert.equal(userCountAfterFire, userCountBeforeFire, "the fire appended zero user entries");
-	assert.ok(!entries.some((entry) => typeof entry.text === "string" && (/reminder the member scheduled|Your scheduled job is running|Bins out Sunday night/.test(String(entry.text)) && entry.role === "user")), "the fire's instruction renders nowhere as a member message");
-
-	// The one-shot reminder is consumed; the audit row of record stands.
-	const after = (await jobs.list(member.did))[0];
-	assert.equal(after.active, false);
-	assert.equal(after.nextRunAt, null);
-	const rows = (await world.agentModule.auditService.list({ limit: 100 })).rows;
-	assert.ok(rows.some((row: Json) => row.type === "job-fired" && (row.detail as Json).jobId === job.jobId));
-	// The structured trigger envelope of record: exactly one captured
-	// firing, provenance-bound to the job and the conversation it was
-	// scheduled from (ac-6).
-	assert.equal(world.ledger.triggered.length, 1, "exactly one firing rode the envelope");
-	const envelope = JSON.parse(world.ledger.triggered[0]) as Json;
-	assert.equal(envelope.kind, "scheduled-job");
-	assert.equal(envelope.jobId, job.jobId);
-	assert.equal(envelope.conversationId, "default", "the originating conversation rides the provenance");
-	assert.ok(world.ledger.served.includes("reminder"));
-	// The late beat never re-fires (no catch-up).
-	assert.deepEqual(await jobs.tick(Date.UTC(2026, 11, 14, 19, 0)), { fired: 0, skipped: 0, held: null });
-});
-
-test("PORCH-194 ac-2: a recurring job fires fresh work with live tool use under the member's assigned profile — the answer reflects run-time context", async (t) => {
-	const world = await setupWorld(t);
-	const jobs = world.agentModule.jobsService;
-	const member = world.member;
-
-	await world.agentModule.conversationService.send({ did: member.did, text: "Set a recurring job — schedule a friday recap for me." });
-	const job = (await jobs.list(member.did))[0];
-	assert.equal(job.kind, "recurring");
-	// The first Friday occurrence after Mon Dec 14 is Dec 18 — 18:00 in the
-	// member's zone (EST, UTC-5) = 23:00 UTC.
-	assert.equal(job.nextRunAt, "2026-12-18T23:00:00.000Z");
-
-	// The scheduler's beat on the fire time: fresh work composed at run
-	// time, tools live under the member's profile and the delegation law.
-	const beat = await jobs.tick(Date.UTC(2026, 11, 18, 23, 0, 5));
-	assert.equal(beat.fired, 1);
-
-	// The job's own turn carries the executed call and the live answer.
-	const surface = await world.agentModule.conversationService.surface(member.did);
-	const entries = surface.entries as Array<Json>;
-	const toolEntry = [...entries].reverse().find((entry) => entry.role === "tool");
-	assert.ok(toolEntry, "the executed call rode the job's turn");
-	const outcome = JSON.parse(String(toolEntry.text)) as Json;
-	assert.equal(outcome.ok, true, "the live web search executed");
-	const answer = [...entries].reverse().find((entry) => entry.role === "agent");
-	assert.match(String(answer?.text), /Live recap from this very run: Bins go out Sunday night \(week 51\)/, "the answer reflects run-time context, not a stored draft");
-	// The trigger envelope law (ac-6): the recurring fire never rides a
-	// member message — the reply is the agent's own run-time message.
-	assert.ok(!entries.some((entry) => entry.role === "user" && /Your scheduled job is running/.test(String(entry.text))), "the fire's instruction is nowhere a member message");
-	assert.equal(world.ledger.triggered.length, 1, "exactly one firing rode the envelope");
-
-	// The row advanced: lastRunAt set, the next Friday computed from the
-	// resume moment; the audit row of record stands.
-	const listed = (await jobs.list(member.did))[0];
-	assert.ok(listed.lastRunAt);
-	assert.equal(listed.nextRunAt, "2026-12-25T23:00:00.000Z");
-	const rows = (await world.agentModule.auditService.list({ limit: 100 })).rows;
-	assert.ok(rows.some((row: Json) => row.type === "job-fired" && (row.detail as Json).jobId === job.jobId));
-	// A second beat at the same occurrence never re-fires it.
-	assert.deepEqual(await jobs.tick(Date.UTC(2026, 11, 18, 23, 0, 6)), { fired: 0, skipped: 0, held: null });
-});
-
-test("PORCH-194 ac-6 + ac-7 + ac-8: the trigger envelope is invisible and provenance-bound, the reply lands in the originating conversation, and one fire is one execution", async (t) => {
-	const world = await setupWorld(t);
-	const jobs = world.agentModule.jobsService;
-	const member = world.member;
-
-	// A second conversation of record (C1); the member's standing
-	// conversation stays the home base (C2 = the default).
-	const created = await world.agentModule.conversationService.createConversation(member.did, { label: "Errands" });
-	const cv = ((created.conversation as Json).id as string);
-	assert.notEqual(cv, "default");
-
-	// The reminder is created IN C1 (the driving schedule call happens
-	// there); the job's provenance of record binds it to C1.
-	await world.agentModule.conversationService.send({ did: member.did, text: "Remind me — schedule a reminder about bins.", session: cv });
-	const job = (await jobs.list(member.did))[0];
-	assert.ok(job, "the driving turn created the job of record");
-	const storeRow = (await world.jobsStore.collection("member_jobs").findOne({ _id: `job_${String(job.jobId).replace(/^job_/, "")}` })) as Json;
-	assert.equal(storeRow.conversationId, cv, "the job carries the conversation it was scheduled from");
-
-	// The member is meanwhile exchanging in their standing conversation
-	// C2 — from the fire, C2 must receive nothing.
-	await world.agentModule.conversationService.send({ did: member.did, text: "What is on my agenda?" });
-	const c2Before = ((await world.agentModule.conversationService.surface(member.did)).entries as Array<Json>).length;
-	const c1Before = ((await world.agentModule.conversationService.conversationEntries(member.did, cv)).entries as Array<Json>).length;
-
-	// Fire time.
-	const beat = await jobs.tick(Date.UTC(2026, 11, 14, 18, 30, 10));
-	assert.equal(beat.fired, 1, "the reminder fired");
-
-	// ac-7: the agent's reply lands in C1 as a normal run-time agent
-	// message; C2 received nothing.
-	const c1 = ((await world.agentModule.conversationService.conversationEntries(member.did, cv)).entries as Array<Json>).slice(c1Before);
-	assert.ok(c1.some((entry) => entry.role === "agent" && /Bins go out Sunday night/.test(String(entry.text))), "the reply landed in the originating conversation");
-	assert.ok(!c1.some((entry) => entry.role === "user"), "the trigger never rode a member message");
-	const c2After = ((await world.agentModule.conversationService.surface(member.did)).entries as Array<Json>).length;
-	assert.equal(c2After, c2Before, "the standing conversation received nothing from the fire");
-
-	// ac-8: one fire, one execution — exactly one agent entry appended
-	// (one treated turn for this occurrence), exactly one job-fired audit
-	// row, and a second beat never re-fires.
-	assert.equal(c1.filter((entry) => entry.role === "agent").length, 1, "exactly one agent turn treated the occurrence");
-	const fired = (await world.agentModule.auditService.list({ limit: 100 })).rows.filter((row: Json) => row.type === "job-fired" && (row.detail as Json).jobId === job.jobId);
-	assert.equal(fired.length, 1, "exactly one job-fired audit row");
-	assert.deepEqual(await jobs.tick(Date.UTC(2026, 11, 14, 18, 31)), { fired: 0, skipped: 0, held: null });
-
-	// ac-6: the trigger envelope of record — structured, provenance-bound
-	// (job id + originating conversation id), served exactly once.
-	assert.equal(world.ledger.triggered.length, 1);
-	const envelope = JSON.parse(world.ledger.triggered[0]) as Json;
-	assert.equal(envelope.kind, "scheduled-job");
-	assert.equal(envelope.jobId, job.jobId);
-	assert.equal(envelope.conversationId, cv, "the provenance binds the firing to its originating conversation");
-});
-
-test("PORCH-194 ac-4: a downtime spanning a fire time skips forward — zero catch-up messages, the next future occurrence stands", async (t) => {
-	const world = await setupWorld(t);
-	const jobs = world.agentModule.jobsService;
-	const member = world.member;
-	await world.agentModule.conversationService.send({ did: member.did, text: "Set a recurring job — schedule a friday recap for me." });
-	const job = (await jobs.list(member.did))[0];
-	assert.equal(job.nextRunAt, "2026-12-18T23:00:00.000Z");
-
-	// DOWNTIME: the hub resumes hours after the occurrence — the stale
-	// nextRunAt stands in the store exactly as the outage left it.
-	const surface = await world.agentModule.conversationService.surface(member.did);
-	const agentCountBefore = (surface.entries as Array<Json>).filter((entry) => entry.role === "agent").length;
-	const beat = await jobs.tick(Date.UTC(2026, 11, 19, 16, 0));
-	assert.equal(beat.fired, 0, "the spanned occurrence never fires — zero catch-up messages");
-	assert.equal(beat.skipped, 1);
-	const surfaceAfter = await world.agentModule.conversationService.surface(member.did);
-	const agentCountAfter = (surfaceAfter.entries as Array<Json>).filter((entry) => entry.role === "agent").length;
-	assert.equal(agentCountAfter, agentCountBefore, "nothing landed in the conversation on resume");
-
-	// The row skipped FORWARD: the next occurrence computes from the resume
-	// moment; the audit row of record stands.
-	const listed = (await jobs.list(member.did))[0];
-	assert.equal(listed.active, true);
-	assert.equal(listed.nextRunAt, "2026-12-25T23:00:00.000Z");
-	const auditRows = (await world.agentModule.auditService.list({ limit: 100 })).rows;
-	const skipped = auditRows.filter((row: Json) => row.type === "job-skipped-missed");
-	assert.equal(skipped.length, 1);
-	assert.equal((skipped[0].detail as Json).jobId, job.jobId);
-
-	// And the next future occurrence still fires exactly once.
-	const nextBeat = await jobs.tick(Date.UTC(2026, 11, 25, 23, 0, 5));
-	assert.equal(nextBeat.fired, 1);
-	assert.equal((await jobs.list(member.did))[0].nextRunAt, "2027-01-01T23:00:00.000Z");
-});
-
-test("PORCH-194 ac-5: a tool falling out of scope mid-life refuses plainly IN the job's own turn, audited — never a silent skip", async (t) => {
-	const world = await setupWorld(t);
-	const jobs = world.agentModule.jobsService;
-	const member = world.member;
-	await world.agentModule.conversationService.send({ did: member.did, text: "Set a recurring job — schedule a friday recap for me." });
-	const job = (await jobs.list(member.did))[0];
-	// The scope loss lands mid-life: the row's next fire re-points near the
-	// test window (the same store row the scheduler reads).
-	await world.jobsStore.collection("member_jobs").updateOne({ _id: `job_${String(job.jobId).replace(/^job_/, "")}` }, { $set: { nextRunAt: new Date(Date.UTC(2026, 11, 15, 18, 0)).toISOString() } });
-
-	// The owner revokes the family's web tools mid-life (the gate flip —
-	// live on the next resolve, audited, no restart).
-	const flip = await world.call("/api/agent/tool-gates/search", "PUT", { enabled: false });
-	assert.equal(flip.status, 200);
-
-	// The beat fires: the job's turn runs, the tool call refuses plainly
-	// (the backstop), the refusal lands in the job's own turn — never a
-	// silent skip and never a fire that pretended to work.
-	const beat = await jobs.tick(Date.UTC(2026, 11, 15, 18, 0, 5));
-	assert.equal(beat.fired, 1, "the job fired — the refusal lives in its own turn, never a scheduler-side skip");
-
-	// The plain refusal is the turn's evidence: the tool row and the
-	// honest answer ride the conversation.
-	const surface = await world.agentModule.conversationService.surface(member.did);
-	const entries = surface.entries as Array<Json>;
-	const toolEntry = [...entries].reverse().find((entry) => entry.role === "tool");
-	assert.ok(toolEntry, "the job's turn carries its tool activity");
-	const outcome = JSON.parse(String(toolEntry.text)) as Json;
-	assert.equal(outcome.ok, false);
-	assert.match(String(outcome.error), /switched off/, "the plain-language refusal");
-	const answer = [...entries].reverse().find((entry) => entry.role === "agent");
-	assert.ok(answer, "the turn still settles honestly");
-	// The refusal's audit row carries the agent attribution.
-	const refusalRows = (await world.agentModule.auditService.list({ limit: 100 })).rows.filter((row: Json) => row.type === "tool-refusal");
-	assert.ok(refusalRows.some((row: Json) => (row.detail as Json).via === "agent-tool" && (row.detail as Json).gate === "search" && row.actorIdentityRef === member.did));
-	// The row STILL advances (the job stands, the next occurrence stands).
-	assert.equal((await jobs.list(member.did))[0].nextRunAt, "2026-12-18T23:00:00.000Z");
-});
-
-test("PORCH-194 ac-3: the jobs tab's member-scoped vertical — what/when/next run render, pause/edit/delete ride it, cross-member resolves nothing", async (t) => {
-	const world = await setupWorld(t);
-	const member = world.member;
-	const owner = world.owner;
-	await world.agentModule.conversationService.send({ did: member.did, text: "Set a recurring job — schedule a friday recap for me." });
-	const memberJob = (await world.agentModule.jobsService.list(member.did))[0];
-	assert.ok(memberJob, "the tab's list has a job to render");
-
-	// Unsigned refuses with the family's 401 law.
-	assert.equal((await world.callAs("/api/agent/me/jobs", "GET", null, null)).status, 401);
-
-	// The list of record (what, when, next run) — the rendered fields.
-	const listed = await world.callAs("/api/agent/me/jobs");
+	// The member's list of record.
+	const listed = await world.callAs("/api/jobs");
 	assert.equal(listed.status, 200);
-	const rows = listed.body.jobs as Json[];
-	assert.equal(rows.length, 1);
-	const row = rows[0];
-	assert.equal(row.prompt, "Friday photo recap");
-	assert.equal(row.schedule, "weekly at 18:00 on fri");
-	assert.equal(row.timezone, "America/New_York");
-	assert.equal(row.nextRunAt, "2026-12-18T23:00:00.000Z");
-	assert.equal(row.active, true);
+	assert.equal(((listed.body.jobs as Json[])[0] ?? {}).jobId, jobId);
+	assert.equal(typeof listed.body.serverNow, "string");
 
-	// Pause → active false; resume → recomputed; edit → recomputed.
-	const paused = await world.callAs(`/api/agent/me/jobs/${memberJob.jobId}`, "PUT", { active: false });
+	// One owner-scoped read; a cross-member reference resolves NOTHING.
+	const read = await world.callAs(`/api/jobs/${jobId}`);
+	assert.equal(read.status, 200);
+	const others = await world.callAs(`/api/jobs/${jobId}`, "GET", null, world.other.token);
+	assert.equal(others.status, 404);
+	assert.equal(others.body.code, "E_JOB_NOT_FOUND");
+
+	// The management writes: pause, edit, resume.
+	const paused = await world.callAs(`/api/jobs/${jobId}`, "PUT", { active: false });
 	assert.equal(paused.status, 200);
-	assert.equal((paused.body.job as Json).active, false);
-	const resumed = await world.callAs(`/api/agent/me/jobs/${memberJob.jobId}`, "PUT", { active: true, timezone: "America/New_York" });
-	assert.equal(resumed.status, 200);
-	assert.equal((resumed.body.job as Json).active, true);
-	const edited = await world.callAs(`/api/agent/me/jobs/${memberJob.jobId}`, "PUT", { schedule: "every 2 weeks" });
-	assert.equal(edited.status, 200);
-	assert.equal((edited.body.job as Json).schedule, "every 2 weeks");
-	// A bad schedule refuses with its plain language.
-	const refused = await world.callAs(`/api/agent/me/jobs/${memberJob.jobId}`, "PUT", { schedule: "whenever" });
-	assert.equal(refused.status, 400);
-	assert.equal(refused.body.code, "E_JOB_SCHEDULE_INVALID");
+	assert.equal((paused.body.job as Json).status, "paused");
+	const edited = await world.callAs(`/api/jobs/${jobId}`, "PUT", { title: "Drink more water" });
+	assert.equal((edited.body.job as Json).title, "Drink more water");
+	const resumed = await world.callAs(`/api/jobs/${jobId}`, "PUT", { active: true });
+	assert.equal((resumed.body.job as Json).status, "active");
 
-	// Cross-member access refuses: the reference resolves NOTHING for the
-	// one whose job it is not (404, never 200 — the family's law).
-	const cross = await world.callAs(`/api/agent/me/jobs/${memberJob.jobId}`, "PUT", { active: false }, owner.token);
-	assert.equal(cross.status, 404);
-	const crossDelete = await world.callAs(`/api/agent/me/jobs/${memberJob.jobId}`, "DELETE", null, owner.token);
-	assert.equal(crossDelete.status, 404);
+	// The run history of record starts empty and page-bounded.
+	const runs = await world.callAs(`/api/jobs/${jobId}/runs`);
+	assert.equal(runs.status, 200);
+	assert.equal(runs.body.total, 0);
+	assert.deepEqual(runs.body.runs as Json[], []);
+
+	// The unauthenticated perimeter: no token, no jobs surface.
+	const anonymous = await world.callAs("/api/jobs", "GET", null, null);
+	assert.equal(anonymous.status, 401);
 
 	// The delete of record.
-	const gone = await world.callAs(`/api/agent/me/jobs/${memberJob.jobId}`, "DELETE");
-	assert.equal(gone.status, 200);
-	assert.equal(gone.body.deleted, true);
-	assert.equal(((await world.callAs("/api/agent/me/jobs")).body.jobs as Json[]).length, 0);
+	const removed = await world.callAs(`/api/jobs/${jobId}`, "DELETE");
+	assert.equal(removed.status, 200);
+	assert.equal(removed.body.deleted, true);
+	assert.deepEqual((await world.callAs("/api/jobs")).body.jobs as Json[], []);
+});
+
+test("PORCH-201 ac-2: ONE scheduler — app.agentJobsScheduler IS the assembled jobs engine the agent consumed, and no second job vertical survives", async (t) => {
+	const world = await setupWorld(t);
+	const app = world.hub.app;
+
+	// The engine of record: start/stop AND the engine's own contract — never
+	// the retired member_jobs scheduler shape.
+	const engine = app.agentJobsScheduler as unknown as JobEngineServiceLike; // the hub's ONE scheduler holder, typed at the jobs boundary
+	assert.ok(engine, "the hub carries its jobs engine after assembly");
+	assert.equal(typeof engine.start, "function");
+	assert.equal(typeof engine.tick, "function", "the scheduler beat is the engine's tick");
+	assert.equal(typeof engine.fireEvent, "function");
+	assert.equal(typeof engine.createJob, "function");
+	// The fire seam is BOUND: only the agent assembly ever calls
+	// options.jobs.engine.bindFire — the hub wiring itself never does. A
+	// bound fire on THIS instance proves the agent consumed this engine.
+	assert.equal(typeof engine.fire, "function");
+	// The old member jobs REST vertical is gone from the agent surface.
+	const legacyVertical = await world.callAs("/api/agent/me/jobs");
+	assert.equal(legacyVertical.status, 404, "the /me/jobs vertical retired with the cutover");
+
+	// The ONE job collection: the migration exercise on an in-memory
+	// migration store retires member_jobs into the engine's "jobs"
+	// collection — no second job collection exists (no rows on the hub's
+	// own store either).
+	const store = fakeMigrationStore({
+		member_jobs: [{
+			_id: "job_struct-1", memberId: world.member.did, kind: "reminder", prompt: "Structural passenger",
+			schedule: futureIso(3600), timezone: null, conversationId: null,
+			active: true, nextRunAt: futureIso(3600), lastRunAt: null, missedAt: null,
+			createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+		} as unknown as Row],
+	});
+	const outcome = await JOBS_ENGINE_CUTOVER_V2.apply({ store: store.store, log: () => {} });
+	assert.deepEqual(outcome, { read: 1, written: 1, collisions: 0 });
+	assert.equal(store.rows("member_jobs").length, 0);
+	assert.equal(store.rows("jobs").length, 1);
+	const sharedStore = world.hub.db as unknown as { collection(name: string): { find(filter?: Json): Promise<Json[]> } };
+	assert.equal((await sharedStore.collection("member_jobs").find({})).length, 0, "member_jobs never exists as a second job collection");
+	const engineJobs = await sharedStore.collection("jobs").find({});
+	assert.ok(engineJobs.every((row) => typeof row.ownerId === "string"), "the jobs collection is the ONE job collection of record");
+});
+
+test("PORCH-201 ac-3: a fired reminder's trigger rides the scheduled turn — the reply lands in the originating conversation with NO member input, and the run's non-outcome reads through /api/jobs runs", async (t) => {
+	const ledger: Ledger = { declared: [], served: [], triggered: [] };
+	const world = await setupWorld(t, ledger);
+	const { socket, did } = await socketJoin(world.hub, world.member.token);
+	t.after(() => socket.close());
+	assert.equal(did, world.member.did);
+
+	// The driving creation turn — the member send rides the SOCKET plane of
+	// record; the job_schedule tool seam creates the job inside the turn.
+	const acked = await socketSend(socket, world.member.token, "Schedule a reminder about bins for me.");
+	assert.equal(acked.ok, true);
+	// The member-input baseline rides after the DRIVING turn (its own user
+	// entry is the member's real send) — the fire-time window must append
+	// zero more.
+	const userCountBefore = await conversationUserCount(world, world.member.token);
+	const jobsListed = (await world.callAs("/api/jobs")).body.jobs as Json[];
+	const job = jobsListed.find((row) => row.title === "Bins out Sunday night") as Json;
+	assert.ok(job, `the driving turn created the job of record: ${JSON.stringify(jobsListed)}`);
+	const jobId = job.jobId as string;
+	assert.equal((job.action as Json).type, "reminder");
+	assert.ok(((job.schedule as Json).spec as Json).class === "once");
+	assert.ok(((job as Json).origin as Json).via === "schedule-job", "the conversation-created job carries the tool's provenance");
+
+	// The fire beat: the engine fires the due job; the reply lands in the
+	// originating conversation through the trigger envelope — never a
+	// member send.
+	const due = new Date(job.nextRunAt as string).getTime() + 10_000;
+	const beat = await world.jobs.tick(new Date(due).toISOString());
+	assert.deepEqual(beat, { fired: 1, skipped: 0, held: null });
+
+	// The envelope of record: the structured trigger rode the system
+	// composition, bound to the job and ITS conversation.
+	assert.equal(ledger.triggered.length, 1, "exactly one firing rode the envelope");
+	const envelope = ledger.triggered[0];
+	assert.equal(envelope.source, "jobs-engine");
+	assert.equal(envelope.jobId, jobId);
+	const originSession = envelope.conversationId as string;
+
+	// The reply lands in the originating conversation, and the fire
+	// appended zero member-input entries.
+	const entries = (await world.callAs(`/api/agent/me/conversations/${originSession}/entries`)).body.entries as Json[];
+	const agentRows = entries.filter((entry) => entry.role === "agent").map((entry) => String(entry.text));
+	assert.ok(agentRows.some((text) => /Bins go out Sunday night/.test(text)), `the reminder's agent reply lands: ${JSON.stringify(agentRows)} | served=${JSON.stringify(ledger.served)} | env=${JSON.stringify(ledger.triggered)}`);
+	assert.equal(await conversationUserCount(world, world.member.token), userCountBefore, "the fire appended zero user entries");
+	assert.ok(!entries.some((entry) => typeof entry.text === "string" && /Bins out Sunday night/.test(String(entry.text)) && entry.role === "user"), "the reminder copy renders nowhere as a member message");
+
+	// The one-shot is consumed: the engine's own post-fire law.
+	const after = await world.callAs(`/api/jobs/${jobId}`);
+	const afterJob = after.body.job as Json; // the REST body is the untyped Json bag
+	assert.equal(typeof afterJob.consumedAt, "string");
+
+	// The run history rides the REST vertical: one run, the honest
+	// non-outcome (the fired turn settled without a completion verdict).
+	const runs = await world.callAs(`/api/jobs/${jobId}/runs`);
+	assert.equal(runs.body.total, 1);
+	const run = (runs.body.runs as Json[])[0];
+	assert.equal(run.jobId, jobId);
+	assert.equal(run.ownerId, world.member.did);
+	assert.equal(run.outcome, "non-outcome");
+	assert.equal(typeof run.firedAt, "string");
+	assert.equal(typeof run.log, "string");
+	// The late beat never re-fires (no catch-up, zero catch-up messages).
+	const late = await world.jobs.tick(new Date(due + THREE_HOURS_MS).toISOString());
+	assert.equal(late.fired, 0);
+});
+
+test("PORCH-201 ac-4: a recurring agent-check fires fresh work with live tool use and its completion verdict settles the run", async (t) => {
+	const ledger: Ledger = { declared: [], served: [], triggered: [] };
+	const world = await setupWorld(t, ledger);
+	const { socket } = await socketJoin(world.hub, world.member.token);
+	t.after(() => socket.close());
+
+	const acked = await socketSend(socket, world.member.token, "Set a recurring job — schedule a recurring recap of the bins calendar.");
+	assert.equal(acked.ok, true);
+	const jobsListed = (await world.callAs("/api/jobs")).body.jobs as Json[];
+	const job = jobsListed.find((row) => String(row.title).startsWith("Friday photo recap")) as Json;
+	assert.ok(job, `the driving turn created the recurring job: ${JSON.stringify(jobsListed)}`);
+	const jobId = job.jobId as string;
+	const due = new Date(job.nextRunAt as string).getTime() + 10_000;
+	const beat = await world.jobs.tick(new Date(due).toISOString());
+	assert.equal(beat.fired, 1);
+	assert.ok(ledger.served.includes("fire-tools"), "the fire ran fresh work with a live tool call");
+
+	// The completion verdict the fired turn recorded (job_complete rode the
+	// same turn) and the next occurrence computed from the resume moment.
+	const jobAfter = (await world.callAs(`/api/jobs/${jobId}`)).body.job as Json;
+	assert.equal(typeof jobAfter.lastRunAt, "string");
+	const runs = await world.callAs(`/api/jobs/${jobId}/runs`);
+	const run = (runs.body.runs as Json[])[0];
+	assert.equal(run.outcome, "success");
+	assert.equal(run.log, "Checked the calendar with the live tool.");
+	assert.equal(typeof run.settledAt, "string");
+	const next = new Date(jobAfter.nextRunAt as string).getTime();
+	assert.ok(next >= due, "the next occurrence resumes from the tick beat, never the stored snapshot");
+
+	// A paused recurring job never fires; resume stays off until the member
+	// resumes it (the engine recomputes skip-forward on resume).
+	await world.callAs(`/api/jobs/${jobId}`, "PUT", { active: false });
+	const pausedBeat = await world.jobs.tick(new Date(next + THREE_HOURS_MS).toISOString());
+	assert.equal(pausedBeat.fired, 0);
+});
+
+test("PORCH-201 ac-5: the cutover migration maps every legacy member_jobs shape and retires the second collection", async (_t) => {
+	const store = fakeMigrationStore({
+		member_jobs: [
+			{ _id: "job_cut-1", memberId: "did:porchlight:cut-2", kind: "recurring", prompt: "Check the bins calendar", schedule: "daily at 09:30", timezone: "America/New_York", conversationId: "default", active: true, nextRunAt: "2026-12-14T14:30:00.000Z", lastRunAt: null, missedAt: null, createdAt: "2026-12-10T10:00:00.000Z", updatedAt: "2026-12-10T10:00:00.000Z" },
+			{ _id: "job_cut-2", memberId: "did:porchlight:cut-2", kind: "reminder", prompt: "Call the dentist", schedule: "2026-12-12T09:00", timezone: "America/New_York", conversationId: "default", active: false, nextRunAt: null, lastRunAt: "2026-12-12T14:00:00.000Z", missedAt: null, createdAt: "2026-12-10T10:00:00.000Z", updatedAt: "2026-12-12T14:00:01.000Z" },
+		] as unknown as Row[],
+	});
+	const outcome = await JOBS_ENGINE_CUTOVER_V2.apply({ store: store.store, log: () => {} });
+	assert.deepEqual(outcome, { read: 2, written: 2, collisions: 0 });
+	const byId = new Map((store.rows("jobs") as Row[]).map((row) => [String(row._id), row]));
+	const recurring = byId.get("job_cut-1") as Row;
+	assert.equal(recurring.ownerId, "did:porchlight:cut-2");
+	assert.equal(recurring.kind, "scheduled");
+	assert.deepEqual(recurring.action, { type: "agent-check", payload: { instruction: "Check the bins calendar" } });
+	assert.deepEqual((recurring.schedule as Json).spec, { class: "daily", hour: 9, minute: 30, label: "daily at 09:30" });
+	assert.deepEqual(recurring.origin, { conversationId: "default", via: "member-jobs-surface" });
+	assert.equal(recurring.status, "active");
+	const fired = byId.get("job_cut-2") as Row;
+	assert.deepEqual(fired.action, { type: "reminder", payload: { message: "Call the dentist" } });
+	// The engine's own post-fire truth: a consumed one-shot stays "active"
+	// with its consumedAt — "paused" is a user pause, never a consumed job.
+	assert.equal(fired.status, "active");
+	assert.equal(fired.consumedAt, "2026-12-12T14:00:01.000Z");
+	assert.equal(store.rows("member_jobs").length, 0, "the member_jobs collection retired in the same pass");
+});
+
+test("PORCH-201 ac-6: the jobs:subscribe family — verified channels ride jobs-event, scoped to the owner, and the registry never double-delivers", async (t) => {
+	const world = await setupWorld(t);
+	const mine = await socketJoin(world.hub, world.member.token);
+	t.after(() => mine.socket.close());
+	// The unauthenticated perimeter: no valid token, no channel.
+	const refused = await socketSubscribe(world.hub, "not-a-real-token");
+	assert.equal(refused.ok, false);
+	assert.equal(refused.code, "E_MUST_SIGN_IN");
+
+	// The member's own job event lands on their channel (the engine's emit
+	// closure fans out keyed by the envelope's ownerId)...
+	const expected = nextJobsEvent(mine.socket);
+	const created = await world.callAs("/api/jobs", "POST", {
+		title: "Live event", instructions: "Deliver the live event", action: "reminder",
+		schedule: futureIso(3600),
+	});
+	assert.equal(created.status, 200);
+	const envelope = (await expected) as unknown as JobsEventEnvelope;
+	assert.equal(envelope.type, "jobs.job.created");
+	assert.equal(envelope.ownerId, world.member.did);
+
+	// ...and never crosses to another member's channel. (The negative is
+	// asserted against a bounded wait — socket.io offers no deterministic
+	// "no event ever" signal, so an event arriving inside the window fails
+	// loudly instead of a timeout masking it.)
+	const others = await socketJoin(world.hub, world.other.token);
+	t.after(() => others.socket.close());
+	const crossed = Promise.withResolvers<Record<string, unknown>>();
+	others.socket.once("jobs-event", (e: Record<string, unknown>) => crossed.resolve(e));
+	const outcome = await Promise.race([
+		crossed.promise.then(() => "event"),
+		new Promise<null>((resolve) => setTimeout(() => resolve(null), 400)),
+	]);
+	assert.equal(outcome, null, "a cross-member channel receives nothing");
+
+	// The registry of record: the all-jobs scope (the Automations surface)
+	// rides fanoutAll only — the owner channels never double-receive.
+	const registry = createJobChannelRegistry();
+	const seen: string[] = [];
+	registry.subscribe({ did: "did:porchlight:one", id: "c1", emit: (e) => seen.push(`member:${(e as Json).type as string}`) });
+	registry.subscribe({ did: "did:porchlight:one", id: "c2", emit: (e) => seen.push(`all:${(e as Json).type as string}`), scope: "all-jobs" });
+	registry.fanout("did:porchlight:one", { type: "jobs.run.settled" });
+	assert.deepEqual(seen, ["member:jobs.run.settled"], "the all-jobs channel never receives its own owner's fanout twice");
+	seen.length = 0;
+	registry.fanoutAll({ type: "jobs.run.settled" });
+	assert.deepEqual(seen, ["all:jobs.run.settled"], "fanoutAll reaches the cross-owner scope everywhere");
 });

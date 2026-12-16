@@ -17,7 +17,7 @@ import { build } from "esbuild";
 import React from "react";
 import { renderToString } from "react-dom/server";
 
-import { jobsRowsFromRead, jobsIsEmpty, whenCopy, nextRunCopy, jobEditRefusal, parseScheduleCopy, kindCopy } from "../src/agent-jobs.js";
+import { jobsRowsFromRead, jobsIsEmpty, whenCopy, nextRunCopy, jobEditRefusal, parseScheduleCopy, scheduleSpecText } from "../src/agent-jobs.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const webRoot = fileURLToPath(new URL("../", import.meta.url));
@@ -56,10 +56,13 @@ async function jobsSurface() {
 
 /* ---- fixtures of record -------------------------------------------------- */
 
+// PORCH-201: the jobs engine's own row projection (modules/jobs
+// projection.js) — job_1 carries the engine's structured spec shape,
+// job_2 the plain spec string (both shapes the pure row reads back).
 const JOB_READ = {
   jobs: [
-    { jobId: "job_1", kind: "reminder", prompt: "Bins out Sunday night", schedule: "2026-12-20T13:30:00.000Z", timezone: "America/New_York", active: true, nextRunAt: "2026-12-14T18:30:00.000Z", lastRunAt: null, missedAt: null, createdAt: "2026-12-14T17:00:00.000Z", updatedAt: "2026-12-14T17:00:00.000Z" },
-    { jobId: "job_2", kind: "recurring", prompt: "Friday photo recap", schedule: "weekly at 18:00 on fri", timezone: "America/New_York", active: false, nextRunAt: "2026-12-18T23:00:00.000Z", lastRunAt: null, missedAt: null, createdAt: "2026-12-14T16:00:00.000Z", updatedAt: "2026-12-14T16:30:00.000Z" },
+    { jobId: "job_1", kind: "scheduled", title: "Bins out Sunday night", instructions: "Set the bins out before bedtime Sunday.", action: { type: "reminder", payload: {} }, schedule: { tz: "America/New_York", spec: { class: "once", at: "2026-12-20T18:30:00.000Z", wallClock: false, label: "2026-12-20t13:30" }, nextRunAt: "2026-12-14T18:30:00.000Z" }, scheduleReadback: "Dec 20 at 1:30 PM", timezone: "America/New_York", delivery: null, status: "active", active: true, nextRunAt: "2026-12-14T18:30:00.000Z", lastRunAt: null, missedAt: null, consumedAt: null, createdAt: "2026-12-14T17:00:00.000Z", updatedAt: "2026-12-14T17:00:00.000Z" },
+    { jobId: "job_2", kind: "scheduled", title: "Friday photo recap", instructions: "Summarize this week's porch photos.", action: { type: "agent-check", payload: {} }, schedule: { tz: "America/New_York", spec: "weekly at 18:00 on fri", nextRunAt: "2026-12-18T23:00:00.000Z" }, scheduleReadback: "Weekly at 6:00 PM on Friday", timezone: "America/New_York", delivery: null, status: "paused", active: false, nextRunAt: "2026-12-18T23:00:00.000Z", lastRunAt: null, missedAt: null, consumedAt: null, createdAt: "2026-12-14T16:00:00.000Z", updatedAt: "2026-12-14T16:30:00.000Z" },
   ],
 };
 
@@ -69,35 +72,58 @@ test("pure ac: the rows are the server's projection fields only, dropped never g
   const rows = jobsRowsFromRead(JOB_READ);
   assert.deepEqual(rows.map((row) => row.jobId), ["job_1", "job_2"], "the server's own order (soonest next run first) rides through");
   assert.equal(rows[0].active, true);
+  assert.equal(rows[0].title, "Bins out Sunday night", "line one is the engine's title");
+  assert.equal(rows[0].instructions, "Set the bins out before bedtime Sunday.", "the editor's contract rides the row");
   assert.equal(jobsRowsFromRead(null).length, 0);
-  assert.equal(jobsRowsFromRead({ jobs: [null, { jobId: "job_9", kind: "reminder", prompt: "", schedule: "x" }] }).length, 0, "a prompt-less row is dropped, never guessed into shape");
-  assert.equal(jobsRowsFromRead({ jobs: [{ jobId: "job_9", kind: "cronjob", prompt: "x", schedule: "x" }] }).length, 0, "an unknown kind renders nowhere");
+  assert.equal(jobsRowsFromRead({ jobs: [null, { jobId: "job_9", kind: "scheduled", title: "", schedule: { spec: "x" } }] }).length, 0, "a title-less row is dropped, never guessed into shape");
+  assert.equal(jobsRowsFromRead({ jobs: [{ jobId: "job_9", kind: "batch", title: "x", schedule: { spec: "x" } }] }).length, 0, "an unknown kind renders nowhere");
+  assert.equal(jobsRowsFromRead({ jobs: [{ jobId: "job_8", kind: "scheduled", title: "x", instructions: null, action: null, schedule: null, scheduleReadback: null, timezone: null, delivery: null, status: "active", active: true, nextRunAt: null, lastRunAt: null, missedAt: null, consumedAt: null }] }).length, 1, "a null-optional projection row still renders (the server's fields only)");
+  assert.equal(jobsRowsFromRead({ jobs: null }).length, 0, "no envelope, no rows");
   assert.equal(jobsIsEmpty(rows), false);
   assert.equal(jobsIsEmpty(jobsRowsFromRead(null)), true);
 });
 
-test("pure ac: the when line reads the hub's grammar back in plain language; the next-run line renders the stored stamp", () => {
+test("pure ac: the when caption reads the engine's own readback back with the row's state; the next-run line renders the stored stamp", () => {
   const [reminder, paused] = jobsRowsFromRead(JOB_READ);
-  assert.match(whenCopy(reminder), /At .* \(America\/New_York\)/, "the reminder's wall clock renders with the zone it rides");
-  assert.match(whenCopy(paused), /on Fri/, "the time-of-week grammar reads back");
+  assert.equal(whenCopy(reminder), "Dec 20 at 1:30 PM (America/New_York)", "the engine's own readback rides verbatim with the zone it rides");
+  assert.equal(whenCopy(paused), "Weekly at 6:00 PM on Friday (America/New_York) · Paused", "a paused row reads its state on the caption line");
+  assert.equal(whenCopy({ ...paused, scheduleReadback: null }), whenCopy(paused), "a row without the engine's readback falls to the grammar copy of record");
+  assert.match(whenCopy({ ...paused, missedAt: "2026-12-14T22:30:00.000Z" }), /· Missed /, "a marked row reads its missed fact on the caption line");
+  assert.equal(scheduleSpecText(reminder), "2026-12-20t13:30", "the structured spec's own label is the plain text of record");
+  assert.equal(scheduleSpecText(paused), "weekly at 18:00 on fri", "the plain spec string rides through");
   assert.equal(parseScheduleCopy("every 6 hours"), "Every 6 hours");
   assert.equal(parseScheduleCopy("every 2 weeks"), "Every 2 weeks");
-  assert.equal(parseScheduleCopy("daily at 09:30") && true, true);
+  assert.equal(parseScheduleCopy("every 0 hours"), null, "the hub's interval floor rides the mirror");
+  assert.equal(parseScheduleCopy("every 4000 weeks"), null, "the hub's interval ceiling rides the mirror");
   assert.match(parseScheduleCopy("daily at 09:30"), /Daily at/);
+  assert.match(parseScheduleCopy("weekly at 18:00 on fri"), /on Friday/, "the engine's own weekday words read back");
+  assert.match(parseScheduleCopy("weekly at 18:00 on tues, fri"), /on Tuesday, Friday/, "the hub's full day-alias table rides the mirror");
+  assert.equal(parseScheduleCopy("weekly at 18:00 on fun days"), null, "an unknown day reads back as nothing");
+  assert.equal(
+    parseScheduleCopy("the fourth Sunday of each month at 11:00"),
+    `The fourth Sunday of each month at ${new Date(2000, 0, 1, 11, 0).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`,
+    "the ordinal rule of record reads back in the engine's own phrasing",
+  );
+  assert.match(parseScheduleCopy("monthly on the 4th Friday at 23:00"), /^The fourth Friday of each month at /, "both ordinal word orders ride the mirror");
+  assert.equal(parseScheduleCopy("the ninth Sunday of each month at 11:00"), null, "an ordinal the hub refuses reads back as nothing");
+  assert.equal(parseScheduleCopy("the first Funday of each month at 11:00"), null, "an unknown weekday reads back as nothing");
+  assert.match(parseScheduleCopy("2026-12-20T13:30"), /At .*2026/, "the one-time form rides the mirror");
   assert.equal(parseScheduleCopy("whenever it suits"), null, "a schedule outside the hub's grammar reads back as nothing");
   const now = Date.UTC(2026, 11, 14, 18, 0);
   assert.equal(nextRunCopy({ ...reminder, nextRunAt: "2026-12-14T18:05:00.000Z" }, now), "Today, " + new Date("2026-12-14T18:05:00.000Z").toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }));
-  assert.equal(nextRunCopy(paused), "Paused", "a paused row reads its own state — never a stale next run");
-  assert.equal(nextRunCopy({ ...reminder, active: false, missedAt: "2026-12-14T18:00:00.000Z" }), "Missed — it never fired", "a consumed-and-marked reminder reads as missed, never silent");
-  assert.equal(nextRunCopy({ ...reminder, missedAt: "2026-12-14T18:00:00.000Z", active: true, nextRunAt: "2026-12-21T18:30:00.000Z" }, now).startsWith("One skipped"), true, "a recurring row's skipped occurrence reads beside its next run");
-  assert.equal(kindCopy("reminder"), "Reminder");
-  assert.equal(kindCopy("recurring"), "Recurring");
+  assert.equal(nextRunCopy(paused), "", "a paused row reads its state on the caption — never a stale next run");
+  assert.equal(nextRunCopy({ ...reminder, nextRunAt: "not a stamp" }), "Dec 20 at 1:30 PM", "without a stamp the engine's own readback is the next line — never a recompute");
+  assert.equal(nextRunCopy({ ...reminder, scheduleReadback: null, nextRunAt: null }), "—", "no stamp and no readback renders the honest dash");
+  assert.equal(nextRunCopy({ ...reminder, active: true, consumedAt: "2026-12-14T18:00:00.000Z" }, now), "Ran once — Today, " + new Date("2026-12-14T18:00:00.000Z").toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }), "a consumed one-time reads as plainly done");
 });
 
-test("pure ac: the edit validation of record — a prompt and a schedule the hub reads, the refusal plain", () => {
-  assert.equal(jobEditRefusal({ prompt: "bins", schedule: "every 6 hours" }), null);
-  assert.match(jobEditRefusal({ prompt: "", schedule: "every 6 hours" }), /what your agent runs/);
-  assert.match(jobEditRefusal({ prompt: "bins", schedule: "whenever" }), /not one this hub reads/);
+test("pure ac: the edit validation of record — instructions and a schedule the hub reads, the refusal plain", () => {
+  assert.equal(jobEditRefusal({ instructions: "bins", schedule: "every 6 hours" }), null);
+  assert.equal(jobEditRefusal({ instructions: "bins", schedule: "the fourth Sunday of each month at 11:00" }), null, "the ordinal rides the validation of record");
+  assert.equal(jobEditRefusal({ instructions: "bins", schedule: "monthly on the fourth Sunday at 23:00" }), null, "both ordinal word orders ride the validation of record");
+  assert.match(jobEditRefusal({ instructions: "", schedule: "every 6 hours" }), /what your agent runs/);
+  assert.match(jobEditRefusal({ instructions: "bins", schedule: "whenever" }), /not one this hub reads/);
+  assert.match(jobEditRefusal({ instructions: "bins", schedule: "whenever" }), /fourth Sunday/, "the refusal names the ordinal rules");
   assert.match(jobEditRefusal({}), /what your agent runs/);
 });
 
@@ -213,9 +239,10 @@ test("chrome ac: the header composition of record — back button, hamburger, jo
 
 /* ---- the actions seam --------------------------------------------------------- */
 
-test("actions ac: the jobs tab's wire seam — the list read and the three management writes ride the member-scoped routes", () => {
-  assert.match(actionsSource, /loadJobs: \(\) => request\(connection\(\), "agent\/me\/jobs"\)/);
-  assert.match(actionsSource, /`agent\/me\/jobs\/\$\{enc\(jobId\)\}`/);
+test("actions ac: the jobs tab's wire seam — the list read and the three management writes ride the engine's routes", () => {
+  assert.match(actionsSource, /loadJobs: \(\) => request\(connection\(\), "jobs"\)/, "the list read is the engine's own vertical");
+  assert.match(actionsSource, /`jobs\/\$\{enc\(jobId\)\}`/, "the three management writes ride /jobs/:jobId");
+  assert.match(actionsSource, /editJob: \(jobId, \{ instructions, schedule, timezone \} = \{\}\)/, "the edit carries the engine's editor body");
   assert.match(actionsSource, /active: false/, "pause rides the active flag");
   assert.match(actionsSource, /active: true, \.\.\.\(timezone \? \{ timezone \} : \{\}\)/, "resume re-sends the browser timezone (the member's browser is the zone of record)");
 });
