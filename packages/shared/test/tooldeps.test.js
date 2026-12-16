@@ -15,6 +15,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import {
   ensureToolDependencies,
@@ -117,6 +118,31 @@ test("tooldeps: a missing hub runtime completes with the named failed rows (the 
   assert.match(manifest.engine.reason, /install closure is not present yet/);
   assert.equal(manifest.parsers.state, "failed");
   assert.equal(manifest.scheduler.state, "ok", "the in-process scheduler needs no install");
+});
+
+test("tooldeps: the hub's resolveFrom of record arrives as a file:// URL — a present closure is never read as missing (PORCH-214 reopened)", async () => {
+  // The live Dec 16 defect: the hub passes resolveFrom = import.meta.url —
+  // a file:// URL string — into the full-entrance guard, whose existsSync
+  // read the URL string as a relative path with the closure present on
+  // disk. Every hub boot then re-failed engine/parsers/whisper rows with
+  // the "install closure is not present yet" copy and every restart
+  // re-broke rows the owner had repaired. The guard of record decodes the
+  // URL and reads the real path: the closure-present home provisions.
+  const fx = tempHome();
+  const manifest = await ensureToolDependencies(fx.paths.root, () => {}, {
+    ...SEAMS(fx),
+    modelPresent: () => true,
+    resolveFrom: pathToFileURL(fx.serverEntry).href,
+  });
+  assert.equal(manifest.engine.state, "ok");
+  assert.equal(manifest.parsers.state, "ok");
+  assert.equal(manifest.whisper.state, "ok");
+  assert.equal(
+    /install closure is not present yet/.test(
+      loadToolDependencyManifest(fx.paths.root).engine.reason ?? "",
+    ),
+    false,
+  );
 });
 
 test("tooldeps: boot-ensure convergence — failed rows re-provision on the next full-entrance run (PORCH-214 ac-6)", async () => {
