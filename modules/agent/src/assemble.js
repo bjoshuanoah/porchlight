@@ -563,6 +563,10 @@ export function assembleAgentModule(store, options = {}) {
     // read the settings of record live from the next turn (the single
     // source; no second timezone store anywhere).
     memberTimezones: typeof options.memberTimezones === "function" ? options.memberTimezones : null,
+    // PORCH-224: the hub clock of record rides the conversation service —
+    // the composed-fresh current-time line reads it at turn composition in
+    // the member's timezone (never a session-start value, never cached).
+    now: typeof options.now === "function" ? options.now : null,
     curate: (input) => (memberMemory ? memberMemory.agentCuratedTopic(input) : Promise.resolve({})),
     // PORCH-181 ac-4: the tool-call cap of record — default 50 at the
     // loop; the hub may set a member resolver or a fixed cap here

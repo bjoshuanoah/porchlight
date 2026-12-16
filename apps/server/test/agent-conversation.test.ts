@@ -864,3 +864,76 @@ test("PORCH-207: the active-view guard evaluates at the emission seam — a conv
   assert.equal(claims.length, 1, "exactly one emission rode the settled reply");
   assert.equal(String((claims[0] as Json)._id).startsWith("agentMessage:"), true, "the claim keys the settled entry id — a repeated evaluation never re-fires");
 });
+
+test("PORCH-224 ac-5: a live hub member asks for the time in a fresh conversation — the hub composes the wall clock in the member's timezone of record within the tolerance, never invented", async (t) => {
+  const TIMEZONE = "America/Chicago";
+  const chicagoMinutes = (ms: number): number => {
+    const parts = new Intl.DateTimeFormat("en-US", { timeZone: TIMEZONE, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(ms));
+    const hour = Number(parts.find((p) => p.type === "hour")?.value);
+    const minute = Number(parts.find((p) => p.type === "minute")?.value);
+    return hour * 60 + minute;
+  };
+  const systemCaptures: string[] = [];
+  const provider = {
+    name: "stub-local",
+    providerClass: "local-server",
+    complete: async (request: { messages?: Array<{ role: string; content?: string }>; onToken?: (delta: string) => void; modelId?: string }) => {
+      systemCaptures.push(request.messages?.find((message) => message.role === "system")?.content ?? "");
+      for (const delta of ["Hello", " from ", "your agent"]) request.onToken?.(delta);
+      return { text: "Hello from your agent", modelId: request.modelId };
+    },
+  };
+  const hub = conversationHub({ memberKvBackend: memoryKvBackend(), agentInferenceProviders: { "local-server": provider } });
+  t.after(hub.close);
+  const device = homePair("home-dev-224");
+  const owner = await identitySession(hub, device);
+
+  // The member's timezone of record rides the REAL identity write (the
+  // settings controller's single source) — never invented by the agent.
+  const tzSave = await api(hub, "/identity/account/timezone", { method: "POST", token: owner.token, body: { did: owner.did, timezone: TIMEZONE } });
+  assert.equal(tzSave.status, 200, JSON.stringify(tzSave.body));
+
+  // The member's named agent + the assigned profile the turn rides.
+  const created = await api(hub, "/agent/me/agent", { method: "POST", token: owner.token, body: { name: "Jarvis" } });
+  assert.equal(created.status, 200);
+  const profile = await api(hub, "/agent/profiles", { method: "POST", token: owner.token, body: { name: "Family GLM", providerClass: "local-server", modelId: "glm-5.3" } });
+  assert.equal(profile.status, 200);
+  const profileId = ((profile.body.profile ?? profile.body) as Json)._id as string;
+  const assignment = await api(hub, "/agent/assignments", { method: "POST", token: owner.token, body: { target: { agentType: "household-member" }, profileId } });
+  assert.equal(assignment.status, 200);
+
+  // A FRESH conversation (no prior tz context carries) — the ask of record.
+  const fresh = await api(hub, "/agent/me/conversations", { method: "POST", token: owner.token, body: {} });
+  assert.equal(fresh.status, 200);
+  const channelId = (fresh.body.conversation as Json).id as string;
+  const channel = await openConversationChannel(hub, owner.token, t);
+  const sentAt = Date.now();
+  const ack = await sendTurn(channel, owner.token, "does your clock match mine?", channelId);
+  assert.deepEqual(ack, { ok: true });
+  await channel.received(8);
+
+  // The fresh conversation's completion runs the runtime's naming round
+  // after the exchange — the ac-5 capture is the LAST round whose system is
+  // the turn's standing context, not the conversation-naming call.
+  const askCaptures = systemCaptures.filter((content) => !content.includes("When asked to name a conversation"));
+  const system = askCaptures.at(-1) ?? "";
+  assert.ok(askCaptures.length >= 1, `the turn reached the provider (captures: ${systemCaptures.length}, ack: ${JSON.stringify(ack)})`);
+  const noteMatch = system.match(/Current time: ([^\n]*)/);
+  assert.ok(noteMatch, `the composed context carries the current-time line on the live hub (capture: ${JSON.stringify(system.slice(0, 400))})`);
+  const note = noteMatch![1];
+  const clock = note.match(/at (\d{1,2}):(\d{2}) ([AP]M) ([A-Za-z/()0-9+: -]+)/);
+  assert.ok(clock, `the line renders a plain-language wall clock: ${note}`);
+  const zoneRendered = note.match(/\((America\/[A-Za-z_/-]+)\)/)?.[1] ?? "";
+  assert.equal(zoneRendered, TIMEZONE, "the member's timezone resolves from the settings of record — never invented");
+  assert.ok(system.includes(`Timezone: ${TIMEZONE}`), "the timezone system key rides the same single-source resolution");
+
+  // Equality within the defined tolerance (~a couple of minutes, per the
+  // directive's assumed tolerance of record): the composed minute falls
+  // within ±2 minutes of the device-side wall clock at the same moment.
+  const sentMinutes = chicagoMinutes(sentAt);
+  const shownMinutes = (Number(clock![1]) % 12) * 60 + Number(clock![2]) + (clock![3] === "PM" ? 720 : 0);
+  const forward = (shownMinutes - sentMinutes + 1440) % 1440;
+  const lag = (sentMinutes - shownMinutes + 1440) % 1440;
+  assert.ok(Math.min(forward, lag) <= 2, `the composed time equals the wall clock at the same moment within tolerance (sent ${sentMinutes}, shown ${shownMinutes})`);
+  assert.ok(note.includes("read fresh from the hub clock"), "the freshness law rides the live hub's composition too");
+});

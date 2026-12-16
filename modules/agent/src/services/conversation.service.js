@@ -294,6 +294,9 @@ export class ConversationService {
    *     settled turn — the agent curates on its own as it works, and a
    *     member-protected topic refuses and audits (never a silent drop).
    *   now?: () => string,
+   *     PORCH-224: the hub clock of record — the composed-fresh current-time
+   *     line reads it at turn composition in the member's timezone. Absent →
+   *     the process clock.
    *   memberNames?: ((dids: string[]) => Promise<Array<{ did: string, displayName: string | null }>>) | null,
    *     The identity-plane member name resolver (PORCH-184, pair 3): the
    *     identity line names the owning member from user info of record,
@@ -341,7 +344,7 @@ export class ConversationService {
   *     resolve nothing, and the turn says so honestly (never silent).
   * }} deps
   */
-  constructor({ inference, backend, agents, resolution, provenance, tools = null, authority = null, emit = null, curate = null, loopCap = null, memberNames = null, memberTimezones = null, attachmentNotes = null, household = null, migrated = null, backbone = null, notifyAgentEntry = null, vision = null }) {
+  constructor({ inference, backend, agents, resolution, provenance, tools = null, authority = null, emit = null, curate = null, loopCap = null, memberNames = null, memberTimezones = null, now = null, attachmentNotes = null, household = null, migrated = null, backbone = null, notifyAgentEntry = null, vision = null }) {
     if (!agents || typeof agents.forMember !== "function") {
       throw new TypeError("ConversationService: the member agent entity service is required — creation gates the conversation");
     }
@@ -367,6 +370,11 @@ export class ConversationService {
     // profile's timezone system key and every per-turn composition read
     // this live (the member settings controller is the single source).
     this.#memberTimezones = typeof memberTimezones === "function" ? memberTimezones : null;
+    // PORCH-224: the hub clock of record behind the composed-fresh
+    // current-time line — the line reads THIS clock at turn composition in
+    // the member's timezone (never a session-start timestamp, never a
+    // cached read, never a stored key). Unwired → the process clock.
+    this.#now = typeof now === "function" ? now : () => new Date().toISOString();
     // PORCH-190: the workspace intake's turn hand-off (the landed file's
     // parse as the turn's context note).
     this.#attachmentNotes = typeof attachmentNotes === "function" ? attachmentNotes : null;
@@ -462,6 +470,9 @@ export class ConversationService {
   /** PORCH-211 (pair 9): the member-record timezone resolver (the timezone of record, per-turn live). */
   #memberTimezones;
 
+  /** PORCH-224: the hub clock of record behind the composed-fresh current-time line (turn-composition reads). */
+  #now;
+
   /** PORCH-196 (pair 3): the household standing-context resolver. */
   #household;
 
@@ -506,6 +517,18 @@ export class ConversationService {
    */
   memberEntity(did) {
     return this.#runtime.agentFor(did);
+  }
+
+  /**
+   * PORCH-224 (ac-3 evidence read): the per-member time-context staleness
+   * trail — the runtime's session log lines carrying the staleness
+   * detections this service logged at turn composition (the same trail the
+   * curation and notification misses ride).
+   * @param {string} did
+   * @returns {Array<{at: string, memberId: string, line: string}>}
+   */
+  timeStaleness(did) {
+    return this.#runtime.logsForMember(did).filter((l) => l.line.startsWith("time-context staleness"));
   }
 
   /**
@@ -1517,8 +1540,10 @@ export class ConversationService {
    * carry from the next turn). The stored keys ride in plain key-value
    * rows (unfilled seeds and empty values render nothing — nothing
    * invented); the system keys (name, timezone) resolve READ-ONLY from
-   * the user's settings of record, live per turn. Nothing populated and
-   * no system key → nothing composes.
+   * the user's settings of record, live per turn; and the composed-fresh
+   * current-time line (PORCH-224) rides beside them EVERY turn — fresh
+   * when the timezone of record resolves, honestly degraded when it does
+   * not. The stored keys and the name never invent anything.
    * @returns {Promise<string[]>}
    */
   async #profileBlock(did) {
@@ -1532,6 +1557,7 @@ export class ConversationService {
     // controller-written timezone. Unreachable seams and unset values omit
     // their row (never invented, never a DID, never a second store).
     const system = [];
+    let timezone = null;
     if (this.#memberNames) {
       try {
         const found = await this.#memberNames([did]);
@@ -1548,13 +1574,18 @@ export class ConversationService {
         const found = await this.#memberTimezones([did]);
         const mine = Array.isArray(found) ? found.find((row) => row?.did === did) : null;
         if (typeof mine?.timezone === "string" && mine.timezone.trim()) {
-          system.push(`Timezone: ${mine.timezone.trim()}`);
+          timezone = mine.timezone.trim();
+          system.push(`Timezone: ${timezone}`);
         }
       } catch {
         // An unreachable identity seam omits the row — nothing invented.
       }
     }
-    if (!system.length && !stored) return [];
+    // PORCH-224: the composed-fresh current-time line rides beside the
+    // profile rows (pair 9's current-time ruling; the Dec 16 clock-drift
+    // carrier) — EVERY turn, fresh or honestly degraded, never absent.
+    const timeNote = this.#currentTimeNote(did, timezone);
+    if (!system.length && !stored) return [timeNote];
     const parts = [];
     if (system.length) {
       parts.push(`from their settings, read-only (never asked): ${system.join("; ")}`);
@@ -1564,7 +1595,77 @@ export class ConversationService {
     }
     return [
       `About the member you serve — their profile, current as of this turn, ${parts.join(". ")}.`,
+      timeNote,
     ];
+  }
+
+  /**
+   * PORCH-224: the composed-fresh current-time line of record (pair 9's
+   * current-time ruling; the Dec 16 clock-drift defect carrier). Reads the
+   * hub clock AT turn composition, formatted in the member's timezone of
+   * record — never a session-start timestamp, never a cached read, never a
+   * stored key (both profile write paths already refuse a current-time
+   * key). A source that is missing (no timezone of record), unresolvable
+   * (an invalid zone), or unreadable (the clock read fails) composes the
+   * honest degradation marker instead of a specific time — a wrong-but-
+   * quiet composition never ships — and the staleness detection lands on
+   * the runtime's per-member trail.
+   * @param {string} did
+   * @param {string | null} timezone the member's timezone of record (null when unset)
+   * @returns {string} the per-turn current-time note
+   */
+  #currentTimeNote(did, timezone) {
+    const zone = typeof timezone === "string" && timezone.trim() ? timezone.trim() : null;
+    let stamp = null;
+    try {
+      stamp = this.#now();
+    } catch {
+      stamp = null;
+    }
+    if (typeof stamp !== "string" || !stamp.trim() || Number.isNaN(Date.parse(stamp))) {
+      // A wrong-but-quiet composition never ships (ac-3): the note degrades
+      // honestly and the detection lands on the trail.
+      this.#logTimeStaleness(did, "the hub clock could not be read at turn composition");
+      return "Current time: unknown — the hub clock could not be read for this turn. Do not state a specific current time or date this turn; if the member asks the time, say the hub clock is not answering, and hedge every relative time framing.";
+    }
+    if (!zone) {
+      this.#logTimeStaleness(did, "the member's timezone of record is unset — no local-time composition is possible");
+      return "Current time: unknown — the member's timezone of record is not configured, so their local time cannot be stated reliably. Never assert a specific current local time; if they ask, say you can't tell their local time accurately until their timezone is set in their settings.";
+    }
+    let formatted;
+    try {
+      formatted = new Intl.DateTimeFormat("en-US", {
+        timeZone: zone,
+        weekday: "long",
+        month: "long",
+        day: "numeric",
+        year: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+        timeZoneName: "short",
+      }).format(new Date(stamp));
+    } catch {
+      this.#logTimeStaleness(did, `the member's timezone of record (${zone}) is not a resolvable zone`);
+      return `Current time: unknown — the member's timezone of record (${zone}) does not resolve to a real zone, so their local time cannot be stated reliably. Never assert a specific current local time.`;
+    }
+    return `Current time: ${formatted} (${zone}) — read fresh from the hub clock as this turn composed. Treat it as the current time for this whole turn, and never state a current time carried from an earlier turn, an earlier context row, or your own memory of one.`;
+  }
+
+  /**
+   * PORCH-224 (ac-3): the staleness-detection event of record — the
+   * runtime's per-member trail (the same seam the curation and
+   * notification misses ride), never a member-visible render and never a
+   * turn error.
+   * @param {string} did
+   * @param {string} reason
+   * @returns {void}
+   */
+  #logTimeStaleness(did, reason) {
+    try {
+      this.#runtime.logLine(did, `time-context staleness detected at turn composition: ${reason}`);
+    } catch {
+      // The trail row is hygiene; a dead seam never errors a turn.
+    }
   }
 
   /**
