@@ -420,10 +420,15 @@ const ACTIONS_STUB = [
 
 async function bundledActions() {
   const real = await readFile(join(webRoot, "src/agent-actions.js"), "utf8");
-  // The seam is the single api.js import line — whatever names it carries
-  // (PORCH-190 added markUnreachable beside request; the stub defines it
-  // honestly).
-  const seeded = real.replace(/import \{[^}]*\} from "\.\/api\.js";/, `${ACTIONS_STUB}\nconst markUnreachable = (cause) => cause;`);
+  // The seams are the module's relative import lines — api.js (PORCH-190
+  // added markUnreachable beside request; the stub defines it honestly)
+  // and, since the PORCH-201 structured-schedule cutover, the
+  // jobs-schedule.js copy⇄spec seam (jobs-seam stub: these route-shape
+  // tests never exercise the job actions, so the resolver stubs honest
+  // nothing and the `spec ?? schedule` backstop is theirs to prove).
+  const seeded = real
+    .replace(/import \{[^}]*\} from "\.\/api\.js";/, `${ACTIONS_STUB}\nconst markUnreachable = (cause) => cause;`)
+    .replace(/import \{[^}]*\} from "\.\/jobs-schedule\.js";/, "const scheduleSpecOfCopy = () => null;");
   assert.notEqual(seeded, real, "the api.js import is the stub seam");
   const outfile = join(tmpRoot, "actions.built.mjs");
   await build({

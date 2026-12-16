@@ -203,7 +203,7 @@ test("integration: the run's verdict lands its deliveryResults — the agent's c
 		resolveNetworkId: async () => "net_1",
 	});
 	engineRef = engine;
-	await seedJob(engine, { ownerId: "did:porch:alice", schedule: { spec: "daily at 18:00", tz: null }, delivery: { notify: { enabled: true, recipients: ["did:porch:bob", "did:porch:carol"] } } });
+	await seedJob(engine, { ownerId: "did:porch:alice", schedule: { spec: { class: "daily", time: "18:00" }, tz: null }, delivery: { notify: { enabled: true, recipients: ["did:porch:bob", "did:porch:carol"] } } });
 	await engine.tick("2026-12-15T18:00:00.000Z");
 	const settled = await runs.find({});
 	assert.equal(settled.length, 1);
@@ -242,7 +242,7 @@ test("integration: a failed verdict resolves its delivery — the failure phrase
 		resolveNetworkId: async () => "net_1",
 	});
 	engineRef = engine;
-	await seedJob(engine, { ownerId: "did:porch:alice", schedule: { spec: "daily at 18:00", tz: null }, delivery: { notify: { enabled: true, recipients: ["did:porch:carol"] } } });
+	await seedJob(engine, { ownerId: "did:porch:alice", schedule: { spec: { class: "daily", time: "18:00" }, tz: null }, delivery: { notify: { enabled: true, recipients: ["did:porch:carol"] } } });
 	await engine.tick("2026-12-15T18:00:00.000Z");
 	const settled = await runs.find({});
 	assert.equal(settled[0].outcome, "failure");
@@ -261,7 +261,7 @@ test("integration: a non-outcome run still resolves its delivery — the honest 
 		notify: async () => ({ sent: 1, skipped: 0 }),
 		resolveNetworkId: async () => "net_1",
 	});
-	await seedJob(engine, { ownerId: "did:porch:alice", schedule: { spec: "daily at 18:00", tz: null }, delivery: { notify: { enabled: true, recipients: ["did:porch:bob"] } } });
+	await seedJob(engine, { ownerId: "did:porch:alice", schedule: { spec: { class: "daily", time: "18:00" }, tz: null }, delivery: { notify: { enabled: true, recipients: ["did:porch:bob"] } } });
 	await engine.tick("2026-12-15T18:00:00.000Z");
 	// No completion verdict ever landed — the settled turn logs its
 	// non-outcome and the delivery resolved against it.
@@ -279,7 +279,7 @@ test("integration: a skipped-forward run resolves no delivery — no verdict exi
 		notify: async () => { notifyCalls += 1; return { sent: 1, skipped: 0 }; },
 		resolveNetworkId: async () => "net_1",
 	});
-	await seedJob(engine, { ownerId: "did:porch:alice", delivery: { notify: { enabled: true, recipients: ["did:porch:bob"] } }, schedule: { spec: "daily at 15:00", tz: null } });
+	await seedJob(engine, { ownerId: "did:porch:alice", delivery: { notify: { enabled: true, recipients: ["did:porch:bob"] } }, schedule: { spec: { class: "daily", time: "15:00" }, tz: null } });
 	await engine.tick("2026-12-17T18:00:00.000Z");
 	const skipped = await runs.find({});
 	assert.ok(skipped.every((row) => row.outcome === "skipped-forward" ? row.deliveryResults.length === 0 : true));
@@ -293,7 +293,7 @@ test("an engine assembled without a delivery layer records nothing invented — 
 		return { toolsUsed: ["job_complete"] };
 	} });
 	engineRef = engine;
-	await seedJob(engine, { ownerId: "did:porch:alice", schedule: { spec: "daily at 18:00", tz: null }, delivery: { notify: { enabled: true, recipients: ["did:porch:bob"] } } });
+	await seedJob(engine, { ownerId: "did:porch:alice", schedule: { spec: { class: "daily", time: "18:00" }, tz: null }, delivery: { notify: { enabled: true, recipients: ["did:porch:bob"] } } });
 	await engine.tick("2026-12-15T18:00:00.000Z");
 	const stored = await runs.findOne({});
 	assert.equal(stored.outcome, "success");

@@ -9,6 +9,7 @@
 // and no client-side re-derivation of the plain-language readback (the
 // engine's own schedule.readback is the ONE readback of record).
 import { parseScheduleCopy, whenCopy } from "./agent-jobs.js";
+import { scheduleSpecOfCopy } from "./jobs-schedule.js";
 
 /** One rule row as the surface renders it. Rows without a renderable id
  * or title are dropped, never guessed into shape. */
@@ -279,7 +280,10 @@ export function triggerBody(draft) {
 
 /** The rule builder's POST body of record: the house rides every write, the
  * schedule rides the browser timezone (the member's device is the zone of
- * record — the drawer's creation seam), an event rule carries its trigger. */
+ * record — the drawer's creation seam), an event rule carries its trigger.
+ * The typed schedule copy resolves into the structured recurrence spec of
+ * record (jobs-schedule.js scheduleSpecOfCopy — the ONE copy⇄spec seam;
+ * the builder's refusal gate already refused an unresolvable copy). */
 export function buildRuleBody(draft, houseId) {
   const body = {
     houseId,
@@ -290,7 +294,7 @@ export function buildRuleBody(draft, houseId) {
     delivery: deliveryBody(draft),
   };
   if (draft.kind === "scheduled") {
-    body.schedule = String(draft.schedule ?? "").trim();
+    body.schedule = scheduleSpecOfCopy(draft.schedule) ?? String(draft.schedule ?? "").trim();
     body.timezone = draft.timezone;
   } else {
     body.trigger = triggerBody(draft);

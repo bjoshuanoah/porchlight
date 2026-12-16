@@ -63,9 +63,10 @@ export class JobsController {
 				instructions: typeof body.instructions === "string" ? body.instructions : null,
 				kind: typeof body.kind === "string" ? body.kind : "scheduled",
 				action: typeof body.action === "string" ? { type: body.action } : body.action ?? null,
-				schedule: typeof body.schedule === "string"
-					? { spec: body.schedule, tz: typeof body.timezone === "string" ? body.timezone : null }
-					: body.schedule ?? null,
+				// The structured schedule of record rides the body (the editor
+				// serializes its controls into the spec classes); a free-text
+				// schedule string refuses at the engine (nothing is re-parsed).
+				schedule: body.schedule ?? null,
 				timezone: typeof body.timezone === "string" ? body.timezone : null,
 				trigger: body.trigger ?? null,
 				delivery: body.delivery ?? null,
@@ -97,7 +98,7 @@ export class JobsController {
 				jobId: req.params?.jobId,
 				title: typeof body.title === "string" ? body.title : null,
 				instructions: typeof body.instructions === "string" ? body.instructions : null,
-				schedule: typeof body.schedule === "string" ? body.schedule : null,
+				schedule: body.schedule ?? null,
 				timezone: typeof body.timezone === "string" ? body.timezone : null,
 				delivery: body.delivery ?? null,
 				active: typeof body.active === "boolean" ? body.active : null,

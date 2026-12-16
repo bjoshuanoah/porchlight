@@ -839,7 +839,7 @@ declare module "@porchlight/jobs" {
       instructions?: string | null;
       kind?: "scheduled" | "event";
       action?: { type: string; payload?: Record<string, unknown> } | string | null;
-      schedule?: { spec: string; tz?: string | null } | string | null;
+      schedule?: Record<string, unknown> | { spec: Record<string, unknown>; tz?: string | null } | string | null;
       timezone?: string | null;
       trigger?: Record<string, unknown> | null;
       delivery?: Record<string, unknown> | null;
@@ -847,7 +847,7 @@ declare module "@porchlight/jobs" {
       via?: string | null;
       createdAgentRefs?: string[];
     }): Promise<{ job: Record<string, unknown> }>;
-    updateJob(input: { actorDid: string; jobId: string; title?: string | null; instructions?: string | null; schedule?: string | null; timezone?: string | null; delivery?: Record<string, unknown> | null; active?: boolean | null }): Promise<{ job: Record<string, unknown> }>;
+    updateJob(input: { actorDid: string; jobId: string; title?: string | null; instructions?: string | null; schedule?: Record<string, unknown> | { spec: Record<string, unknown>; tz?: string | null } | string | null; timezone?: string | null; delivery?: Record<string, unknown> | null; active?: boolean | null }): Promise<{ job: Record<string, unknown> }>;
     removeJob(input: { actorDid: string; jobId: string }): Promise<{ deleted: true }>;
     getJob(input: { actorDid: string; jobId: string }): Promise<{ job: Record<string, unknown>; projection: Record<string, unknown> }>;
     listJobs(actorDid: string): Promise<Array<Record<string, unknown>>>;
@@ -884,6 +884,15 @@ declare module "@porchlight/jobs" {
     /** PORCH-203: the Automations REST routes of record (mounted beside api at the /api root). */
     automationsApi: import("express").Router;
   }
+  /** PORCH-201: the jobs module's schedule-engine pure exports of record (the structured recurrence spec's validation, the occurrence/readback computations, and the wall-clock conversions). */
+  export function assertScheduleSpec(spec: unknown, options?: { timezone?: string | null; after?: number | null }): Record<string, unknown>;
+  export function nextOccurrence(schedule: { spec: unknown; tz?: string | null }, after: number): number | null;
+  export function describeSchedule(spec: unknown, options?: { timezone?: string | null; now?: number }): string | null;
+  export function fireInstruction(job: Record<string, unknown>): string;
+  export function wallClockToInstant(at: unknown, timeZone?: string | null): number;
+  export function instantToWallClock(ms: number, timeZone?: string | null): string | null;
+  export const SPEC_CLASSES: string[];
+  export const SPEC_ORDINALS: string[];
   export const jobModels: unknown;
   export function assembleJobsModule(
     store: { collection(name: string): unknown },

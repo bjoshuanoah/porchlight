@@ -14,6 +14,7 @@
 // own scheduleReadback is the ONE readback of record; this module reads
 // it back and falls to its own grammar copy only when the row carries
 // none).
+import { scheduleSpecOfCopy, scheduleCopyOfSpec } from "./jobs-schedule.js";
 
 /** One job row as the surfaces render it. Rows without a renderable id
  * or title are dropped, never guessed into shape. */
@@ -54,43 +55,43 @@ export function jobsIsEmpty(rows) {
   return (Array.isArray(rows) ? rows : []).length === 0;
 }
 
-/** The schedule grammar the hub reads (the ONE grammar of record —
- * modules/jobs schedule.js parseScheduleSpec, mirrored here for the
- * member's edit validation): "every N minutes|hours|days|weeks",
- * "daily at HH:mm", "weekly at HH:mm on <days>", the ordinal rules
- * ("the fourth Sunday of each month at HH:mm", "monthly on the fourth
- * Sunday at HH:mm"), and the one-time "YYYY-MM-DDTHH:mm". */
+/** The member's typed schedule copy, read back in display phrasing — the
+ * resolution rides jobs-schedule.js scheduleSpecOfCopy (the ONE copy⇄spec
+ * seam of record; the storage is always the structured spec) and this
+ * renders the engine's own readback phrasing client-side only for
+ * captions. A copy outside the grammar reads back as nothing. */
 export function parseScheduleCopy(schedule) {
-  const raw = String(schedule ?? "").trim().toLowerCase();
-  if (!raw) return null;
-  const interval = /^every\s+(\d+)\s*(minutes?|mins?|hours?|hrs?|days?|weeks?)$/.exec(raw);
-  if (interval) {
-    const count = Number(interval[1]);
-    if (!(count >= 1) || count > 3650) return null;
-    const unit = interval[2].toLowerCase();
-    const word =
-      unit.startsWith("minute") || unit === "mins" ? (count === 1 ? "minute" : "minutes")
-      : unit.startsWith("hour") || unit === "hrs" ? (count === 1 ? "hour" : "hours")
-      : unit.startsWith("day") ? (count === 1 ? "day" : "days")
-      : (count === 1 ? "week" : "weeks");
-    return `Every ${count} ${word}`;
+  return displayCopyOfSpec(scheduleSpecOfCopy(schedule));
+}
+
+/** The spec's own display copy (the engine's readback phrasing, mirrored
+ * for captions only): "Every 6 hours", "Daily at 3:00 PM", "Weekly at
+ * 6:00 PM on Friday", "The fourth Sunday of each month at 11:00 PM", the
+ * one-time "At 1:30 PM Dec 20, 2026". A spec the record cannot print
+ * reads back as nothing. */
+function displayCopyOfSpec(spec) {
+  if (!spec || typeof spec !== "object") return null;
+  const time = typeof spec.time === "string" ? spec.time : "";
+  if (spec.class === "once") {
+    return typeof spec.at === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(spec.at)
+      ? `At ${clockCopy(spec.at.slice(11))} ${dateCopy(spec.at)}`
+      : null;
   }
-  const daily = /^daily\s+at\s+([01]\d|2[0-3]):([0-5]\d)$/.exec(raw);
-  if (daily) {
-    return `Daily at ${clockCopy(`${daily[1]}:${daily[2]}`)}`;
+  if (spec.class === "interval") {
+    const hours = Number(spec.hours);
+    if (!(hours > 0)) return null;
+    if (Number.isInteger(hours) && hours > 24 && hours % 24 === 0) return `Every ${hours / 24} days`;
+    if (Number.isInteger(hours)) return `Every ${hours} hours`;
+    return Number.isInteger(hours * 60) ? `Every ${hours * 60} minutes` : null;
   }
-  const weekly = /^weekly\s+at\s+([01]\d|2[0-3]):([0-5]\d)\s+on\s+([a-z, ]+)$/.exec(raw);
-  if (weekly) {
-    const days = rawDaysCopy(weekly[3]);
-    return days ? `Weekly at ${clockCopy(`${weekly[1]}:${weekly[2]}`)} on ${days}` : null;
+  if (spec.class === "daily") return time ? `Daily at ${clockCopy(time)}` : null;
+  if (spec.class === "weekly") {
+    return time && Number.isInteger(spec.weekday) ? `Weekly at ${clockCopy(time)} on ${WEEKDAY_FULL[spec.weekday]}` : null;
   }
-  const ordinalA = /^the\s+(first|second|third|fourth|4th|last)\s+([a-z]+)\s+of\s+each\s+month\s+at\s+([01]\d|2[0-3]):([0-5]\d)$/.exec(raw);
-  if (ordinalA) return ordinalCopyOf(ordinalA[1], ordinalA[2], ordinalA[3], ordinalA[4]);
-  const ordinalB = /^monthly\s+on\s+the\s+(first|second|third|fourth|4th|last)\s+([a-z]+)\s+at\s+([01]\d|2[0-3]):([0-5]\d)$/.exec(raw);
-  if (ordinalB) return ordinalCopyOf(ordinalB[1], ordinalB[2], ordinalB[3], ordinalB[4]);
-  const absolute = /^(\d{4})-(\d{2})-(\d{2})t([01]\d|2[0-3]):([0-5]\d)/.exec(raw);
-  if (absolute) {
-    return `At ${clockCopy(`${absolute[4]}:${absolute[5]}`)} ${dateCopy(raw)}`;
+  if (spec.class === "monthly-ordinal") {
+    return time && Number.isInteger(spec.weekday) && typeof spec.ordinal === "string"
+      ? `The ${spec.ordinal === "last" ? "last" : spec.ordinal} ${WEEKDAY_FULL[spec.weekday]} of each month at ${clockCopy(time)}`
+      : null;
   }
   return null;
 }
@@ -131,13 +132,14 @@ function stampCopy(nextRunAt, nowInput) {
   return today ? `Today, ${time}` : stamp.toLocaleString(undefined, { month: "short", day: "numeric", weekday: "short", hour: "numeric", minute: "2-digit" });
 }
 
-/** The plain-language schedule text of record (the editor's prefill and
- * the refusal's input): the row's stored spec — the string the hub parsed
- * (the structured spec's own label when the row carries that shape). */
+/** The typed schedule copy of record (the interim free-text editor's
+ * prefill and the refusal's input): the stored spec printed back through
+ * the ONE copy⇄spec seam (jobs-schedule.js scheduleCopyOfSpec) — a row
+ * already carrying a typed string rides it through verbatim. */
 export function scheduleSpecText(row) {
   const spec = row?.schedule?.spec;
   if (typeof spec === "string") return spec;
-  return typeof spec?.label === "string" ? spec.label : "";
+  return scheduleCopyOfSpec(spec);
 }
 
 /** The 24h clock read back in the member's own locale. Pure. */
@@ -155,47 +157,23 @@ export function dateCopy(iso) {
   return stamp.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
 }
 
-/** The hub's weekday aliases of record (module-jobs schedule.js parseScheduleSpec):
- * the short forms and the full names, including tue/tues/weds/thur/thurs. */
-const DAY_INDEX = Object.freeze({ sun: 0, sunday: 0, mon: 1, monday: 1, tue: 2, tues: 2, tuesday: 2, wed: 3, weds: 3, wednesday: 3, thu: 4, thur: 4, thurs: 4, thursday: 4, fri: 5, friday: 5, sat: 6, saturday: 6 });
-/** The readback's own weekday words (module-jobs schedule.js WEEKDAY_FULL). */
+/** The readback's own weekday words (modules/jobs schedule.js WEEKDAY_FULL). */
 const WEEKDAY_FULL = Object.freeze(["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]);
-const ORDINAL_WORD = Object.freeze({ 1: "first", 2: "second", 3: "third", 4: "fourth" });
-const ORDINAL_NUMBER = Object.freeze({ first: 1, second: 2, third: 3, fourth: 4, "4th": 4, last: null });
 
-/** Day names from the schedule's grammar fragment ("fri, sat"), read back
- * in the hub's own readback order (deduplicated, calendar order) and the
- * engine's own weekday words — an unknown day reads back as nothing. Pure. */
-function rawDaysCopy(fragment) {
-  const indexes = String(fragment).trim().split(",").map((part) => DAY_INDEX[part.trim()] ?? null);
-  if (!indexes.length || indexes.some((index) => index == null)) return null;
-  return [...new Set(indexes)].sort((a, b) => a - b).map((index) => WEEKDAY_FULL[index]).join(", ");
-}
-
-/** The ordinal rule's readback (the engine's own phrasing: "The fourth
- * Sunday of each month at 11:00 PM") — an unknown weekday reads back as
- * nothing. Pure. */
-function ordinalCopyOf(ordinal, weekday, hour, minute) {
-  const index = DAY_INDEX[weekday];
-  if (index == null) return null;
-  const number = ORDINAL_NUMBER[ordinal];
-  return `The ${number == null ? "last" : ORDINAL_WORD[number]} ${WEEKDAY_FULL[index]} of each month at ${clockCopy(`${hour}:${minute}`)}`;
-}
-
-/** The edit field's validation of record (the same surface the hub's
- * grammar reads): a non-empty display title (short, friendly — the
- * engine's own law, PORCH-201's E_JOB_BODY), non-empty instructions (what
- * your agent runs when it fires), and a schedule the hub reads — the check
- * reuses the pure schedule copy; a schedule that renders as nothing is not
- * a schedule. The title (line one) and the instructions (the editor's
- * contract) are separate fields by law — the title never carries
- * instruction text.
+/** The edit field's validation of record (the same surface the hub reads):
+ * a non-empty display title (short, friendly — the engine's own law,
+ * PORCH-201's E_JOB_BODY), non-empty instructions (what your agent runs
+ * when it fires), and a schedule that resolves into the structured
+ * recurrence spec of record (jobs-schedule.js scheduleSpecOfCopy — the
+ * weekly class carries one day of the week). The title (line one) and the
+ * instructions (the editor's contract) are separate fields by law — the
+ * title never carries instruction text.
  * @returns {string | null} the refusal or null */
 export function jobEditRefusal({ title, instructions, schedule } = {}) {
   if (typeof title !== "string" || !title.trim()) return "Every job carries its short, friendly display title (\u201CDrink water\u201D) — separate from the full agent instructions.";
   if (typeof instructions !== "string" || !instructions.trim()) return "A job carries what your agent runs when it fires — the text is required.";
-  if (typeof schedule !== "string" || !parseScheduleCopy(schedule)) {
-    return "That schedule is not one this hub reads — recurring jobs say “every 6 hours”, “daily at 09:30”, “weekly at 18:00 on fri”, or an ordinal rule (“the fourth Sunday of each month at 23:00” — also “monthly on the fourth Sunday at 23:00”); a one-time job carries “YYYY-MM-DDTHH:mm”.";
+  if (typeof schedule !== "string" || !scheduleSpecOfCopy(schedule)) {
+    return "That schedule is not one this hub reads — recurring jobs say “every 6 hours”, “daily at 09:30”, “weekly at 18:00 on fri” (one day of the week), or an ordinal rule (“the fourth Sunday of each month at 23:00” — also “monthly on the fourth Sunday at 23:00”); a one-time job carries “YYYY-MM-DDTHH:mm”.";
   }
   return null;
 }

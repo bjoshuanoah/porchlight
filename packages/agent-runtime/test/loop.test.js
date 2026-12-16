@@ -131,7 +131,7 @@ test("the trigger envelope rides invisibly — no member entry, provenance bound
 			conversationId: "cv_evening",
 			instruction: "Deliver the member's scheduled bins reminder plainly",
 			jobKind: "scheduled",
-			schedule: { tz: "America/New_York", spec: { class: "reminder" }, nextRunAt: "2026-12-14T18:30:00.000Z" },
+			schedule: { tz: "America/New_York", spec: { class: "once", at: "2026-12-14T13:30" }, nextRunAt: "2026-12-14T18:30:00.000Z" },
 			action: { type: "reminder", payload: { message: "bins out" } },
 		},
 		session: "cv_evening",
@@ -155,6 +155,8 @@ test("the trigger envelope rides invisibly — no member entry, provenance bound
 	assert.match(sawSystem, /cv_evening/);
 	assert.match(sawSystem, /"jobKind":"scheduled"/);
 	assert.match(sawSystem, /America\/New_York/);
+	assert.match(sawSystem, /"class":"once"/);
+	assert.match(sawSystem, /"at":"2026-12-14T13:30"/);
 	// text and trigger never ride one turn; one of them is required.
 	await assert.rejects(() => entity.runTurn({ text: "hi", trigger: { jobId: "j", instruction: "x" }, session: "cv_evening" }), /mutually exclusive/);
 	await assert.rejects(() => entity.runTurn({ session: "cv_evening" }), /text required/);

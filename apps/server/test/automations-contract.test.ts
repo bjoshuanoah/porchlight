@@ -326,7 +326,7 @@ test("ac-1: a non-member's open and mutation refuse with a plain reason; the own
 	assert.equal(memberOpen.body.code, "E_NOT_PERMITTED");
 	// A plain, member-space reason — never an internals leak.
 	assert.ok(typeof memberOpen.body.error === "string" && (memberOpen.body.error as string).length > 0, JSON.stringify(memberOpen.body));
-	const memberCreate = await call("/api/automations", "POST", { houseId: homeId, kind: "scheduled", title: "Sneaky", instructions: "nope", action: "agent-check", schedule: "daily at 09:00" }, member.token);
+	const memberCreate = await call("/api/automations", "POST", { houseId: homeId, kind: "scheduled", title: "Sneaky", instructions: "nope", action: "agent-check", schedule: { class: "daily", time: "09:00" } }, member.token);
 	assert.equal(memberCreate.status, 403);
 	const memberDelete = await call("/api/automations/job_x?houseId=home_none", "DELETE", null, member.token);
 	assert.equal(memberDelete.status, 403);
@@ -417,6 +417,25 @@ test("ac-2: both event trigger classes are contract-level validated against the 
 		trigger: { type: "device-state", device: world.deviceId, attribute: "on", condition: { op: "eq", value: false } },
 	});
 	assert.equal(inHouseControl.status, 200, JSON.stringify(inHouseControl.body));
+
+	// The scheduled rules' schedule rides the structured spec of record —
+	// a free-text schedule string refuses with the ruled copy and the 400
+	// code of record, and a weekly rule without its weekday refuses with
+	// the ruled field copy.
+	const textScheduled = await call("/api/automations", "POST", {
+		houseId: homeId, kind: "scheduled", title: "Text schedule", instructions: "nope",
+		action: "agent-check", schedule: "daily at 09:00", timezone: "America/Chicago",
+	});
+	assert.equal(textScheduled.status, 400);
+	assert.equal(textScheduled.body.code, "E_JOB_SCHEDULE_INVALID");
+	assert.match(textScheduled.body.error as string, /never a free-text schedule string/);
+	const noWeekday = await call("/api/automations", "POST", {
+		houseId: homeId, kind: "scheduled", title: "No weekday", instructions: "nope",
+		action: "agent-check", schedule: { class: "weekly", time: "09:00" }, timezone: "America/Chicago",
+	});
+	assert.equal(noWeekday.status, 400);
+	assert.equal(noWeekday.body.code, "E_JOB_SCHEDULE_INVALID");
+	assert.equal(noWeekday.body.error, "Choose a day of the week.");
 });
 
 test("ac-2 + ac-3 + ac-5: a device-attribute change fires the matching rule through the ONE engine — run, audit, and the live envelope", async (t) => {
@@ -491,7 +510,7 @@ test("ac-4: the worked example of record builds its exact job document — night
 		title: "Check guest house porch lights",
 		instructions: "Check the guest house porch lights. Log the result of every check. If the lights are still on, tell Brian privately — say which lights and how long they have been on. Channel posting stays off.",
 		action: "agent-check",
-		schedule: "daily at 23:00",
+		schedule: { class: "daily", time: "23:00" },
 		timezone: "America/Chicago",
 		delivery: {
 			notify: { enabled: true, recipients: [owner.did] },
@@ -505,7 +524,10 @@ test("ac-4: the worked example of record builds its exact job document — night
 	assert.equal((rule.action as Json).type, "agent-check");
 	const delivery = rule.delivery as Json;
 	assert.equal(((delivery.channel ?? {}) as Json).enabled, false, "channel posting stays off");
-	assert.notEqual(rule.scheduleReadback, null);
+	// The readback of record renders from the stored spec (the 12-hour
+	// daily phrase of record); the spec itself stores the class + time.
+	assert.equal(rule.scheduleReadback, "Daily at 11:00 PM");
+	assert.deepEqual(((rule.schedule as Json) ?? {}).spec, { class: "daily", time: "23:00" });
 	assert.equal(rule.timezone, "America/Chicago");
 	assert.equal(rule.nextRunAt != null, true, "the next 11 PM run resolves in the job's zone");
 

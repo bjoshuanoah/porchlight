@@ -31,6 +31,24 @@ test("the four generic families declare contracts with real parameter schemas", 
 	}
 });
 
+test("job_schedule declares the structured recurrence spec schema — never a free-text grammar (PORCH-201)", () => {
+	const tool = TOOL_CONTRACT_TOOLS.job_schedule;
+	assert.deepEqual([...tool.parameters.required], ["prompt", "kind", "schedule"]);
+	assert.deepEqual([...tool.parameters.properties.kind.enum], ["reminder", "recurring"]);
+	const schedule = tool.parameters.properties.schedule;
+	assert.equal(schedule.type, "object");
+	assert.deepEqual([...schedule.required], ["class"]);
+	assert.deepEqual([...schedule.properties.class.enum], ["once", "interval", "daily", "weekly", "monthly-ordinal"]);
+	// The grammar's fields ride the schema, each named to its class of record.
+	assert.equal(schedule.properties.at.type, "string", "once — the wall-clock moment");
+	assert.equal(schedule.properties.hours.type, "number", "interval — every N hours");
+	assert.equal(schedule.properties.time.type, "string", "daily/weekly/monthly-ordinal — the time of day");
+	assert.equal(schedule.properties.weekday.type, "integer", "weekly/monthly-ordinal — ONE weekday (multi-day is retired)");
+	assert.deepEqual([...schedule.properties.ordinal.enum], ["first", "second", "third", "fourth", "fifth", "last"]);
+	assert.ok(!Object.keys(schedule.properties).includes("text"), "no free-text schedule field — the plain-text grammar is retired");
+	assert.equal(schedule.additionalProperties, false);
+});
+
 test("the family gate keys of record ride the contracts and match the owner-gate family list", () => {
 	const byTool = Object.fromEntries(Object.entries(TOOL_CONTRACT_TOOLS).map(([name, tool]) => [name, tool.gateKey]));
 	assert.equal(byTool.web_search, "search");

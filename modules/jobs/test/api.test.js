@@ -66,7 +66,7 @@ test("ac-1 + ac-6: the REST vertical serves the member's own jobs through the ON
 		// The creation write (the drawer's new-job affordance).
 		const created = await call(url, "/jobs", {
 			method: "POST",
-			body: { title: "Drink water", instructions: "Remind Alice.", action: "reminder", schedule: "2026-12-20T14:38", timezone: "America/Chicago" },
+			body: { title: "Drink water", instructions: "Remind Alice.", action: "reminder", schedule: { class: "once", at: "2026-12-20T14:38" }, timezone: "America/Chicago" },
 		});
 		assert.equal(created.status, 200);
 		const jobId = created.json.job.jobId;
@@ -102,13 +102,41 @@ test("ac-1 + ac-6: the REST vertical serves the member's own jobs through the ON
 		const anon = await call(url, "/jobs", { token: null });
 		assert.equal(anon.status, 401);
 
-		// Schedule refusals render plain-language 400s.
+		// The schedule refusals of record render plain-language 400s with
+		// the code riding the body (the structured schedule never reads a
+		// free-text string, and every missing field names itself).
 		const badSchedule = await call(url, "/jobs", {
 			method: "POST",
-			body: { title: "x", instructions: "y", action: "reminder", schedule: "every -3 hours" },
+			body: { title: "x", instructions: "y", action: "reminder", schedule: { class: "interval", hours: -3 }, timezone: "America/Chicago" },
 		});
 		assert.equal(badSchedule.status, 400);
-		assert.ok(badSchedule.json.error.includes("plain language"));
+		assert.equal(badSchedule.json.code, "E_JOB_SCHEDULE_INVALID");
+		assert.ok(badSchedule.json.error.includes("Choose how many hours"));
+		// A plain-language schedule STRING never re-parses: the typed refusal
+		// of the structured-schedule ruling, with its field of record.
+		const stringSchedule = await call(url, "/jobs", {
+			method: "POST",
+			body: { title: "x", instructions: "y", action: "reminder", schedule: "daily at 09:30", timezone: "America/Chicago" },
+		});
+		assert.equal(stringSchedule.status, 400);
+		assert.equal(stringSchedule.json.code, "E_JOB_SCHEDULE_INVALID");
+		assert.match(stringSchedule.json.error, /never a free-text schedule string/);
+		// The weekly class without its weekday refuses the editor's ruled copy.
+		const missingWeekday = await call(url, "/jobs", {
+			method: "POST",
+			body: { title: "x", instructions: "y", action: "reminder", schedule: { class: "weekly", time: "18:00" }, timezone: "America/Chicago" },
+		});
+		assert.equal(missingWeekday.status, 400);
+		assert.equal(missingWeekday.json.code, "E_JOB_SCHEDULE_INVALID");
+		assert.equal(missingWeekday.json.error, "Choose a day of the week.");
+		// A one-time already in the past refuses the write with the ruled copy.
+		const pastOnce = await call(url, "/jobs", {
+			method: "POST",
+			body: { title: "x", instructions: "y", action: "reminder", schedule: { class: "once", at: "2026-12-10T13:00" }, timezone: "America/Chicago" },
+		});
+		assert.equal(pastOnce.status, 400);
+		assert.equal(pastOnce.json.code, "E_JOB_SCHEDULE_INVALID");
+		assert.equal(pastOnce.json.error, "Pick a time in the future.");
 
 		// The delete of record.
 		const deleted = await call(url, `/jobs/${jobId}`, { method: "DELETE" });
@@ -130,7 +158,7 @@ test("the REST layer owns zero domain logic — the engine answers everything", 
 	const job = await engine.createJob({
 		ownerId: ALICE, title: "t", instructions: "i",
 		kind: "scheduled", action: { type: "reminder", payload: { message: "m" } },
-		schedule: { spec: "daily at 09:30", tz: null },
+		schedule: { spec: { class: "daily", time: "09:30" }, tz: null },
 	});
 	const projection = jobProjection(job.job);
 	assert.equal(projection.scheduleReadback, "Daily at 9:30 AM");

@@ -259,11 +259,23 @@ test("agent jobs drawer + workspace panel, deployed-hub stage 2: every client ro
     // ── The drawer's REST route family ──────────────────────────────
     const createdJob = await runStep("POST /api/jobs (the New-job affordance)", memberCall("/api/jobs", "POST", {
       title: "Bins out Sunday", instructions: "Set the bins out before bedtime Sunday.",
-      schedule: "weekly at 18:00 on sun", timezone: "America/Chicago", action: "agent-check",
+      schedule: { class: "weekly", weekday: 0, time: "18:00" }, timezone: "America/Chicago", action: "agent-check",
     }));
     assert.ok([200, 201].includes(createdJob.status), JSON.stringify(createdJob.body));
     const jobId = createdJob.body.job.jobId;
     assert.equal(createdJob.body.job.scheduleReadback, "Weekly at 6:00 PM on Sunday");
+    assert.deepEqual(createdJob.body.job.schedule?.spec, { class: "weekly", weekday: 0, time: "18:00" }, "the storage is the structured recurrence spec of record — never a free-text string");
+    assert.equal(createdJob.body.job.schedule?.tz, "America/Chicago", "the job's zone of record rides the schedule");
+
+    await runStep("POST /api/jobs (a free-text schedule string refuses, plain and coded)", (async () => {
+      const refused = await memberCall("/api/jobs", "POST", {
+        title: "String schedule", instructions: "The engine reads the structured spec.",
+        schedule: "daily at 09:30", timezone: "America/Chicago", action: "agent-check",
+      });
+      assert.equal(refused.status, 400, JSON.stringify(refused.body));
+      assert.equal(refused.body.code, "E_JOB_SCHEDULE_INVALID", "the refusal's code rides the JSON body");
+      assert.match(refused.body.error, /never a free-text schedule string/, "the string-schedule refusal is the ruled copy");
+    })());
 
     await runStep("GET /api/jobs (the list)", (async () => {
       const list = await memberCall("/api/jobs");
@@ -271,10 +283,13 @@ test("agent jobs drawer + workspace panel, deployed-hub stage 2: every client ro
       assert.deepEqual(list.body.jobs.map((job) => job.jobId), [jobId]);
     })());
 
-    await runStep("PUT /api/jobs/:jobId (the edit: title rides its own field)", (async () => {
-      const edit = await memberCall(`/api/jobs/${jobId}`, "PUT", { title: "Bins out early", instructions: "Set the bins out by 6 PM.", schedule: "weekly at 17:00 on sun", timezone: "America/Chicago" });
+    await runStep("PUT /api/jobs/:jobId (the edit: title rides its own field, the spec re-derives nextRunAt)", (async () => {
+      const edit = await memberCall(`/api/jobs/${jobId}`, "PUT", { title: "Bins out early", instructions: "Set the bins out by 6 PM.", schedule: { class: "weekly", weekday: 0, time: "17:00" }, timezone: "America/Chicago" });
       assert.equal(edit.status, 200, JSON.stringify(edit.body));
       assert.equal(edit.body.job.title, "Bins out early", "the display title edited in its own field");
+      assert.deepEqual(edit.body.job.schedule?.spec, { class: "weekly", weekday: 0, time: "17:00" }, "the edit stores the structured spec of record");
+      assert.equal(edit.body.job.scheduleReadback, "Weekly at 5:00 PM on Sunday");
+      assert.notEqual(edit.body.job.nextRunAt, createdJob.body.job.nextRunAt, "the edit re-derives the next run from the edited spec");
     })());
 
     await runStep("PUT /api/jobs/:jobId (pause, then resume)", (async () => {
@@ -293,7 +308,7 @@ test("agent jobs drawer + workspace panel, deployed-hub stage 2: every client ro
     const expectedEvent = nextEnvelope(mine.socket, "jobs-event");
     await runStep("POST /api/jobs (second job → live envelope)", memberCall("/api/jobs", "POST", {
       title: "Water the plants", instructions: "Check the plants and water the dry ones.",
-      schedule: "daily at 09:30", timezone: "America/Chicago", action: "agent-check",
+      schedule: { class: "daily", time: "09:30" }, timezone: "America/Chicago", action: "agent-check",
     }));
     const envelope = await expectedEvent;
     assert.equal(envelope.type, "jobs.job.created");
@@ -315,7 +330,7 @@ test("agent jobs drawer + workspace panel, deployed-hub stage 2: every client ro
     t.after(() => others.socket.close());
     const crossed = { type: null };
     others.socket.on("jobs-event", (e) => { crossed.type = e?.type; });
-    await runStep("member-run (no cross member event)", memberCall(`/api/jobs/${jobId}`, "PUT", { title: "Bins out Sunday", instructions: "Set the bins out before bedtime Sunday.", schedule: "weekly at 18:00 on sun", timezone: "America/Chicago" }));
+    await runStep("member-run (no cross member event)", memberCall(`/api/jobs/${jobId}`, "PUT", { title: "Bins out Sunday", instructions: "Set the bins out before bedtime Sunday.", schedule: { class: "weekly", weekday: 0, time: "18:00" }, timezone: "America/Chicago" }));
     await new Promise((wait) => setTimeout(wait, 700));
     assert.equal(crossed.type, null, "a cross-member channel receives nothing");
 

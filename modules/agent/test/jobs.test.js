@@ -80,17 +80,20 @@ test("job_schedule + job_complete register through the contract + gate compositi
 
 	// A direct call through the gate seam creates an engine job of record,
 	// its provenance of record the conversation it was scheduled from
-	// (PORCH-194 ac-7 — the tool authority's session).
+	// (PORCH-194 ac-7 — the tool authority's session). The schedule rides
+	// the STRUCTURED recurrence spec of record (PORCH-201).
 	const answer = await hub.mod.toolRegistry.execute("job_schedule", {
 		kind: "reminder",
 		prompt: "Call mom and wish her a happy birthday.",
-		schedule: "2026-12-14T13:30",
+		schedule: { class: "once", at: "2026-12-14T13:30" },
 		timezone: "America/New_York",
 	}, { memberId: ALICE, scopes: [], sessionId: "cv_evening" });
 	assert.equal(answer?.job?.ownerId, ALICE, "the projection carries the member scope");
 	// The engine owns the grammar: wall clock resolved in the member's zone
 	// (Dec 14 13:30 EST = 18:30Z).
 	assert.equal(answer.job.schedule.tz, "America/New_York");
+	assert.equal(answer.job.schedule.spec.class, "once", "the spec of record rides normalized");
+	assert.equal(answer.job.schedule.spec.at, "2026-12-14T13:30", "once's at is the wall clock in the job's zone, never an absolute ISO");
 	assert.equal(answer.job.nextRunAt, "2026-12-14T18:30:00.000Z");
 	assert.equal(answer.job.kind, "scheduled");
 	assert.equal(answer.job.action.type, "reminder");
@@ -107,11 +110,61 @@ test("job_schedule + job_complete register through the contract + gate compositi
 	const recurring = await hub.mod.toolRegistry.execute("job_schedule", {
 		kind: "recurring",
 		prompt: "The Friday photo recap runs fresh from the live camera context.",
-		schedule: "weekly at 18:00 on fri",
+		schedule: { class: "weekly", weekday: 5, time: "18:00" },
 		timezone: "America/New_York",
 	}, { memberId: ALICE, scopes: [], sessionId: "cv_evening" });
 	assert.equal(recurring.job.action.type, "agent-check");
 	assert.equal(recurring.job.schedule.spec.class, "weekly");
+	assert.equal(recurring.job.schedule.spec.weekday, 5, "the spec of record carries ONE weekday (multi-day is retired)");
+	assert.equal(recurring.job.schedule.spec.time, "18:00");
+
+	// A free-text schedule string is never accepted anywhere (PORCH-201:
+	// nothing re-parses at runtime) — the tool refuses naming the structured
+	// spec, and schedules nothing.
+	const freeText = await hub.mod.toolRegistry.execute("job_schedule", {
+		kind: "reminder",
+		prompt: "Call mom and wish her a happy birthday.",
+		schedule: "2026-12-14T13:30",
+		timezone: "America/New_York",
+	}, { memberId: ALICE, scopes: [], sessionId: "cv_evening" });
+	assert.equal(freeText.refused, true);
+	assert.match(freeText.message, /structured recurrence spec/);
+	assert.equal(freeText.field, "schedule.class");
+
+	// A reminder fires once — a recurring class refuses at the tool seam.
+	const reminderWeekly = await hub.mod.toolRegistry.execute("job_schedule", {
+		kind: "reminder",
+		prompt: "Call mom.",
+		schedule: { class: "weekly", weekday: 5, time: "18:00" },
+		timezone: "America/New_York",
+	}, { memberId: ALICE, scopes: [], sessionId: "cv_evening" });
+	assert.equal(reminderWeekly.refused, true);
+	assert.match(reminderWeekly.message, /fires once/);
+	assert.equal(reminderWeekly.field, "schedule.class");
+
+	// A recurring job needs a recurrence — a one-time moment schedules a
+	// reminder instead (the tool's class law refuses before the engine).
+	const recurringOnce = await hub.mod.toolRegistry.execute("job_schedule", {
+		kind: "recurring",
+		prompt: "Call mom.",
+		schedule: { class: "once", at: "2026-12-14T13:30" },
+		timezone: "America/New_York",
+	}, { memberId: ALICE, scopes: [], sessionId: "cv_evening" });
+	assert.equal(recurringOnce.refused, true);
+	assert.match(recurringOnce.message, /needs a recurrence/);
+	assert.equal(recurringOnce.field, "schedule.class");
+
+	// A past one-time moment refuses with the engine's ruled copy, field
+	// named — the agent relays it and asks for a future moment.
+	const pastOnce = await hub.mod.toolRegistry.execute("job_schedule", {
+		kind: "reminder",
+		prompt: "Call mom.",
+		schedule: { class: "once", at: "2026-12-13T13:30" },
+		timezone: "America/New_York",
+	}, { memberId: ALICE, scopes: [], sessionId: "cv_evening" });
+	assert.equal(pastOnce.refused, true);
+	assert.equal(pastOnce.message, "Pick a time in the future.");
+	assert.equal(pastOnce.field, "schedule.at");
 
 	// Member scoping on the engine: a cross-member reference resolves NOTHING.
 	await assert.rejects(
@@ -127,14 +180,14 @@ test("job_schedule + job_complete register through the contract + gate compositi
 	const declaredAfter = (await hub.mod.toolRegistry.list({ memberId: ALICE })).map((tool) => tool.name);
 	assert.equal(declaredAfter.includes("job_schedule"), false, "the disabled family never advertises");
 	await assert.rejects(
-		() => hub.mod.toolRegistry.execute("job_schedule", { kind: "reminder", prompt: "x", schedule: "2026-12-14T13:30" }, { memberId: ALICE, scopes: [] }),
+		() => hub.mod.toolRegistry.execute("job_schedule", { kind: "reminder", prompt: "x", schedule: { class: "once", at: "2026-12-14T13:30" } }, { memberId: ALICE, scopes: [] }),
 		(error) => {
 			assert.match(error?.message, /switched off/, "the refusal is in plain language");
 			return true;
 		},
 	);
 	await assert.rejects(
-		() => jobsSurface.engine.createJob({ ownerId: ALICE, title: "x", instructions: "x", kind: "scheduled", action: { type: "reminder", payload: { message: "x" } }, schedule: "weekly at 09:00 on mon" }),
+		() => jobsSurface.engine.createJob({ ownerId: ALICE, title: "x", instructions: "x", kind: "scheduled", action: { type: "reminder", payload: { message: "x" } }, schedule: { class: "weekly", weekday: 1, time: "09:00" } }),
 		(error) => {
 			assert.equal(error?.code, "E_JOBS_DISABLED");
 			return /switched off/.test(error.message);
@@ -154,7 +207,7 @@ test("job_complete records the open run's verdict; a completion with no open run
 		instructions: "Check the plants and water the dry ones.",
 		kind: "scheduled",
 		action: { type: "reminder", payload: { message: "Water the plants" } },
-		schedule: "2026-12-14T13:30",
+		schedule: { class: "once", at: "2026-12-14T13:30" },
 		timezone: "America/New_York",
 	});
 	const jobId = created.job._id;
@@ -223,7 +276,7 @@ test("the missed-run skip-forward law holds on the injected engine — overdue r
 	await engine.jobs.insertOne({
 		_id: "job_down", ownerId: ALICE, title: "recap", instructions: "recap", kind: "scheduled",
 		action: { type: "agent-check", payload: { instruction: "recap" } },
-		schedule: { tz: "America/New_York", spec: { class: "interval", ms: 3_600_000, label: "every 1 hours" } },
+		schedule: { tz: "America/New_York", spec: { class: "interval", hours: 1 } },
 		trigger: null, delivery: null, origin: { conversationId: null, via: null }, createdAgentRefs: [],
 		status: "active", nextRunAt: "2026-12-14T15:00:00.000Z", lastRunAt: "2026-12-14T14:00:00.000Z",
 		missedAt: null, consumedAt: null, backoff: { consecutiveFailures: 0, until: null },
@@ -232,7 +285,7 @@ test("the missed-run skip-forward law holds on the injected engine — overdue r
 	await engine.jobs.insertOne({
 		_id: "job_late", ownerId: ALICE, title: "call", instructions: "call", kind: "scheduled",
 		action: { type: "reminder", payload: { message: "call" } },
-		schedule: { tz: "America/New_York", spec: { class: "once", at: "2026-12-14T18:45:00.000Z", wallClock: false, label: "2026-12-14t18:45" } },
+		schedule: { tz: "America/New_York", spec: { class: "once", at: "2026-12-14T13:45" } },
 		trigger: null, delivery: null, origin: { conversationId: null, via: null }, createdAgentRefs: [],
 		status: "active", nextRunAt: "2026-12-14T18:45:00.000Z", lastRunAt: null,
 		missedAt: null, consumedAt: null, backoff: { consecutiveFailures: 0, until: null },
@@ -241,7 +294,7 @@ test("the missed-run skip-forward law holds on the injected engine — overdue r
 	await engine.jobs.insertOne({
 		_id: "job_soon", ownerId: ALICE, title: "soon", instructions: "soon", kind: "scheduled",
 		action: { type: "reminder", payload: { message: "soon" } },
-		schedule: { tz: null, spec: { class: "interval", ms: 6 * 3_600_000, label: "every 6 hours" } },
+		schedule: { tz: null, spec: { class: "interval", hours: 6 } },
 		trigger: null, delivery: null, origin: { conversationId: null, via: null }, createdAgentRefs: [],
 		status: "active", nextRunAt: "2026-12-14T17:59:59.000Z", lastRunAt: null,
 		missedAt: null, consumedAt: null, backoff: { consecutiveFailures: 0, until: null },
@@ -313,7 +366,7 @@ test("the scheduled fire rides the ONE conversation machine — the trigger enve
 		instructions: "Remind Alice the bins go out tonight.",
 		kind: "scheduled",
 		action: { type: "reminder", payload: { message: "the bins go out tonight" } },
-		schedule: "2026-12-14T13:30",
+		schedule: { class: "once", at: "2026-12-14T13:30" },
 		timezone: "America/New_York",
 		conversationId: sid,
 		via: "schedule-job",
@@ -337,6 +390,7 @@ test("the scheduled fire rides the ONE conversation machine — the trigger enve
 	assert.match(sawSystem[0], new RegExp(created.job._id));
 	assert.match(sawSystem[0], /"jobKind":"scheduled"/);
 	assert.match(sawSystem[0], /America\/New_York/);
+	assert.match(sawSystem[0], /"class":"once"/, "the fired job's structured spec of record rides the envelope");
 	assert.match(sawSystem[0], /"kind":"scheduled-job"/);
 	assert.match(sawSystem[0], /The reminder the member scheduled is going off now/);
 	assert.match(sawSystem[0], /the bins go out tonight/);

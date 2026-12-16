@@ -99,7 +99,7 @@ export async function seedJob(engine, over = {}) {
 		instructions: "Remind Alice to drink water.",
 		kind: "scheduled",
 		action: { type: "reminder", payload: { message: "Drink water" } },
-		schedule: { spec: "daily at 15:00", tz: null },
+		schedule: { spec: { class: "daily", time: "15:00" }, tz: null },
 		...over,
 	});
 	return created.job;
