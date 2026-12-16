@@ -74,6 +74,16 @@ export async function bootServer(): Promise<BootResult> {
   // interval consumes with at most one catch-up wake) and dies exactly
   // with the hub's shutdown.
   if (app.agentHeartbeatScheduler) app.agentHeartbeatScheduler.start();
+  // PORCH-214: the boot-time tooldeps ensure — an idempotent pass over the
+  // tooldeps manifest with the SAME provisioning functions setup runs, run
+  // asynchronously off this boot path: provisioned rows no-op, missing or
+  // failed rows provision (the upgraded-running-hub convergence — the owner
+  // never acts beyond the upgrade), and nothing here blocks boot or traffic
+  // readiness. A failed row keeps its named failed state (the Tools surface
+  // renders disabled-with-reason; the shared single-flight provision lock
+  // serializes the ensure with the owner Install button and setup reruns).
+  // The starter never rejects; the fire-and-forget void is safe.
+  void app.bootTooldepsEnsure?.();
   const httpPort = config.hub.httpPort;
   // Operator bind address (hub.host; PORCH-025). "0.0.0.0" adds LAN
   // reachability beside the tunnel; one app pipeline serves every interface,

@@ -1,16 +1,18 @@
-// PORCH-189/200: runtime-setup provisioning of the tools' dependencies —
+// PORCH-189/200/214: runtime-setup provisioning of the tools' dependencies —
 // the green-field law: the tool dependencies install beside Mongo and Redis,
 // nothing pre-deployed, no sidecar process; a missing dependency renders
-// its tool family disabled with the plain reason; a failing install blocks
-// setup completion with its explicit state (and a single-dependency run
-// lands the failed row, nothing claiming provisioned); provisioning is
-// idempotent. The functions of record live in shared since PORCH-200 (the
-// hub's owner-surface provision trigger runs the SAME functions
-// in-process; `porchlight setup` stays the full entrance).
+// its tool family disabled with the plain reason; a failing install lands
+// its named failed state and the run still completes (nothing half-lands;
+// a re-run, the owner Install button, or the next boot's ensure is the
+// repair — every run shares the per-hub single-flight provision lock);
+// provisioning is idempotent. The functions of record live in shared since
+// PORCH-200 (the hub's owner-surface provision trigger runs the SAME
+// functions in-process; `porchlight setup` stays the full entrance; the
+// PORCH-214 boot-time ensure rides the same entrance).
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -89,30 +91,103 @@ test("tooldeps: provisioning is idempotent — a satisfied engine is not re-down
   assert.ok(firstManifest.engine.path);
 });
 
-test("tooldeps: a failing engine install blocks setup completion with the explicit state (never half-landed)", async () => {
+test("tooldeps: a transitory engine install failure lands the named failed state and setup still completes (PORCH-214 ac-3)", async () => {
   const fx = tempHome();
-  await assert.rejects(
-    () =>
-      ensureToolDependencies(fx.paths.root, () => {}, {
-        ...SEAMS(fx),
-        run: async () => ({ status: 1, stderr: "download failed: no prebuilt engine bottle" }),
-      }),
-    /tool dependency provisioning failed \(engine\)/,
-  );
-  const manifest = loadToolDependencyManifest(fx.paths.root);
-  assert.equal(manifest.engine.state, "failed", "the explicit state of record rides the manifest");
+  const logs = [];
+  const manifest = await ensureToolDependencies(fx.paths.root, (m) => logs.push(m), {
+    ...SEAMS(fx),
+    run: async () => ({ status: 1, stderr: "download failed: no prebuilt engine bottle" }),
+  });
+  assert.equal(manifest.engine.state, "failed", "the explicit named state of record rides the manifest");
   assert.match(manifest.engine.reason, /could not install/);
+  assert.ok(manifest.engine.reason.length > 0);
   // The owner tool-gate surface consumes exactly this state: the affected
   // families render disabled with the plain reason (the hub's provider).
-  assert.ok(manifest.engine.reason.length > 0);
+  // Setup did NOT abort: scheduler and parsers provisioned, the run resolved.
+  assert.equal(manifest.scheduler.state, "ok");
+  assert.equal(manifest.parsers.state, "ok");
+  assert.ok(logs.some((m) => m.includes("provisioning left failed rows")), "the failure is surfaced plainly in the run's own log");
 });
 
-test("tooldeps: a missing hub runtime refuses provisioning (the state names the plain reason)", async () => {
+test("tooldeps: a missing hub runtime completes with the named failed rows (the repair is the re-run, PORCH-214 ac-3)", async () => {
   const fx = tempHome();
+  const manifest = await ensureToolDependencies(fx.paths.root, () => {}, { resolveFrom: join(fx.paths.root, "missing", "index.js") });
+  assert.equal(manifest.engine.state, "failed", "the named state lands — nothing half-lands, nothing claims provisioned");
+  assert.match(manifest.engine.reason, /install closure is not present yet/);
+  assert.equal(manifest.parsers.state, "failed");
+  assert.equal(manifest.scheduler.state, "ok", "the in-process scheduler needs no install");
+});
+
+test("tooldeps: boot-ensure convergence — failed rows re-provision on the next full-entrance run (PORCH-214 ac-6)", async () => {
+  const fx = tempHome();
+  // The browser-less home of record: a previous run left the engine failed.
+  saveToolDependencyManifest(fx.paths.root, {
+    engine: { state: "failed", reason: "the headless browser engine could not install (exit 1): download failed" },
+    parsers: { state: "ok" },
+    scheduler: { state: "ok" },
+  });
+  const manifest = await ensureToolDependencies(fx.paths.root, () => {}, SEAMS(fx));
+  assert.equal(manifest.engine.state, "ok", "the failed row provisioned — the home converged with zero owner action");
+  assert.ok(manifest.engine.path && manifest.engine.path.includes("chrome-headless-shell"));
+  assert.equal(manifest.parsers.state, "ok", "the provisioned row no-oped");
+});
+
+test("tooldeps: single flight — an in-flight provisioning run never overlaps (PORCH-214 ac-7)", async () => {
+  const fx = tempHome();
+  let active = 0;
+  let peak = 0;
+  const release = Promise.withResolvers();
+  let entered = false;
+  const slowSeams = {
+    ...SEAMS(fx),
+    run: async () => {
+      entered = true;
+      active += 1;
+      peak = Math.max(peak, active);
+      await release.promise;
+      active -= 1;
+      // The engine "download" lands its binary, like the real provisioner.
+      const engineBin = join(fx.paths.bin, "playwright", "chrome_headless_shell-1", "chrome-headless-shell");
+      mkdirSync(join(fx.paths.bin, "playwright", "chrome_headless_shell-1"), { recursive: true });
+      writeFileSync(engineBin, "#!/bin/sh\n");
+      return { status: 0, stderr: "" };
+    },
+  };
+  const first = ensureToolDependency(fx.paths.root, "engine", slowSeams);
+  for (let i = 0; i < 200 && !entered; i += 1) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(entered, "the first run took the lock and started its install");
   await assert.rejects(
-    () => ensureToolDependencies(fx.paths.root, () => {}, { resolveFrom: join(fx.paths.root, "missing", "index.js") }),
-    /hub runtime is not installed/,
+    () => ensureToolDependency(fx.paths.root, "engine", { ...SEAMS(fx), lockWaitMs: 300 }),
+    (error) => {
+      assert.equal(error.code, "E_TOOLDEPS_LOCKED");
+      assert.match(error.message, /provisioning run is in progress/);
+      return true;
+    },
+    "the second run refuses with the named single-flight state — no overlapping provision work",
   );
+  assert.equal(peak, 1, "the install machinery ran exactly once at a time");
+  release.resolve({ status: 0, stderr: "" });
+  const row = await first;
+  assert.equal(row.state, "ok");
+  // The lock released with the run: the machinery is free for the next.
+  const again = await ensureToolDependency(fx.paths.root, "engine", { ...SEAMS(fx), lockWaitMs: 2_000 });
+  assert.equal(again.state, "ok");
+});
+
+test("tooldeps: a setup rerun sharing the single-flight guard skips plainly when another run holds the lock (PORCH-214 ac-7)", async () => {
+  const fx = tempHome();
+  // A live holder (this process's own pid) — the guard refuses, keeps the
+  // home's rows untouched, and the full-entrance run completes anyway.
+  const lockPath = join(fx.paths.root, "state", "tooldeps.lock");
+  mkdirSync(join(fx.paths.root, "state"), { recursive: true });
+  writeFileSync(lockPath, `${JSON.stringify({ pid: process.pid, at: new Date().toISOString() })}\n`);
+  const logs = [];
+  const manifest = await ensureToolDependencies(fx.paths.root, (m) => logs.push(m), { ...SEAMS(fx), lockWaitMs: 400 });
+  assert.ok(logs.some((m) => m.includes("another provisioning run is in progress")), "the refusal is surfaced plainly, never swallowed");
+  assert.equal(loadToolDependencyManifest(fx.paths.root), null, "the guarded run left the manifest of record untouched — nothing half-lands");
+  assert.ok(manifest === null || typeof manifest === "object");
+  // The lock belongs to a live holder: cleanup for the suite only.
+  rmSync(lockPath, { force: true });
 });
 
 test("tooldeps: one dependency at a time — a single engine run records only its own row (PORCH-200)", async () => {

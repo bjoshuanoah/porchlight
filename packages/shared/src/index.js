@@ -4,7 +4,7 @@
  * It does NOT contain identity or social models.
  */
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { createRequire } from "node:module";
@@ -480,6 +480,90 @@ const defaultRunInstall = async (file, args, options) => {
   });
 };
 
+/* PORCH-214: the per-hub provisioning single-flight guard of record — the
+ * ONE lock every provisioning run takes before touching the tooldeps
+ * state, wherever the run starts: the boot-time ensure, an owner Install
+ * button run, and a `porchlight setup` rerun (a different process!) all
+ * serialize through it. Never overlapping provision work on the same home.
+ *
+ * The guard is a lock file under <root>/state (tooldeps.lock) so the
+ * cross-process case (setup CLI + running hub boot ensure) is covered too:
+ * acquire is an exclusive create, the holder writes {pid, at}, and a
+ * waiter re-reads the owner — a lock whose writer's pid no longer exists
+ * (a crashed run) is reclaimed; a live holder is waited for up to the
+ * caller's `waitMs`, then the run refuses with the named
+ * E_TOOLDEPS_LOCKED state (plain language, nothing half-landed). A live
+ * holder is never stolen by age alone — a slow engine download must not
+ * lose its lock to a waiter. */
+const TOOLDEPS_LOCK_POLL_MS = 250;
+const TOOLDEPS_LOCK_DEFAULT_WAIT_MS = 120_000;
+
+function toolDepsLockPath(root) {
+  return join(root, "state", "tooldeps.lock");
+}
+
+function pidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function writeToolDepsLock(fd) {
+  writeFileSync(fd, `${JSON.stringify({ pid: process.pid, at: new Date().toISOString() })}\n`);
+}
+
+async function withToolDepsProvisionLock(root, fn, { waitMs = TOOLDEPS_LOCK_DEFAULT_WAIT_MS } = {}) {
+  const path = toolDepsLockPath(root);
+  mkdirSync(join(root, "state"), { recursive: true });
+  const deadline = Date.now() + waitMs;
+  let fd = null;
+  for (;;) {
+    try {
+      fd = openSync(path, "wx");
+      break;
+    } catch (cause) {
+      if (cause?.code !== "EEXIST") throw cause;
+      let owner = null;
+      try {
+        owner = JSON.parse(readFileSync(path, "utf8"));
+      } catch {
+        owner = null;
+      }
+      if (!owner || typeof owner.pid !== "number" || !pidAlive(owner.pid)) {
+        // A crashed run's lock is reclaimed — never a permanently wedged hub.
+        try {
+          unlinkSync(path);
+        } catch {
+          /* an overlapping waiter reclaimed it first */
+        }
+        continue;
+      }
+      if (Date.now() >= deadline) {
+        const e = new Error(
+          "another tool-dependency provisioning run is in progress for this hub — no overlapping provision work; try again when it finishes.",
+        );
+        e.code = "E_TOOLDEPS_LOCKED";
+        throw e;
+      }
+      await new Promise((resolve) => setTimeout(resolve, TOOLDEPS_LOCK_POLL_MS));
+    }
+  }
+  try {
+    writeToolDepsLock(fd);
+    return await fn();
+  } finally {
+    closeSync(fd);
+    try {
+      unlinkSync(path);
+    } catch {
+      /* an overlapping waiter may already own the reclaimed lock */
+    }
+  }
+}
+
 /**
  * One dependency's ensure step: bring the named dependency to provisioned
  * state in the hub home and record its manifest row (state, path, reason).
@@ -500,9 +584,22 @@ const defaultRunInstall = async (file, args, options) => {
  *   logger?: (message: string) => void,
  *   now?: () => string,
  *   env?: Record<string, string | undefined>,
+ *   lockWaitMs?: number,   // the single-flight guard's wait ceiling (default 120 s)
  * } } [seams]
  */
 export async function ensureToolDependency(root, dependency, seams = {}) {
+  if (!TOOL_DEPENDENCY_NAMES.includes(dependency)) {
+    throw new Error(`Unknown tool dependency: ${JSON.stringify(dependency)} — the dependencies of record are ${TOOL_DEPENDENCY_NAMES.join(", ")}.`);
+  }
+  // The single-flight guard of record (PORCH-214): every run — the boot
+  // ensure, the owner Install button, a `porchlight setup` rerun — takes
+  // the per-hub lock before it touches the manifest or installs anything.
+  return withToolDepsProvisionLock(root, () => ensureToolDependencyUnlocked(root, dependency, seams), {
+    waitMs: seams.lockWaitMs ?? TOOLDEPS_LOCK_DEFAULT_WAIT_MS,
+  });
+}
+
+async function ensureToolDependencyUnlocked(root, dependency, seams = {}) {
   if (!TOOL_DEPENDENCY_NAMES.includes(dependency)) {
     throw new Error(`Unknown tool dependency: ${JSON.stringify(dependency)} — the dependencies of record are ${TOOL_DEPENDENCY_NAMES.join(", ")}.`);
   }
@@ -595,42 +692,72 @@ function save(manifest, record, row, root) {
 }
 
 /**
- * The full-entrance provisioning `porchlight setup` runs: every dependency
- * of record, in order, and the setup law — a failed engine install blocks
- * setup completion with the explicit state (the manifest row lands failed;
- * the throwing refusal names it).
+ * The full-entrance provisioning `porchlight setup` runs — and, since
+ * PORCH-214, the SAME function every hub boot re-runs over the manifest
+ * (the boot-time ensure). Every dependency of record, in order; provisioned
+ * rows no-op, missing or failed rows re-provision.
+ *
+ * The setup law, per PORCH-214 (Brian, Dec 15, 2026 — "the user doesn't
+ * ever hit the Tools surface and have it not installed" and "setup still
+ * completes"): a failed dependency never aborts the run. The row lands its
+ * named failed state with the plain reason in the manifest of record
+ * (nothing half-lands), the failure is logged plainly, and the full run
+ * completes — the affected families render disabled-with-reason, and a
+ * re-run (setup again, the owner Install button, or the next boot's
+ * ensure) is the repair path.
  *
  * @param {string} root the porchlight home root
  * @param {(message: string) => void} [logger]
- * @param {{ resolveFrom?: string | null, env?: Record<string, string | undefined> }} [seams]
+ * @param {{ resolveFrom?: string | null, env?: Record<string, string | undefined>, lockWaitMs?: number }} [seams]
  */
 export async function ensureToolDependencies(root, logger = () => {}, seams = {}) {
   const log = (message) => logger(`tooldeps: ${message}`);
   const resolveFrom = seams.resolveFrom ?? null;
   // The hub's runtime must exist before the tool dependencies can resolve
   // from its install closure; `porchlight setup` runs after the npm install
-  // step has laid it down.
+  // step has laid it down. A missing closure lands the named failed rows
+  // (the repair is a re-run once the hub's npm install lands) — setup still
+  // completes, the affected families render disabled-with-reason.
   if (resolveFrom && !existsSync(resolveFrom)) {
     const manifest = loadToolDependencyManifest(root) ?? {};
     const now = new Date().toISOString();
-    saveToolDependencyManifest(root, {
+    const landed = saveToolDependencyManifest(root, {
       ...manifest,
       engine: { state: "failed", reason: "the hub runtime's install closure is not present yet — re-run `porchlight setup` after the hub lands", at: now },
       parsers: { state: "failed", reason: "the runtime package's parse seam could not resolve — re-run `porchlight setup`", at: now },
       scheduler: { state: "ok", at: now },
     });
-    throw new Error("tool dependency provisioning refused: the hub runtime is not installed yet — run `porchlight setup` again after the hub's npm install lands");
+    log("tool dependency provisioning refused: the hub runtime is not installed yet — run `porchlight setup` again after the hub's npm install lands");
+    log("setup completes — engine and parsers render disabled-with-reason until the repair re-run");
+    return landed;
   }
-  await ensureToolDependency(root, "scheduler", { ...seams, resolveFrom, logger: (m) => log(m) });
-  await ensureToolDependency(root, "parsers", { ...seams, resolveFrom, logger: (m) => log(m) });
-  const engine = await ensureToolDependency(root, "engine", { ...seams, resolveFrom, logger: (m) => log(m) });
+  const ensureOne = async (dependency, seams) => {
+    try {
+      return await ensureToolDependency(root, dependency, { ...seams, resolveFrom, logger: (m) => log(m) });
+    } catch (cause) {
+      if (cause?.code !== "E_TOOLDEPS_LOCKED") throw cause;
+      // The per-hub single-flight guard refused: another run (the boot
+      // ensure, an Install click, another setup process) holds the lock.
+      // Nothing half-lands and the existing rows stay untouched — log the
+      // skip plainly; the re-run (or the other run's own outcome) resolves.
+      log(`${dependency}: another provisioning run is in progress for this hub — ${dependency} was left untouched this run; re-run when it finishes`);
+      return { state: "skipped", reason: "another provisioning run is in progress" };
+    }
+  };
+  await ensureOne("scheduler", seams);
+  await ensureOne("parsers", seams);
+  const engine = await ensureOne("engine", seams);
+  const manifest = loadToolDependencyManifest(root);
   if (engine.state !== "ok") {
-    // The setup law: a dependency install failure blocks completion with
-    // the explicit state — provisioning never half-lands.
-    throw new Error(`tool dependency provisioning failed (engine): ${engine.reason ?? "unknown failure"}`);
+    // The setup law (PORCH-214): the failure lands its named state in the
+    // manifest of record and the run completes — never half-landed, never
+    // a claimed success. The affected families render disabled-with-reason;
+    // a re-run is the repair path.
+    log(`provisioning left failed rows — ${engine.state === "failed" ? "engine" : "dependencies"} carry their named reason in the manifest; re-run \`porchlight setup\` (or the owner Install affordance) to repair`);
+  } else {
+    log("tool dependencies ready — states recorded in the tooldeps manifest");
   }
-  log("tool dependencies ready — states recorded in the tooldeps manifest");
-  return loadToolDependencyManifest(root);
+  return manifest;
 }
 
 /** The manifest state rows for `porchlight status`. */
