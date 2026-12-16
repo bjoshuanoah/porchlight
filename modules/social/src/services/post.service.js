@@ -20,6 +20,7 @@ export const POST_MESSAGES = {
   E_EDIT_EMPTY: "An edit needs new text.",
   E_EDIT_LEGACY_TEXT_KEY: "Posts carry one text field now — send the post's text as `text`; caption keys no longer exist.",
   E_COMMENT_NOT_FOUND: "That comment doesn't exist in this network.",
+  E_AUTOMATION_REF_REQUIRED: "An automated post carries its automation attribution — no attribution, no write.",
 };
 
 export function typedError(code, message, extra = {}) {
@@ -233,19 +234,7 @@ export class PostService {
     // 2026); no per-viewer `myVote` enters a broadcast envelope, and the
     // privacy assert enforces exactly that. Feed-less test wiring falls
     // back to the plain member view.
-    const [eventView] = this.feed
-      ? await this.feed.eventViews([post], networkId)
-      : await this.memberViews([post], networkId);
-    await this.realtime?.published({
-      networkId,
-      type: "post.created",
-      postId: post._id,
-      // PORCH-068: the envelope carries the group target so the delivery
-      // layer can hold a private-group post's event out of a non-member's
-      // room and catch-up (the envelope is content-only metadata).
-      groupId: post.groupId ?? null,
-      content: { ...eventView, preview: this.previewPayload(preview) ?? eventView?.preview ?? null },
-    });
+    await this.#publishCreated({ post, preview, networkId });
     // PORCH-059: group posts fan out to the group's own members through the
     // push send pipeline (subset-of-network membership holds); the
     // member's groupPost event toggle gates every recipient at send
@@ -267,6 +256,83 @@ export class PostService {
       });
     }
     return { post: (await this.memberViews([post], networkId, session.did))[0], did: session.did };
+  }
+
+  /**
+   * The post.created live event of record (PORCH-047 origin-room broadcast,
+   * PORCH-068 group-target envelope, PORCH-081 parity): shared by the
+   * device-signed member create and the automation-attributed create
+   * (PORCH-204) — one shape, one envelope, both surfaces.
+   */
+  async #publishCreated({ post, preview, networkId }) {
+    const [eventView] = this.feed
+      ? await this.feed.eventViews([post], networkId)
+      : await this.memberViews([post], networkId);
+    await this.realtime?.published({
+      networkId,
+      type: "post.created",
+      postId: post._id,
+      // PORCH-068: the envelope carries the group target so the delivery
+      // layer can hold a private-group post's event out of a non-member's
+      // room and catch-up (the envelope is content-only metadata).
+      groupId: post.groupId ?? null,
+      content: { ...eventView, preview: this.previewPayload(preview) ?? eventView?.preview ?? null },
+    });
+  }
+
+  /**
+   * PORCH-204: the automation-attributed post write of record — the jobs
+   * delivery law's channel path. An automated post is its OWN post write
+   * through the same post pipeline shape, but it is NEVER a human
+   * member's post: the row carries the automation attribution of record
+   * (`automationAttribution`), the member-ambient presentation ("posted
+   * by an automation") renders from it, and no device signature exists
+   * (nothing member-signed ever fakes the authorship). Deliberate
+   * differences from the member `create` path:
+   *   - no member self-upvote is invented (nothing human-actioned;
+   *     zero interaction counters);
+   *   - no groupPost push fan-out (the attribution law keeps the
+   *     automation's post from reading through a member's voice in any
+	 *     notification row; the group/timeline reads and the live
+   *     post.created event carry the delivery).
+   * @returns {Promise<{post: object, automationRef: string}>}
+   */
+  async createFromAutomation({ networkId, did, text, groupId = null, automationRef } = {}) {
+    if (!networkId || typeof networkId !== "string") {
+      throw typedError("E_BODY_REQUIRED", "An automated post names its origin network.");
+    }
+    if (!did || typeof did !== "string") {
+      throw typedError("E_NOT_PERMITTED", "An automated post carries its acting member's scope (the delegation law — the job runs with its owner's authority).");
+    }
+    if (typeof text !== "string" || text.trim().length === 0) {
+      throw typedError("E_BODY_REQUIRED", POST_MESSAGES.E_BODY_REQUIRED);
+    }
+    if (!automationRef || typeof automationRef !== "string") {
+      throw typedError("E_AUTOMATION_REF_REQUIRED", "An automated post carries its automation attribution — no attribution, no write.");
+    }
+    if (groupId !== null) {
+      await this.#assertGroupContainment({ networkId, did, groupId });
+    }
+    const post = {
+      _id: `post_${crypto.randomUUID()}`,
+      originNetworkId: networkId,
+      authorId: did,
+      type: "text",
+      groupId: groupId ?? null,
+      deviceSignature: null,
+      automationAttribution: { source: "jobs-engine", ref: automationRef },
+      mediaRefs: [],
+      previewId: null,
+      text,
+      visibility: "members-only",
+      displayHint: null,
+      interactionCounters: { ...ZERO_COUNTERS },
+      createdAt: new Date().toISOString(),
+    };
+    await this.posts.insertOne(post);
+    await this.audit("post_create", { networkId, did, detail: { postId: post._id, type: post.type, source: "automation", automationRef } });
+    await this.#publishCreated({ post, preview: null, networkId });
+    return { post: (await this.memberViews([post], networkId, did))[0], automationRef };
   }
 
   /** Read one post as a member view (card/detail payload: carries upCount

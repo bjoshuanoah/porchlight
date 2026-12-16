@@ -369,3 +369,62 @@ test("ac-5: the member sweep is origin-contained — the other network's posts s
   // The sweep runs at the origin of the signing token only.
   assert.notEqual(await collections.posts.findOne({ _id: otherPost._id }), null);
 });
+/* ---- PORCH-204: the automation-attributed post write ---------------------- */
+
+test("PORCH-204: an automated post carries its automation attribution and never reads as a member's signed write", async () => {
+  const { posts, collections } = await susanFixture();
+  const created = await posts.createFromAutomation({
+    networkId: FAMILY,
+    did: SUSAN,
+    text: "Check guest house — the job succeeded. Result: porch lights still on.",
+    groupId: null,
+    automationRef: "job_1",
+  });
+  // The member-ambient presentation resolves from the attribution field of
+  // record — the post is the member-scope automation's write, never a
+  // human member's voice.
+  assert.deepEqual(created.automationRef, "job_1");
+  const stored = await collections.posts.findOne({ _id: created.post._id });
+  assert.equal(stored.authorId, SUSAN);
+  assert.equal(stored.groupId, null, "the timeline destination is groupId null on the origin network");
+  assert.equal(stored.deviceSignature, null, "nothing member-signed fakes the authorship");
+  assert.deepEqual(stored.automationAttribution, { source: "jobs-engine", ref: "job_1" });
+  // No member action is invented: no author self-upvote exists on an
+  // automation post (the PORCH-113 self-vote is the member behavior).
+  assert.equal((await collections.votes.find({})).length, 0);
+  assert.deepEqual(stored.interactionCounters, {
+    upVolume: 0, downVolume: 0, voteVolume: 0, voteRatio: 0, commentCount: 0, reactionCount: 0,
+  });
+});
+
+test("PORCH-204: the automated channel write enforces its explicit destination — group containment, no attribution no write", async () => {
+  const { posts, groups, collections } = await dualFixture();
+  const crew = await groups.create({ networkId: FAMILY, name: "Crew", members: [SUSAN, JUNE] });
+  const posted = await posts.createFromAutomation({
+    networkId: FAMILY,
+    did: SUSAN,
+    text: "Check guest house — the job succeeded.",
+    groupId: crew._id,
+    automationRef: "job_2",
+  });
+  assert.equal(posted.post.groupId, crew._id);
+  // A group NOT holding the acting member refuses — the job runs with its
+  // owner's scope, never wider (the delegation law).
+  const closed = await groups.create({ networkId: FAMILY, name: "Closed", members: [JUNE] });
+  await assert.rejects(
+    () => posts.createFromAutomation({ networkId: FAMILY, did: SUSAN, text: "x", groupId: closed._id, automationRef: "job_3" }),
+    (error) => error.code === "E_GROUP_NOT_MEMBER",
+  );
+  // No automation attribution, no write.
+  await assert.rejects(
+    () => posts.createFromAutomation({ networkId: FAMILY, did: SUSAN, text: "no ref", groupId: null, automationRef: null }),
+    (error) => error.code === "E_AUTOMATION_REF_REQUIRED",
+  );
+  await assert.rejects(
+    () => posts.createFromAutomation({ networkId: FAMILY, did: SUSAN, text: "", groupId: null, automationRef: "job_4" }),
+    (error) => error.code === "E_BODY_REQUIRED",
+  );
+  // Only the delivered channel post exists — the refusals created nothing.
+  const automated = (await collections.posts.find({})).filter((post) => post.automationAttribution != null);
+  assert.equal(automated.length, 1);
+});

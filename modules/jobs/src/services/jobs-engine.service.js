@@ -3,6 +3,7 @@ import { fail } from "./errors.js";
 import { JobsAuditService } from "./audit.service.js";
 import { scheduleSpecOf, nextOccurrence } from "./schedule.js";
 import { jobProjection, runProjection } from "./projection.js";
+import { JobDeliveryService } from "./delivery.service.js";
 
 /**
  * PORCH-201: the ONE shared job engine of record — one system across
@@ -69,11 +70,18 @@ export class JobEngineService {
 	 *   emit?: ((envelope: object) => void) | null, the live-events seam:
 	 *     job lifecycle and run events ride the hub's socket channel — no
 	 *     watching surface is ever told to refresh.
+	 *   delivery?: import("./delivery.service.js").JobDeliveryService | null,
+	 *     PORCH-204: the delivery layer of record — resolves after every
+	 *     run completes its verdict (per-recipient agent/plain routing,
+	 *     logged fallback, automation-attributed channel post, the silent
+	 *     run's own decision row). Absent → the run's deliveryResults
+	 *     stays empty (the delivery layer did not resolve — nothing
+	 *     invented); the delivery seams themselves ride the service.
 	 *   networkId?: string | null,
 	 *   now?: () => string,
 	 * }} deps
 	 */
-	constructor({ jobs, runs, audit, gates, fire = null, emit = null, networkId = null, now = defaultNow }) {
+	constructor({ jobs, runs, audit, gates, fire = null, emit = null, delivery = null, networkId = null, now = defaultNow }) {
 		if (!jobs || typeof jobs.insertOne !== "function") {
 			throw new TypeError("JobEngineService: the jobs collection is required (the one job collection of record)");
 		}
@@ -92,12 +100,16 @@ export class JobEngineService {
 		if (emit != null && typeof emit !== "function") {
 			throw new TypeError("JobEngineService: emit must be the hub's live-events seam or null");
 		}
+		if (delivery != null && !(delivery instanceof JobDeliveryService)) {
+			throw new TypeError("JobEngineService: delivery must be the jobs delivery layer of record (JobDeliveryService) or null");
+		}
 		this.jobs = jobs;
 		this.runs = runs;
 		this.audit = audit;
 		this.#gates = gates;
 		this.fire = fire;
 		this.emit = emit;
+		this.delivery = delivery;
 		this.networkId = networkId ?? null;
 		this.now = now;
 		this.#timer = null;
@@ -496,7 +508,7 @@ export class JobEngineService {
 			outcome: "recorded",
 		});
 		this.#emitted({ type: "jobs.run.settled", jobId: row._id, ownerId: row.ownerId, houseId: row.houseId, runId: open._id, outcome });
-		return { run: settled };
+		return { run: await this.#deliverRun(row, settled) };
 	}
 
 	/** The newest open run (outcome null) for this job and member. */
@@ -684,6 +696,7 @@ export class JobEngineService {
 			outcome: "recorded",
 		});
 		this.#emitted({ type: "jobs.run.settled", jobId: runRow.jobId, ownerId: runRow.ownerId, runId, outcome: "non-outcome" });
+		await this.#deliverRun(await this.jobs.findOne({ _id: runRow.jobId }), await this.runs.findOne({ _id: runId }));
 	}
 
 	/** The settle write shared by completion, finalize, and failure paths. */
@@ -697,7 +710,30 @@ export class JobEngineService {
 		await this.runs.updateOne({ _id: runId }, { $set });
 		const updated = await this.runs.findOne({ _id: runId });
 		this.#emitted({ type: "jobs.run.settled", jobId: runRow.jobId, ownerId: runRow.ownerId, runId, outcome });
+		await this.#deliverRun(await this.jobs.findOne({ _id: runRow.jobId }), updated);
 		return updated;
+	}
+
+	/**
+	 * The delivery resolution of record (PORCH-204): after every run
+	 * completes its verdict, the delivery layer resolves — per-recipient
+	 * agent/plain routing, the logged fallback, the automation-attributed
+	 * channel post, and the silent run's own decision row land on the run
+	 * document (deliveryResults, one resolution — a run whose rows exist
+	 * never re-resolves). No delivery layer wired on this hub → the
+	 * deliveryResults stay empty (nothing invented, nothing silenced).
+	 * A missing job row (removed between verdict and resolution) skips the
+	 * resolution the same honest way.
+	 */
+	async #deliverRun(row, run) {
+		if (!run || run.outcome == null) return run;
+		if (Array.isArray(run.deliveryResults) && run.deliveryResults.length) return run;
+		if (!this.delivery || !row) return run;
+		const results = await this.delivery.resolveDelivery({ job: row, run });
+		const at = this.now();
+		await this.runs.updateOne({ _id: run._id }, { $set: { deliveryResults: Array.isArray(results) ? results : [], deliveredAt: at } });
+		this.#emitted({ type: "jobs.run.delivered", jobId: row._id, ownerId: row.ownerId, houseId: row.houseId ?? null, runId: run._id, deliveryResults: Array.isArray(results) ? results : [] });
+		return this.runs.findOne({ _id: run._id });
 	}
 
 	/**

@@ -1,0 +1,302 @@
+// PORCH-204: the delivery law — per-recipient routing (the agent path vs
+// the plain notification), the running/delivering agent split the per-
+// recipient resolution carries, the logged fallback that never drops a
+// result silently, the automation-attributed channel post with its
+// explicit destination, and the silent run that stays silent while it
+// still logs its outcome and delivery decisions.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { fakeDelivery, fakeEngine, seedJob, wiredEngine } from "./helpers/fakes.js";
+import { TIMELINE_DESTINATION, deliveryInstruction } from "../src/services/delivery.service.js";
+
+const NOW = "2026-12-15T17:00:00.000Z";
+
+function notifyLog() {
+	const calls = [];
+	return { calls, notify: async ({ networkId, targetDids, excerpt }) => { calls.push({ networkId, targetDids, excerpt }); return { sent: targetDids.length, skipped: 0 }; } };
+}
+
+function turnLog({ agents = new Set() } = {}) {
+	const calls = [];
+	return {
+		calls,
+		deliverTurn: async ({ did }) => {
+			calls.push({ did });
+			if (!agents.has(did)) {
+				const error = new Error("Name your agent first — the conversation opens once it exists.");
+				error.code = "E_AGENT_REQUIRED";
+				throw error;
+			}
+			return { turnId: `turn_${did.replace(/[^a-z]/g, "")}` };
+		},
+	};
+}
+
+function postLog() {
+	const calls = [];
+	return { calls, post: async ({ job, destination, text }) => { calls.push({ jobId: job._id, destination, text }); return { postId: "post_123" }; } };
+}
+
+const runRow = { _id: "run_abc", jobId: "job_1", ownerId: "did:porch:alice", outcome: "success", log: "Lights still on.", firedAt: NOW };
+const jobRow = {
+	_id: "job_1",
+	ownerId: "did:porch:alice",
+	title: "Check guest house",
+	instructions: "Check the porch lights.",
+	kind: "scheduled",
+	delivery: {
+		notify: { enabled: true, recipients: ["did:porch:bob", "did:porch:carol"] },
+		channel: { enabled: false },
+	},
+};
+
+test("ac-1: a recipient with an enabled agent receives through that agent; a recipient without one receives the plain notification", async () => {
+	const turns = turnLog({ agents: new Set(["did:porch:bob"]) });
+	const pushes = notifyLog();
+	const { delivery } = await fakeDelivery({ now: () => NOW, deliverTurn: turns.deliverTurn, notify: pushes.notify, resolveNetworkId: async () => "net_1" });
+	const results = await delivery.resolveDelivery({ job: jobRow, run: runRow });
+	assert.equal(results.length, 2);
+	const bob = results.find((row) => row.recipientId === "did:porch:bob");
+	const carol = results.find((row) => row.recipientId === "did:porch:carol");
+	// Bob's agent exists (presence IS the enablement law) — the agent path.
+	assert.equal(bob.route, "agent");
+	assert.equal(bob.status, "delivered");
+	assert.equal(turns.calls.filter((call) => call.did === "did:porch:bob").length, 1);
+	// Carol holds no agent — the normal Porchlight notification, not an error.
+	assert.equal(carol.route, "notification");
+	assert.equal(carol.status, "delivered");
+	assert.equal(carol.fallback, undefined);
+	assert.equal(carol.reason, "no enabled agent — the plain notification is the route");
+	// The plain route rides the push send pipeline per member (master
+	// switch, event toggle, live membership resolve at send time).
+	assert.deepEqual(pushes.calls.map((call) => call.targetDids).flat(), ["did:porch:carol"]);
+	// The instruction copy composes the job's own words + the result of record.
+	assert.match(deliveryInstruction(jobRow, runRow), /Check guest house/);
+	assert.match(deliveryInstruction(jobRow, runRow), /Lights still on\./);
+});
+
+test("ac-2: the delivering agent resolves per recipient — every recipient's OWN agent drives the delivery, never the job's", async () => {
+	// Alice's job runs under her agent; bob AND carol both hold agents.
+	const turns = turnLog({ agents: new Set(["did:porch:bob", "did:porch:carol", "did:porch:alice"]) });
+	const pushes = notifyLog();
+	const { delivery } = await fakeDelivery({ now: () => NOW, deliverTurn: turns.deliverTurn, notify: pushes.notify, resolveNetworkId: async () => "net_1" });
+	const results = await delivery.resolveDelivery({ job: jobRow, run: runRow });
+	// The fire's run row never names the delivering agent: routing rides
+	// the recipient's did — turn machinery keyed per recipient.
+	assert.deepEqual(turns.calls.map((call) => call.did), ["did:porch:bob", "did:porch:carol"]);
+	assert.ok(turns.calls.every((call) => call.did !== "did:porch:alice"));
+	assert.ok(results.every((row) => row.route === "agent" && row.recipientId !== "did:porch:alice"));
+});
+
+test("ac-3: an agent-path failure falls back to the plain notification — the failure and the fallback are logged on the run record", async () => {
+	const turns = { deliverTurn: async () => { throw new Error("the inference provider is unreachable"); } };
+	const pushes = notifyLog();
+	const { delivery, auditRows } = await fakeDelivery({ now: () => NOW, deliverTurn: turns.deliverTurn, notify: pushes.notify, resolveNetworkId: async () => "net_1" });
+	const results = await delivery.resolveDelivery({ job: jobRow, run: runRow });
+	assert.equal(results.length, 2);
+	for (const row of results) {
+		assert.equal(row.status, "delivered");
+		assert.equal(row.route, "notification");
+		assert.equal(row.fallback, true);
+		assert.match(row.error, /inference provider is unreachable/);
+	}
+	assert.equal(pushes.calls.length, 2);
+	assert.deepEqual(pushes.calls.map((call) => call.excerpt), ["Check guest house — the job succeeded. Result: Lights still on.", "Check guest house — the job succeeded. Result: Lights still on."]);
+	// Every delivery result is audited — the fallback lands on the trail.
+	assert.equal(auditRows.filter((row) => row.type === "job-delivery").length, 2);
+	assert.ok(auditRows.every((row) => row.type === "job-delivery" ? row.outcome === "recorded" : true));
+});
+
+test("ac-3: the fallback's own failure stays a failed delivery — logged, never silent", async () => {
+	const turns = { deliverTurn: async () => { throw new Error("provider down"); } };
+	const notify = async () => { throw new Error("the push pipeline refused"); };
+	const { delivery, auditRows } = await fakeDelivery({ now: () => NOW, deliverTurn: turns.deliverTurn, notify, resolveNetworkId: async () => "net_1" });
+	const results = await delivery.resolveDelivery({ job: jobRow, run: runRow });
+	assert.ok(results.every((row) => row.status === "failed" && row.fallback === true && /push pipeline refused/.test(row.error)));
+	assert.equal(auditRows.filter((row) => row.type === "job-delivery" && row.outcome === "failed").length, 2);
+});
+
+test("ac-3: unwired seams resolve failed deliveries, never fake successes", async () => {
+	// A turn-only wiring: deliverTurn resolves (and here the recipient holds
+	// no agent), but the plain-notification seam is absent — the plain
+	// route can't complete, and that is a FAILED delivery on the record.
+	const turns = turnLog({ agents: new Set() });
+	const turnOnly = await fakeDelivery({ now: () => NOW, deliverTurn: turns.deliverTurn });
+	const plain = await turnOnly.delivery.resolveDelivery({ job: { ...jobRow, delivery: { notify: { enabled: true, recipients: ["did:porch:bob"] }, channel: { enabled: false } } }, run: runRow });
+	assert.equal(plain[0].status, "failed");
+	assert.match(plain[0].reason, /notification seam is not wired/);
+	// A bare wiring — nothing at all: the resolution states the turn seam's
+	// absence honestly.
+	const bare = await fakeDelivery({ now: () => NOW });
+	const bareRows = await bare.delivery.resolveDelivery({ job: { ...jobRow, delivery: { notify: { enabled: true, recipients: ["did:porch:bob"] }, channel: { enabled: false } } }, run: runRow });
+	assert.equal(bareRows[0].status, "failed");
+	assert.equal(bareRows[0].route, "agent");
+	assert.match(bareRows[0].reason, /turn seam is not wired/);
+});
+
+test("ac-4: the channel switch posts to its explicit destination through the automation-attributed write", async () => {
+	const posts = postLog();
+	const { delivery } = await fakeDelivery({ now: () => NOW, post: posts.post, resolveNetworkId: async () => "net_1" });
+	// The timeline destination as authored at edit time.
+	const timelineJob = { ...jobRow, delivery: { notify: { enabled: false }, channel: { enabled: true, destination: TIMELINE_DESTINATION } } };
+	const results = await delivery.resolveDelivery({ job: timelineJob, run: runRow });
+	assert.equal(results.length, 1);
+	assert.equal(results[0].kind, "channel");
+	assert.equal(results[0].destination, TIMELINE_DESTINATION);
+	assert.equal(results[0].postId, "post_123");
+	assert.deepEqual(posts.calls[0], { jobId: "job_1", destination: TIMELINE_DESTINATION, text: "Check guest house — the job succeeded. Result: Lights still on." });
+	// A group destination rides as authored (the hub's post seam maps it).
+	await delivery.resolveDelivery({ job: { ...jobRow, delivery: { channel: { enabled: true, destination: "grp_9" } } }, run: runRow });
+	assert.equal(posts.calls[1].destination, "grp_9");
+	// A failed post write is a failed delivery — audited, never silent.
+	const failingPost = async () => { throw new Error("the group refuses automations"); };
+	const failed = await fakeDelivery({ now: () => NOW, post: failingPost });
+	const rows = await failed.delivery.resolveDelivery({ job: { ...jobRow, delivery: { channel: { enabled: true, destination: "grp_9" } } }, run: runRow });
+	assert.equal(rows[0].status, "failed");
+	assert.match(rows[0].error, /group refuses automations/);
+});
+
+test("ac-5: both switches off resolves silently — no member-visible artifact exists, the run still records its delivery decision", async () => {
+	const turns = turnLog({ agents: new Set() });
+	const pushes = notifyLog();
+	const posts = postLog();
+	const { delivery } = await fakeDelivery({ now: () => NOW, deliverTurn: turns.deliverTurn, notify: pushes.notify, post: posts.post });
+	const silentJob = { ...jobRow, delivery: { notify: { enabled: false, recipients: [] }, channel: { enabled: false, destination: null } } };
+	const results = await delivery.resolveDelivery({ job: silentJob, run: runRow });
+	assert.deepEqual(results.map((row) => ({ kind: row.kind, status: row.status })), [{ kind: "none", status: "silent" }]);
+	assert.equal(turns.calls.length, 0);
+	assert.equal(pushes.calls.length, 0);
+	assert.equal(posts.calls.length, 0);
+});
+
+test("the delivery resolution is idempotent — a run whose rows exist never re-resolves", async () => {
+	const turns = turnLog({ agents: new Set(["did:porch:bob"]) });
+	const pushes = notifyLog();
+	const { delivery } = await fakeDelivery({ now: () => NOW, deliverTurn: turns.deliverTurn, notify: pushes.notify, resolveNetworkId: async () => "net_1" });
+	const first = await delivery.resolveDelivery({ job: jobRow, run: runRow });
+	const turnsAfterFirst = turns.calls.length;
+	const pushesAfterFirst = pushes.calls.length;
+	const second = await delivery.resolveDelivery({ job: jobRow, run: { ...runRow, deliveryResults: first } });
+	assert.deepEqual(second, first);
+	assert.equal(turns.calls.length, turnsAfterFirst);
+	assert.equal(pushes.calls.length, pushesAfterFirst);
+});
+
+test("integration: the run's verdict lands its deliveryResults — the agent's completion surface settles, then the delivery resolves", async () => {
+	// Fire -> the agent turns (its job_complete tool call rides INSIDE the
+	// turn, exactly the hub order) -> the completion settles the run and
+	// the delivery layer resolves the verdict (bob has an agent; carol does
+	// not).
+	const turns = turnLog({ agents: new Set(["did:porch:bob"]) });
+	let notifyCalls = 0;
+	const notify = async ({ targetDids }) => { notifyCalls += 1; return { sent: targetDids.length, skipped: 0 }; };
+	let engineRef = null;
+	const { engine, runs } = await wiredEngine({
+		now: () => NOW,
+		fire: async ({ ownerId, _id }) => {
+			await engineRef.recordCompletion({ memberId: ownerId, jobId: _id, outcome: "success", log: "Lights still on." });
+			return { toolsUsed: ["job_complete"] };
+		},
+		deliverTurn: turns.deliverTurn,
+		notify,
+		resolveNetworkId: async () => "net_1",
+	});
+	engineRef = engine;
+	await seedJob(engine, { ownerId: "did:porch:alice", schedule: { spec: "daily at 18:00", tz: null }, delivery: { notify: { enabled: true, recipients: ["did:porch:bob", "did:porch:carol"] } } });
+	await engine.tick("2026-12-15T18:00:00.000Z");
+	const settled = await runs.find({});
+	assert.equal(settled.length, 1);
+	assert.equal(settled[0].outcome, "success");
+	assert.equal(settled[0].deliveryResults.length, 2);
+	const bob = settled[0].deliveryResults.find((row) => row.recipientId === "did:porch:bob");
+	const carol = settled[0].deliveryResults.find((row) => row.recipientId === "did:porch:carol");
+	assert.equal(bob.route, "agent");
+	assert.equal(carol.route, "notification");
+	assert.equal(carol.reason, "no enabled agent — the plain notification is the route");
+	assert.equal(notifyCalls, 1);
+	// The agent path is ATTEMPTED per recipient; a member without an agent
+	// refuses at the presence gate (scheduledTurn's E_AGENT_REQUIRED — no
+	// turn ever runs for them) and the plain route takes over. The turn
+	// machinery keyed per recipient is exactly the delivering-agent law.
+	assert.deepEqual(turns.calls.map((call) => call.did), ["did:porch:bob", "did:porch:carol"]);
+	// The finalize that follows NEVER re-delivers — the rows exist once.
+	const stored = await runs.findOne({ _id: settled[0]._id });
+	assert.ok(stored.deliveredAt);
+});
+
+test("integration: a failed verdict resolves its delivery — the failure phrase rides the copy", async () => {
+	let engineRef = null;
+	const copies = [];
+	const { engine, runs } = await wiredEngine({
+		now: () => NOW,
+		fire: async ({ ownerId, _id }) => {
+			await engineRef.recordCompletion({ memberId: ownerId, jobId: _id, outcome: "failure", log: null });
+			return { toolsUsed: ["job_complete"] };
+		},
+		deliverTurn: async ({ did }) => {
+			if (did !== "did:porch:bob") throw Object.assign(new Error("no agent"), { code: "E_AGENT_REQUIRED" });
+			return { turnId: "turn_1" };
+		},
+		notify: async ({ excerpt }) => { copies.push(excerpt); return { sent: 1, skipped: 0 }; },
+		resolveNetworkId: async () => "net_1",
+	});
+	engineRef = engine;
+	await seedJob(engine, { ownerId: "did:porch:alice", schedule: { spec: "daily at 18:00", tz: null }, delivery: { notify: { enabled: true, recipients: ["did:porch:carol"] } } });
+	await engine.tick("2026-12-15T18:00:00.000Z");
+	const settled = await runs.find({});
+	assert.equal(settled[0].outcome, "failure");
+	assert.equal(settled[0].deliveryResults[0].status, "delivered");
+	// The plain-notification copy speaks the failure honestly (no result
+	// text existed — the run recorded none).
+	assert.match(copies[0], /failed/);
+});
+
+test("integration: a non-outcome run still resolves its delivery — the honest non-verdict rides the resolution", async () => {
+	const turns = turnLog({ agents: new Set(["did:porch:bob"]) });
+	const { engine, runs } = await wiredEngine({
+		now: () => NOW,
+		fire: async () => ({ toolsUsed: ["job_schedule"] }),
+		deliverTurn: turns.deliverTurn,
+		notify: async () => ({ sent: 1, skipped: 0 }),
+		resolveNetworkId: async () => "net_1",
+	});
+	await seedJob(engine, { ownerId: "did:porch:alice", schedule: { spec: "daily at 18:00", tz: null }, delivery: { notify: { enabled: true, recipients: ["did:porch:bob"] } } });
+	await engine.tick("2026-12-15T18:00:00.000Z");
+	// No completion verdict ever landed — the settled turn logs its
+	// non-outcome and the delivery resolved against it.
+	const settled = await runs.find({});
+	assert.equal(settled[0].outcome, "non-outcome");
+	assert.equal(settled[0].deliveryResults[0].route, "agent");
+	assert.equal(settled[0].deliveryResults[0].outcome, "non-outcome");
+});
+
+test("integration: a skipped-forward run resolves no delivery — no verdict exists to deliver", async () => {
+	let notifyCalls = 0;
+	const { engine, runs } = await wiredEngine({
+		now: () => NOW,
+		fire: async () => { throw new Error("never reached"); },
+		notify: async () => { notifyCalls += 1; return { sent: 1, skipped: 0 }; },
+		resolveNetworkId: async () => "net_1",
+	});
+	await seedJob(engine, { ownerId: "did:porch:alice", delivery: { notify: { enabled: true, recipients: ["did:porch:bob"] } }, schedule: { spec: "daily at 15:00", tz: null } });
+	await engine.tick("2026-12-17T18:00:00.000Z");
+	const skipped = await runs.find({});
+	assert.ok(skipped.every((row) => row.outcome === "skipped-forward" ? row.deliveryResults.length === 0 : true));
+	assert.equal(notifyCalls, 0);
+});
+
+test("an engine assembled without a delivery layer records nothing invented — the run's deliveryResults stay empty", async () => {
+	let engineRef = null;
+	const { engine, runs } = await fakeEngine({ now: () => NOW, fire: async ({ ownerId, _id }) => {
+		await engineRef.recordCompletion({ memberId: ownerId, jobId: _id, outcome: "success", log: "done" });
+		return { toolsUsed: ["job_complete"] };
+	} });
+	engineRef = engine;
+	await seedJob(engine, { ownerId: "did:porch:alice", schedule: { spec: "daily at 18:00", tz: null }, delivery: { notify: { enabled: true, recipients: ["did:porch:bob"] } } });
+	await engine.tick("2026-12-15T18:00:00.000Z");
+	const stored = await runs.findOne({});
+	assert.equal(stored.outcome, "success");
+	assert.deepEqual(stored.deliveryResults, []);
+	assert.equal(stored.deliveredAt, undefined);
+});

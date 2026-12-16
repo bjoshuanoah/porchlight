@@ -232,6 +232,8 @@ declare module "@porchlight/social" {
     /** PORCH-093 ac-4: the author's silent one-text-field edit (PORCH-157). */
     editPost(options?: { accessToken?: string | null; postId?: string; payload?: object; signature?: string }): Promise<{ post: Record<string, unknown> }>;
     memberContentSweep(options?: { accessToken?: string | null; signature?: string }): Promise<{ sweptPosts: number }>;
+    /** PORCH-204: the automation-attributed post write (the jobs delivery law's channel path); destination = a group id or null timeline, automationRef required. */
+    createFromAutomation(options?: { networkId?: string; did?: string | null; text?: string | null; groupId?: string | null; automationRef?: string | null }): Promise<{ post: Record<string, unknown> | null; automationRef: string }>;
     cascadePost(post: Record<string, unknown>, options?: { actorDid?: string | null; deletedByRole?: "author" | "owner" | "group-manager" }): Promise<{ deleted: boolean; postId: string; tombstoneId: string }>;
     recount(options?: { postId?: string; networkId?: string }): Promise<void>;
   }
@@ -272,7 +274,7 @@ declare module "@porchlight/social" {
   }
   export class NetworkService {
     constructor(networks: unknown);
-    get(): Promise<unknown>;
+    get(): Promise<{ _id: string; name?: string | null; hubUrl?: string | null; ownerDid?: string | null } | null>;
     createNetwork(options?: { name?: string; ownerAccountId?: string | null }): Promise<{ created: boolean; network: { _id: string; name: string; [key: string]: unknown } }>;
     /** PORCH-065: the network half of the self-reference re-point. */
     recordHubUrl(url: string): Promise<Record<string, unknown> | null>;
@@ -830,6 +832,8 @@ declare module "@porchlight/jobs" {
     start(): void;
     stop(): void;
     bindFire(fire: (job: Record<string, unknown>) => Promise<object>): void;
+    /** PORCH-204: the bound delivery layer of record (the resolver runs after every run verdict). */
+    readonly delivery: unknown;
     /** The bound fire seam (the agent assembly's trigger-envelope wire — the only writer). */
     fire: ((job: Record<string, unknown>) => Promise<object>) | null;
     fireEvent(input: { jobId: string; event?: Record<string, unknown> | null }): Promise<{ fired: true }>;
@@ -859,6 +863,14 @@ declare module "@porchlight/jobs" {
       /** The owner tool gates (family "jobs"); a thunk defers to the agent module's gate service — resolved live per check. */
       gates?: { enabled: (key: string) => Promise<boolean> } | (() => { enabled: (key: string) => Promise<boolean> } | null | undefined);
       fire?: ((job: Record<string, unknown>) => Promise<object>) | null;
+      /** PORCH-204: the recipient agent's delivery turn seam (the agent module's trigger-envelope machinery keyed to the recipient's own agent) — resolved live per delivery; absent → every recipient routes through the plain-notification law, honestly. */
+      deliverTurn?: ((input: { did: string; job: Record<string, unknown>; run: Record<string, unknown> | null; instruction: string }) => Promise<unknown>) | null;
+      /** PORCH-204: the plain-notification seam (the social module's push send pipeline: master switch, per-event toggle, `jobResult` class, live membership per member at send time). */
+      notify?: ((input: { networkId: string; targetDids: string[]; excerpt: string | null }) => Promise<{ sent: number; skipped: number; failed?: boolean }>) | null;
+      /** PORCH-204: the automation-attributed channel post write (the social module's post pipeline with the automation attribution). */
+      post?: ((input: { job: Record<string, unknown>; run: Record<string, unknown> | null; destination: string; text: string }) => Promise<{ postId: string | null }>) | null;
+      /** PORCH-204: the origin network of record resolver for notification/post delivery (the social plane's network row). */
+      resolveNetworkId?: (() => Promise<string | null>) | null;
       /** The live-events seam: the hub's job channel registry fan-out closure. */
       emit?: ((envelope: JobsEventEnvelope) => void) | null;
     },

@@ -59,7 +59,7 @@ export const jobModel = {
 					type: ["object", "null"],
 					properties: {
 						enabled: { type: "boolean" },
-						destination: { type: ["string", "null"], description: "REQUIRED when enabled — a channel or the Porchlight timeline; no implicit destination, ever" },
+						destination: { type: ["string", "null"], description: "REQUIRED when enabled — a channel/group id or \"timeline\" (the Porchlight timeline); no implicit destination, ever" },
 					},
 				},
 			},
