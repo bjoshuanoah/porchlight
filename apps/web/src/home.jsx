@@ -45,6 +45,11 @@ import { AddUserPicker } from "./picker.jsx";
 // renders each phase in family language as the hub's own operation runs).
 import { matterPhaseLabel, subscribeMatterProgress } from "./matter-progress.js";
 import { ExplainedEmpty } from "./empty-state.jsx";
+// PORCH-203: the jobs-engine Automations surface of record — the ONE
+// engine's rules for the selected house, riding the automations panel's
+// own compact rows, the builder dialog, and the app-scope jobs stream
+// (rules ARE the engine's jobs; views never open sockets).
+import { AutomationsSurface } from "./automations-panel.jsx";
 // PORCH-170: the camera engine's family pairing surface — the banner model
 // reads the engine's state in family language, and connect/reconnect plus
 // the owner's disconnect ride one self-contained dialog.
@@ -2801,10 +2806,27 @@ export function HomeDashboard({ data, actions, section = null, subNav = true, na
       )}
       <Divider sx={{ mt: 4 }} />
 
-      {/* Automations */}
+      {/* Automations (PORCH-203): the jobs-engine surface of record — the
+          ONE engine's rules for the selected house. The builder, the run
+          histories, and the live envelopes ride the app-scope jobs stream
+          family through the actions seam; a visit grant renders the section
+          without any mutation affordance. */}
+      {shows('automations') && (
+        <AutomationsSurface
+          home={home}
+          actions={actions}
+          devices={devices}
+          visitorAccess={visitorAccess}
+        />
+      )}
+      <Divider sx={{ mt: 4 }} />
+
+      {/* Device automations (PORCH-137): the house's device-reflex triggers.
+          PORCH-203 retitle — the engine's rule surface carries the
+          "Automations" title above; this section keeps its rows. */}
       {shows('automations') && (<>
         <SectionHeader
-          title="Automations"
+          title="Device automations"
           action={(
             !visitorAccess && (
               <Button

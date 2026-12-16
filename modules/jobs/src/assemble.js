@@ -1,8 +1,11 @@
 import { createJobsApiRouter } from "./routes.js";
+import { createAutomationsApiRouter } from "./automations.routes.js";
 import { JobsController } from "./controllers/jobs.controller.js";
+import { AutomationsController } from "./controllers/automations.controller.js";
 import { JobEngineService, JOBS_GATE_KEY } from "./services/jobs-engine.service.js";
 import { JobsAuditService } from "./services/audit.service.js";
 import { JobDeliveryService } from "./services/delivery.service.js";
+import { AutomationsService } from "./services/automations.service.js";
 
 /**
  * The jobs module's assembly seam of record (the identity/agent modules'
@@ -37,8 +40,26 @@ import { JobDeliveryService } from "./services/delivery.service.js";
  *   resolveNetworkId?: (() => Promise<string | null>) | null,
  *     PORCH-204: the origin network of record resolver for the
  *     notification/post delivery (the social plane's network row).
+ *   authorizeHouse?: (({ did, houseId }) => Promise<{ access?: { accessClass?: string|null }, role?: string|null }> | null) | null,
+ *     PORCH-203: the house membership resolution behind the Automations
+ *     surface (the home module's authorizeMember, wired by the hub — the
+ *     module never imports home). Absent → the surface refuses every open
+ *     and mutation honestly rather than opening ungated.
+ *   houseFacts?: {
+ *     deviceVisible?: (({ did, houseId, deviceId }) => Promise<object|null>) | null,
+ *       PORCH-203: the house's device-visibility resolution (the home
+ *       module's device actor seam, wired by the hub) behind the
+ *       contract-level validation of device-state triggers and
+ *       device-control actions. Unwired → the engine's own shape
+ *       validation only.
+ *     cameraVisible?: (({ did, houseId, cameraRef }) => Promise<object|null>) | null,
+ *       PORCH-203: the house's camera-visibility resolution (the home
+ *       module's camera actor seam, wired by the hub) behind the
+ *       contract-level validation of recognition triggers. Unwired →
+ *       the engine's own shape validation only.
+ *   } | null,
  * }} options
- * @returns {{ engine: JobEngineService, audit: JobsAuditService, controllers, api }}
+ * @returns {{ engine: JobEngineService, audit: JobsAuditService, automations: AutomationsService, controllers, api, automationsApi }}
  */
 export function assembleJobsModule(store, options = {}) {
 	const collection = (name) => store.collection(name);
@@ -64,7 +85,18 @@ export function assembleJobsModule(store, options = {}) {
 		now,
 	});
 	const controllers = { jobs: new JobsController({ engine, verifySession: options.verifySession }) };
-	return { engine, audit, controllers, api: createJobsApiRouter(controllers) };
+	// PORCH-203: the Automations surface of record — the owner-gated,
+	// house-scoped rule builder over the SAME engine (rules ARE the
+	// engine's job documents; the house law and the home vertical's
+	// contract-level validation ride the injected seams).
+	const automations = new AutomationsService({
+		engine,
+		authorizeHouse: options.authorizeHouse ?? null,
+		houseFacts: options.houseFacts ?? null,
+		now,
+	});
+	controllers.automations = new AutomationsController({ service: automations, verifySession: options.verifySession });
+	return { engine, audit, automations, controllers, api: createJobsApiRouter(controllers), automationsApi: createAutomationsApiRouter(controllers) };
 }
 
 export { JOBS_GATE_KEY };

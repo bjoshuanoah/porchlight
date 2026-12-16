@@ -24,10 +24,15 @@ export class DeviceService {
    * @param {import("./home.service.js").HomeService} homes
    * @param {import("./audit.service.js").HomeAuditService} audit
    * @param {DeviceAdapterManager} adapters
-   * @param {{ verifySession, registeredDeviceKey }} identity
+   * @param {{ verifySession, registeredDeviceKey, onDeviceStateChange?: ((event: object) => Promise<unknown> | void) | null }} identity
+   *        onDeviceStateChange (PORCH-203): the hub's device-state seam —
+   *        ONE event per CONFIRMED attribute change rides it ({homeId,
+   *        deviceId, attribute, value, previous, at, source}), keyed on the
+   *        diff against the device's previous lastKnownState. A dead or
+   *        unwired seam never blocks the state write.
    * @param {() => string} [now]
    */
-  constructor(devices, areas, homes, audit, adapters, { verifySession, registeredDeviceKey }, now = defaultNow) {
+  constructor(devices, areas, homes, audit, adapters, { verifySession, registeredDeviceKey, onDeviceStateChange = null }, now = defaultNow) {
     this.devices = devices;
     this.areas = areas;
     this.homes = homes;
@@ -35,6 +40,7 @@ export class DeviceService {
     this.adapters = adapters ?? new DeviceAdapterManager();
     this.verifySession = verifySession;
     this.registeredDeviceKey = registeredDeviceKey;
+    this.onDeviceStateChange = typeof onDeviceStateChange === "function" ? onDeviceStateChange : null;
     this.now = now;
   }
 
@@ -416,6 +422,7 @@ export class DeviceService {
 
   /** Read-back confirmed: the ONLY allowed writer of lastKnownState. */
   async #confirmState(device, state, { at = null, source = "command" }) {
+    const previous = device.lastKnownState ?? null;
     const set = {
       lastKnownState: state,
       stateConfirmedAt: at ?? this.now(),
@@ -426,6 +433,32 @@ export class DeviceService {
       set.lastCommandResult = "confirmed";
     }
     const updated = await this.devices.updateOne({ _id: device._id }, { $set: set });
+    // PORCH-203: the device-state event seam — ONE event per CONFIRMED
+    // attribute change (the diff against the previous lastKnownState), so
+    // a read-back re-confirming the same values emits nothing and a
+    // device-control command's own confirmation feeds the same seam. The
+    // device-state rules of the shared jobs engine subscribe here through
+    // the hub's wiring; a dead or unwired seam never blocks the write.
+    if (this.onDeviceStateChange && state && typeof state === "object") {
+      const changedAt = at ?? this.now();
+      for (const attribute of Object.keys(state)) {
+        if (previous === null || previous[attribute] !== state[attribute]) {
+          try {
+            await this.onDeviceStateChange({
+              homeId: device.homeId,
+              deviceId: device._id,
+              attribute,
+              value: state[attribute],
+              previous: previous?.[attribute] ?? null,
+              at: changedAt,
+              source,
+            });
+          } catch {
+            /* a dead event seam never blocks the state write */
+          }
+        }
+      }
+    }
     return updated === false ? device : { ...device, ...set };
   }
 

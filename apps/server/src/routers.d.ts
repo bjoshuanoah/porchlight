@@ -341,25 +341,38 @@ declare module "@porchlight/social" {
 declare module "@porchlight/home" {
   export interface HomeModule {
     api: import("express").Router;
-    /** PORCH-170: the membership surface the machine-local CLI actor resolution reads (homes for a did). */
-    homeService: { homesForActor(input: { did: string }): Promise<Array<{ homeId?: string; _id?: string; [key: string]: unknown }>> };
-    areaService: unknown;
-    deviceService: unknown;
-    sceneService: unknown;
-    automationService: unknown;
-    /** PORCH-138: the grant layer of the access model (individual + family grants). */
-    grantService: unknown;
-    auditService: unknown;
-    adapters: unknown;
-    /** PORCH-161: the discovery-first onboarding service. */
-    discoveryService: unknown;
-    /** PORCH-139: the camera bridge and the family event/alert pipeline. */
-    cameraService: CameraServiceLike;
-    /** PORCH-170: the engine↔hub pairing flow of record (scan/pair/unpair/status + the machine-local connect). */
-    enginePairingService: EnginePairingServiceLike;
-    eventService: unknown;
-    /** PORCH-149: the session-free actor tool surface the agent registry rides. */
-    toolSurface: Record<string, unknown>;
+  /** PORCH-170: the membership surface the machine-local CLI actor resolution reads (homes for a did). */
+  homeService: {
+    homesForActor(input: { did: string }): Promise<Array<{ homeId?: string; _id?: string; [key: string]: unknown }>>;
+    /** PORCH-203: the house membership resolution the Automations surface's house law rides (authorizeMember, live per call). */
+    authorizeMember(input: { did: string; homeId: string }): Promise<{ did: string; home?: unknown; role?: string | null; access: { accessClass: string; role?: string | null; scopes?: unknown } }>;
+  };
+  areaService: unknown;
+  /** PORCH-203: the device vertical's actor subsets the hub's houseFacts validation rides. */
+  deviceService: {
+    listForActor(input: { did: string; homeId: string; detail?: object | null }): Promise<{ devices: Array<{ _id: string; homeId: string; [key: string]: unknown }> }>;
+  };
+  sceneService: unknown;
+  automationService: unknown;
+  /** PORCH-138: the grant layer of the access model (individual + family grants). */
+  grantService: unknown;
+  auditService: unknown;
+  adapters: unknown;
+  /** PORCH-161: the discovery-first onboarding service. */
+  discoveryService: unknown;
+  /** PORCH-139: the camera bridge and the family event/alert pipeline. */
+  cameraService: CameraServiceLike;
+  /** The camera association's refs subset the hub's recognition-trigger validation rides (PORCH-203). */
+  /** PORCH-170: the engine↔hub pairing flow of record (scan/pair/unpair/status + the machine-local connect). */
+  enginePairingService: EnginePairingServiceLike;
+  eventService: unknown;
+  /** PORCH-149: the session-free actor tool surface the agent registry rides. */
+  toolSurface: Record<string, unknown>;
+  }
+  /** The device adapter registry class of record (the hub builds it from its transports; tests register scripted adapters through ServerOptions.deviceAdapters). */
+  export class DeviceAdapterManager {
+    constructor(options?: { commandTimeoutMs?: number });
+    register(adapter: { name: string; commandsFor: (device: unknown) => string[] | Promise<string[]>; send: (input: { device: unknown; command: string }) => Promise<{ state: object; at?: string | null }>; readState: (device: unknown) => Promise<{ state: object }>; onReport?: (handler: (event: object) => void) => void }): unknown;
   }
   /** PORCH-161: the device-discovery scan seam (a registered discoverer per protocol). */
   export class DeviceDiscoveries {
@@ -422,9 +435,11 @@ declare module "@porchlight/home" {
       scans: Array<{ name: string; protocol: string; count: number; error?: string }>;
     }>;
   };
-  /** PORCH-141: the camera bridge subset the hub composes against. */
+  /** PORCH-203: the camera bridge subset the hub composes against. */
   export interface CameraServiceLike {
     homeForEngineCamera(engineCameraId: string): Promise<{ homeId: string; cameraId: string; cameraName?: string } | null>;
+    /** PORCH-203: the house's camera refs of record (the recognition-trigger validation's actor seam). */
+    listRefsForActor(input: { did: string; homeId: string }): Promise<{ cameras: Array<{ _id: string; engineCameraId: string | null; name: string | null }> }>;
   }
   /** PORCH-139: the engine seam contract (see camera.service.js docs). */
   export interface EngineAdapter {
@@ -523,6 +538,12 @@ declare module "@porchlight/home" {
       engineSecret?: string | null;
       /** PORCH-139: the engine detection bus subscription (both family consumers). */
       onEngineEvent?: (handler: (detection: Record<string, unknown>) => Promise<unknown>) => void;
+      /** PORCH-203: the device-state seam of record — every CONFIRMED device-attribute change fans here ({homeId, deviceId, attribute, value, previous, at, source}); the hub resolves the shared jobs engine's device-state rules on it. */
+      onDeviceStateChange?: ((event: Record<string, unknown>) => unknown) | null;
+      /** PORCH-203: the home-event fan-out — a freshly CREATED detection event fans here ({homeId, areaId, event, cameraRef, cls, at}); the hub resolves the jobs engine's recognition rules on it. */
+      onHomeEvent?: ((event: Record<string, unknown>) => unknown) | null;
+      /** The transport-level device adapter registry override (tests inject scripted adapters; production builds the default empty registry + the Matter adapter). */
+      adapters?: DeviceAdapterManager;
       /** PORCH-161: the device-discovery seam implementations; absent/empty fails closed. */
       discoveries?: DeviceDiscoveries;
       /** PORCH-185: hub-side Matter commissioning and device adapter. */
@@ -837,6 +858,10 @@ declare module "@porchlight/jobs" {
     /** The bound fire seam (the agent assembly's trigger-envelope wire — the only writer). */
     fire: ((job: Record<string, unknown>) => Promise<object>) | null;
     fireEvent(input: { jobId: string; event?: Record<string, unknown> | null }): Promise<{ fired: true }>;
+    /** PORCH-203: the device-state seam — matching active event rules fire through the ONE fireEvent path. */
+    fireDeviceState(input: { homeId?: string | null; deviceId?: string | null; attribute?: string | null; value?: unknown; at?: string | null }): Promise<{ fired: number; results: Array<{ jobId: string; fired: boolean; error?: string }> }>;
+    /** PORCH-203: the recognition seam — matching active event rules fire through the ONE fireEvent path. */
+    fireRecognition(input: { homeId?: string | null; cameraRef?: string | null; cls?: string | null; at?: string | null }): Promise<{ fired: number; results: Array<{ jobId: string; fired: boolean; error?: string }> }>;
     readonly now: () => string;
   }
   /** PORCH-201: the jobs audit trail of record (rows _id-prefixed "jaudit_" in "job_audit"). */
@@ -848,8 +873,12 @@ declare module "@porchlight/jobs" {
   export interface JobsModuleSurface {
     engine: JobEngineServiceLike;
     audit: JobsAuditServiceLike;
+    /** PORCH-203: the Automations surface's service of record (the owner-gated, house-scoped rule builder over the ONE engine). */
+    automations: unknown;
     controllers: unknown;
     api: import("express").Router;
+    /** PORCH-203: the Automations REST routes of record (mounted beside api at the /api root). */
+    automationsApi: import("express").Router;
   }
   export const jobModels: unknown;
   export function assembleJobsModule(
@@ -862,6 +891,13 @@ declare module "@porchlight/jobs" {
       networkId?: string | null;
       /** The owner tool gates (family "jobs"); a thunk defers to the agent module's gate service — resolved live per check. */
       gates?: { enabled: (key: string) => Promise<boolean> } | (() => { enabled: (key: string) => Promise<boolean> } | null | undefined);
+      /** PORCH-203: the house membership resolution behind the Automations surface (the home module's authorizeMember, wired by the hub) — resolved live per open and mutation. */
+      authorizeHouse?: ((input: { did: string; houseId: string }) => Promise<{ access?: { accessClass?: string | null }; role?: string | null }>) | null;
+      /** PORCH-203: the home vertical's contract-level validation for the rule builder (device-visibility and camera-visibility resolutions, wired live by the hub). */
+      houseFacts?: {
+        deviceVisible?: ((input: { did: string; houseId: string; deviceId: string }) => Promise<Record<string, unknown> | null>) | null;
+        cameraVisible?: ((input: { did: string; houseId: string; cameraRef: string }) => Promise<Record<string, unknown> | null>) | null;
+      } | null;
       fire?: ((job: Record<string, unknown>) => Promise<object>) | null;
       /** PORCH-204: the recipient agent's delivery turn seam (the agent module's trigger-envelope machinery keyed to the recipient's own agent) — resolved live per delivery; absent → every recipient routes through the plain-notification law, honestly. */
       deliverTurn?: ((input: { did: string; job: Record<string, unknown>; run: Record<string, unknown> | null; instruction: string }) => Promise<unknown>) | null;

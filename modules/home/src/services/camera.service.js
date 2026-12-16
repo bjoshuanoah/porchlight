@@ -448,6 +448,24 @@ export class CameraService {
       });
     }
     return { cameras: rows };
+
+  }
+
+  /**
+   * PORCH-203: the house's camera refs of record, session-free (the did
+   * already resolved) — the recognition-trigger validation's actor seam
+   * (the Automations rule builder resolves a trigger's camera refs against
+   * the home's cameras through this; membership governs, a non-member's
+   * view carries no cameras). Refs stay id-only: no stream paths, no
+   * credentials, no engine tokens ride the answer.
+   */
+  async listRefsForActor({ did, homeId } = {}) {
+    const authorized = await this.homes.authorizeMember({ did, homeId });
+    if (authorized.access?.accessClass !== "owner-membership") {
+      return { cameras: [] };
+    }
+    const cams = (await this.cameras.find({ homeId: String(homeId) })).sort(byCreatedAtAsc);
+    return { cameras: cams.map((camera) => ({ _id: camera._id, engineCameraId: camera.engineCameraId ?? null, name: camera.name ?? null })) };
   }
 
   /**

@@ -216,6 +216,17 @@ export class JobEngineService {
 			if (!(typeof trigger.device === "string" && trigger.device.trim()) || !(typeof trigger.attribute === "string" && trigger.attribute.trim())) {
 				fail("E_JOB_BODY", "A device-state trigger names its device, the attribute, and the condition that fires the rule.");
 			}
+			// The condition of record (PORCH-203): null/absent fires on any
+			// attribute change; otherwise a plain {op, value} comparison
+			// against the observed attribute value — never a cron string, never
+			// an invented grammar.
+			const condition = trigger.condition ?? null;
+			if (condition != null) {
+				const op = typeof condition?.op === "string" ? condition.op.trim() : null;
+				if (!["eq", "ne", "gt", "gte", "lt", "lte"].includes(op) || condition?.value === undefined || condition?.value === null) {
+					fail("E_JOB_BODY", "A device-state condition carries its comparison: an operation (eq, ne, gt, gte, lt, lte) and the value it compares against — or no condition, to fire on any change.");
+				}
+			}
 			return { ...trigger, device: trigger.device.trim(), attribute: trigger.attribute.trim(), condition: trigger.condition ?? null };
 		}
 		fail("E_JOB_BODY", "An event trigger is a recognition event or a device-state event — nothing else fires a rule here.");
@@ -797,6 +808,98 @@ export class JobEngineService {
 			outcome: "recorded",
 		});
 		return { fired: true };
+	}
+
+	/**
+	 * The device-state seam of record (PORCH-203): the home module's
+	 * confirmed device-attribute changes arrive here — every active event
+	 * rule whose trigger matches the device, the attribute, the stored
+	 * condition, and the house filter fires through the ONE fireEvent path
+	 * (the same trigger envelope, the same run record, the same audit, the
+	 * same owner-gate check per fire). A matching rule's own failure (a
+	 * lost claim race, a gate flip between match and fire) never aborts
+	 * the batch: other rules belong to other houses' owners. Nothing
+	 * matched → nothing fired, nothing invented.
+	 */
+	async fireDeviceState({ homeId = null, deviceId = null, attribute = null, value = null, at = null } = {}) {
+		return this.#fireMatching({
+			type: "device-state",
+			homeId,
+			event: { deviceId, attribute, value, homeId, at },
+			matches: (trigger) => trigger.device === deviceId && trigger.attribute === attribute
+				&& this.#conditionMet(trigger.condition, value),
+		});
+	}
+
+	/**
+	 * The recognition seam of record (PORCH-203): the engine detection
+	 * bus's tracked-object facts arrive here — every active event rule
+	 * watching that camera ref and class (in the event's house) fires
+	 * through the ONE fireEvent path. The caller resolves the camera's
+	 * house of record; an unknown house matches houseless rules only.
+	 */
+	async fireRecognition({ homeId = null, cameraRef = null, cls = null, at = null } = {}) {
+		return this.#fireMatching({
+			type: "recognition",
+			homeId,
+			event: { cameraRef, cls, homeId, at },
+			matches: (trigger) => Array.isArray(trigger.cameraRefs) && trigger.cameraRefs.includes(cameraRef)
+				&& trigger.class === cls,
+		});
+	}
+
+	/** The shared event-rule matcher: one fireEvent per matching active rule. */
+	async #fireMatching({ type, homeId, event, matches }) {
+		if (!(await this.#gateEnabled())) {
+			fail("E_JOBS_DISABLED", JOBS_DISABLED_COPY);
+		}
+		const rows = await this.jobs.find({});
+		const matched = rows
+			.filter((row) => row.kind === "event" && row.status === "active")
+			.filter((row) => row.trigger?.type === type)
+			.filter((row) => row.houseId == null || homeId == null || row.houseId === homeId)
+			.filter((row) => {
+				try {
+					return Boolean(matches(row.trigger ?? {}));
+				} catch {
+					return false;
+				}
+			});
+		const results = [];
+		for (const row of matched) {
+			try {
+				await this.fireEvent({ jobId: row._id, event });
+				results.push({ jobId: row._id, fired: true });
+			} catch (cause) {
+				// The engine never invents a fire: a lost claim race, a gate
+				// flip between match and fire, or a refused event shape names
+				// itself here and the rest of the batch still runs.
+				results.push({ jobId: row._id, fired: false, error: cause?.code ?? "E_JOB_BODY" });
+			}
+		}
+		return { fired: results.filter((result) => result.fired).length, results };
+	}
+
+	/**
+	 * The condition comparison of record: no condition fires on any change;
+	 * otherwise a numeric comparison when both sides are numeric, a string
+	 * comparison otherwise. eq/ne/gt/gte/lt/lte per the trigger's own
+	 * validation.
+	 */
+	#conditionMet(condition, value) {
+		if (condition == null) return true;
+		const numeric = Number.isFinite(Number(value)) && Number.isFinite(Number(condition.value));
+		const left = numeric ? Number(value) : String(value ?? "");
+		const right = numeric ? Number(condition.value) : String(condition.value ?? "");
+		switch (condition.op) {
+			case "eq": return left === right;
+			case "ne": return left !== right;
+			case "gt": return left > right;
+			case "gte": return left >= right;
+			case "lt": return left < right;
+			case "lte": return left <= right;
+			default: return false;
+		}
 	}
 
 	/**
