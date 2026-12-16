@@ -124,6 +124,36 @@ export function createHomeActions(active, { navigate: _navigate } = {}) {
 
     updateAutomation: (automationId, patch = {}) => signed(`home/automations/${enc(automationId)}`, patch, "PUT"),
 
+    // PORCH-203: the jobs-engine Automations surface's reads and writes —
+    // the ONE engine's rule vertical beside /api/jobs. The house scopes
+    // every call (houseId), and these ride the open identity session
+    // (plain Bearer, never the device signing): the owner gate resolves
+    // server-side per call and refuses with its own plain copy.
+    loadAutomations: (homeId) => request(requireConnection(active), `automations?houseId=${enc(homeId)}`),
+
+    createAutomationRule: (homeId, draft = {}) => request(requireConnection(active), "automations", {
+      method: "POST",
+      body: JSON.stringify({ houseId: homeId, ...draft }),
+    }),
+
+    updateAutomationRule: (ruleId, homeId, patch = {}) => request(requireConnection(active), `automations/${enc(ruleId)}`, {
+      method: "PUT",
+      body: JSON.stringify({ houseId: homeId, ...patch }),
+    }),
+
+    deleteAutomationRule: (ruleId, homeId) => request(
+      requireConnection(active),
+      `automations/${enc(ruleId)}?houseId=${enc(homeId)}`,
+      { method: "DELETE" },
+    ),
+
+    loadAutomationRuns: (ruleId, homeId, { limit, offset } = {}) => {
+      const params = new URLSearchParams({ houseId: String(homeId ?? "") });
+      if (limit != null) params.set("limit", String(limit));
+      if (offset != null) params.set("offset", String(offset));
+      return request(requireConnection(active), `automations/${enc(ruleId)}/runs?${params.toString()}`);
+    },
+
     loadAudit: (homeId, { limit, offset } = {}) => {
       const params = new URLSearchParams();
       if (limit != null) params.set("limit", String(limit));

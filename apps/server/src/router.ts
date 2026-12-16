@@ -20,7 +20,7 @@ import type { AgentModuleServices } from "@porchlight/agent";
 import { assembleJobsModule } from "@porchlight/jobs";
 import type { JobsModuleSurface } from "@porchlight/jobs";
 import { assembleHomeModule, createHttpEngineAdapter, createMqttEngineConsumer, createEngineBrowse, ENGINE_DETECTIONS_PREFIX, DeviceDiscoveries, createMdnsDiscoverer, createSsdpDiscoverer, createCameraScanPipeline, MatterAdapter, createMatterController } from "@porchlight/home";
-import type { EngineAdapter, EngineSeamConfig, HomeModule } from "@porchlight/home";
+import type { DeviceAdapterManager, EngineAdapter, EngineSeamConfig, HomeModule } from "@porchlight/home";
 import { TRACKED_CLASSES, extendTrackedVocabulary } from "@porchlight/overwatch";
 import mqtt from "mqtt";
 import { loadConfig, saveConfig, loadToolDependencyManifest, ensureToolDependency, TOOL_DEPENDENCY_CONSUMERS } from "@porchlight/shared";
@@ -154,6 +154,16 @@ export interface ServerOptions {
    * SAME assemble options — never a parallel injection path.
    */
   imagesFetch?: typeof fetch | null;
+  /**
+   * PORCH-203: the device adapter registrations for the home module's
+   * adapter registry (the contract-test seam through the SAME assemble
+   * options — never a parallel injection path; production rides the hub's
+   * own Matter adapter, which registers into the same registry). The
+   * supplied registry replaces the default empty one: its adapters serve
+   * every device command, state read-back, and report beside the Matter
+   * adapter that still registers on top.
+   */
+  deviceAdapters?: DeviceAdapterManager;
 }
 
 /**
@@ -570,6 +580,41 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       verifySession: (token: string | null) => identityAuth!.verifyAccessTokenWithDevice(token ?? ""),
       networkId: null,
       gates: () => agentModuleRef?.toolGateService ?? null,
+      // PORCH-203: the Automations surface's house law — the membership
+      // resolution rides the home module's authorizeMember through the
+      // injected seam (the home module assembles after this engine, so the
+      // seam resolves LAZILY through the module ref, live per call). A
+      // non-member (a visit grantee, an anonymous call) is refused with a
+      // plain reason; unwired (no home module on this hub) refuses honestly.
+      authorizeHouse: async ({ did, houseId }: { did: string; houseId: string }) => {
+        const home = assembledHomeRef;
+        if (!home?.homeService) {
+          throw Object.assign(new Error("no home module resolved this hub — the Automations house surface resolves nothing"), { code: "E_STORE_NOT_CONFIGURED" });
+        }
+        return home.homeService.authorizeMember({ did, homeId: houseId });
+      },
+      // PORCH-203: the home vertical's contract-level validation for the
+      // rule builder — a device-state trigger names a device of the house
+      // and a recognition trigger names its house's cameras, resolved
+      // through the home module's actor seams (the device list's grant
+      // scope filter and the camera refs' membership gate), never a
+      // cross-module import.
+      houseFacts: {
+        deviceVisible: async ({ did, houseId, deviceId }: { did: string; houseId: string; deviceId: string }) => {
+          const home = assembledHomeRef;
+          if (!home?.deviceService) return null;
+          const listed = await home.deviceService.listForActor({ did, homeId: houseId });
+          const devices = Array.isArray(listed?.devices) ? listed.devices : [];
+          return devices.find((device) => device?._id === deviceId) ?? null;
+        },
+        cameraVisible: async ({ did, houseId, cameraRef }: { did: string; houseId: string; cameraRef: string }) => {
+          const home = assembledHomeRef;
+          if (!home?.cameraService) return null;
+          const listed = await home.cameraService.listRefsForActor({ did, homeId: houseId });
+          const cameras = Array.isArray(listed?.cameras) ? listed.cameras : [];
+          return cameras.find((camera) => camera?.engineCameraId === cameraRef || camera?._id === cameraRef) ?? null;
+        },
+      },
       // PORCH-201: the live-events seam — the engine's emit closures fan out
       // through the job channel registry of record: the owner's own socket
       // channels (fanout keyed by the envelope's ownerId) plus every
@@ -653,6 +698,10 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
     // /api/jobs/jobs), exactly the REST vertical the drawer and Automations
     // compose against.
     router.use("/", jobsModule.api);
+    // PORCH-203: the Automations surface mounts beside it at the /api root
+    // — the mounted hub surface is /api/automations (the owner-gated,
+    // house-scoped rule builder over the ONE engine).
+    router.use("/", jobsModule.automationsApi);
     // PORCH-137: the home module assembles after identity on the same
     // injected-callback boundary — the device-bound identity plane is the
     // only auth surface (no new passwords, emails, or vendor auth), and the
@@ -804,6 +853,35 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
         machineOwner: engineMachineOwner,
       },
       onEngineEvent,
+      // PORCH-203: the transport-level device adapter registry override
+      // (contract-test seam through the SAME assemble options; when
+      // supplied its registry serves the device commands and read-backs
+      // beside the Matter adapter that still registers on top).
+      ...(options.deviceAdapters ? { adapters: options.deviceAdapters } : {}),
+      // PORCH-203: the device-state seam of record — every CONFIRMED
+      // device-attribute change fans to the shared jobs engine's
+      // device-state rules (the matching active rules fire through the
+      // ONE fireEvent path; the engine's refusal or a gate flip never
+      // blocks the state write, and the engine seam resolves live).
+      onDeviceStateChange: (event: { homeId?: string | null; deviceId?: string | null; attribute?: string | null; value?: unknown; at?: string | null }) =>
+        jobsModule.engine.fireDeviceState({
+          homeId: typeof event?.homeId === "string" ? event.homeId : null,
+          deviceId: typeof event?.deviceId === "string" ? event.deviceId : null,
+          attribute: typeof event?.attribute === "string" ? event.attribute : null,
+          value: event?.value ?? null,
+          at: typeof event?.at === "string" ? event.at : null,
+        }),
+      // PORCH-203: the home-event fan-out — a freshly CREATED detection
+      // event (the dedup window's opening) resolves the shared jobs
+      // engine's recognition rules against the camera ref and tracked
+      // class of record.
+      onHomeEvent: (event: { homeId?: string | null; cameraRef?: string | null; cls?: string | null; at?: string | null }) =>
+        jobsModule.engine.fireRecognition({
+          homeId: typeof event?.homeId === "string" ? event.homeId : null,
+          cameraRef: typeof event?.cameraRef === "string" ? event.cameraRef : null,
+          cls: typeof event?.cls === "string" ? event.cls : null,
+          at: typeof event?.at === "string" ? event.at : null,
+        }),
       // PORCH-161: the discovery seam implementations.
       discoveries,
       matterAdapter,

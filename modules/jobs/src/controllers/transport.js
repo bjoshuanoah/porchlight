@@ -21,6 +21,9 @@ const STATUS_BY_CODE = {
   // The completion surface's vocabulary: completing a fire with no open
   // run resolves nothing, a 404 in plain language, never 200.
   E_RUN_NOT_FOUND: 404,
+  // PORCH-203: the Automations surface's own vocabulary — a cross-house
+  // rule reference resolves NOTHING, a 404, never a 200.
+  E_RULE_NOT_FOUND: 404,
 };
 
 export function surfaceError(res, error) {

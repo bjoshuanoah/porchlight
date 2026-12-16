@@ -72,6 +72,21 @@ import { createHomeRouter } from "./routes.js";
  *     detection/entity events; the home module subscribes and applies its
  *     rules. The handler resolves AutomationService.handleEvent. Absent →
  *     rules ride the REST surfaces and tests drive handleEvent directly.
+ *   onDeviceStateChange?: (event: object) => Promise<unknown> | void,
+ *     PORCH-203: the device-state seam of record — every CONFIRMED
+ *     attribute change on a device (the diff against its previous
+ *     lastKnownState: someone flips a wall switch, a command's read-back,
+ *     a physical report) fans here with {homeId, deviceId, attribute,
+ *     value, previous, at, source}. The hub resolves the shared jobs
+ *     engine's device-state rules on it. A dead seam never blocks any
+ *     state write.
+ *   onHomeEvent?: (event: object) => Promise<unknown> | void,
+ *     PORCH-203: the home-event fan-out seam — a freshly CREATED engine
+ *     detection event (the dedup window's opening fact) fans here with
+ *     {homeId, areaId, event, cameraRef, cls, at}; the hub resolves the
+ *     shared jobs engine's recognition rules on it. Updates inside an
+ *     open dedup window fan nothing. A dead consumer never blocks the
+ *     ingest.
  *   engine?: object | null,
  *     PORCH-139: the engine bridge seam (see camera.service.js) — the hub
  *     builds the transport adapters from the runtime config of record.
@@ -178,7 +193,13 @@ export function assembleHomeModule(store, options = {}) {
     audit,
   });
   const areaService = new AreaService(areas, homeService, now, { devices });
-  const deviceService = new DeviceService(devices, areas, homeService, audit, adapters, { verifySession, registeredDeviceKey }, now);
+  const deviceService = new DeviceService(devices, areas, homeService, audit, adapters, {
+    verifySession,
+    registeredDeviceKey,
+    // PORCH-203: the hub's device-state seam (the shared jobs engine's
+    // device-state rules subscribe on every CONFIRMED attribute change).
+    onDeviceStateChange: typeof options.onDeviceStateChange === "function" ? options.onDeviceStateChange : null,
+  }, now);
   const sceneService = new SceneService(scenes, homeService, deviceService, now);
   const automationService = new AutomationService(automations, homeService, deviceService, audit, {
     verifySession,
@@ -302,6 +323,25 @@ export function assembleHomeModule(store, options = {}) {
           areaId: result.event.areaId,
           eventClass: String(detection?.cls ?? ""),
         });
+        // PORCH-203: a freshly CREATED event (the dedup window's opening —
+        // never an update inside it) fans to the injected home-event
+        // consumer: the hub resolves the shared jobs engine's recognition
+        // rules against {homeId, cameraRef, cls, at}. A dead consumer
+        // never blocks the ingest.
+        if (result.created && typeof options.onHomeEvent === "function") {
+          try {
+            await options.onHomeEvent({
+              homeId: result.event.homeId,
+              areaId: result.event.areaId,
+              event: result.event._id,
+              cameraRef: String(detection?.camera ?? ""),
+              cls: String(detection?.cls ?? detection?.class ?? ""),
+              at: String(result.event.startedAt ?? ""),
+            });
+          } catch {
+            /* a dead consumer never blocks the ingest */
+          }
+        }
       }
       return result;
     });
