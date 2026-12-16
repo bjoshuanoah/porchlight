@@ -467,6 +467,64 @@ test("agent jobs drawer + workspace panel, deployed-hub stage 2: every client ro
     assert.equal(change.type, "workspace.change");
     assert.equal(change.action, "added");
     assert.equal(change.did, memberDid);
+    // ── PORCH-218: the wide intake over the deployed hub ────────────
+    await runStep("the wide intake: a real image, audio, and zip land through the chat composer's lane (Brian's Dec 16 ruling)", (async () => {
+      // A real PNG (a valid magic-marked image payload at a real size).
+      const png = Buffer.alloc(600 * 1024, 0);
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(png, 0);
+      // A real WAV header + PCM body at a real size (~4 s of speech class).
+      const wav = Buffer.alloc(600 * 1024, 0);
+      wav.write("RIFF", 0);
+      wav.writeUInt32LE(wav.length - 8, 4);
+      wav.write("WAVEfmt ", 8);
+      wav.writeUInt32LE(16, 16);
+      wav.writeUInt16LE(1, 20);
+      wav.writeUInt16LE(1, 22);
+      wav.writeUInt32LE(16000, 24);
+      wav.writeUInt32LE(32000, 28);
+      wav.writeUInt16LE(2, 32);
+      wav.writeUInt16LE(16, 34);
+      wav.write("data", 36);
+      wav.writeUInt32LE(wav.length - 44, 40);
+      const zip = Buffer.from("504b0304140000000008deadbeef", "hex"); // a real zip local-file-header start
+      const wide = [
+        { name: "sunset.png", mime: "image/png", bytes: png },
+        { name: "voice-memo.wav", mime: "audio/wav", bytes: wav },
+        { name: "receipts.zip", mime: "application/zip", bytes: zip },
+      ];
+      for (const file of wide) {
+        const res = await fetch(`${base}/api/agent/me/workspace/files`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/octet-stream",
+            authorization: `Bearer ${memberIdentityToken}`,
+            "x-workspace-file-name": file.name,
+            "x-workspace-file-mime": file.mime,
+            "x-workspace-session": "conv-a",
+          },
+          body: file.bytes,
+        });
+        const body = await res.json();
+        assert.equal(res.status, 200, `${file.name}: ${JSON.stringify(body).slice(0, 200)}`);
+        assert.equal(body.file?.mime, file.mime, `${file.name} carries its honest mime`);
+      }
+      // A truly unhandled format still refuses in plain language on the deployed hub.
+      const refused = await fetch(`${base}/api/agent/me/workspace/files`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/octet-stream",
+          authorization: `Bearer ${memberIdentityToken}`,
+          "x-workspace-file-name": "setup.exe",
+          "x-workspace-file-mime": "application/octet-stream",
+          "x-workspace-session": "conv-a",
+        },
+        body: Buffer.from("MZ stub"),
+      });
+      const refusedBody = await refused.json();
+      assert.equal(refused.status, 400);
+      assert.equal(refusedBody.code, "E_PARSE_UNSUPPORTED");
+      assert.match(refusedBody.error, /images, video, audio/);
+    })());
     const mirror = await runStep("GET /api/agent/me/workspace/mirror", memberCall("/api/agent/me/workspace/mirror"));
     assert.equal(mirror.status, 200, JSON.stringify(mirror.body));
     assert.ok(JSON.stringify(mirror.body).includes("plan.txt"), "the live change renders in the mirror of record");

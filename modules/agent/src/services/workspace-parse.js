@@ -45,7 +45,20 @@ const FORMATS = Object.freeze({
 	csv: "csv",
 	spreadsheet: "spreadsheet",
 	pdf: "pdf",
+	// PORCH-218 (Brian, Dec 16, 2026 — "a pretty wide range of supported
+	// files. images, videos, audio, etc."): the member's real media rides
+	// the intake beside the documents. Media formats carry NO text parse —
+	// they land in the workspace and ride the turn through their own
+	// hand-off (images and video frames as pixel content, audio as the
+	// transcription stage's transcript).
+	image: "image",
+	video: "video",
+	audio: "audio",
+	archive: "archive",
 });
+
+/** The formats the gate lists in its plain-language refusals. */
+export const HANDLED_FORMATS_LINE = "text, CSV, spreadsheets (.xlsx/.xls), PDF, images, video, audio, and .zip archives";
 
 export class WorkspaceParseError extends Error {
 	constructor(code, message) {
@@ -54,16 +67,32 @@ export class WorkspaceParseError extends Error {
 	}
 }
 
+const IMAGE_EXTENSIONS = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"];
+const VIDEO_EXTENSIONS = [".mp4", ".mov", ".webm", ".m4v", ".mkv"];
+const AUDIO_EXTENSIONS = [".mp3", ".wav", ".m4a", ".aac", ".ogg", ".oga", ".flac", ".opus"];
+
+function withExtension(name, extensions) {
+	return extensions.some((ext) => name.endsWith(ext));
+}
+
 /** Plain-language format of record the member (and the agent) read. */
 export function formatOf(fileName = "", mime = null) {
 	const name = String(fileName).toLowerCase();
 	if (name.endsWith(".xlsx") || name.endsWith(".xls")) return FORMATS.spreadsheet;
 	if (name.endsWith(".csv") || name.endsWith(".txt") || name.endsWith(".md")) return name.endsWith(".csv") ? FORMATS.csv : FORMATS.text;
 	if (name.endsWith(".pdf")) return FORMATS.pdf;
+	if (name.endsWith(".zip")) return FORMATS.archive;
+	if (withExtension(name, IMAGE_EXTENSIONS)) return FORMATS.image;
+	if (withExtension(name, VIDEO_EXTENSIONS)) return FORMATS.video;
+	if (withExtension(name, AUDIO_EXTENSIONS)) return FORMATS.audio;
 	if (typeof mime === "string") {
 		if (mime === "text/csv") return FORMATS.csv;
 		if (mime.startsWith("text/")) return FORMATS.text;
 		if (mime === "application/pdf") return FORMATS.pdf;
+		if (mime.startsWith("image/")) return FORMATS.image;
+		if (mime.startsWith("video/")) return FORMATS.video;
+		if (mime.startsWith("audio/")) return FORMATS.audio;
+		if (mime.includes("zip")) return FORMATS.archive;
 		if (mime.includes("spreadsheet") || mime.includes("excel") || mime.startsWith("application/vnd.openxmlformats")) {
 			return mime.includes("sheet") || mime.includes("excel") ? FORMATS.spreadsheet : null;
 		}
@@ -202,8 +231,36 @@ export async function parseWorkspaceFile({ fileName, mime = null, bytes }) {
 	if (!format) {
 		throw new WorkspaceParseError(
 			"E_PARSE_UNSUPPORTED",
-			`“${fileName ?? "That file"}” is not a format this workspace parses yet. Handled formats: text, CSV, spreadsheets (.xlsx/.xls), PDF.`,
+			`“${fileName ?? "That file"}” is not a format this workspace parses yet. Handled formats: ${HANDLED_FORMATS_LINE}.`,
 		);
+	}
+	// PORCH-218: media formats carry NO text parse — their parse of record
+	// is the descriptor the turn's hand-off composes its note from. A .zip
+	// archive reports its bounded entry manifest (names + sizes; adm-zip
+	// reads the central directory in memory — nothing extracts, nothing
+	// executes).
+	if (format === FORMATS.image || format === FORMATS.video || format === FORMATS.audio) {
+		return bounded({ fileName, mime, size: bytes.byteLength, format, kind: format });
+	}
+	if (format === FORMATS.archive) {
+		const AdmZip = (await import("adm-zip")).default;
+		let entries;
+		try {
+			entries = new AdmZip(bytes).getEntries();
+		} catch (cause) {
+			throw new WorkspaceParseError(
+				"E_PARSE_UNSUPPORTED",
+				`The archive could not be read: ${cause?.message ?? "unknown structure"}. Nothing executed, nothing extracted.`,
+			);
+		}
+		const ARCHIVE_ENTRY_LIMIT = 100;
+		const bounded_entries = entries.slice(0, ARCHIVE_ENTRY_LIMIT).map((entry) => ({ name: entry.entryName, size: entry.header.size, isDirectory: entry.isDirectory }));
+		return bounded({
+			fileName, mime, size: bytes.byteLength, format, kind: format,
+			entryCount: entries.length,
+			entries: bounded_entries,
+			...(entries.length > ARCHIVE_ENTRY_LIMIT ? { truncated: true } : {}),
+		});
 	}
 	if (format === FORMATS.spreadsheet) {
 		const parsed = parseSpreadsheet(bytes);
@@ -218,7 +275,7 @@ export async function parseWorkspaceFile({ fileName, mime = null, bytes }) {
 	}
 	// text + CSV ride Node's stdlib (tooldeps: zero extra packages for these).
 	if (!looksLikeText(bytes)) {
-		throw new WorkspaceParseError("E_PARSE_UNSUPPORTED", `“${fileName}” is binary content — the workspace parses text, CSV, spreadsheets, and PDF.`);
+		throw new WorkspaceParseError("E_PARSE_UNSUPPORTED", `“${fileName}” is binary content the workspace cannot read as text — text, CSV, spreadsheets, and PDF parse as text; ${HANDLED_FORMATS_LINE} land as their own kinds.`);
 	}
 	const text = bytes.subarray(0, PARSE_OUTPUT_LIMIT_BYTES).toString("utf8");
 	if (format === FORMATS.csv) {

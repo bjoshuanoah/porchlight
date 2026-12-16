@@ -24,6 +24,8 @@ import { ToolDelegationService } from "./tools/delegation.service.js";
 import { createWorkspaceTools } from "./tools/workspace-tools.js";
 import { WorkspaceService } from "./services/workspace.service.js";
 import { MemberWorkspaceService } from "./services/workspace-member.service.js";
+import { TranscriptionService } from "./services/transcription.service.js";
+import { videoFrameRows } from "./services/media-intake.service.js";
 import { ReaderService } from "./services/reader.service.js";
 import { createWebTools } from "./tools/web-tools.js";
 import { PdfCompositionService } from "./services/pdf-composition.service.js";
@@ -640,6 +642,11 @@ export function assembleAgentModule(store, options = {}) {
 
   // PORCH-190: the member workspace vertical — intake, the project
   // mirror, and member-scoped serving over the workspace storage seam.
+  // PORCH-218: the member attachment's media lane and transcription stage
+  // ride beside it — the video frame sampler (bundled ffmpeg) and the
+  // whisper-class transcription stage over the tooldeps manifest root of
+  // record. The stage's posture reads live; an unprovisioned stage
+  // composes its plain-language note (never silent, never a fabricate).
   memberWorkspace = new MemberWorkspaceService({
     workspace,
     conversations: conversationService,
@@ -647,6 +654,10 @@ export function assembleAgentModule(store, options = {}) {
     // projection (filed material and membership-attributed material
     // render under their project).
     projects: projectsService,
+    media: { videoFrameRows },
+    transcription: new TranscriptionService({
+      toolDepsRoot: typeof options.toolDepsRoot === "string" && options.toolDepsRoot.length > 0 ? options.toolDepsRoot : null,
+    }),
   });
 
   // PORCH-194 → PORCH-201: the jobs fire path wires through the injected

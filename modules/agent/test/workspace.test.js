@@ -456,11 +456,121 @@ test("intake lands a supported file through the seam, returns its parse, and com
     ["item", "packed"],
     ["towel", "yes"],
   ]);
-  const note = await memberWorkspace.attachmentNote(MEMBER, { path: "todo.csv" });
-  assert.match(note, /attached the file “todo.csv”/);
-  assert.match(note, /item.*packed/s);
+  const handoff = await memberWorkspace.attachmentNote(MEMBER, { path: "todo.csv" });
+  assert.equal(handoff.media.length, 0, "a text file carries no media rows");
+  assert.match(handoff.notes.join("\n"), /attached the file “todo.csv”/);
+  assert.match(handoff.notes.join("\n"), /item.*packed/s);
   // The landing rode the jail: the file is exactly where the seam resolves it.
   assert.ok(existsSync(join(hub.mod.workspaceService.root, memberKey(MEMBER), "todo.csv")));
+});
+
+// ═════════════════ PORCH-218: the wide intake over the member's own hub ═════════════════
+
+const TINY_PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+
+test("PORCH-218 an image attachment lands and its hand-off carries the pixels as one vision media row", async (t) => {
+  const hub = workspaceHub();
+  t.after(() => rmSync(hub.mod.workspaceService.root, { recursive: true, force: true }));
+  const memberWorkspace = hub.mod.memberWorkspaceService;
+  const intake = await memberWorkspace.intake(MEMBER, {
+    fileName: "sunset.png",
+    mime: "image/png",
+    bytes: TINY_PNG,
+    session: "conv-a",
+  });
+  assert.equal(intake.file.path, "sunset.png");
+  assert.equal(intake.parse.kind, "image", "the media kind descriptor is the parse of record for a picture");
+  const handoff = await memberWorkspace.attachmentNote(MEMBER, { path: "sunset.png" });
+  assert.deepEqual(handoff.media, [{ mime: "image/png", imageBase64: TINY_PNG.toString("base64") }], "the file's own bytes ride the turn as the vision payload, untransformed");
+  assert.match(handoff.notes.join("\n"), /attached the file “sunset.png”/);
+  assert.match(handoff.notes.join("\n"), /pixels ride this turn/);
+});
+
+test("PORCH-218 an audio attachment lands; the transcription stage's transcript rides the turn's note, and an unprovisioned stage keeps its plain-language refusal", async (t) => {
+  const hub = workspaceHub();
+  t.after(() => rmSync(hub.mod.workspaceService.root, { recursive: true, force: true }));
+  const memberWorkspace = hub.mod.memberWorkspaceService;
+  // A real WAV of record: PCM mono sine payload the decode consumes.
+  const sampleRate = 8000;
+  const samples = 8000;
+  const pcm = Buffer.alloc(44 + samples * 2);
+  pcm.write("RIFF", 0);
+  pcm.writeUInt32LE(36 + samples * 2, 4);
+  pcm.write("WAVEfmt ", 8);
+  pcm.writeUInt32LE(16, 16);
+  pcm.writeUInt16LE(1, 20);
+  pcm.writeUInt16LE(1, 22);
+  pcm.writeUInt32LE(sampleRate, 24);
+  pcm.writeUInt32LE(sampleRate * 2, 28);
+  pcm.writeUInt16LE(2, 32);
+  pcm.writeUInt16LE(16, 34);
+  pcm.write("data", 36);
+  pcm.writeUInt32LE(samples * 2, 40);
+  for (let i = 0; i < samples; i++) pcm.writeInt16LE(Math.round(Math.sin(i / 20) * 12000), 44 + i * 2);
+  const intake = await memberWorkspace.intake(MEMBER, { fileName: "voice-memo.wav", mime: "audio/wav", bytes: pcm, session: "conv-a" });
+  assert.equal(intake.parse.kind, "audio");
+
+  // The fixture's stage is composed with no tooldeps root → the honest
+  // unprovisioned posture; its note names what happened, never silent.
+  const bare = await memberWorkspace.attachmentNote(MEMBER, { path: "voice-memo.wav" });
+  assert.equal(bare.media.length, 0);
+  assert.match(bare.notes.join("\n"), /transcription/i);
+  assert.match(bare.notes.join("\n"), /lives in their workspace/, "the file's fate is stated, never a silent skip");
+
+  // With the stage wired and a transcript of record, the transcript is the turn's read.
+  memberWorkspace.transcription = { transcribe: async () => ({ text: "Pick up the milk please", refused: null }) };
+  const wired = await memberWorkspace.attachmentNote(MEMBER, { path: "voice-memo.wav" });
+  assert.match(wired.notes.join("\n"), /Pick up the milk please/);
+  assert.match(wired.notes.join("\n"), /transcript of record/);
+});
+
+test("PORCH-218 a video attachment lands; its hand-off carries the sampled frames and states the frame plan honestly", async (t) => {
+  const hub = workspaceHub();
+  t.after(() => rmSync(hub.mod.workspaceService.root, { recursive: true, force: true }));
+  const memberWorkspace = hub.mod.memberWorkspaceService;
+  const intake = await memberWorkspace.intake(MEMBER, { fileName: "clip.mp4", mime: "video/mp4", bytes: Buffer.from("ftypmp4-realish-bytes"), session: "conv-a" });
+  assert.equal(intake.parse.kind, "video");
+
+  // The fixture's media lane carries a real sampler; the unit test injects
+  // its frame plan (the same seam discipline the wire tests ride).
+  memberWorkspace.media = { videoFrameRows: async () => ({ frames: ["QUJD", "REVG"], durationSeconds: 12.5, truncated: false }) };
+  const handoff = await memberWorkspace.attachmentNote(MEMBER, { path: "clip.mp4" });
+  assert.deepEqual(handoff.media, [
+    { mime: "image/jpeg", imageBase64: "QUJD" },
+    { mime: "image/jpeg", imageBase64: "REVG" },
+  ]);
+  assert.match(handoff.notes.join("\n"), /2 frames sampled/);
+  assert.match(handoff.notes.join("\n"), /12\.5s/);
+
+  // The lane absent: the note states the absence plainly, media stays empty.
+  memberWorkspace.media = null;
+  const bare = await memberWorkspace.attachmentNote(MEMBER, { path: "clip.mp4" });
+  assert.equal(bare.media.length, 0);
+  assert.match(bare.notes.join("\n"), /frame sampling is not available|not available on this hub yet/i);
+});
+
+test("PORCH-218 a zip attachment lands; the hand-off's turn read is the bounded entry manifest", async (t) => {
+  const hub = workspaceHub();
+  t.after(() => rmSync(hub.mod.workspaceService.root, { recursive: true, force: true }));
+  const memberWorkspace = hub.mod.memberWorkspaceService;
+  const AdmZip = (await import("adm-zip")).default;
+  const zip = new AdmZip();
+  zip.addFile("receipts/cafe.csv", Buffer.from("item,total\nlatte,4.50"));
+  const intake = await memberWorkspace.intake(MEMBER, { fileName: "receipts.zip", mime: "application/zip", bytes: zip.toBuffer(), session: "conv-a" });
+  assert.equal(intake.parse.kind, "archive");
+  const handoff = await memberWorkspace.attachmentNote(MEMBER, { path: "receipts.zip" });
+  assert.match(handoff.notes.join("\n"), /entry manifest/);
+  assert.match(handoff.notes.join("\n"), /receipts\/cafe\.csv/);
+});
+
+test("PORCH-218 an unknown format still refuses with the wide format line named", async (t) => {
+  const hub = workspaceHub();
+  t.after(() => rmSync(hub.mod.workspaceService.root, { recursive: true, force: true }));
+  const memberWorkspace = hub.mod.memberWorkspaceService;
+  await assert.rejects(
+    () => memberWorkspace.intake(MEMBER, { fileName: "setup.exe", mime: "application/octet-stream", bytes: Buffer.from("MZ stub"), session: "conv-a" }),
+    (e) => e.code === "E_PARSE_UNSUPPORTED" && /images, video, audio/.test(e.message),
+  );
 });
 
 test("an oversized and an unsupported intake refuse with plain language — nothing stores, and a collision never overwrites", async (t) => {
