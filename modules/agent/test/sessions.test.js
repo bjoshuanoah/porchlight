@@ -444,3 +444,87 @@ test("the conversation gates hold on every new vertical: no agent, no conversati
   await assert.rejects(() => storeless.conversationService.conversationEntries(MEMBER, "default", {}), (e) => e.code === "E_STORE_NOT_CONFIGURED");
   await assert.rejects(() => storeless.memberMemoryService.topics(MEMBER), (e) => e.code === "E_STORE_NOT_CONFIGURED");
 });
+
+/* ---- PORCH-215 (Dec 15, 2026 title laws): working-turn containment +
+ * content-derived titles — the two live exemplars of record are permanent
+ * CI fixtures ------------------------------------------------------------- */
+
+test("ac-1/ac-4 (PORCH-215): the guided flow rides the member's live conversation — the session count never moves and a machinery-titled conversation cannot store or land on the list", async () => {
+  // The scripted seam of record: the guided turn answers like the live
+  // defect's flow exchange and the naming call returns the machinery title
+  // verbatim — the exact chain that once minted "PERSONALITY SETUP AND
+  // TESTING" onto the member's list.
+  const naming = scriptStub(
+    ["PERSONALITY-DRAFT-BEGINS\nVibe: Warm\nPERSONALITY-DRAFT-ENDS", "PERSONALITY SETUP AND TESTING"],
+    { streaming: ["PERSONALITY-DRAFT-BEGINS\nVibe: Warm\nPERSONALITY-DRAFT-ENDS"] },
+  );
+  const { mod } = await setupHub({ providers: naming });
+  const service = mod.conversationService;
+  const standing = (await service.conversations(MEMBER)).conversations;
+  const beforeCount = standing.length;
+
+  // The member asks for the guided definition inside their live
+  // conversation — one conversation pattern, never a separate container.
+  await service.send({ did: MEMBER, text: "help me define my agent's personality", session: "default", guided: true });
+
+  const entity = service.memberEntity(MEMBER);
+  const rows = await entity.sessions.list();
+  assert.equal(rows.length, beforeCount, "the guided flow minted no new session (working turns are contained)");
+  const list = (await service.conversations(MEMBER)).conversations;
+  assert.equal(list.length, beforeCount, "the conversation list gains nothing from a hub-initiated or guided turn");
+  const machineRow = list.find((row) => typeof row.label === "string" && /personality setup and testing/i.test(row.label));
+  assert.equal(machineRow, undefined, "no machinery-titled conversation rides the list — the write seam refused it");
+  // The source exclusion refused the machinery reply at the write seam: the
+  // conversation still names from its own exchange — the member's words, a
+  // content-derived title (never the flow vocabulary).
+  const labeled = list.find((row) => row.id === "default");
+  assert.equal(labeled.label, "help me define my agent's personality", "the exchange's own words name the conversation — machinery text never does");
+  assertMemberVisible(list, fanout[0]);
+});
+
+test("ac-2 (PORCH-215): the naming fallback carries the content-derived source exclusion too — a member line naming machinery vocabulary never stores either", async () => {
+  const naming = scriptStub(["(the naming model answers machinery)", "PERSONALITY SETUP AND TESTING"], { streaming: ["ok"] });
+  const { mod } = await setupHub({ providers: naming });
+  const service = mod.conversationService;
+  const created = (await service.createConversation(MEMBER, {})).conversation;
+  // The member's own words are the exchange — but they carry the defect
+  // class verbatim, so neither generated nor fallback writes.
+  await service.send({ did: MEMBER, text: "PERSONALITY SETUP AND TESTING", session: created.id });
+  const list = (await service.conversations(MEMBER)).conversations;
+  const row = list.find((candidate) => candidate.id === created.id);
+  assert.equal(row.label, null, "no title writes from machinery vocabulary — the label of record stays null");
+});
+
+test("ac-1 (PORCH-215): a hub turn with no live conversation falls quiet — the wake mints nothing, the scheduled fire refuses closed", async () => {
+  const { mod } = await setupHub();
+  const service = mod.conversationService;
+  const entity = service.memberEntity(MEMBER);
+  // No read that mints the standing default: the member has NEVER opened a
+  // conversation — the pure "no live conversation" state.
+  const before = await entity.sessions.list();
+  assert.equal(before.length, 0, "the fixture starts with no session of any kind");
+
+  const wake = await service.heartbeatTurn({ did: MEMBER, wakeId: "wake_p215", instruction: "Review your list." });
+  assert.equal(wake.verdict, "quiet", "a hub turn with no conversation to ride falls quiet");
+  assert.equal(wake.reported, false);
+  assert.equal(wake.session, null, "no conversation was invented for the wake to ride");
+  assert.equal((await entity.sessions.list()).length, 0, "the wake minted no session (the PERSONALITY SETUP AND TESTING mint class is retired)");
+
+  await assert.rejects(
+    () => service.scheduledTurn({ did: MEMBER, jobId: "job_p215", conversationId: null, instruction: "Run the nightly check." }),
+    (e) => e.code === "E_CONVERSATION_NOT_FOUND",
+  );
+  assert.equal((await entity.sessions.list()).length, 0, "the scheduled fire refused closed and minted nothing");
+});
+
+test("ac-1 (PORCH-215): a scheduled fire without an originating conversation rides the member's most recent — never minting one", async () => {
+  const { mod } = await setupHub({ providers: scriptStub(["scheduled reply"]) });
+  const service = mod.conversationService;
+  await service.conversations(MEMBER); // the standing conversation opens the member's context
+  await new Promise((resolve) => setTimeout(resolve, 2));
+  const second = (await service.createConversation(MEMBER, {})).conversation;
+  const settled = await service.scheduledTurn({ did: MEMBER, jobId: "job_p215b", conversationId: null, instruction: "Run the nightly check." });
+  assert.equal(settled.session, second.id, "the fire rode the most recent conversation");
+  const entity = service.memberEntity(MEMBER);
+  assert.equal((await entity.sessions.list()).length, 2, "the fire minted nothing (the two member-owned conversations stand)");
+});

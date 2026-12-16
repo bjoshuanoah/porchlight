@@ -21,6 +21,10 @@ import ForumOutlined from "@mui/icons-material/ForumOutlined";
 import MenuRounded from "@mui/icons-material/MenuRounded";
 import MoreVert from "@mui/icons-material/MoreVert";
 import { formatRowStamp, messagePreview } from "./agent-chat-time.js";
+// PORCH-215 (TS 6 title laws): the shared machinery/ghost screen — a stored
+// conversation label of that class renders the neutral placeholder instead
+// (render-only; the stored label stays byte-identical).
+import { isMachineryTitle } from "@porchlight/shared/title-hygiene";
 
 const SIDEBAR_WIDTH = 280;
 const COLLAPSED_WIDTH = 56;
@@ -41,9 +45,13 @@ function RespondingSpinner() {
 }
 
 function rowTitle(row) {
+  // PORCH-215 (TS 6): a stored machinery or ghost label presents the
+  // neutral placeholder (the unnamed state of record) until a real title
+  // exists — the render-only screen, the store row untouched.
+  const label = typeof row?.label === "string" && !isMachineryTitle(row.label) ? row.label : null;
   // The historical branched conversation's family word stays as shipped
   // (PORCH-176: entries render in place, never rewritten).
-  return row.label ?? (row.origin ? "Branched conversation" : "New conversation");
+  return label ?? (row?.origin ? "Branched conversation" : "New conversation");
 }
 
 /**
@@ -280,10 +288,14 @@ export function ConversationSidebar({ conversations, selectedId = null, unreadId
   );
 }
 
-/** The editor binds the conversation it edits; the stored label only. */
+/** The editor binds the conversation it edits; the stored label only —
+ * unless it carries the machinery/ghost class (PORCH-215): then the editor
+ * opens empty, so the member names the conversation rather than re-saving
+ * the defect-class string. */
 function TitleEditorHolder({ conversationId, conversations, busy, onCommit, onCancel }) {
   const row = conversations?.find((candidate) => candidate.id === conversationId) ?? null;
-  return <TitleEditor initial={row?.label ?? ""} busy={busy} onCommit={onCommit} onCancel={onCancel} />;
+  const initial = typeof row?.label === "string" && !isMachineryTitle(row.label) ? row.label : "";
+  return <TitleEditor initial={initial} busy={busy} onCommit={onCommit} onCancel={onCancel} />;
 }
 
 export default ConversationSidebar;

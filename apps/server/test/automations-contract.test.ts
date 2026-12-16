@@ -179,6 +179,14 @@ async function setupWorld(t: { after(fn: () => unknown): unknown }): Promise<Wor
 	});
 	assert.equal(createdAgent.status, 200, await createdAgent.text());
 
+	// The member's live conversation of record (PORCH-215 containment): the
+	// fired turn rides the member's own conversation and never mints one —
+	// the owner's surface opened it first.
+	const opened = await fetch(`http://127.0.0.1:${port}/api/agent/me/conversations`, {
+		headers: { authorization: `Bearer ${owner.token}` },
+	});
+	assert.equal(opened.status, 200, await opened.text());
+
 	// The assigned profile rides the admin's REST vertical (the owner boot
 	// account is the hub's admin of record) — the SAME assignment machinery
 	// the fired turn composes under.

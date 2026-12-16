@@ -184,3 +184,8 @@ export declare function createMemoryStore(): StoreLike;
 export type AuthFailureEvent = Record<string, unknown>;
 
 export declare function logAuthFailure(event: AuthFailureEvent, log?: ((line: string) => void) | null): void;
+/** PORCH-I-012 TS 6 (the Dec 15, 2026 title laws): the machinery-vocabulary and
+ * positional-ghost classifier of record — the write seams refuse a matching
+ * candidate (nothing stores), the render seams present the neutral placeholder
+ * instead (the store row stays byte-identical). */
+export declare function isMachineryTitle(title: string | null | undefined): boolean;

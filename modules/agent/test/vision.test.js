@@ -238,6 +238,9 @@ test("ac-6: a trigger turn (scheduled fire) never resolves media", async () => {
   const surface = visionSurface();
   const stub = streamingStub();
   const { mod } = await hubWith({ providers: stub.provider, surface, visionInput: true });
+  // PORCH-215 containment: the fire rides the member's live conversation
+  // and never mints one — the fixture opens it first.
+  await mod.conversationService.conversations(MEMBER);
   await mod.conversationService.scheduledTurn({ did: MEMBER, jobId: "job_1", instruction: `review ${POST_ID} in the record` });
   assert.equal(stub.calls.length, 1);
   assert.equal("media" in stub.calls[0], false, "no media rides a trigger turn — no member reference exists");

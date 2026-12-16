@@ -684,7 +684,11 @@ export class MemoryEngine {
 					this.#runtime.logLine(this.memberId, `forced fork skipped on ${JSON.stringify(topicName)}: nothing to partition at the ceiling`);
 					return;
 				}
-				const next = (await this.#uniqueTopicName("Later in this conversation")) || deriveFallbackTitle(priorRows);
+				// PORCH-215: the forced fork's topic name derives from the topic's
+				// own content (the trailing rows' last member line) — the
+				// positional-ghost fallback ("Later in this conversation") never
+				// names a topic.
+				const next = (await this.#uniqueTopicName(deriveFallbackTitle(priorRows))) || deriveFallbackTitle(priorRows);
 				const carried = (await this.#topics.byName(topicName))?.summary ?? null;
 				await this.#memory.relocate({ ids: priorRows.slice(relocateFromIdx).map((e) => e.id), from: topicName, to: next });
 				const nextTopic = await this.#topics.ensure(next);

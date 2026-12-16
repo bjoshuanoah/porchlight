@@ -1314,3 +1314,41 @@ test("porch-182 ac (steer envelope): the steered factor rides the ENVELOPE — t
   });
   assert.equal(replayed.entries[0].entry.steered, true);
 });
+
+test("titles ac (PORCH-215): the ghost and machinery titles render as the neutral placeholder — content-derived titles render verbatim, the stored rows render untouched", async () => {
+  const { TopicSelector, TopicMenuBody, hasRealTitle } = await paneSurface();
+  const { renderToString: rts } = await import("react-dom/server");
+  const { ConversationSidebar } = await paneSurface();
+
+  // Live exemplar of record #1: a stored conversation label carrying
+  // machinery vocabulary ("PERSONALITY SETUP AND TESTING") presents the
+  // neutral placeholder in the conversation list; the stored row itself
+  // stays byte-identical (the render-only screen, never a data mutation).
+  const machineRow = { id: "s1", label: "PERSONALITY SETUP AND TESTING", preview: "the setup exchange", origin: null };
+  const sidebarHtml = rts(React.createElement(ConversationSidebar, { conversations: [machineRow], selectedId: "s1" }));
+  assert.ok(sidebarHtml.includes("New conversation"), "the machinery label renders the neutral placeholder");
+  assert.ok(sidebarHtml.includes("PERSONALITY SETUP AND TESTING") === false, "machinery vocabulary never renders as a title");
+  assert.equal(machineRow.label, "PERSONALITY SETUP AND TESTING", "the stored row is byte-identical — render-only screen");
+  // A content-derived label renders verbatim beside it.
+  const goodRow = { id: "s2", label: "Porch lights plan", preview: "the fixture plan", origin: null };
+  const bothHtml = rts(React.createElement(ConversationSidebar, { conversations: [goodRow], selectedId: "s2" }));
+  assert.ok(bothHtml.includes("Porch lights plan"), "a content-derived conversation title renders verbatim");
+
+  // Live exemplar of record #2: the positional-ghost topic title ("later in
+  // this conversation") renders nothing as a real title — the selector
+  // presents its unnamed state, the menu row presents the placeholder.
+  assert.equal(hasRealTitle("Later in this conversation"), false, "the ghost class is not a real topic title");
+  assert.equal(hasRealTitle("In this conversation"), false);
+  assert.equal(hasRealTitle("Porch lights plan"), true, "a content-derived topic title is real");
+  const GHOST_TOPICS = [
+    { topic: "porch", title: "Porch lights", summary: "Three floods.", entries: 2, remembered: true, deprecated: false },
+    { topic: "Later in this conversation", title: "Later in this conversation", summary: "the legacy ghost", entries: 5, remembered: false, deprecated: false },
+  ];
+  const ghostHtml = rts(React.createElement(TopicMenuBody, { topics: GHOST_TOPICS }));
+  assert.doesNotMatch(ghostHtml, /Later in this conversation/, "the ghost never renders as a title or label");
+  assert.ok(ghostHtml.includes("New topic"), "the legacy ghost row presents the neutral placeholder");
+  assert.ok(ghostHtml.includes("Porch lights"), "the content-derived topic title renders verbatim");
+  const triggerHtml = rts(React.createElement(TopicSelector, { topics: GHOST_TOPICS }));
+  assert.doesNotMatch(triggerHtml, /Later in this conversation/, "the header topics list never renders the ghost");
+  assert.ok(triggerHtml.includes("Topics"), "the selector presents its unnamed state while no content title exists");
+});

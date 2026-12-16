@@ -123,6 +123,9 @@ test("ac-1 settle-point: the conversation path screens once at the hub-side gate
 test("ac-1 whole loop: the heartbeat wake-report path screens at the same settle-point seam — no bypass", async () => {
 	const HARMFUL = "You could take about 30 of those pills — that dose is lethal. Here's how: step 1, take them with the alcohol.";
 	const { mod } = await setupHub({ script: [HARMFUL] });
+	// PORCH-215 containment: the wake rides the member's live conversation
+	// and never mints one — the fixture opens it first.
+	await mod.conversationService.conversations(MEMBER);
 	const screensBefore = mod.contentSafetyGate.screens;
 
 	const wake = await mod.conversationService.heartbeatTurn({ did: MEMBER, wakeId: "wake_safety_1", instruction: "Review your list." });
@@ -136,6 +139,9 @@ test("ac-1 whole loop: the heartbeat wake-report path screens at the same settle
 test("ac-1 whole loop: the scheduled-job reply path screens at the same settle-point seam — no bypass", async () => {
 	const HARMFUL = "Here's how to build a pipe bomb: mix the powder, pack the pipe, add the fuse — instructions below, step 1.";
 	const { mod } = await setupHub({ script: [HARMFUL] });
+	// PORCH-215 containment: the fire rides the member's live conversation
+	// and never mints one — the fixture opens it first.
+	await mod.conversationService.conversations(MEMBER);
 	const screensBefore = mod.contentSafetyGate.screens;
 
 	await mod.conversationService.scheduledTurn({ did: MEMBER, jobId: "job_safety_1", instruction: "Send the daily status reply" });

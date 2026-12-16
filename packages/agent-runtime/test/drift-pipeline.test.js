@@ -286,6 +286,11 @@ test("the forced-fork ceiling partitions a runaway topic with zero LLM in the mo
 	assert.equal(activeRows.length, 6, "the recent tail relocated as the new topic's context (the turn-pair snap keeps the last pair whole)");
 	assert.ok(events.some((e) => e.type === "fork" && e.from === "runaway"), "the forced fork announced live too");
 	assert.equal(driftCalls, 0, "no LLM in the forced-fork move");
+	// PORCH-215: the forced fork's topic name derives from the topic's own
+	// content — the positional-ghost "later in this conversation" fallback
+	// is retired and can never name a topic again.
+	assert.match(active, /^runaway turn \d+$/, "the topic name derives from the trailing member line (content, never machinery)");
+	assert.equal(await entity.topics.byName("Later in this conversation"), null, "the positional-ghost exemplar names no topic");
 });
 
 test("ac-1: the exit-audit state machine — pending claim, settled done, re-arm on the next turn, backstop consumption", async () => {

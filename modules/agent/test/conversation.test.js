@@ -875,6 +875,9 @@ test("PORCH-207 ac-3: a scheduled job's reply lands through the SAME seam with i
   const { mod } = hub;
   await assignProfile(mod);
   await mod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
+  // PORCH-215 containment: a scheduled fire rides a live conversation of
+  // the member's and never mints one — the fixture opens one first.
+  await mod.conversationService.conversations(MEMBER);
 
   const settled = await mod.conversationService.scheduledTurn({
     did: MEMBER,
