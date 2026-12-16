@@ -13,6 +13,7 @@ import { createAgentRouter } from "./routes.js";
 import { createProfileInferenceProvider, AGENT_TYPE_HOUSEHOLD_MEMBER } from "./inference/profile-provider.js";
 import { createHubInferenceProviders } from "./inference/providers.js";
 import { ConversationService } from "./services/conversation.service.js";
+import { ContentSafetyPostureService, ContentSafetyGateService } from "./services/content-safety.service.js";
 import { HouseholdContextService } from "./services/household.service.js";
 import { MemberMemoryService } from "./services/memory.service.js";
 import { MemberPersonalityService } from "./services/personality.service.js";
@@ -446,6 +447,19 @@ export function assembleAgentModule(store, options = {}) {
   const conversationProviders = options.inferenceProviders ?? createHubInferenceProviders({ endpoints: inferenceEndpoints, secrets: inferenceSecrets, log: null });
   const profileInferenceSeam = createProfileInference({ providers: conversationProviders, log: options.log ?? null });
 
+  // PORCH-208 (pair 12): the whole-loop content-safety gate — the hub-wide
+  // family rating screening every composed agent output at the ONE
+  // inference seam on its way out (conversation answers, heartbeat-wake
+  // reports, scheduled-job replies all settle through this seam; no
+  // per-path guard forks, no bypass). Post-loop, pre-emission: the screen
+  // runs on each composed round before the runtime loop stores it to any
+  // transcript or fans it to any surface; a decline replaces the output
+  // with the plain family-facing refusal (the answer of record) and lands
+  // an agent-attributed audit row — the only trace in V1.
+  const contentSafetyPosture = new ContentSafetyPostureService(collection("content_safety_posture"), now);
+  const contentSafetyGate = new ContentSafetyGateService({ posture: contentSafetyPosture, audit, log: options.log ?? null, now });
+  const familyRatedInference = contentSafetyGate.wrap(profileInferenceSeam);
+
   // PORCH-196 (pair 3): the household standing-context resolver — the
   // member's households and roles (the identity family records), the
   // stated relationships (creators/members), and the reachable homes
@@ -471,7 +485,7 @@ export function assembleAgentModule(store, options = {}) {
   // send path from the conversation's next turn on).
   let memberWorkspace = null;
   const conversationService = new ConversationService({
-    inference: profileInferenceSeam,
+    inference: familyRatedInference,
     backend: options.memberBackend ?? null,
     agents,
     resolution,
@@ -597,6 +611,9 @@ export function assembleAgentModule(store, options = {}) {
     assignmentService: assignments,
     resolutionService: resolution,
     provenanceService: provenance,
+    /** PORCH-208 (pair 12): the hub-wide family-rating posture and the settle-point gate. */
+    contentSafetyPosture,
+    contentSafetyGate,
     auditService: audit,
     /** PORCH-151: the per-member nanobot-class migration service. */
     migrationService: migration,
