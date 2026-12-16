@@ -169,6 +169,34 @@ test("job_schedule + job_complete register through the contract + gate compositi
 	assert.equal(pastOnce.message, "Pick a time in the future.");
 	assert.equal(pastOnce.field, "schedule.at");
 
+	// PORCH-217: "set a timer for 2 minutes" resolves to the delayMs form
+	// through the SAME structured-schema seam — the relative timer rides no
+	// clock time (the agent never needs to know what time it is), and the
+	// write's materialized nextRunAt is write + delay (a timezone question
+	// never enters).
+	const timer = await hub.mod.toolRegistry.execute("job_schedule", {
+		kind: "reminder",
+		prompt: "Set a timer for 2 minutes.",
+		schedule: { class: "once", delayMs: 120_000 },
+		timezone: "America/New_York",
+	}, { memberId: ALICE, scopes: [], sessionId: "cv_evening" });
+	assert.equal(timer.refused, undefined, "the timer resolves through the schema's delayMs field");
+	assert.deepEqual(timer.job.schedule.spec, { class: "once", delayMs: 120_000 });
+	assert.equal(timer.job.nextRunAt, "2026-12-14T14:02:00.000Z", "the materialized moment of record (pinned write 14:00:00Z + 120000ms)");
+	assert.match(timer.job.scheduleReadback, /Fires in ~2 minutes/, "the readback of record renders duration style, never a fabricated clock time");
+
+	// A timer ask with no duration refuses the write naming the field —
+	// the ruled copy ("Give a duration for the timer"); nothing invented.
+	const noDuration = await hub.mod.toolRegistry.execute("job_schedule", {
+		kind: "reminder",
+		prompt: "Set a timer.",
+		schedule: { class: "once" },
+		timezone: "America/New_York",
+	}, { memberId: ALICE, scopes: [], sessionId: "cv_evening" });
+	assert.equal(noDuration.refused, true);
+	assert.match(noDuration.message, /Give a duration for the timer/);
+	assert.equal(noDuration.field, "schedule.delayMs");
+
 	// Member scoping on the engine: a cross-member reference resolves NOTHING.
 	await assert.rejects(
 		() => jobsSurface.engine.getJob({ actorDid: "did:porch:bob", jobId: answer.job.jobId }),
@@ -196,8 +224,9 @@ test("job_schedule + job_complete register through the contract + gate compositi
 			return /switched off/.test(error.message);
 		},
 	);
-	// The refusal stored nothing more (the member's own jobs of record stay).
-	assert.equal((await jobsSurface.engine.listJobs(ALICE)).length, 2);
+	// The refusal stored nothing more (the member's own jobs of record stay:
+	// the at-form reminder, the weekly recurrence, and the delayMs timer).
+	assert.equal((await jobsSurface.engine.listJobs(ALICE)).length, 3);
 	assert.ok(JSON.stringify(JOBS_DISABLED_COPY).includes("owner"));
 });
 

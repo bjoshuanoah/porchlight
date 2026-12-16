@@ -369,3 +369,99 @@ test("the delivery law's shape is validated at the engine boundary", async () =>
 	const ok = await seedJob(engine, { delivery: { notify: { enabled: true, recipients: ["did:porch:brian"] }, channel: { enabled: true, destination: "timeline" } } });
 	assert.equal(ok.delivery.channel.destination, "timeline");
 });
+
+// PORCH-217 (Brian, Dec 16, 2026): the once class's relative timer form —
+// {class:"once", delayMs}. The write materializes nextRunAt = write moment
+// + delay (timezone-independent); recovery consumes the materialized
+// moment and never re-anchors to write + delay.
+test("ac-2: a delayMs write materializes nextRunAt = write moment + delay in the stored schedule (timezone-independent)", async () => {
+	const { engine } = await fakeEngine({ now: () => NOW });
+	const created = await seedJob(engine, { schedule: { spec: { class: "once", delayMs: 120_000 }, tz: "Asia/Tokyo" } });
+	// 17:00:00Z write + 120000ms = 17:02:00Z — the SAME instant is stored
+	// at both schedule levels (the schedule of record and the row's due
+	// stamp), regardless of the job's timezone.
+	assert.deepEqual(created.schedule.spec, { class: "once", delayMs: 120_000 });
+	assert.equal(created.schedule.nextRunAt, "2026-12-15T17:02:00.000Z");
+	assert.equal(created.nextRunAt, "2026-12-15T17:02:00.000Z");
+	// The engine's own readback of record renders duration style.
+	// The write's exact moment rides the engine clock, never a wall clock.
+	assert.equal(created.schedule.tz, "Asia/Tokyo", "the delay form is timezone-independent — the zone rides, the anchor never shifts");
+	// The pre-save preview vertical resolves the same way through the SAME
+	// resolution the scheduler rides.
+	const preview = engine.previewSchedule({ schedule: { spec: { class: "once", delayMs: 60_000 } }, timezone: "America/New_York" });
+	assert.equal(preview.nextRunAt, "2026-12-15T17:01:00.000Z");
+	assert.equal(preview.readback, "Fires in ~1 minute");
+});
+
+test("ac-3: a hub restart between write and fire consumes the materialized moment — it never re-anchors, never double-fires", async () => {
+	const { fakeEngine: freshEngine } = await import("./helpers/fakes.js");
+	const first = await freshEngine({ now: () => NOW });
+	const created = await seedJob(first.engine, { schedule: { spec: { class: "once", delayMs: 60_000 }, tz: null } });
+	const materialized = "2026-12-15T17:01:00.000Z";
+	assert.equal(created.nextRunAt, materialized);
+	// The restart: a fresh engine over the SAME job and run history — hub
+	// recovery's first beat. If recovery re-anchored, the due stamp would
+	// move to restart + delay (17:01:30-ish is the beat, so 17:02:30+) and
+	// this very next tick would hold instead of firing.
+	const fire = async () => ({ toolsUsed: [] });
+	const restarted = await freshEngine({ now: () => "2026-12-15T17:01:30.000Z", fire });
+	await restarted.engine.jobs.insertOne(await first.engine.jobs.findOne({ _id: created._id }));
+	const beat = await restarted.engine.tick("2026-12-15T17:01:30.000Z");
+	assert.equal(beat.fired, 1, "the pending timer fires at its materialized moment across the restart");
+	assert.equal(beat.skipped, 0);
+	const history = await restarted.engine.runs.find({});
+	assert.equal(history.filter((run) => run.outcome === "skipped-forward").length, 0, "a pending timer within the beat's grace is never pushed");
+	// The consume law carries: the second beat never re-fires (the
+	// one-shot's materialized moment is consumed once — nextRunAt gone).
+	const again = await restarted.engine.tick("2026-12-15T17:02:00.000Z");
+	assert.equal(again.fired, 0);
+	const consumed = await restarted.engine.jobs.findOne({ _id: created._id });
+	assert.ok(consumed.consumedAt);
+	assert.equal(consumed.nextRunAt, null);
+	assert.equal(history.length, 1, "exactly one run of record for the timer");
+});
+
+test("ac-3: resume and a timezone-only edit consume the stored materialized moment — never a re-anchor", async () => {
+	const { engine } = await fakeEngine({ now: () => NOW });
+	const created = await seedJob(engine, { schedule: { spec: { class: "once", delayMs: 3_600_000 }, tz: null } });
+	const materialized = "2026-12-15T18:00:00.000Z";
+	assert.equal(created.nextRunAt, materialized);
+
+	// Pause then resume: the pending timer is untouched — resume never
+	// re-anchors to resume + delay.
+	await engine.updateJob({ actorDid: "did:porch:alice", jobId: created._id, active: false });
+	await engine.updateJob({ actorDid: "did:porch:alice", jobId: created._id, active: true });
+	const resumed = await engine.jobs.findOne({ _id: created._id });
+	assert.equal(resumed.nextRunAt, materialized, "resume keeps the materialized moment");
+	assert.equal(resumed.schedule.nextRunAt, materialized, "the stored schedule's stamp stays in step");
+	assert.equal(resumed.status, "active");
+
+	// A timezone-only edit re-resolves the stored spec: the MATERIALIZED
+	// moment carries over — never edit moment + delay.
+	await engine.updateJob({ actorDid: "did:porch:alice", jobId: created._id, timezone: "America/New_York" });
+	const updated = await engine.jobs.findOne({ _id: created._id });
+	assert.equal(updated.nextRunAt, materialized, "a timezone-only edit keeps the materialized moment");
+	assert.equal(updated.schedule.tz, "America/New_York");
+	assert.deepEqual(updated.schedule.spec, { class: "once", delayMs: 3_600_000 });
+
+	// An explicit re-schedule IS a fresh write: a new anchor (the edit
+	// moment + the duration), the ruled re-arm semantics.
+	engine.now = () => "2026-12-15T18:30:00.000Z";
+	await engine.updateJob({ actorDid: "did:porch:alice", jobId: created._id, schedule: { spec: { class: "once", delayMs: 60_000 } } });
+	const edited = await engine.jobs.findOne({ _id: created._id });
+	assert.equal(edited.nextRunAt, "2026-12-15T18:31:00.000Z", "a fresh schedule write re-arms the timer from that write's moment");
+});
+
+test("ac-3: a delay timer past its fire grace is a missed run — it skips forward (pauses), never fires late", async () => {
+	const { engine } = await fakeEngine({ now: () => NOW });
+	await seedJob(engine, { schedule: { spec: { class: "once", delayMs: 60_000 }, tz: null } });
+	// The timer's materialized moment (17:01) is beyond the grace when the
+	// 17:10 beat lands: skipped forward as a first-class record — never a
+	// late fire, never a re-anchor into the future.
+	const tick = await engine.tick("2026-12-15T17:10:00.000Z");
+	assert.equal(tick.fired, 0);
+	assert.equal(tick.skipped, 1);
+	const job = await engine.jobs.findOne({ _id: (await engine.jobs.find({}))[0]._id });
+	assert.equal(job.status, "paused", "the once-class missed run consumes the job as paused");
+	assert.equal((await engine.runs.find({})).filter((run) => run.outcome === "skipped-forward").length, 1);
+});

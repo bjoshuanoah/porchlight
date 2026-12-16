@@ -332,6 +332,70 @@ test("agent jobs drawer + workspace panel, deployed-hub stage 2: every client ro
       assert.equal(refused.status, 400, JSON.stringify(refused.body));
       assert.equal(refused.body.field, "schedule.weekday", "field refusals land at the field on every write of the family");
     })());
+
+    // ── The once-delayMs timer form (PORCH-217: the conversational face) ──
+    let timerJobId = null;
+    let timerNextRunAt = null;
+    await runStep("POST /api/jobs (the once-delayMs timer write materializes its absolute moment)", (async () => {
+      const before = Date.now();
+      const timer = await memberCall("/api/jobs", "POST", {
+        title: "Stretch timer", instructions: "Nudge the member to stand and stretch.",
+        schedule: { class: "once", delayMs: 6 * 3_600_000 }, timezone: "Pacific/Kiritimati", action: "agent-check",
+      });
+      assert.ok([200, 201].includes(timer.status), JSON.stringify(timer.body));
+      timerJobId = timer.body.job.jobId;
+      timerNextRunAt = timer.body.job.nextRunAt;
+      assert.deepEqual(timer.body.job.schedule?.spec, { class: "once", delayMs: 6 * 3_600_000 }, "the storage is the delay spec of record");
+      assert.equal(timer.body.job.scheduleReadback, "Fires in ~6 hours", "the duration-style readback of record — never a fabricated clock time");
+      assert.equal(timer.body.job.schedule?.tz, "Pacific/Kiritimati", "the zone rides; the delay form itself is timezone-independent");
+      assert.ok(timerNextRunAt, JSON.stringify(timer.body));
+      const offsetSec = Math.round((new Date(timerNextRunAt).getTime() - before) / 1_000) - 6 * 3_600;
+      assert.ok(Math.abs(offsetSec) < 30, `nextRunAt is write moment + delay (offset ${offsetSec}s)`);
+      assert.match(timerNextRunAt, /^\d{4}-\d{2}-\d{2}T.*Z?$/, "the materialized absolute moment is stored, never a recomputed relative anchor");
+    })());
+    await runStep("POST /api/jobs/schedule-preview (the timer's duration-style readback of record)", (async () => {
+      const preview = await memberCall("/api/jobs/schedule-preview", "POST", {
+        schedule: { class: "once", delayMs: 120_000 }, timezone: "America/Chicago",
+      });
+      assert.ok([200, 201].includes(preview.status), JSON.stringify(preview.body));
+      assert.deepEqual(preview.body.schedule.spec, { class: "once", delayMs: 120_000 });
+      assert.equal(preview.body.schedule.readback, "Fires in ~2 minutes", "the ruled readback copy of record");
+      const nextMs = new Date(preview.body.schedule.nextRunAt).getTime();
+      assert.ok(Math.abs(nextMs - Date.now() - 120_000) < 30_000, "the preview resolves the concrete materialized moment in the job's zone");
+    })());
+    await runStep("POST /api/jobs (the timer's exactly-one-of refusals name the field)", (async () => {
+      const both = await memberCall("/api/jobs", "POST", {
+        title: "Both faces", instructions: "The both-fields refusal.",
+        schedule: { class: "once", at: "2030-01-05T09:00", delayMs: 120_000 }, timezone: "America/Chicago", action: "agent-check",
+      });
+      assert.equal(both.status, 400, JSON.stringify(both.body));
+      assert.equal(both.body.code, "E_JOB_SCHEDULE_INVALID");
+      assert.equal(both.body.field, "schedule.delayMs");
+      assert.match(both.body.error, /exactly one of at \/ delayMs|exactly one of/, "the refusal names both fields");
+      const noDuration = await memberCall("/api/jobs", "POST", {
+        title: "No duration", instructions: "The neither-fields refusal.", action: "agent-check",
+        schedule: { class: "once" }, timezone: "America/Chicago",
+      });
+      assert.equal(noDuration.status, 400);
+      assert.equal(noDuration.body.field, "schedule.delayMs");
+      const nonInteger = await memberCall("/api/jobs", "POST", {
+        title: "Half delay", instructions: "The non-integer refusal.", action: "agent-check",
+        schedule: { class: "once", delayMs: 2.5 }, timezone: "America/Chicago",
+      });
+      assert.equal(nonInteger.status, 400);
+      assert.equal(nonInteger.body.field, "schedule.delayMs");
+    })());
+    await runStep("PUT /api/jobs/:jobId (pause and resume never re-anchor a pending timer; a timezone-only edit keeps the materialized moment)", (async () => {
+      const paused = await memberCall(`/api/jobs/${timerJobId}`, "PUT", { active: false });
+      assert.equal(paused.status, 200, JSON.stringify(paused.body));
+      const resumed = await memberCall(`/api/jobs/${timerJobId}`, "PUT", { active: true });
+      assert.equal(resumed.status, 200, JSON.stringify(resumed.body));
+      assert.equal(resumed.body.job.nextRunAt, timerNextRunAt, "resume consumes the materialized moment of record");
+      const reZone = await memberCall(`/api/jobs/${timerJobId}`, "PUT", { timezone: "Asia/Tokyo" });
+      assert.equal(reZone.status, 200, JSON.stringify(reZone.body));
+      assert.equal(reZone.body.job.nextRunAt, timerNextRunAt, "a timezone-only edit never re-anchors the timer to the edit moment");
+      assert.deepEqual(reZone.body.job.schedule?.spec, { class: "once", delayMs: 6 * 3_600_000 });
+    })());
     await runStep("PUT /api/jobs/:jobId (the two delivery switches ride the config object)", (async () => {
       const delivery = await memberCall(`/api/jobs/${jobId}`, "PUT", { delivery: { notify: { enabled: true, recipients: [memberDid] }, channel: { enabled: false, destination: null } } });
       assert.equal(delivery.status, 200, JSON.stringify(delivery.body));

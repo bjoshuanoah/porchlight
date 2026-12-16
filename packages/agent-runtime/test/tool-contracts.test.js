@@ -41,6 +41,9 @@ test("job_schedule declares the structured recurrence spec schema — never a fr
 	assert.deepEqual([...schedule.properties.class.enum], ["once", "interval", "daily", "weekly", "monthly-ordinal"]);
 	// The grammar's fields ride the schema, each named to its class of record.
 	assert.equal(schedule.properties.at.type, "string", "once — the wall-clock moment");
+	assert.equal(schedule.properties.delayMs.type, "integer", "once — the relative timer (PORCH-217, exactly one of at / delayMs)");
+	assert.match(schedule.properties.delayMs.description, /exactly one of at \/? delayMs/);
+	assert.match(schedule.properties.at.description, /Exactly one of/);
 	assert.equal(schedule.properties.hours.type, "number", "interval — every N hours");
 	assert.equal(schedule.properties.time.type, "string", "daily/weekly/monthly-ordinal — the time of day");
 	assert.equal(schedule.properties.weekday.type, "integer", "weekly/monthly-ordinal — ONE weekday (multi-day is retired)");

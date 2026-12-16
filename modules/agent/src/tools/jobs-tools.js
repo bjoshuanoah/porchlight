@@ -69,10 +69,10 @@ export function createJobsTools({ jobs }) {
 					return { refused: true, message: "Schedule it with the structured recurrence spec the schema describes — class (once, interval, daily, weekly, or monthly-ordinal) plus that class's fields. If the member's words do not name every field (a time, a day of the week, an ordinal), ask for the missing piece.", field: "schedule.class" };
 				}
 				if (args.kind === "reminder" && args.schedule.class !== "once") {
-					return { refused: true, message: "A reminder fires once — give it a one-time schedule (class \"once\" with the moment it delivers).", field: "schedule.class" };
+					return { refused: true, message: "A reminder fires once — give it a one-time schedule (class \"once\" with the moment it delivers (at) or the timer duration (delayMs)).", field: "schedule.class" };
 				}
 				if (args.kind === "recurring" && args.schedule.class === "once") {
-					return { refused: true, message: "A recurring job needs a recurrence (interval, daily, weekly, or monthly-ordinal) — a one-time moment schedules a reminder instead.", field: "schedule.class" };
+					return { refused: true, message: "A recurring job needs a recurrence (interval, daily, weekly, or monthly-ordinal) — a one-time moment or a timer schedules a reminder instead.", field: "schedule.class" };
 				}
 				const prompt = args.prompt.trim();
 				// The resolution of record: the engine validates the spec field

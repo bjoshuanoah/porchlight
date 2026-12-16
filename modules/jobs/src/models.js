@@ -39,10 +39,11 @@ export const jobModel = {
 				spec: {
 					type: "object",
 					required: ["class"],
-					description: "the structured recurrence spec: once {at: \"YYYY-MM-DDTHH:mm\"} — the hub's existing one-time wall-clock format in the job's zone — interval {hours}, daily {time: \"HH:mm\"}, weekly {weekday: 0-6, time}, monthly-ordinal {ordinal: \"first\"…\"fifth\"|\"last\", weekday, time}",
+					description: "the structured recurrence spec: once {at: \"YYYY-MM-DDTHH:mm\"} — the hub's existing one-time wall-clock format in the job's zone — or once {delayMs} — the relative timer (PORCH-217), exactly one of at / delayMs — interval {hours}, daily {time: \"HH:mm\"}, weekly {weekday: 0-6, time}, monthly-ordinal {ordinal: \"first\"…\"fifth\"|\"last\", weekday, time}",
 					properties: {
 						class: { type: "string", enum: ["once", "interval", "daily", "weekly", "monthly-ordinal"] },
 						at: { type: "string" },
+						delayMs: { type: "integer", description: "once only (exactly one of at / delayMs): the relative timer's duration — the write materializes nextRunAt = write moment + delayMs" },
 						hours: { type: "number" },
 						time: { type: "string" },
 						weekday: { type: "integer" },
@@ -126,4 +127,4 @@ export const jobModels = Object.freeze({ jobModel, runModel });
 
 // PORCH-201 (structured-schedule ruling): the schedule engine's pure
 // functions of record.
-export { assertScheduleSpec, nextOccurrence, describeSchedule, fireInstruction, wallClockToInstant, instantToWallClock, SPEC_CLASSES, SPEC_ORDINALS } from "./services/schedule.js";
+export { assertScheduleSpec, nextOccurrence, describeSchedule, fireInstruction, wallClockToInstant, instantToWallClock, SPEC_CLASSES, SPEC_ORDINALS, MAX_ONCE_DELAY_MS } from "./services/schedule.js";

@@ -240,7 +240,7 @@ export class JobEngineService {
 	 * free-text schedule string is never accepted: nothing is re-parsed at
 	 * runtime, no free-text schedule is stored.
 	 */
-	#resolveSchedule({ schedule = null, timezone, existingSpec = null, existingTz = null }, after) {
+	#resolveSchedule({ schedule = null, timezone, existingSpec = null, existingTz = null, existingNextRunAt = null }, after) {
 		const input = schedule == null
 			? existingSpec
 			: typeof schedule === "object" && !Array.isArray(schedule) && schedule.spec != null ? schedule.spec : schedule;
@@ -253,7 +253,24 @@ export class JobEngineService {
 		}
 		const tz = this.#assertTimezone(timezone ?? schedule?.tz ?? existingTz);
 		const spec = assertScheduleSpec(input ?? null, { timezone: tz, after });
-		const next = nextOccurrence({ spec, tz }, after);
+		// The delay form's materialization of record (PORCH-217): the WRITE
+		// moment is the anchor — nextRunAt = write moment + delayMs, stored
+		// in the schedule of record. Every reuse of a stored delay spec
+		// (a timezone-only edit re-resolving it) consumes the MATERIALIZED
+		// moment that rides the row — never a re-anchor to this+delay.
+		let next;
+		if (spec.class === "once" && spec.delayMs != null) {
+			if (input === existingSpec) {
+				next = new Date(existingNextRunAt ?? "").getTime();
+				if (!Number.isFinite(next) || next <= after) {
+					fail("E_JOB_SCHEDULE_INVALID", "That timer's moment has already passed — edit the timer to a new duration.", { field: "schedule.delayMs" });
+				}
+			} else {
+				next = after + spec.delayMs;
+			}
+		} else {
+			next = nextOccurrence({ spec, tz }, after);
+		}
 		if (next == null) {
 			fail(
 				"E_JOB_SCHEDULE_INVALID",
@@ -409,6 +426,7 @@ export class JobEngineService {
 					timezone: timezone ?? row.schedule?.tz,
 					existingSpec: row.schedule?.spec ?? null,
 					existingTz: row.schedule?.tz ?? null,
+					existingNextRunAt: row.schedule?.nextRunAt ?? row.nextRunAt ?? null,
 				},
 				nowMs,
 			);
@@ -427,16 +445,29 @@ export class JobEngineService {
 			} else {
 				$set.status = "active";
 				// Resume recomputes skip-forward from now — a paused occurrence
-				// that has already passed never burst-fires.
+				// that has already passed never burst-fires. The delay form
+				// (PORCH-217) consumes the MATERIALIZED moment that rides the
+				// stored schedule — a resume never re-anchors a pending timer
+				// to resume + delay.
 				if (row.kind === "scheduled") {
-					const next = nextOccurrence({ spec: row.schedule?.spec, tz: row.schedule?.tz }, nowMs);
-					if (next == null) {
-						fail("E_JOB_SCHEDULE_INVALID", row.schedule?.spec?.class === "once"
-							? "That one-time moment has already passed — edit the schedule to a future one, then resume."
-							: "That schedule resolves to no upcoming moment — edit it, then resume.");
+					const specOfRecord = row.schedule?.spec ?? null;
+					if (specOfRecord?.class === "once" && specOfRecord.delayMs != null) {
+						const materialized = new Date(row.schedule?.nextRunAt ?? "").getTime();
+						if (!Number.isFinite(materialized) || materialized <= nowMs) {
+							fail("E_JOB_SCHEDULE_INVALID", "That timer's moment has already passed — edit the timer to a new duration, then resume.", { field: "schedule.delayMs" });
+						}
+						$set.nextRunAt = isoAt(materialized);
+						$set.schedule = { ...row.schedule, nextRunAt: isoAt(materialized) };
+					} else {
+						const next = nextOccurrence({ spec: row.schedule?.spec, tz: row.schedule?.tz }, nowMs);
+						if (next == null) {
+							fail("E_JOB_SCHEDULE_INVALID", row.schedule?.spec?.class === "once"
+								? "That one-time moment has already passed — edit the schedule to a future one, then resume."
+								: "That schedule resolves to no upcoming moment — edit it, then resume.");
+						}
+						$set.nextRunAt = isoAt(next);
+						$set.schedule = { ...row.schedule, nextRunAt: isoAt(next) };
 					}
-					$set.nextRunAt = isoAt(next);
-					$set.schedule = { ...row.schedule, nextRunAt: isoAt(next) };
 				}
 				$set.missedAt = null;
 				actions.push("resumed");

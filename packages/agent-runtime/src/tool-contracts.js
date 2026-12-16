@@ -227,7 +227,8 @@ export const JOBS_TOOL_CONTRACT = Object.freeze({
 						description: "The structured recurrence spec of record — the class plus that class's fields. Never free text; never a cron string.",
 						properties: {
 							class: { type: "string", enum: ["once", "interval", "daily", "weekly", "monthly-ordinal"], description: "The recurrence class." },
-							at: { type: "string", description: "once only — the one-time moment, YYYY-MM-DDTHH:mm, in the member's timezone." },
+							at: { type: "string", description: "once only — the one-time moment, YYYY-MM-DDTHH:mm, in the member's timezone. Exactly one of at / delayMs." },
+							delayMs: { type: "integer", description: "once only (exactly one of at / delayMs) — the relative timer: \"set a timer for 2 minutes\" resolves to 120000, and it fires that long after the scheduling write (never a clock time, never a timezone question). A timer request without a duration refuses — ask the member for it (\"Give a duration for the timer\"). Positive whole milliseconds, at most 30 days." },
 							hours: { type: "number", description: "interval only — every N hours (a positive number)." },
 							time: { type: "string", description: "daily, weekly, and monthly-ordinal only — the time of day, HH:mm." },
 							weekday: { type: "integer", description: "weekly and monthly-ordinal only — the day of the week: 0 Sunday, 1 Monday, … 6 Saturday." },
