@@ -2,6 +2,7 @@ import type { Server as HttpServer } from "node:http";
 import { Server as SocketIOServer, type Socket } from "socket.io";
 
 import type { MemberChannelRegistry } from "./agent-channel.js";
+import type { JobChannelRegistry } from "./jobs-channel.js";
 
 /**
  * The real-time transport surface injected from the social module's
@@ -45,11 +46,28 @@ export interface AgentChatGatewayOptions {
   stop?: (did: string) => Promise<unknown> | unknown;
 }
 
+/**
+ * PORCH-201: the jobs surface's socket seam — the conversation seam's
+ * verbatim shape (`subscribe` verifies a DEVICE-BOUND identity access
+ * token, the REST jobs surface's verifier, to the member's DID;
+ * `unsubscribe` drops a channel from the jobs registry; `registry` is THE
+ * job channel registry of record — the gateway registers each verified
+ * jobs channel into it and the hub's jobs emit closure fans out through
+ * it).
+ */
+export interface JobsChatGatewayOptions {
+  subscribe(token: string | null): Promise<{ did: string } | null>;
+  unsubscribe(channelId: string): void;
+  registry: JobChannelRegistry;
+}
+
 export interface RealtimeGatewayOptions {
   /** The social module's realtime service (assembled by createServerRouter). */
   realtime?: RealtimeEndpointLike | null;
   /** PORCH-165: the member conversation channels (when the hub serves the agent conversation). */
   agentChat?: AgentChatGatewayOptions | null;
+  /** PORCH-201: the jobs event channels (when the hub serves the jobs engine). */
+  jobsChat?: JobsChatGatewayOptions | null;
   /** Auth-failure capture sink (PORCH-019 shape); defaults to console.log. */
   log?: ((line: string) => void) | null;
 }
@@ -145,6 +163,37 @@ export function attachRealtimeGateway(httpServer: HttpServer, deps: RealtimeGate
       }
     });
     socket.on("conversation:unsubscribe", () => deps.agentChat?.unsubscribe(socket.id));
+    // PORCH-201: the jobs surface channels — the conversation seam's
+    // verbatim shape. The ack is plain language only, and the verification
+    // is the device-bound identity plane, exactly the REST jobs surface's
+    // verifier. Delivery: verified channels receive `jobs-event` messages
+    // carrying the engine's emit envelope.
+    socket.on("jobs:subscribe", async (message: { token?: unknown } = {}, ack?: (result: Record<string, unknown>) => void) => {
+      if (!deps.jobsChat) {
+        ack?.({ ok: false, code: "E_JOBS_UNAVAILABLE", message: "The jobs events are not available on this hub." });
+        return;
+      }
+      const token = typeof message?.token === "string" ? message.token : null;
+      try {
+        const view = await deps.jobsChat.subscribe(token);
+        if (!view?.did) {
+          ack?.({ ok: false, code: "E_MUST_SIGN_IN", message: "Sign in to follow your jobs." });
+          return;
+        }
+        deps.jobsChat.registry.subscribe({
+          did: view.did,
+          id: socket.id,
+          emit: (envelope: unknown) => socket.emit("jobs-event", envelope),
+        });
+        ack?.({ ok: true, did: view.did });
+      } catch (error) {
+        const code = (error as { code?: string }).code ?? "E_NOT_PERMITTED";
+        const message = (error as Error).message;
+        if (deps.log) deps.log(`jobs subscribe refused (${code})`);
+        ack?.({ ok: false, code, message });
+      }
+    });
+    socket.on("jobs:unsubscribe", () => deps.jobsChat?.unsubscribe(socket.id));
     // PORCH-181: the member turn's send — the socket plane of record (the
     // REST message-send route carries no member sends and returns no
     // settled turn). The handler verifies the SAME device-bound token per
@@ -223,6 +272,7 @@ export function attachRealtimeGateway(httpServer: HttpServer, deps: RealtimeGate
     socket.on("disconnect", () => {
       deps.realtime?.unsubscribe(socket.id);
       deps.agentChat?.unsubscribe(socket.id);
+      deps.jobsChat?.unsubscribe(socket.id);
     });
   });
   io.engine.on("connection_error", (error) => {

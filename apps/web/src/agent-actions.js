@@ -137,25 +137,29 @@ export function createAgentActions({ active } = {}) {
       method: "PUT", body: JSON.stringify({ quotaBytes }),
     }),
 
-    // PORCH-194: the member's jobs tab — the list read of record (what,
-    // when, next run) and the three management writes (pause/resume, edit,
-    // delete). Every write is member-scoped; the hub's refusals render
-    // verbatim (never silently, never invented client-side).
-    loadJobs: () => request(connection(), "agent/me/jobs"),
-    pauseJob: (jobId) => request(connection(), `agent/me/jobs/${enc(jobId)}`, {
+    // PORCH-201: the member's jobs tab — cut over to the ONE jobs engine's
+    // own vertical (the list read at /jobs and the three management writes
+    // at /jobs/:jobId). The engine's row projection carries what (the
+    // title), when (the schedule + its plain readback), and the next run;
+    // pause/resume ride the active flag; the edit sends instructions (what
+    // the agent runs), the schedule in plain language, and the timezone.
+    // Every write is owner-scoped; the hub's refusals render verbatim
+    // (never silently, never invented client-side).
+    loadJobs: () => request(connection(), "jobs"),
+    pauseJob: (jobId) => request(connection(), `jobs/${enc(jobId)}`, {
       method: "PUT", body: JSON.stringify({ active: false }),
     }),
-    resumeJob: (jobId, timezone = null) => request(connection(), `agent/me/jobs/${enc(jobId)}`, {
+    resumeJob: (jobId, timezone = null) => request(connection(), `jobs/${enc(jobId)}`, {
       method: "PUT", body: JSON.stringify({ active: true, ...(timezone ? { timezone } : {}) }),
     }),
-    editJob: (jobId, { prompt, schedule, timezone } = {}) => request(connection(), `agent/me/jobs/${enc(jobId)}`, {
+    editJob: (jobId, { instructions, schedule, timezone } = {}) => request(connection(), `jobs/${enc(jobId)}`, {
       method: "PUT", body: JSON.stringify({
-        ...(typeof prompt === "string" ? { prompt } : {}),
+        ...(typeof instructions === "string" ? { instructions } : {}),
         ...(typeof schedule === "string" ? { schedule } : {}),
         ...(timezone ? { timezone } : {}),
       }),
     }),
-    deleteJob: (jobId) => request(connection(), `agent/me/jobs/${enc(jobId)}`, { method: "DELETE" }),
+    deleteJob: (jobId) => request(connection(), `jobs/${enc(jobId)}`, { method: "DELETE" }),
 
     // PORCH-174: agent personality, member-shaped — the plain editor's read
     // and the ONE write path (the guided flow's confirm and this editor's

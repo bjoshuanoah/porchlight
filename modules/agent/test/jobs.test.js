@@ -1,396 +1,387 @@
-// PORCH-194: the scheduled-jobs family at the module level — the hub
-// scheduler (in-process; time rides in as data, the interval never runs),
-// the schedule grammar of record, the member-scoped jobs store, the
-// missed-run skip-forward law, the owner gate's whole-existence decision,
-// the job_schedule registration through the contract + gate composition
-// (both assembly paths), and the member jobs tab's REST vertical.
+// PORCH-194 → PORCH-201: the scheduled-jobs family at the module level,
+// reimplemented over the ONE shared jobs engine (@porchlight/jobs — the
+// assembled engine injected as options.jobs). The engine owns the schedule
+// grammar, the member-scoped job documents, the run history, the missed-run
+// skip-forward law, and the REST vertical (the jobs module carries its own
+// tests + server contract tests). What remains agent-side: the gate-off
+// existence decision (a disabled family never declares), the job_schedule +
+// job_complete registration through the contract + gate composition and
+// their member-scoped runs against the engine, the completion surface's
+// open-run law, and the fire seam riding the ONE conversation machine
+// (the trigger envelope with the fired job's provenance).
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import express from "express";
+import { MapBackend } from "@porchlight/agent-runtime";
+import { createMemoryStore } from "@porchlight/shared";
+import { assembleJobsModule, JOBS_DISABLED_COPY, jobProjection } from "@porchlight/jobs";
 import { TOOL_CONTRACT_TOOLS } from "@porchlight/agent-runtime";
 
 import { makeAgentHub } from "./helpers/fixture.js";
-import {
-  JOBS_DISABLED_COPY,
-  JobsService,
-  fireComposition,
-  jobProjection,
-  nextOccurrence,
-  parseRecurringSchedule,
-} from "../src/services/jobs.service.js";
 import { createJobsTools } from "../src/tools/jobs-tools.js";
 
 const NOW = () => "2026-12-14T18:00:00.000Z";
 // The pinned-hub clock: the hub-assembled tests create reminders whose
-// schedule instants land later in the fixture day (17:30Z and 18:30Z, then
-// the next morning's 12:00Z) — the live clock would read every pinned
-// schedule as past and trip the past-time refusal.
+// schedule instants land later in the fixture day (17:30Z and 18:30Z) — the
+// live clock would read every pinned schedule as past and trip the engine's
+// past-time refusal.
 const EARLY_NOW = () => "2026-12-14T14:00:00.000Z";
-// Monday, Dec 14 2026, 18:00 UTC.
-const T0 = Date.UTC(2026, 11, 14, 18, 0);
 
-test("the schedule grammar of record resolves intervals, daily, time-of-week, and reminder times", () => {
-  assert.deepEqual(parseRecurringSchedule("every 6 hours"), { class: "interval", ms: 6 * 3_600_000 });
-  assert.deepEqual(parseRecurringSchedule("every 30 minutes"), { class: "interval", ms: 30 * 60_000 });
-  assert.deepEqual(parseRecurringSchedule("daily at 09:30"), { class: "daily", hour: 9, minute: 30 });
-  const weekly = parseRecurringSchedule("weekly at 18:00 on fri");
-  assert.equal(weekly.class, "weekly");
-  assert.deepEqual(weekly.days, [5]);
-  assert.equal(parseRecurringSchedule("whenever"), null);
+const ADMIN = "did:porch:admin";
+const ALICE = "did:porch:alice";
 
-  // Intervals ride UTC; wall clocks ride the job's timezone.
-  assert.equal(nextOccurrence({ kind: "recurring", schedule: "every 6 hours", timezone: null }, T0), T0 + 6 * 3_600_000);
-  // 09:30 America/New_York after Mon 18:00Z is Tue Dec 15 09:30 EST = 14:30Z.
-  assert.equal(
-    nextOccurrence({ kind: "recurring", schedule: "daily at 09:30", timezone: "America/New_York" }, T0),
-    Date.UTC(2026, 11, 15, 14, 30),
-  );
-  // Time-of-week: the next Friday (Dec 18) 18:00 UTC.
-  assert.equal(
-    nextOccurrence({ kind: "recurring", schedule: "weekly at 18:00 on fri", timezone: null }, T0),
-    Date.UTC(2026, 11, 18, 18, 0),
-  );
-  // A wall-clock reminder in the member's own timezone.
-  assert.equal(
-    nextOccurrence({ kind: "reminder", schedule: "2026-12-14T13:45", timezone: "America/New_York" }, T0),
-    Date.UTC(2026, 11, 14, 18, 45),
-  );
-  // An absolute reminder instant carries through.
-  assert.equal(
-    nextOccurrence({ kind: "reminder", schedule: "2026-12-20T09:00:00Z", timezone: null }, T0),
-    Date.UTC(2026, 11, 20, 9, 0),
-  );
-  // A schedule in the past resolves to no occurrence (the caller refuses).
-  assert.equal(nextOccurrence({ kind: "reminder", schedule: "2026-12-14T13:45", timezone: "America/New_York" }, T0 + 3_600_000), null);
-});
-
-async function makeJobs({ gates = { enabled: async () => true }, fire = async () => ({ settled: true }), now = NOW } = {}) {
-  const rows = [];
-  const auditRows = [];
-  const jobs = new JobsService({
-    jobs: {
-      async insertOne(document) {
-        rows.push({ ...document });
-        return { insertedId: document._id };
-      },
-      async find(filter = {}) {
-        return rows
-          .filter((row) => Object.entries(filter).every(([key, value]) => row[key] === value))
-          .map((row) => ({ ...row }));
-      },
-      async findOne(filter = {}) {
-        return rows.find((row) => Object.entries(filter).every(([key, value]) => row[key] === value)) ?? null;
-      },
-      async updateOne(filter, update) {
-        const target = rows.find((row) => Object.entries(filter).every(([key, value]) => row[key] === value));
-        if (!target) return { matchedCount: 0 };
-        Object.assign(target, structuredClone(update.$set ?? {}));
-        return { matchedCount: 1 };
-      },
-      async deleteOne(filter = {}) {
-        const index = rows.findIndex((row) => Object.entries(filter).every(([key, value]) => row[key] === value));
-        if (index < 0) return { deletedCount: 0 };
-        rows.splice(index, 1);
-        return { deletedCount: 1 };
-      },
-    },
-    audit: {
-      async record(row) {
-        auditRows.push({ ...row });
-        return row;
-      },
-      async list({ limit = 50 } = {}) {
-        return { rows: auditRows.slice(0, limit), total: auditRows.length };
-      },
-    },
-    gates,
-    fire,
-    now,
-  });
-  return { jobs, rows, auditRows };
+/** A jobs module over its own store whose owner gate defers to the hub's agent gate service (built after assembly — the engine resolves the thunk live). */
+function makeJobsSurface({ now = EARLY_NOW, gatesRef = { current: null } } = {}) {
+	return assembleJobsModule(createMemoryStore(), {
+		now,
+		gates: () => gatesRef.current ?? { enabled: async (key) => key === "jobs" },
+	});
 }
 
-test("creation, listing, and management are member-scoped with plain-language cross-member refusals", async () => {
-  const { jobs, rows, auditRows } = await makeJobs();
-  const created = await jobs.create({
-    actorDid: "did:porch:alice",
-    kind: "recurring",
-    prompt: "Friday photo recap",
-    schedule: "every 1 weeks",
-    timezone: "America/New_York",
-  });
-  assert.equal(created.job.memberId, "did:porch:alice");
-  assert.equal(created.job.active, true);
-  assert.ok(created.job.nextRunAt > NOW());
-  assert.ok(rows.length === 1);
-
-  // The member's list carries only their own jobs.
-  const listed = await jobs.list("did:porch:alice");
-  assert.equal(listed.length, 1);
-  assert.deepEqual(listed, [jobProjection(rows[0])]);
-  assert.equal((await jobs.list("did:porch:bob")).length, 0);
-
-  // Cross-member references resolve NOTHING (the management writes too).
-  await assert.rejects(() => jobs.update({ actorDid: "did:porch:bob", jobId: created.job._id, active: false }), /no such job/);
-  await assert.rejects(() => jobs.remove({ actorDid: "did:porch:bob", jobId: created.job._id }), /no such job/);
-
-  // Pausing and resuming of record.
-  await jobs.update({ actorDid: "did:porch:alice", jobId: created.job._id, active: false });
-  assert.equal(rows[0].active, false);
-  await jobs.update({ actorDid: "did:porch:alice", jobId: created.job._id, active: true });
-  assert.equal(rows[0].active, true);
-  // The edit recomputes the next occurrence.
-  await jobs.update({ actorDid: "did:porch:alice", jobId: created.job._id, prompt: "Friday recap", schedule: "every 2 weeks" });
-  assert.equal(rows[0].schedule, "every 2 weeks");
-  assert.ok(Date.parse(rows[0].nextRunAt) > T0 + 6 * 86_400_000);
-
-  // The delete of record is audited and gone.
-  await jobs.remove({ actorDid: "did:porch:alice", jobId: created.job._id });
-  assert.equal(rows.length, 0);
-  const types = auditRows.map((row) => row.type);
-  for (const type of ["job-created", "job-updated", "job-deleted"]) assert.ok(types.includes(type), `${type} audited`);
+test("the contract descriptors of record name both family tools under the one jobs gate", () => {
+	assert.equal(TOOL_CONTRACT_TOOLS.job_schedule.gateKey, "jobs");
+	assert.equal(TOOL_CONTRACT_TOOLS.job_complete.gateKey, "jobs");
+	// The completion schema of record: the outcome is success|failure, the log rides.
+	assert.deepEqual(TOOL_CONTRACT_TOOLS.job_complete.parameters.properties.outcome.enum, ["success", "failure"]);
 });
 
-test("a disabled jobs gate refuses creation plainly and holds every scheduler beat", async () => {
-  const disabled = await makeJobs({
-    gates: { enabled: async (key) => key !== "jobs" ? true : false },
-  });
-  await assert.rejects(() => disabled.jobs.create({ actorDid: "did:porch:alice", kind: "reminder", prompt: "bins", schedule: "2026-12-14T19:00" }), (error) => {
-    assert.equal(error?.code, "E_JOBS_DISABLED");
-    return /switched off/.test(error.message);
-  });
-  assert.equal(disabled.rows.length, 0, "nothing stores while the family is disabled");
-  const due = await makeJobs({
-    gates: { enabled: async (key) => key !== "jobs" ? true : false },
-    now: () => "2026-12-14T18:02:00.000Z",
-  });
-  // A pre-existing due row holds: nothing fires, nothing advances.
-  await due.jobs.jobs.insertOne({
-    _id: "job_due", memberId: "did:porch:alice", kind: "recurring", prompt: "work",
-    schedule: "every 1 hours", timezone: null, active: true,
-    nextRunAt: "2026-12-14T17:00:00.000Z", lastRunAt: null, missedAt: null,
-    createdAt: NOW(), updatedAt: NOW(),
-  });
-  const beat = await due.jobs.tick("2026-12-14T18:02:00.000Z");
-  assert.equal(beat.held, "gate-off");
-  assert.equal(beat.fired, 0);
-  assert.equal(due.rows[0].nextRunAt, "2026-12-14T17:00:00.000Z");
-  assert.ok(JSON.stringify(JOBS_DISABLED_COPY).includes("owner"));
+test("no jobs surface wired → the family never registers (the gate-off existence decision, fail closed)", async () => {
+	// The tools' own existence law: null engine → an empty family, nothing
+	// declares; a malformed engine refuses rather than half-registers.
+	assert.deepEqual(createJobsTools({ jobs: null }), []);
+	assert.throws(() => createJobsTools({ jobs: {} }), /engine is required/);
+
+	// The hub assembled without options.jobs declares neither tool.
+	const hub = makeAgentHub({ admins: [ADMIN], now: EARLY_NOW });
+	const declared = (await hub.mod.toolRegistry.list({ memberId: ALICE })).map((tool) => tool.name);
+	assert.equal(declared.includes("job_schedule"), false);
+	assert.equal(declared.includes("job_complete"), false);
+	assert.equal(hub.mod.jobsSurface, null);
 });
 
-test("a reminder fires as the agent turn at its time in the member's timezone and is consumed", async () => {
-  const fires = [];
-  const { jobs, rows, auditRows } = await makeJobs({ fire: async (job) => { fires.push(job); return { ok: true }; } });
-  const created = await jobs.create({
-    actorDid: "did:porch:alice",
-    kind: "reminder",
-    prompt: "bins out",
-    schedule: "2026-12-14T13:30", // 18:30 UTC
-    timezone: "America/New_York",
-  });
-  assert.equal(created.job.nextRunAt, "2026-12-14T18:30:00.000Z");
-  // Before its time: no fire.
-  assert.deepEqual(await jobs.tick(Date.UTC(2026, 11, 14, 18, 29)), { fired: 0, skipped: 0, held: null });
-  assert.equal(rows[0].active, true);
-  // At its time (first tick after): the fire lands with the composition.
-  const beat = await jobs.tick(Date.UTC(2026, 11, 14, 18, 30, 30));
-  assert.equal(beat.fired, 1);
-  assert.equal(fires.length, 1);
-  assert.match(fires[0].prompt, /bins out/);
-  assert.match(fireComposition(rows[0]), /reminder/i);
-  // A one-shot reminder is spent: inactive, no next run.
-  assert.equal(rows[0].active, false);
-  assert.equal(rows[0].nextRunAt, null);
-  assert.ok(rows[0].lastRunAt);
-  assert.ok(auditRows.some((row) => row.type === "job-fired" && row.detail.jobId === created.job._id));
-  // The late beat never re-fires it (no catch-up).
-  assert.deepEqual(await jobs.tick(Date.UTC(2026, 11, 14, 19, 0)), { fired: 0, skipped: 0, held: null });
+test("job_schedule + job_complete register through the contract + gate composition, and job_schedule creates member-scoped jobs on the engine", async () => {
+	const gatesRef = { current: null };
+	const jobsSurface = makeJobsSurface({ gatesRef });
+	const hub = makeAgentHub({ admins: [ADMIN], now: EARLY_NOW, jobs: jobsSurface });
+	gatesRef.current = hub.mod.toolGateService;
+
+	// The assembly injected the surface and bound the fire seam to the ONE
+	// conversation machine.
+	assert.equal(hub.mod.jobsSurface.engine, jobsSurface.engine);
+	assert.equal(typeof jobsSurface.engine.start, "function");
+	assert.equal(typeof jobsSurface.engine.bindFire, "function");
+
+	const declared = (await hub.mod.toolRegistry.list({ memberId: ALICE })).map((tool) => tool.name);
+	assert.equal(declared.includes("job_schedule"), true);
+	assert.equal(declared.includes("job_complete"), true);
+	const impls = createJobsTools({ jobs: jobsSurface.engine });
+	assert.deepEqual(impls.map((impl) => impl.name), ["job_schedule", "job_complete"]);
+
+	// A direct call through the gate seam creates an engine job of record,
+	// its provenance of record the conversation it was scheduled from
+	// (PORCH-194 ac-7 — the tool authority's session).
+	const answer = await hub.mod.toolRegistry.execute("job_schedule", {
+		kind: "reminder",
+		prompt: "Call mom and wish her a happy birthday.",
+		schedule: "2026-12-14T13:30",
+		timezone: "America/New_York",
+	}, { memberId: ALICE, scopes: [], sessionId: "cv_evening" });
+	assert.equal(answer?.job?.ownerId, ALICE, "the projection carries the member scope");
+	// The engine owns the grammar: wall clock resolved in the member's zone
+	// (Dec 14 13:30 EST = 18:30Z).
+	assert.equal(answer.job.schedule.tz, "America/New_York");
+	assert.equal(answer.job.nextRunAt, "2026-12-14T18:30:00.000Z");
+	assert.equal(answer.job.kind, "scheduled");
+	assert.equal(answer.job.action.type, "reminder");
+	assert.equal(answer.job.action.payload.message, "Call mom and wish her a happy birthday.");
+	// The title of record: the first sentence, trimmed to a panel label.
+	assert.equal(answer.job.title, "Call mom and wish her a happy birthday");
+	assert.equal(answer.job.instructions, "Call mom and wish her a happy birthday.");
+	// The provenance of record rides the tool authority's session.
+	assert.equal(answer.job.origin.conversationId, "cv_evening");
+	assert.equal(answer.job.origin.via, "schedule-job");
+	assert.deepEqual(answer.job.createdAgentRefs, [ALICE]);
+
+	// A recurring ask rides the agent-check action (the engine's kind law).
+	const recurring = await hub.mod.toolRegistry.execute("job_schedule", {
+		kind: "recurring",
+		prompt: "The Friday photo recap runs fresh from the live camera context.",
+		schedule: "weekly at 18:00 on fri",
+		timezone: "America/New_York",
+	}, { memberId: ALICE, scopes: [], sessionId: "cv_evening" });
+	assert.equal(recurring.job.action.type, "agent-check");
+	assert.equal(recurring.job.schedule.spec.class, "weekly");
+
+	// Member scoping on the engine: a cross-member reference resolves NOTHING.
+	await assert.rejects(
+		() => jobsSurface.engine.getJob({ actorDid: "did:porch:bob", jobId: answer.job.jobId }),
+		(error) => error?.code === "E_JOB_NOT_FOUND",
+	);
+	assert.equal((await jobsSurface.engine.listJobs("did:porch:bob")).length, 0);
+
+	// The gate-off existence decision, live: the family stops declaring and a
+	// direct call refuses plainly (the gate composition refuses at the
+	// registry; the engine's own gate law carries the named disabled state).
+	await hub.mod.toolGateService.set({ actorDid: ADMIN, toolKey: "jobs", enabled: false });
+	const declaredAfter = (await hub.mod.toolRegistry.list({ memberId: ALICE })).map((tool) => tool.name);
+	assert.equal(declaredAfter.includes("job_schedule"), false, "the disabled family never advertises");
+	await assert.rejects(
+		() => hub.mod.toolRegistry.execute("job_schedule", { kind: "reminder", prompt: "x", schedule: "2026-12-14T13:30" }, { memberId: ALICE, scopes: [] }),
+		(error) => {
+			assert.match(error?.message, /switched off/, "the refusal is in plain language");
+			return true;
+		},
+	);
+	await assert.rejects(
+		() => jobsSurface.engine.createJob({ ownerId: ALICE, title: "x", instructions: "x", kind: "scheduled", action: { type: "reminder", payload: { message: "x" } }, schedule: "weekly at 09:00 on mon" }),
+		(error) => {
+			assert.equal(error?.code, "E_JOBS_DISABLED");
+			return /switched off/.test(error.message);
+		},
+	);
+	// The refusal stored nothing more (the member's own jobs of record stay).
+	assert.equal((await jobsSurface.engine.listJobs(ALICE)).length, 2);
+	assert.ok(JSON.stringify(JOBS_DISABLED_COPY).includes("owner"));
 });
 
-test("the missed-run law: an occurrence past the fire grace never burst-fires — a recurring job skips forward, a reminder is consumed as missed", async () => {
-  const fires = [];
-  const { jobs, rows, auditRows } = await makeJobs({ fire: async (job) => { fires.push(job); return { ok: true }; } });
-  // A recurring job whose fire time is hours in the past (the hub was
-  // down or asleep across it) — the resume tick skips FORWARD.
-  await jobs.jobs.insertOne({
-    _id: "job_down", memberId: "did:porch:alice", kind: "recurring", prompt: "recap",
-    schedule: "every 1 hours", timezone: "America/New_York", active: true,
-    nextRunAt: "2026-12-14T15:00:00.000Z", lastRunAt: "2026-12-14T14:00:00.000Z", missedAt: null,
-    createdAt: NOW(), updatedAt: NOW(),
-  });
-  const beat = await jobs.tick(Date.UTC(2026, 11, 14, 18, 0));
-  assert.equal(beat.fired, 0, "zero catch-up fires");
-  assert.equal(beat.skipped, 1);
-  assert.equal(rows[0].active, true);
-  // The next occurrence computes from the resume moment, not the missed one.
-  assert.equal(rows[0].nextRunAt, "2026-12-14T19:00:00.000Z");
-  assert.ok(rows[0].missedAt, "the skip is stamped on the row");
-  assert.ok(auditRows.some((row) => row.type === "job-skipped-missed" && row.detail.jobId === "job_down"));
-  // And it still never fired late.
-  assert.equal(fires.length, 0);
+test("job_complete records the open run's verdict; a completion with no open run refuses plainly (E_RUN_NOT_FOUND)", async () => {
+	const jobsSurface = makeJobsSurface();
+	const engine = jobsSurface.engine;
+	const created = await engine.createJob({
+		ownerId: ALICE,
+		title: "Water the plants",
+		instructions: "Check the plants and water the dry ones.",
+		kind: "scheduled",
+		action: { type: "reminder", payload: { message: "Water the plants" } },
+		schedule: "2026-12-14T13:30",
+		timezone: "America/New_York",
+	});
+	const jobId = created.job._id;
 
-  // A one-shot reminder past its time is consumed as missed — never fired.
-  const { jobs: one, rows: oneRows } = await makeJobs({ fire: async (job) => { fires.push(job); return {}; } });
-  await one.jobs.insertOne({
-    _id: "job_late", memberId: "did:porch:alice", kind: "reminder", prompt: "call",
-    schedule: "2026-12-14T13:45", timezone: "America/New_York", active: true,
-    nextRunAt: "2026-12-14T18:45:00.000Z", lastRunAt: null, missedAt: null,
-    createdAt: NOW(), updatedAt: NOW(),
-  });
-  const late = await one.tick(Date.UTC(2026, 11, 14, 21, 0));
-  assert.equal(late.fired, 0);
-  assert.equal(oneRows[0].active, false);
-  assert.ok(oneRows[0].missedAt);
-  // Within the grace a due occurrence still fires at the first tick.
-  const { jobs: tight } = await makeJobs({ fire: async (job) => { fires.push(job); return {}; } });
-  await tight.jobs.insertOne({
-    _id: "job_soon", memberId: "did:porch:alice", kind: "recurring", prompt: "soon",
-    schedule: "every 1 hours", timezone: null, active: true,
-    nextRunAt: "2026-12-14T17:59:59.000Z", lastRunAt: null, missedAt: null,
-    createdAt: NOW(), updatedAt: NOW(),
-  });
-  const soonBeat = await tight.tick(Date.UTC(2026, 11, 14, 18, 0));
-  assert.equal(soonBeat.fired, 1);
+	// No fired turn: nothing carries an open run, the completion refuses.
+	await assert.rejects(
+		() => engine.recordCompletion({ memberId: ALICE, jobId, outcome: "success", log: "nothing happened" }),
+		(error) => {
+			assert.equal(error?.code, "E_RUN_NOT_FOUND");
+			return /no open verdict/.test(error.message);
+		},
+	);
+
+	// A fired run claims its row (the engine's own fire path) and leaves the
+	// verdict open for the running turn's completion tool.
+	await engine.runs.insertOne({
+		_id: "run_open-1",
+		jobId,
+		ownerId: ALICE,
+		firedAt: "2026-12-14T18:30:00.000Z",
+		outcome: null,
+		dayKey: "2026-12-14",
+		log: null,
+		actorAgentRef: null,
+		toolsUsed: [],
+		deliveryResults: [],
+		createdAt: "2026-12-14T18:30:00.000Z",
+	});
+	const tool = createJobsTools({ jobs: engine }).find((impl) => impl.name === "job_complete");
+	const answer = await tool.run({ jobId, outcome: "success", log: "The dry ones are watered." }, { memberId: ALICE });
+	assert.equal(answer.run.jobId, jobId);
+	assert.equal(answer.run.outcome, "success");
+	assert.equal(answer.run.log, "The dry ones are watered.");
+	// The run row of record settled: outcome, log, day.
+	const rows = await engine.runs.find({});
+	assert.equal(rows.length, 1);
+	assert.equal(rows[0].outcome, "success");
+	assert.equal(rows[0].dayKey, "2026-12-14");
+
+	// A second verdict has no open run to ride — resolved nothing.
+	await assert.rejects(
+		() => tool.run({ jobId, outcome: "failure" }, { memberId: ALICE }),
+		(error) => error?.code === "E_RUN_NOT_FOUND",
+	);
+	// And a foreign member's completion resolves NOTHING.
+	await assert.rejects(() => tool.run({ jobId, outcome: "success" }, { memberId: "did:porch:bob" }), (error) => error?.code === "E_JOB_NOT_FOUND");
 });
 
-test("the fire seam unwired holds honestly (audited, never a fake fire)", async () => {
-  const { jobs, auditRows } = await makeJobs({ fire: null });
-  await jobs.jobs.insertOne({
-    _id: "job_hold", memberId: "did:porch:alice", kind: "recurring", prompt: "work",
-    schedule: "every 1 hours", timezone: null, active: true,
-    nextRunAt: "2026-12-14T17:59:59.000Z", lastRunAt: null, missedAt: null,
-    createdAt: NOW(), updatedAt: NOW(),
-  });
-  const beat = await jobs.tick(Date.UTC(2026, 11, 14, 18, 0));
-  assert.equal(beat.fired, 1);
-  assert.ok(auditRows.some((row) => row.type === "job-fire-failed" && row.outcome === "failed"));
+test("the missed-run skip-forward law holds on the injected engine — overdue recurring skips forward, an overdue reminder is consumed, a within-grace occurrence fires once", async () => {
+	const fires = [];
+	const gatesRef = { current: null };
+	const jobsSurface = makeJobsSurface({ gatesRef });
+	const engine = jobsSurface.engine;
+	const hub = makeAgentHub({ admins: [ADMIN], now: EARLY_NOW, jobs: jobsSurface });
+	gatesRef.current = hub.mod.toolGateService;
+	// The test fire seam of record: the assembly bound the conversation
+	// machine; this test rebinds a recorder (the seam is one lazy wire).
+	engine.bindFire(async (job) => {
+		fires.push(job);
+		return {};
+	});
+
+	// Seed the same rows the old PORCH-194 laws pinned: a recurring job whose
+	// fire time is hours past (the hub was down across it), a one-shot
+	// reminder past its time, and a recurring due within the grace.
+	await engine.jobs.insertOne({
+		_id: "job_down", ownerId: ALICE, title: "recap", instructions: "recap", kind: "scheduled",
+		action: { type: "agent-check", payload: { instruction: "recap" } },
+		schedule: { tz: "America/New_York", spec: { class: "interval", ms: 3_600_000, label: "every 1 hours" } },
+		trigger: null, delivery: null, origin: { conversationId: null, via: null }, createdAgentRefs: [],
+		status: "active", nextRunAt: "2026-12-14T15:00:00.000Z", lastRunAt: "2026-12-14T14:00:00.000Z",
+		missedAt: null, consumedAt: null, backoff: { consecutiveFailures: 0, until: null },
+		createdAt: NOW(), updatedAt: NOW(),
+	});
+	await engine.jobs.insertOne({
+		_id: "job_late", ownerId: ALICE, title: "call", instructions: "call", kind: "scheduled",
+		action: { type: "reminder", payload: { message: "call" } },
+		schedule: { tz: "America/New_York", spec: { class: "once", at: "2026-12-14T18:45:00.000Z", wallClock: false, label: "2026-12-14t18:45" } },
+		trigger: null, delivery: null, origin: { conversationId: null, via: null }, createdAgentRefs: [],
+		status: "active", nextRunAt: "2026-12-14T18:45:00.000Z", lastRunAt: null,
+		missedAt: null, consumedAt: null, backoff: { consecutiveFailures: 0, until: null },
+		createdAt: NOW(), updatedAt: NOW(),
+	});
+	await engine.jobs.insertOne({
+		_id: "job_soon", ownerId: ALICE, title: "soon", instructions: "soon", kind: "scheduled",
+		action: { type: "reminder", payload: { message: "soon" } },
+		schedule: { tz: null, spec: { class: "interval", ms: 6 * 3_600_000, label: "every 6 hours" } },
+		trigger: null, delivery: null, origin: { conversationId: null, via: null }, createdAgentRefs: [],
+		status: "active", nextRunAt: "2026-12-14T17:59:59.000Z", lastRunAt: null,
+		missedAt: null, consumedAt: null, backoff: { consecutiveFailures: 0, until: null },
+		createdAt: NOW(), updatedAt: NOW(),
+	});
+
+	// Zero catch-up fires: the hours-past occurrence rides the missed-run
+	// policy; the within-grace one fires at the first tick. The 18:45
+	// reminder is still in the future at this beat — it rides the next tick.
+	const beat = await engine.tick("2026-12-14T18:00:00.000Z");
+	assert.equal(beat.fired, 1);
+	assert.equal(beat.skipped, 1);
+	assert.deepEqual(fires.map((job) => job._id), ["job_soon"], "exactly one fire, never a burst");
+
+	const postFirst = Object.fromEntries((await engine.jobs.find({})).map((row) => [row._id, row]));
+	// The skipped recurring job advances from the resume moment, stamped.
+	assert.equal(postFirst.job_down.nextRunAt, "2026-12-14T19:00:00.000Z");
+	assert.ok(postFirst.job_down.missedAt, "the skip is stamped on the row");
+	assert.equal(postFirst.job_down.status, "active", "a recurring skip never pauses the job");
+
+	// The next beat (inside the grace): the recomputed recurrence fires; the
+	// overdue one-shot is consumed as missed — never fired.
+	const settled = await engine.tick("2026-12-14T19:00:30.000Z");
+	assert.equal(settled.fired, 1, "only job_down's recomputed recurrence fires");
+	assert.equal(settled.skipped, 1);
+	assert.deepEqual(fires[1]._id, "job_down", "the late beat never burst-fires the skipped occurrences");
+	const postSecond = Object.fromEntries((await engine.jobs.find({})).map((row) => [row._id, row]));
+	assert.equal(postSecond.job_late.status, "paused", "an overdue one-shot is consumed as missed");
+	assert.ok(postSecond.job_late.missedAt);
+	assert.equal(fires.some((job) => job._id === "job_late"), false);
 });
 
-test("job_schedule registers through the contract + gate composition (both assembly paths) and creates member-scoped jobs", async () => {
-  // The contract descriptor of record (the one schema, the family gate).
-  const descriptor = TOOL_CONTRACT_TOOLS.job_schedule;
-  assert.equal(descriptor.gateKey, "jobs");
+test("the scheduled fire rides the ONE conversation machine — the trigger envelope carries the job's provenance, and a completion after the turn settles resolves nothing", async () => {
+	const jobsSurface = makeJobsSurface();
+	const engine = jobsSurface.engine;
+	const sawSystem = [];
+	const hub = makeAgentHub({
+		admins: [ADMIN],
+		now: EARLY_NOW,
+		jobs: jobsSurface,
+		memberBackend: new MapBackend(),
+		inferenceProviders: {
+			"local-server": {
+				name: "stub-local",
+				providerClass: "local-server",
+				complete: async (call) => {
+					sawSystem.push(String(call.messages?.find?.((m) => m.role === "system")?.content ?? ""));
+					return { text: "Reminding you: the bins go out tonight.", modelId: call?.modelId };
+				},
+			},
+		},
+	});
+	const { mod } = hub;
+	const profile = await mod.profileService.define({ actorDid: ADMIN, isAdmin: true, name: "Family GLM", providerClass: "local-server", modelId: "glm-5.3", endpointRef: "endpoint_secret_ref" });
+	await mod.assignmentService.assign({ actorDid: ADMIN, isAdmin: true, target: { agentType: "household-member" }, profileId: profile._id });
+	await mod.memberAgentService.create({ actorDid: ALICE, name: "Jarvis" });
 
-  // The no-home-surface assembly path: the family is declared when the
-  // gate is on and the run creates the member's job.
-  const hub = makeAgentHub({ admins: ["did:porch:admin"], now: EARLY_NOW });
-  const token = hub.sign("did:porch:alice");
-  const context = { memberId: "did:porch:alice" };
-  const declared = (await hub.mod.toolRegistry.list(context)).map((tool) => tool.name);
-  assert.equal(declared.includes("job_schedule"), true);
+	// The conversation the job was scheduled FROM exists on the member's
+	// stream (the ac-7 fire lands its reply there — a fire whose originating
+	// conversation is gone refuses closed).
+	const opening = await mod.conversationService.createConversation(ALICE, {});
+	const sid = opening.conversation.id;
 
-  const impl = createJobsTools({ jobs: hub.mod.jobsService });
-  assert.equal(impl.length, 1);
-  assert.equal(impl[0].name, "job_schedule");
+	// Job provenance of record: scheduled FROM that conversation —
+	// created through the engine exactly as job_schedule creates it.
+	const created = await engine.createJob({
+		ownerId: ALICE,
+		title: "Bins reminder",
+		instructions: "Remind Alice the bins go out tonight.",
+		kind: "scheduled",
+		action: { type: "reminder", payload: { message: "the bins go out tonight" } },
+		schedule: "2026-12-14T13:30",
+		timezone: "America/New_York",
+		conversationId: sid,
+		via: "schedule-job",
+		createdAgentRefs: [ALICE],
+	});
 
-  // A direct call through the gate seam creates an audited member-scoped job,
-  // its provenance of record the conversation it was scheduled from
-  // (PORCH-194 ac-7 — the tool authority's session).
-  const created = await hub.mod.toolRegistry.execute("job_schedule", {
-    kind: "reminder",
-    prompt: "call mom",
-    schedule: "2026-12-14T13:30",
-    timezone: "America/New_York",
-  }, { memberId: "did:porch:alice", scopes: [], sessionId: "cv_evening" });
-  const answer = await created;
-  assert.equal(answer?.job?.memberId, undefined, "the registry's answer carries the family projection");
-  const listed = await hub.mod.jobsService.list("did:porch:alice");
-  assert.equal(listed.length, 1);
-  assert.equal(listed[0].prompt, "call mom");
-  assert.equal(listed[0].timezone, "America/New_York");
-  // The fire targets this originating conversation (the envelope law).
-  const storeRow = await hub.mod.jobsService.jobs.findOne({ _id: listed[0].jobId });
-  assert.equal(storeRow.conversationId, "cv_evening");
-  assert.ok(token, "the vertical's token seam rides the fixture");
+	// First tick BEFORE the reminder's time: nothing fires.
+	const early = await engine.tick("2026-12-14T18:29:00.000Z");
+	assert.equal(early.fired, 0);
 
-  // A bad schedule refuses plainly (nothing stores).
-  await hub.mod.toolGateService.set({ actorDid: "did:porch:admin", toolKey: "jobs", enabled: false });
-  const declaredAfter = (await hub.mod.toolRegistry.list(context)).map((tool) => tool.name);
-  assert.equal(declaredAfter.includes("job_schedule"), false, "the disabled family never advertises");
-  await assert.rejects(() => hub.mod.toolRegistry.execute("job_schedule", { kind: "reminder", prompt: "x", schedule: "2026-12-14T13:30" }, { memberId: "did:porch:alice", scopes: [] }), /switched off/);
-  // The refusal stored nothing more (the member's own job of record stays).
-  assert.equal((await hub.mod.jobsService.list("did:porch:alice")).length, 1);
+	// At its time (within the grace): the fire lands the agent turn through
+	// the assembly-bound seam, in the job's own timezone instant.
+	sawSystem.length = 0;
+	const beat = await engine.tick("2026-12-14T18:30:30.000Z");
+	assert.equal(beat.fired, 1);
+	assert.equal(sawSystem.length, 1, "exactly one composed trigger turn");
+	// The envelope of record (PORCH-194 ac-6 + PORCH-201): structured,
+	// invisible system context carrying the fired job's provenance — job id,
+	// kind, schedule, source — and the engine's fireInstruction of record.
+	assert.match(sawSystem[0], /Scheduled-job trigger envelope/);
+	assert.match(sawSystem[0], new RegExp(created.job._id));
+	assert.match(sawSystem[0], /"jobKind":"scheduled"/);
+	assert.match(sawSystem[0], /America\/New_York/);
+	assert.match(sawSystem[0], /"kind":"scheduled-job"/);
+	assert.match(sawSystem[0], /The reminder the member scheduled is going off now/);
+	assert.match(sawSystem[0], /the bins go out tonight/);
+
+	// The reply landed as the agent's own message in the originating
+	// conversation (ac-7), never as a member entry carrying the instruction.
+	const page = await mod.conversationService.conversationEntries(ALICE, sid, {});
+	assert.deepEqual(
+		page.entries.map((entry) => entry.role),
+		["agent"],
+		"no member entry ever carries the trigger",
+	);
+	assert.match(String(page.entries[0]?.text ?? ""), /bins go out tonight/, "the agent's own reply is in the conversation it was scheduled from");
+
+	const runRows = await engine.runs.find({});
+	assert.equal(runRows.length, 1, "the fire claimed its run row");
+	assert.equal(runRows[0].outcome, "non-outcome", "the settled turn logs its honest non-outcome (the stub agent never completed)");
+	assert.equal(runRows[0].dayKey, "2026-12-14", "the run's day rides the job's timezone");
+
+	// After the fired turn settles, there is NO open run to record: a late
+	// completion resolves nothing (E_RUN_NOT_FOUND) — the completion surface
+	// rides only the fired turn itself.
+	const tool = createJobsTools({ jobs: engine }).find((impl) => impl.name === "job_complete");
+	await assert.rejects(
+		() => tool.run({ jobId: created.job._id, outcome: "success", log: "Reminder delivered." }, { memberId: ALICE }),
+		(error) => {
+			assert.equal(error?.code, "E_RUN_NOT_FOUND");
+			return /no open verdict/.test(error.message);
+		},
+	);
 });
 
-test("the member jobs vertical rides the real REST surface, member-scoped throughout", async () => {
-  const hub = makeAgentHub({ admins: ["did:porch:admin"], now: EARLY_NOW });
-  const app = express();
-  app.use(express.json());
-  app.use("/agent", hub.mod.api);
-  const listener = app.listen(0);
-  await new Promise((resolve) => listener.once("listening", resolve));
-  const port = listener.address().port;
-  const call = async (path, { method = "GET", token = null, body = null } = {}) => {
-    const response = await fetch(`http://127.0.0.1:${port}/agent${path}`, {
-      method,
-      headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
-      body: body ? JSON.stringify(body) : undefined,
-    });
-    return { status: response.status, body: await response.json() };
-  };
-  try {
-    const alice = hub.sign("did:porch:alice");
-    const bob = hub.sign("did:porch:bob");
-
-    // Unsigned refuses (the family's 401 law).
-    assert.equal((await call("/me/jobs")).status, 401);
-
-    // Alice's job of record rides the agent tool's service (direct create
-    // here — the vertical manages it).
-    const { job } = await hub.mod.jobsService.create({
-      actorDid: "did:porch:alice",
-      kind: "reminder",
-      prompt: "bring the umbrella",
-      schedule: "2026-12-14T12:30",
-      timezone: "America/New_York",
-    });
-
-    const listed = await call("/me/jobs", { token: alice });
-    assert.equal(listed.status, 200);
-    assert.equal(listed.body.jobs.length, 1);
-    assert.equal(listed.body.jobs[0].prompt, "bring the umbrella");
-    assert.equal(listed.body.jobs[0].timezone, "America/New_York");
-    assert.ok(listed.body.serverNow);
-
-    // Cross-member access refuses: resolve nothing (the 404 law).
-    assert.equal((await call(`/me/jobs/${job._id}`, { method: "PUT", token: bob, body: { active: false } })).status, 404);
-    assert.equal((await call(`/me/jobs/${job._id}`, { method: "DELETE", token: bob })).status, 404);
-
-    // Pause and resume ride the management write; resume recomputes.
-    const paused = await call(`/me/jobs/${job._id}`, { method: "PUT", token: alice, body: { active: false } });
-    assert.equal(paused.status, 200);
-    assert.equal(paused.body.job.active, false);
-    const resumed = await call(`/me/jobs/${job._id}`, { method: "PUT", token: alice, body: { active: true, timezone: "America/New_York" } });
-    assert.equal(resumed.status, 200);
-    assert.equal(resumed.body.job.active, true);
-    // The edit refusal renders plainly.
-    const bad = await call(`/me/jobs/${job._id}`, { method: "PUT", token: alice, body: { schedule: "whenever it feels right" } });
-    assert.equal(bad.status, 400);
-    assert.equal(bad.body.code, "E_JOB_SCHEDULE_INVALID");
-
-    // The delete of record.
-    const gone = await call(`/me/jobs/${job._id}`, { method: "DELETE", token: alice });
-    assert.equal(gone.status, 200);
-    assert.equal(gone.body.deleted, true);
-  } finally {
-    listener.close();
-  }
-});
-
-test("the browser-timezone creation seam resolves the job's schedule in the member's zone", async () => {
-  const hub = makeAgentHub({ admins: ["did:porch:admin"], now: EARLY_NOW });
-  hub.mod.jobsService.bindFire(async () => ({ settled: true }));
-  await hub.mod.jobsService.create({
-    actorDid: "did:porch:alice",
-    kind: "reminder",
-    prompt: "morning coffee",
-    schedule: "2026-12-15T07:00", // wall clock in the member's zone
-    timezone: "America/New_York",
-  });
-  const listed = await hub.mod.jobsService.list("did:porch:alice");
-  // Dec 15 07:00 EST = 12:00 UTC — the hub computed the instant in the
-  // member's zone, never a UTC-literal interpretation (which would be 07:00Z).
-  assert.equal(listed[0].nextRunAt, "2026-12-15T12:00:00.000Z");
+test("the engine carries the family's fire-structure laws the old module owns (fireComposition superseded by fireInstruction)", async () => {
+	// The fire path of record: per-action-kind work instructions (the carried
+	// old laws), importable from the shared engine — the agent module never
+	// re-implements composition.
+	const { fireInstruction } = await import("@porchlight/jobs");
+	const reminder = fireInstruction({ action: { type: "reminder", payload: { message: "bins" } } });
+	assert.match(reminder, /Deliver it to the member plainly/);
+	assert.match(reminder, /bins/);
+	const agentCheck = fireInstruction({ action: { type: "agent-check", payload: { instruction: "recap" } }, instructions: "recap" });
+	assert.match(agentCheck, /Your scheduled job is running now/);
+	// The projection of record rides the shared module too (one projection
+	// for every watching surface — never a second shape).
+	const projection = jobProjection({ _id: "job_x", ownerId: ALICE, kind: "scheduled", status: "active", createdAt: NOW() });
+	assert.equal(projection.jobId, "job_x");
+	assert.equal(projection.active, true);
 });

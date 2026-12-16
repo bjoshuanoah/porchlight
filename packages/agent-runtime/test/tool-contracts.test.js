@@ -39,6 +39,7 @@ test("the family gate keys of record ride the contracts and match the owner-gate
 	assert.equal(byTool.pdf_render, "pdf");
 	assert.equal(byTool.image_generate, "image");
 	assert.equal(byTool.job_schedule, "jobs");
+	assert.equal(byTool.job_complete, "jobs");
 	assert.equal(byTool.workspace_write, "workspace");
 	assert.deepEqual([...TOOL_GATE_FAMILIES], ["workspace", "search", "fetch", "reader", "pdf", "image", "social", "jobs"]);
 	// A deployed contract key is never invented beyond the family list.

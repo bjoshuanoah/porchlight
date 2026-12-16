@@ -204,7 +204,7 @@ export const ARTIFACTS_TOOL_CONTRACT = Object.freeze({
 export const JOBS_TOOL_CONTRACT = Object.freeze({
 	family: "jobs",
 	gateKey: "jobs",
-	methods: Object.freeze(["schedule", "run"]),
+	methods: Object.freeze(["schedule", "complete"]),
 	tools: Object.freeze({
 		job_schedule: Object.freeze({
 			name: "job_schedule",
@@ -218,6 +218,19 @@ export const JOBS_TOOL_CONTRACT = Object.freeze({
 					timezone: { type: "string", description: "The member's browser timezone for interpreting the schedule." },
 				},
 				required: ["prompt", "kind", "schedule"],
+				additionalProperties: SCHEMA_ADDITIONAL,
+			}),
+		}),
+		job_complete: Object.freeze({
+			name: "job_complete",
+			description: "Mark the scheduled job's run complete through the dedicated completion surface: record its outcome (success or failure) with a short log. Only a scheduled fire that you are running carries an open run.",
+			parameters: Object.freeze({
+				type: "object",
+				properties: {
+					outcome: { type: "string", enum: ["success", "failure"], description: "How the scheduled work landed: success or failure." },
+					log: { type: "string", description: "A short log of what happened on the run." },
+				},
+				required: ["outcome"],
 				additionalProperties: SCHEMA_ADDITIONAL,
 			}),
 		}),

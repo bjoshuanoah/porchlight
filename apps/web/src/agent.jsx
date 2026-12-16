@@ -1032,7 +1032,7 @@ export function MemberAgentEntry({ actions, navigate, memberLabel = null, initia
     }
     setJobsBusy({ action: "edit", jobId, editing: jobId });
     try {
-      await actions.editJob?.(jobId, { prompt: draft.prompt, schedule: draft.schedule });
+      await actions.editJob?.(jobId, { instructions: draft.instructions, schedule: draft.schedule });
       await reloadJobs();
       setJobsBusy(null);
     } catch (failure) {

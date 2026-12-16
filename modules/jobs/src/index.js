@@ -1,0 +1,13 @@
+/**
+ * @porchlight/jobs — the public entry of record (the shared jobs engine's
+ * cross-module surface). Anything not exported here is module-internal:
+ * other modules compose over THIS surface or through injected callbacks,
+ * never the source tree.
+ */
+export { assembleJobsModule } from "./assemble.js";
+export { createJobsApiRouter } from "./routes.js";
+export { JobEngineService, JOBS_GATE_KEY, JOBS_DISABLED_COPY } from "./services/jobs-engine.service.js";
+export { JobsAuditService } from "./services/audit.service.js";
+export { parseScheduleSpec, scheduleSpecOf, nextOccurrence, describeSchedule, fireInstruction } from "./services/schedule.js";
+export { jobProjection, runProjection } from "./services/projection.js";
+export { jobModels } from "./models.js";

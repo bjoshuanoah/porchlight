@@ -41,7 +41,8 @@ const CAP_LAW = (cap) => `The tool-call cap for this turn (${cap}) is reached. S
  * instruction renders nowhere in the transcript. The treated turn reads
  * as the agent's own scheduled work, provenance-bound so disownment has
  * no room.
- * @param {{ source?: string, jobId: string, conversationId: string | null, instruction: string, firedAt?: string }} trigger
+ * @param {{ source?: string, jobId: string, conversationId: string | null, instruction: string, firedAt?: string,
+ *   jobKind?: string, schedule?: object | null, action?: object | null }} trigger
  * @returns {string}
  */
 export function triggerEnvelopeNote(trigger) {
@@ -49,6 +50,10 @@ export function triggerEnvelopeNote(trigger) {
 		kind: "scheduled-job",
 		source: typeof trigger.source === "string" && trigger.source.trim() ? trigger.source.trim() : "hub-scheduler",
 		jobId: trigger.jobId,
+		...(typeof trigger.jobKind === "string" && trigger.jobKind.trim() ? { jobKind: trigger.jobKind.trim() } : {}),
+		...(trigger.schedule != null && typeof trigger.schedule === "object" && !Array.isArray(trigger.schedule)
+			? { schedule: trigger.schedule }
+			: {}),
 		conversationId: trigger.conversationId ?? null,
 		...(typeof trigger.firedAt === "string" && trigger.firedAt.trim() ? { firedAt: trigger.firedAt.trim() } : {}),
 	};
@@ -409,6 +414,18 @@ export class AgentEntity {
 			}
 			if (trigger.conversationId != null && (typeof trigger.conversationId !== "string" || !trigger.conversationId.trim())) {
 				throw new TypeError("AgentEntity.runTurn: a trigger's provenance names its originating conversation (or carries null)");
+			}
+			// PORCH-201: the fired job's kind, structured schedule, and action may
+			// ride the trigger (the provenance the engine attaches) — optional,
+			// and a carried one must be its own shape (never a fake string blob).
+			if (trigger.jobKind != null && (typeof trigger.jobKind !== "string" || !trigger.jobKind.trim())) {
+				throw new TypeError("AgentEntity.runTurn: a trigger's jobKind names the fired job's kind (a string, when carried)");
+			}
+			if (trigger.schedule != null && (typeof trigger.schedule !== "object" || Array.isArray(trigger.schedule))) {
+				throw new TypeError("AgentEntity.runTurn: a trigger's schedule rides the fired job's structured schedule (an object, when carried)");
+			}
+			if (trigger.action != null && (typeof trigger.action !== "object" || Array.isArray(trigger.action))) {
+				throw new TypeError("AgentEntity.runTurn: a trigger's action rides the fired job's action (an object, when carried)");
 			}
 		}
 		if ((topic !== null && topic !== undefined) && (typeof topic !== "string" || topic.trim().length === 0)) {

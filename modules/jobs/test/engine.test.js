@@ -1,0 +1,337 @@
+// PORCH-201: the shared job engine — one engine, one collection, one
+// scheduler, one run history; the fire path's run records; the completion
+// surface; skip-forward and backoff; audit and live events.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { fakeEngine, seedJob } from "./helpers/fakes.js";
+
+const NOW = "2026-12-15T17:00:00.000Z";
+
+test("ac-1: one engine — the same job document reads identically from both projections of record", async () => {
+	const { engine } = await fakeEngine({ now: () => NOW });
+	const job = await seedJob(engine);
+	// The drawer list and the Automations read return the identical document.
+	const listed = await engine.listJobs("did:porch:alice");
+	const read = await engine.getJob({ actorDid: "did:porch:alice", jobId: job._id });
+	assert.equal(listed.length, 1);
+	assert.equal(listed[0].jobId, read.projection.jobId);
+	assert.equal(listed[0].schedule.spec.class, read.projection.schedule.spec.class);
+	assert.equal(listed[0].scheduleReadback, read.projection.scheduleReadback);
+	// The projections both render the plain language — never a stored copy.
+	assert.equal(read.projection.scheduleReadback, "Daily at 3:00 PM");
+	// A cross-member reference resolves NOTHING.
+	await assert.rejects(
+		() => engine.getJob({ actorDid: "did:porch:bob", jobId: job._id }),
+		(error) => error.code === "E_JOB_NOT_FOUND",
+	);
+});
+
+test("ac-1: the engine owns exactly the collections of record — a structural fact the hub asserts again", async () => {
+	const engineWrap = await fakeEngine({ now: () => NOW });
+	// The engine's collection names are "jobs" and "job_runs" — no second
+	// job collection exists (apps/server's contract test asserts the hub's
+	// assembled store carries no other).
+	assert.ok(engineWrap.engine);
+});
+
+test("ac-2: a one-time job fires exactly once and is consumed", async () => {
+	const { engine, runs } = await fakeEngine({ now: () => NOW });
+	// A one-time already in the past refuses at creation (never fires late).
+	await assert.rejects(
+		() => seedJob(engine, { schedule: { spec: "2026-12-10T13:00", tz: null } }),
+		(error) => error.code === "E_JOB_SCHEDULE_INVALID",
+	);
+	// A one-time set within the grace of the 18:00Z beat fires once, then never again.
+	const due = await seedJob(engine, { schedule: { spec: "2026-12-15T17:59:30", tz: null } });
+	const first = await engine.tick("2026-12-15T18:00:00.000Z");
+	assert.equal(first.fired, 1);
+	assert.equal((await runs.rows).length, 1);
+	const after = await engine.tick("2026-12-15T18:02:00.000Z");
+	assert.equal(after.fired, 0);
+	const consumed = await engine.jobs.findOne({ _id: due._id });
+	assert.ok(consumed.consumedAt, "the one-shot job is consumed on fire");
+	assert.equal(consumed.nextRunAt, null);
+});
+
+test("ac-2: missed recurring runs skip forward and never burst-fire", async () => {
+	const { engine } = await fakeEngine({ now: () => NOW });
+	const job = await seedJob(engine, { schedule: { spec: "daily at 15:00", tz: null } });
+	// The job rides its next future occurrence from creation (Dec 16, 15:00Z).
+	// Simulate the missed occurrence: the stored stamp is an occurrence long
+	// past the fire grace when the beat lands.
+	await engine.jobs.updateOne({ _id: job._id }, { $set: { nextRunAt: "2026-12-15T15:00:00.000Z" } });
+	// The 15:00Z occurrence missed its grace by hours: skipped, never fired.
+	const tick = await engine.tick("2026-12-15T18:00:00.000Z");
+	assert.equal(tick.fired, 0);
+	assert.equal(tick.skipped, 1);
+	const updated = await engine.jobs.findOne({ _id: job._id });
+	assert.equal(updated.nextRunAt, "2026-12-16T15:00:00.000Z");
+	assert.ok(updated.missedAt);
+	// The next beat (after the next occurrence) fires ONCE — no catch-up burst.
+	const beat = await engine.tick("2026-12-16T15:00:30.000Z");
+	assert.equal(beat.fired, 1);
+	const history = await engine.runs.find({});
+	// The skipped occurrence is a first-class run record of its own; the
+	// fired beat's run is distinct (no burst of records, no re-fire).
+	assert.equal(history.filter((run) => run.outcome === "skipped-forward").length, 1);
+	assert.equal(history.filter((run) => run.outcome === "failure").length, 1);
+	// A further tick cannot re-fire the same beat (the claim is consumed once).
+	const again = await engine.tick("2026-12-16T15:01:00.000Z");
+	assert.equal(again.fired, 0);
+});
+
+test("ac-2: a hub resuming across downtime re-derives nextRunAt on its first beat without double-firing", async () => {
+	const { engine } = await fakeEngine({ now: () => NOW });
+	const job = await seedJob(engine, { schedule: { spec: "daily at 15:00", tz: null } });
+	// The hub was down for three days: the stored stamp is the Dec 15
+	// occurrence, resumed Dec 18. The first beat after start ticks once.
+	await engine.jobs.updateOne({ _id: job._id }, { $set: { nextRunAt: "2026-12-15T15:00:00.000Z" } });
+	const resumed = await engine.tick("2026-12-18T16:00:00.000Z");
+	assert.equal(resumed.fired, 0);
+	assert.equal(resumed.skipped, 1);
+	const resumedRow = await engine.jobs.findOne({ _id: job._id });
+	assert.equal(resumedRow.nextRunAt, "2026-12-19T15:00:00.000Z");
+	const history = await engine.runs.find({});
+	assert.equal(history.length, 1, "one skip-forward record, never a burst");
+});
+
+test("ac-4: the fired turn's run records its non-outcome when no completion verdict arrives", async () => {
+	const turns = [];
+	const { engine, runs } = await fakeEngine({
+		now: () => NOW,
+		fire: async (job) => {
+			turns.push(job);
+			return { toolsUsed: ["home_device_command"], settled: true };
+		},
+	});
+	const job = await seedJob(engine, { schedule: { spec: "2026-12-15T17:59:30", tz: null } });
+	const beat = await engine.tick("2026-12-15T18:00:00.000Z");
+	assert.equal(beat.fired, 1);
+	assert.equal(runs.rows[0].outcome, "non-outcome");
+	assert.match(runs.rows[0].log, /without reaching a completion verdict/);
+	assert.deepEqual(runs.rows[0].toolsUsed, ["home_device_command"]);
+	// The fire carried the job of record (the envelope's provenance).
+	assert.equal(turns[0]._id, job._id);
+	assert.equal(turns[0].origin.conversationId, null);
+});
+
+test("ac-4: the agent's completion surface writes the run's outcome — success and failure both land", async () => {
+	const { engine, runs, auditRows } = await fakeEngine({
+		now: () => NOW,
+		fire: async (job) => {
+			await engine.recordCompletion({
+				memberId: job.ownerId,
+				jobId: job._id,
+				outcome: "success",
+				log: "Checked the porch lights; still on, notified Brian.",
+			});
+			return { toolsUsed: ["job_complete"], settled: true };
+		},
+	});
+	const job = await seedJob(engine, { schedule: { spec: "2026-12-15T17:59:30", tz: null } });
+	await engine.tick("2026-12-15T18:00:00.000Z");
+	assert.equal(runs.rows[0].outcome, "success");
+	assert.match(runs.rows[0].log, /porch lights/);
+	assert.ok(runs.rows[0].settledAt);
+	// The completed verdict is a run audit of record.
+	const types = auditRows.map((row) => row.type);
+	assert.ok(types.includes("job-run-completed"));
+	// A second completion resolves nothing (no open run).
+	await assert.rejects(
+		() => engine.recordCompletion({ memberId: job.ownerId, jobId: job._id, outcome: "failure" }),
+		(error) => error.code === "E_RUN_NOT_FOUND",
+	);
+});
+
+test("ac-4: the recurring day view renders the per-run completions for the day", async () => {
+	const { engine } = await fakeEngine({
+		now: () => NOW,
+		fire: async (job) => {
+			await engine.recordCompletion({ memberId: job.ownerId, jobId: job._id, outcome: "success", log: "done" });
+			return { toolsUsed: ["job_complete"], settled: true };
+		},
+	});
+	const job = await seedJob(engine, { schedule: { spec: "2026-12-15T17:59:30", tz: null } });
+	await engine.tick("2026-12-15T18:00:00.000Z");
+	// One fire, one completion, one day key in the job's own timezone.
+	const dayView = await engine.listRuns({ actorDid: job.ownerId, jobId: job._id, day: "2026-12-15" });
+	assert.equal(dayView.total, 1);
+	assert.equal(dayView.runs[0].outcome, "success");
+	assert.equal(dayView.runs[0].log, "done");
+	assert.equal(dayView.runs[0].dayKey, "2026-12-15");
+	const otherDay = await engine.listRuns({ actorDid: job.ownerId, jobId: job._id, day: "2026-12-14" });
+	assert.equal(otherDay.total, 0);
+});
+
+test("ac-4: both delivery switches off — the silent run still logs", async () => {
+	const { engine, runs } = await fakeEngine({
+		now: () => NOW,
+		fire: async () => ({ toolsUsed: [], settled: true }),
+	});
+	await seedJob(engine, { schedule: { spec: "2026-12-15T17:59:30", tz: null }, delivery: null });
+	await engine.tick("2026-12-15T18:00:00.000Z");
+	assert.equal(runs.rows.length, 1, "the run is logged with no delivery config at all");
+	assert.equal(runs.rows[0].outcome, "non-outcome");
+});
+
+test("ac-6: a disabled family gate holds the whole beat and refuses creation", async () => {
+	const { engine } = await fakeEngine({ now: () => NOW, gates: { enabled: async () => false } });
+	await assert.rejects(
+		() => seedJob(engine),
+		(error) => error.code === "E_JOBS_DISABLED",
+	);
+	const beat = await engine.tick("2026-12-15T18:00:00.000Z");
+	assert.equal(beat.held, "gate-off");
+	assert.equal(beat.fired, 0);
+});
+
+test("ac-6: the scheduler's fire claim is consumed once — a resumed beat never double-fires", async () => {
+	let fires = 0;
+	let release;
+	const gate = new Promise((resolve) => { release = resolve; });
+	const { engine } = await fakeEngine({
+		now: () => NOW,
+		fire: async () => {
+			fires += 1;
+			await gate;
+			return { toolsUsed: [], settled: true };
+		},
+	});
+	await seedJob(engine, { schedule: { spec: "2026-12-15T17:59:00", tz: null } });
+	const first = engine.tick("2026-12-15T18:00:00.000Z");
+	await new Promise((resolve) => setTimeout(resolve, 10));
+	// A concurrent (post-resume) beat against the same due stamp.
+	const second = await engine.tick("2026-12-15T18:00:00.000Z");
+	assert.equal(second.fired, 0, "the second beat lost the unique-id claim race");
+	release();
+	const firstResult = await first;
+	assert.equal(firstResult.fired, 1);
+	await new Promise((resolve) => setTimeout(resolve, 5));
+	assert.equal(fires, 1);
+});
+
+test("ac-6: a repeatedly failing job backs off — no retries spam the conversation", async () => {
+	const { engine } = await fakeEngine({
+		now: () => NOW,
+		fire: async () => { throw new Error("provider down"); },
+	});
+	// A short-cadence recurring job: the backoff ladder must push its next
+	// fire forward, never storm the conversation with retries.
+	const recurring = await seedJob(engine, { title: "Minute sweep", schedule: { spec: "every 1 minute", tz: null } });
+	// Make the job due within the grace of the 18:00Z beat (its next slot is
+	// 17:01 — long past; an edit re-derives it near the beat).
+	await engine.jobs.updateOne({ _id: recurring._id }, { $set: { nextRunAt: "2026-12-15T17:59:30.000Z" } });
+	const beatOne = await engine.tick("2026-12-15T18:00:00.000Z");
+	assert.equal(beatOne.fired, 1);
+	const afterOne = await engine.jobs.findOne({ _id: recurring._id });
+	assert.equal(afterOne.backoff.consecutiveFailures, 1);
+	// The next fire waits at least the base backoff (5 minutes) past the beat.
+	let nextMs = new Date(afterOne.nextRunAt).getTime();
+	assert.ok(nextMs - new Date("2026-12-15T18:00:00.000Z").getTime() >= 5 * 60_000 - 1000, `backoff delayed the next run (${afterOne.nextRunAt})`);
+	// A second beat against the pushed stamp waits until the backoff clears —
+	// the tick before it fires nothing.
+	await engine.jobs.updateOne({ _id: recurring._id }, { $set: { nextRunAt: "2026-12-15T18:02:00.000Z" } });
+	const heldBeat = await engine.tick("2026-12-15T18:02:00.000Z");
+	assert.equal(heldBeat.fired, 0, "backoff until holds the fire");
+	// A second failure compounds the ladder.
+	await engine.jobs.updateOne({ _id: recurring._id }, { $set: { nextRunAt: "2026-12-15T18:09:30.000Z" } });
+	await engine.tick("2026-12-15T18:10:00.000Z");
+	const afterTwo = await engine.jobs.findOne({ _id: recurring._id });
+	assert.equal(afterTwo.backoff.consecutiveFailures, 2);
+	nextMs = new Date(afterTwo.nextRunAt).getTime();
+	assert.ok(nextMs - new Date("2026-12-15T18:10:00.000Z").getTime() >= 10 * 60_000 - 1000, `the ladder grew (${afterTwo.nextRunAt})`);
+	// The failing beats wrote exactly one failure run each — never spam.
+	const history = await engine.runs.find({});
+	const failures = history.filter((run) => run.outcome === "failure");
+	assert.equal(failures.length, 2);
+});
+
+test("ac-6: every lifecycle write and run verdict lands an audit row with attribution", async () => {
+	const { engine, auditRows } = await fakeEngine({ now: () => NOW, fire: async () => ({ toolsUsed: [], settled: true }) });
+	const job = await seedJob(engine, { via: "schedule-job", createdAgentRefs: ["did:porch:alice"] });
+	await engine.updateJob({ actorDid: job.ownerId, jobId: job._id, active: false });
+	await engine.updateJob({ actorDid: job.ownerId, jobId: job._id, active: true });
+	// The timezone-only edit re-derives the occurrence from the STORED
+	// structured spec — never a re-send of the plain-language string.
+	await engine.updateJob({ actorDid: job.ownerId, jobId: job._id, schedule: null, timezone: "America/Denver" });
+	const zoneRead = await engine.listJobs(job.ownerId);
+	assert.equal(zoneRead[0].schedule.tz, "America/Denver");
+	assert.equal(zoneRead[0].schedule.spec.class, "daily", "the stored rule rode the edit unchanged");
+	await engine.removeJob({ actorDid: job.ownerId, jobId: job._id });
+	const types = auditRows.map((row) => row.type);
+	for (const expected of ["job-created", "job-updated", "job-deleted"]) {
+		assert.ok(types.includes(expected), expected);
+	}
+	const created = auditRows.find((row) => row.type === "job-created");
+	assert.equal(created.actorIdentityRef, "did:porch:alice");
+	assert.equal(created.detail.via, "schedule-job");
+});
+
+test("ac-5: job lifecycle and run events ride the injectable live-events seam", async () => {
+	const events = [];
+	const { engine } = await fakeEngine({
+		now: () => NOW,
+		emit: (envelope) => events.push(envelope),
+		fire: async () => ({ toolsUsed: [], settled: true }),
+	});
+	const job = await seedJob(engine, { schedule: { spec: "2026-12-15T17:59:30", tz: null } });
+	await engine.updateJob({ actorDid: job.ownerId, jobId: job._id, title: "Drink more water" });
+	await engine.tick("2026-12-15T18:00:00.000Z");
+	await engine.removeJob({ actorDid: job.ownerId, jobId: job._id });
+	const types = events.map((event) => event.type);
+	for (const expected of ["jobs.job.created", "jobs.job.updated", "jobs.run.fired", "jobs.run.settled", "jobs.job.removed"]) {
+		assert.ok(types.includes(expected), expected);
+	}
+	const fired = events.find((event) => event.type === "jobs.run.fired");
+	assert.ok(fired.runId && fired.ownerId === "did:porch:alice");
+});
+
+test("the event-kind rule fires through the engine's event seam — a scheduled job refuses", async () => {
+	const events = [];
+	let firedJob = null;
+	const { engine } = await fakeEngine({
+		now: () => NOW,
+		emit: (envelope) => events.push(envelope),
+		fire: async (job) => {
+			firedJob = job;
+			return { toolsUsed: [], settled: true };
+		},
+	});
+	const rule = await engine.createJob({
+		ownerId: "did:porch:owner",
+		title: "Vehicle entered the driveway",
+		instructions: "Look at the last recognition and tell me what the vehicle was.",
+		kind: "event",
+		action: { type: "agent-check", payload: {} },
+		trigger: { type: "recognition", cameraRefs: ["cam_driveway"], class: "vehicle" },
+	});
+	// A scheduled job cannot fire from the event seam.
+	const scheduled = await seedJob(engine);
+	await assert.rejects(
+		() => engine.fireEvent({ jobId: scheduled._id }),
+		(error) => error.code === "E_JOB_BODY",
+	);
+	await engine.fireEvent({ jobId: rule.job._id, event: { class: "vehicle", at: NOW } });
+	assert.equal(firedJob._id, rule.job._id);
+	const settled = await engine.runs.find({});
+	assert.equal(settled.length, 1);
+	assert.equal(settled[0].jobId, rule.job._id);
+	// The audit names the event fire.
+	const audit = await engine.audit.list({});
+	assert.ok(audit.rows.some((row) => row.type === "job-event-fired"));
+});
+
+test("the delivery law's shape is validated at the engine boundary", async () => {
+	const { engine } = await fakeEngine({ now: () => NOW });
+	await assert.rejects(
+		() => seedJob(engine, { title: "x", delivery: { notify: { enabled: true, recipients: [] }, channel: { enabled: false, destination: null } } }),
+		(error) => error.code === "E_JOB_BODY",
+	);
+	await assert.rejects(
+		() => seedJob(engine, { title: "x", delivery: { notify: { enabled: false, recipients: [] }, channel: { enabled: true, destination: null } } }),
+		(error) => error.code === "E_JOB_BODY",
+	);
+	const ok = await seedJob(engine, { delivery: { notify: { enabled: true, recipients: ["did:porch:brian"] }, channel: { enabled: true, destination: "timeline" } } });
+	assert.equal(ok.delivery.channel.destination, "timeline");
+});

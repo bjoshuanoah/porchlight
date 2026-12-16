@@ -1,5 +1,6 @@
 import type { MigrationStep } from "../migration.service.js";
 import { POST_TEXT_CONSOLIDATION_V1 } from "./caption-consolidation.migration.js";
+import { JOBS_ENGINE_CUTOVER_V2 } from "./jobs-engine-cutover.migration.js";
 
 /**
  * The hub's versioned migration catalog. Every data change that requires a
@@ -12,5 +13,10 @@ import { POST_TEXT_CONSOLIDATION_V1 } from "./caption-consolidation.migration.js
  *       (PORCH-157), declared first per the mixed-media amendment; inert on
  *       hub updates until the consolidation cut stamps its activating
  *       release (the release-ledger call stays Brian's).
+ * - v2  jobs-engine-cutover — the member_jobs → jobs engine retirement
+ *       (PORCH-201's data passenger): every legacy member job copies into
+ *       the shared jobs engine's `jobs` collection under the recorded
+ *       field mapping, and the dead member_jobs collection retires in the
+ *       same pass (no second job collection exists afterwards).
  */
-export const HUB_MIGRATIONS: MigrationStep[] = [POST_TEXT_CONSOLIDATION_V1];
+export const HUB_MIGRATIONS: MigrationStep[] = [POST_TEXT_CONSOLIDATION_V1, JOBS_ENGINE_CUTOVER_V2];

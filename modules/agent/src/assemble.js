@@ -30,7 +30,7 @@ import { ImageGenerationService } from "./services/image-generation.service.js";
 import { createArtifactsTools } from "./tools/artifacts-tools.js";
 import { createSocialTools } from "./tools/social-tools.js";
 import { createDuckDuckGoSearchProvider } from "./tools/search-providers/duckduckgo.js";
-import { JobsService, fireComposition } from "./services/jobs.service.js";
+import { fireInstruction } from "@porchlight/jobs";
 import { createJobsTools } from "./tools/jobs-tools.js";
 import { ToolRegistry, toolContractImplementation } from "@porchlight/agent-runtime";
 import { createGatedTool } from "./tools/gates.js";
@@ -351,22 +351,18 @@ export function assembleAgentModule(store, options = {}) {
   // surface — the module's own service verticals under the acting member's
   // perimeter). No surface wired → the family never registers.
   const socialTools = options.socialSurface ? createSocialTools({ social: options.socialSurface, audit }) : null;
-  // PORCH-194: the scheduled-jobs family's hub machinery — the in-process
-  // scheduler (runtime-setup provisioned, never a sidecar), the member's
-  // job documents in the agent store, and the owner gate of record ("jobs"
-  // decides the whole family: gate off → nothing schedules, nothing
-  // fires). The fire seam wires lazily: the conversation service of record
-  // builds below, and the scheduler's first beat binds to the SAME send
-  // seam every member turn rides (one fire path, never a parallel turn).
-  const jobs = new JobsService({
-    jobs: collection("member_jobs"),
-    audit,
-    gates: toolGates,
-    now,
-  });
-  const jobsTools = createJobsTools({ jobs });
+  // PORCH-194 → PORCH-201: the scheduled-jobs family's hub machinery — the
+  // jobs engine, its audit vertical, and the member job documents all live
+  // in the jobs module now (assembled once at the hub and injected here as
+  // options.jobs — the full assembled surface { engine, audit, controllers,
+  // api }; no second jobs store, no parallel scheduler in the agent store).
+  // The owner gate of record ("jobs") still decides the family's existence:
+  // the tools register behind it, and the engine's own gate law carries the
+  // disabled state. No jobs surface wired → the family never registers and
+  // nothing fires (gate-off existence decision, fail closed).
+  const jobsTools = createJobsTools({ jobs: options.jobs?.engine ?? null });
   const delegation = options.homeSurface
-    ? new ToolDelegationService({ surface: options.homeSurface, audit, now, gates: toolGates, registry: sharedRegistry, workspace, web: webTools, artifacts: artifactsTools, social: socialTools, jobs: jobsTools })
+    ? new ToolDelegationService({ surface: options.homeSurface, audit, now, gates: toolGates, registry: sharedRegistry, workspace, web: webTools, artifacts: artifactsTools, social: socialTools, jobs: jobsTools.length ? jobsTools : null })
     : null;
   if (!delegation) {
     // No home surface wired: the workspace family still registers through
@@ -512,25 +508,31 @@ export function assembleAgentModule(store, options = {}) {
     conversations: conversationService,
   });
 
-  // PORCH-194: the jobs fire path wires here — the scheduler's turn rides
-  // the ONE conversation machine through the scheduled-fire seam (the
-  // trigger envelope: structured, invisible turn context with job +
+  // PORCH-194 → PORCH-201: the jobs fire path wires through the injected
+  // jobs engine — the scheduled-fire seam rides the ONE conversation machine
+  // (the trigger envelope: structured, invisible turn context with job +
   // originating-conversation provenance, never a member message; the reply
   // lands in the conversation the job was scheduled from). One fire, one
-  // execution; never a parallel turn path.
-  jobs.bindFire((job) =>
-    conversationService.scheduledTurn({
-      did: job.memberId,
-      jobId: job._id,
-      conversationId: job.conversationId ?? null,
-      instruction: fireComposition(job),
-      firedAt: job.lastRunAt ?? null,
-    }),
-  );
+  // execution; never a parallel turn path. The engine's fireInstruction of
+  // record composes the work (the carried old laws per action kind).
+  if (options.jobs?.engine) {
+    options.jobs.engine.bindFire((job) =>
+      conversationService.scheduledTurn({
+        did: job.ownerId,
+        jobId: job._id,
+        conversationId: job.origin?.conversationId ?? null,
+        instruction: fireInstruction(job),
+        firedAt: new Date().toISOString(),
+        jobKind: job.kind,
+        schedule: job.schedule,
+        action: job.action,
+      }),
+    );
+  }
 
   const controllers = {
     governance: new GovernanceController({ profiles, assignments, provenance, migration, discovery, agents, roster, toolGates, toolProvision, workspace, verifySession: options.verifySession }),
-    member: new MemberController({ profiles, assignments, resolution, provenance, agents, conversations: conversationService, memory: memberMemory, personality: memberPersonality, workspace: memberWorkspace, jobs, verifySession: options.verifySession }),
+    member: new MemberController({ profiles, assignments, resolution, provenance, agents, conversations: conversationService, memory: memberMemory, personality: memberPersonality, workspace: memberWorkspace, verifySession: options.verifySession }),
   };
 
   return {
@@ -558,8 +560,12 @@ export function assembleAgentModule(store, options = {}) {
     memberPersonalityService: memberPersonality,
     /** PORCH-190: the member workspace vertical (intake, mirror, member-scoped serving). */
     memberWorkspaceService: memberWorkspace,
-    /** PORCH-194: the scheduled-jobs machinery (the in-process scheduler + the member's jobs of record). */
-    jobsService: jobs,
+    /** PORCH-194 → PORCH-201: the scheduled-jobs machinery of record — the
+     * injected assembled jobs-module surface ({ engine, audit, controllers,
+     * api }); the engine is the start()/stop()/bindFire scheduler holder.
+     * null without a jobs surface wired (fail closed: the family never
+     * declares, never fires). */
+    jobsSurface: options.jobs ?? null,
     /** The profile-routed inference seam consumer (composition seam 1). */
     createProfileInference,
     /** PORCH-149: the MCP-for-the-home registry (null without homeSurface). */
