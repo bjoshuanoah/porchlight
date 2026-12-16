@@ -244,6 +244,8 @@ export function AgentChatSurface({ agent, memberLabel = null, conversation, conv
               onEdit={jobs?.onEdit}
               onDelete={jobs?.onDelete}
               onCreate={jobs?.onCreate}
+              actions={jobs?.actions ?? null}
+              onPreviewSchedule={jobs?.onPreviewSchedule ?? null}
             />
           </Box>
         ) : (
@@ -286,6 +288,8 @@ export function AgentChatSurface({ agent, memberLabel = null, conversation, conv
               onEdit={jobs?.onEdit}
               onDelete={jobs?.onDelete}
               onCreate={jobs?.onCreate}
+              actions={jobs?.actions ?? null}
+              onPreviewSchedule={jobs?.onPreviewSchedule ?? null}
             />
           </Drawer>
         )}

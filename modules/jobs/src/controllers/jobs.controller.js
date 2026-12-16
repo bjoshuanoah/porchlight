@@ -117,6 +117,22 @@ export class JobsController {
 		});
 	};
 
+	/** POST /jobs/schedule-preview — the editor's pre-save preview: the
+	 * draft spec resolves through the engine's own scheduler resolution (the
+	 * readback + the next run in the job's zone — one source, never a
+	 * client-side reimplementation); a refused draft carries the refusal
+	 * naming its field to the editor. */
+	previewSchedule = async (req, res) => {
+		return delegate(res, async () => {
+			// The member's scope of record holds the route (an unauthenticated
+			// draft resolves nothing), but a preview reads no job.
+			await this.#memberDid(req);
+			this.#requireEngine();
+			const body = body2object(req.body) ?? {};
+			return { schedule: this.engine.previewSchedule({ schedule: body.schedule ?? null, timezone: typeof body.timezone === "string" ? body.timezone : null }) };
+		});
+	};
+
 	/** GET /jobs/:jobId/runs — the one run history (failures first-class; ?day= renders the day view). */
 	listRuns = async (req, res) => {
 		return delegate(res, async () => {

@@ -301,6 +301,48 @@ test("agent jobs drawer + workspace panel, deployed-hub stage 2: every client ro
       assert.equal(resumed.body.job.active, true);
     })());
 
+    // ── The schedule editor's pre-save preview (PORCH-202 pair 2) ───
+    await runStep("POST /api/jobs/schedule-preview (the monthly ordinal path)", (async () => {
+      const preview = await memberCall("/api/jobs/schedule-preview", "POST", {
+        schedule: { class: "monthly-ordinal", ordinal: "fourth", weekday: 0, time: "23:00" },
+        timezone: "America/Chicago",
+      });
+      assert.ok([200, 201].includes(preview.status), JSON.stringify(preview.body));
+      assert.equal(preview.body.schedule.tz, "America/Chicago", "the draft's zone rides the preview");
+      assert.deepEqual(preview.body.schedule.spec, { class: "monthly-ordinal", ordinal: "fourth", weekday: 0, time: "23:00" }, "the editor's controls resolve into the spec of record");
+      assert.equal(preview.body.schedule.readback, "The fourth Sunday of each month at 23:00", "the engine's own readback of record — one source, never a client-side mirror");
+      assert.match(preview.body.schedule.nextRunAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/, "the concrete next occurrence resolves in the job's zone");
+    })());
+    await runStep("POST /api/jobs/schedule-preview (a refused draft names its field)", (async () => {
+      const refused = await memberCall("/api/jobs/schedule-preview", "POST", { schedule: { class: "weekly", time: "18:00" }, timezone: "America/Chicago" });
+      assert.equal(refused.status, 400, JSON.stringify(refused.body));
+      assert.equal(refused.body.code, "E_JOB_SCHEDULE_INVALID");
+      assert.equal(refused.body.field, "schedule.weekday", "the refusal's field rides the body — the editor renders it AT the control");
+      assert.equal(refused.body.error, "Choose a day of the week.");
+      const pastOnce = await memberCall("/api/jobs/schedule-preview", "POST", { schedule: { class: "once", at: "2020-01-01T09:00" }, timezone: "America/Chicago" });
+      assert.equal(pastOnce.status, 400);
+      assert.equal(pastOnce.body.field, "schedule.at", "a past one-time moment refuses at the time field before saving");
+      assert.equal(pastOnce.body.error, "Pick a time in the future.");
+    })());
+    await runStep("POST /api/jobs (a missing weekday refuses AT the field on the create write too)", (async () => {
+      const refused = await memberCall("/api/jobs", "POST", {
+        title: "No weekday", instructions: "The field refusal of record.",
+        schedule: { class: "weekly", time: "18:00" }, timezone: "America/Chicago", action: "agent-check",
+      });
+      assert.equal(refused.status, 400, JSON.stringify(refused.body));
+      assert.equal(refused.body.field, "schedule.weekday", "field refusals land at the field on every write of the family");
+    })());
+    await runStep("PUT /api/jobs/:jobId (the two delivery switches ride the config object)", (async () => {
+      const delivery = await memberCall(`/api/jobs/${jobId}`, "PUT", { delivery: { notify: { enabled: true, recipients: [memberDid] }, channel: { enabled: false, destination: null } } });
+      assert.equal(delivery.status, 200, JSON.stringify(delivery.body));
+      assert.equal(delivery.body.job.delivery?.notify?.enabled, true, "the notify switch is on and names its recipient");
+      assert.deepEqual(delivery.body.job.delivery?.notify?.recipients, [memberDid], "the recipients ride the member's dids — never a DID rendered");
+      assert.equal(delivery.body.job.delivery?.channel?.enabled, false, "the channel switch stays its own independent switch");
+      const bothOff = await memberCall(`/api/jobs/${jobId}`, "PUT", { delivery: { notify: { enabled: false, recipients: [] }, channel: { enabled: false, destination: null } } });
+      assert.equal(bothOff.status, 200, JSON.stringify(bothOff.body));
+      assert.equal(bothOff.body.job.delivery?.notify?.enabled, false, "both off = the job still runs and records its work");
+    })());
+
     // ── The socket families ─────────────────────────────────────────
     const port = httpPort;
     const mine = await runStep("jobs:subscribe (verified channel)", subscribeFamily(base, port, memberIdentityToken, "jobs", "did"));

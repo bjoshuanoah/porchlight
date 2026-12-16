@@ -223,8 +223,9 @@ function conditionValue(value) {
 
 /** The delivery body from the builder's switches — notify on names its
  * recipients, channel on names its destination (a group id or the
- * timeline), never implicit, ever. */
-function deliveryBody(draft) {
+ * timeline), never implicit, ever. Exported for the jobs drawer's editors
+ * (PORCH-202's two independent switches ride the ONE serialization). */
+export function deliveryBody(draft) {
   const notify = Boolean(draft?.notifyEnabled);
   const channel = Boolean(draft?.channelEnabled);
   const destination = draft?.channelDestination === "group"
