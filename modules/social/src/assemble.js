@@ -66,6 +66,11 @@ import { createSocialRouter } from "./routes.js";
  *     (PORCH-029) — wired by apps/server from the identity account rows;
  *     each row carries the member's avatar metas beside the name
  *     (PORCH-070), passed through to social read surfaces verbatim.
+ *   agentPresence?: (dids: string[]) => Promise<Array<{ did: string, hasAgent: boolean }>>,
+ *     PORCH-243: agent-plane presence seam for the delivery-target
+ *     candidates (the recipient pickers' eligibility state) — wired by
+ *     apps/server from the agent module's member-agent entity rows;
+ *     unwired, delivery candidates carry agentEnabled null.
  *   purgeAvatar?: (did: string) => Promise<{ removed: number }>,
  *     Identity-plane avatar retire for the member purge cascade (PORCH-070)
  *     — wired by apps/server from the identity account service. Social calls
@@ -241,7 +246,7 @@ export function assembleSocialModule(store, options = {}) {
     sender: options.push?.sender ?? null,
     log: options.log ?? null,
   });
-  const notificationService = new NotificationService({ notifications, membership: membershipService, push: pushService, groups });
+  const notificationService = new NotificationService({ notifications, membership: membershipService, push: pushService, groups, agentPresence: options.agentPresence ?? null });
   // Real-time event delivery (PORCH-047): the event plane is injected by
   // the hub runtime (Redis-backed fan-out + replay window) and defaults to
   // the in-memory plane (tests, daemon-less runs). The service needs only

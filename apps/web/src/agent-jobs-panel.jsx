@@ -47,7 +47,7 @@ import { deliveryBody } from "./automations-model.js";
 import {
 	RECURRENCE_CLASSES, WEEKDAY_OPTIONS, ORDINAL_OPTIONS,
 	editorDraftOfSpec, specOfEditorDraft, editScheduleDraft, refusalFieldOf,
-	previewCopy, zoneOptions, deliveryDraftOfDelivery, deliveryDraftEmpty,
+	previewCopy, zoneOptions, deliveryDraftOfDelivery, deliveryDraftEmpty, notifySwitchDraft,
 } from "./jobs-editor-model.js";
 
 /** The editor's refusal state: a field name (the engine's own path mapped
@@ -231,6 +231,24 @@ export function DeliveryEditor({ delivery, onDelivery, actions = null }) {
 	const [pickOpen, setPickOpen] = useState(false);
 	const recipients = Array.isArray(delivery?.notifyRecipients) ? delivery.notifyRecipients : [];
 	const names = Array.isArray(delivery?.notifyNames) ? delivery.notifyNames : [];
+	// PORCH-243: the configuring member's own row (resolved once per open
+	// editor through the same delivery-mode candidate read the picker
+	// rides) — a notify switch turned on over an empty set sensibly
+	// defaults them on (their own job may notify its own user). A failed
+	// or unwired read claims nothing: the picker still carries self.
+	const [selfRow, setSelfRow] = useState(null);
+	useEffect(() => {
+		if (typeof actions?.loadMemberNames !== "function") return undefined;
+		let alive = true;
+		actions.loadMemberNames("", { delivery: true })
+			.then((result) => {
+				if (!alive) return;
+				const self = (Array.isArray(result?.members) ? result.members : []).find((row) => row?.self === true) ?? null;
+				setSelfRow(self?.did ? { did: self.did, name: self.name ?? null } : null);
+			})
+			.catch(() => { /* no default is claimed — the picker remains self-complete */ });
+		return () => { alive = false; };
+	}, []);
 	// PORCH-242 (ac-1): the destination candidates load once per open
 	// editor — the offered options are the conversations + groups this
 	// member is part of, the exact families the write path can deliver to
@@ -253,7 +271,7 @@ export function DeliveryEditor({ delivery, onDelivery, actions = null }) {
 				<Typography variant="subtitle2">Notifications</Typography>
 				<Switch
 					data-testid="jobs-editor-notify-switch" checked={Boolean(delivery?.notifyEnabled)}
-					onChange={(event) => onDelivery({ ...delivery, notifyEnabled: event.target.checked })}
+					onChange={(event) => onDelivery(notifySwitchDraft(delivery, selfRow))}
 				/>
 			</Stack>
 			{delivery?.notifyEnabled && (
@@ -321,7 +339,10 @@ export function DeliveryEditor({ delivery, onDelivery, actions = null }) {
 					subtitle="Search the hub's identities by name."
 					confirmLabel="Notify these members"
 					loadCandidates={async (q) => {
-						const result = await actions.loadMemberNames(typeof q === "string" ? q : "");
+						// PORCH-243: the delivery-target option mode — self rides
+						// the candidates (never omitted again) and every row
+						// carries its honest delivery-route state.
+						const result = await actions.loadMemberNames(typeof q === "string" ? q : "", { delivery: true });
 						return { candidates: (Array.isArray(result?.members) ? result.members : []).map((row) => ({ did: row.did, name: row.name, role: row.role })) };
 					}}
 					onConfirm={(rows) => {

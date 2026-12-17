@@ -424,6 +424,28 @@ test("notifications: content-free transport, origin-only mention autocomplete (c
   // Autocomplete without a membership perimeter is refused outright.
   const tokenless = await call(port, "/api/social/mentions/candidates");
   assert.equal(tokenless.status, 401);
+
+  // PORCH-243 (ac-1/ac-2): the delivery-option mode the recipient pickers
+  // request — the configuring member stays a candidate of their own job's
+  // notifications with their row flagged self, and every row carries its
+  // honest delivery-route state (presence IS the enablement law). The
+  // default mention mode above stays untouched.
+  const agentCreate = await call(port, "/api/agent/me/agent", { method: "POST", headers: bearerAuth(await identitySession(port, ownerDid, ownerPair)), body: JSON.stringify({ name: "Rosie" }) });
+  assert.equal(agentCreate.status, 200, JSON.stringify(agentCreate.body));
+  const delivery = await call(port, "/api/social/mentions/candidates?delivery=1", { headers: bearerAuth(ownerToken) });
+  assert.equal(delivery.status, 200);
+  const deliveryRows = (delivery.body.candidates as Json[]) ?? [];
+  const selfRow = deliveryRows.find((row) => row.did === ownerDid) as Json | undefined;
+  assert.ok(selfRow, "the configuring member rides their own job's recipient options");
+  assert.equal(selfRow.self, true);
+  assert.equal(selfRow.agentEnabled, true, "the named agent reads as the agent-delivered route");
+  const juneDelivery = deliveryRows.find((row) => row.did === juneDid) as Json | undefined;
+  assert.ok(juneDelivery);
+  assert.equal(juneDelivery.self, false);
+  assert.equal(juneDelivery.agentEnabled, false, "a member without an agent reads as the plain-notification route");
+  // The name filter and the roster scoping hold in the delivery mode too.
+  const deliveryQuery = await call(port, `/api/social/mentions/candidates?delivery=1&q=${encodeURIComponent("june")}`, { headers: bearerAuth(ownerToken) });
+  assert.deepEqual(((deliveryQuery.body.candidates as Json[]) ?? []).map((row) => (row as Json).did), [juneDid]);
 });
 
 // Frequently-used emoji usage (PORCH-120, Brian Oct 21 2026): the picker's

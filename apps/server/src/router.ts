@@ -333,6 +333,12 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
     activeDeviceRegistration: (did: string, deviceId: string) => Promise<{ publicKeyJwk: Record<string, unknown>; [key: string]: unknown } | null>;
   } | null = null;
   let socialModule: ReturnType<typeof assembleSocialModule> | null = null;
+  // PORCH-243: the late-bound agent-presence seam the social module's
+  // delivery-target candidates resolve their eligibility state through —
+  // the agent module assembles AFTER the social module, so the seam rides
+  // a stable thunk that reads this ref live per call (unwired → the
+  // candidates degrade to no claimed state, never a manufactured one).
+  let agentPresenceSeam: ((dids: string[]) => Promise<Array<{ did: string; hasAgent: boolean }>>) | null = null;
   // PORCH-165: the member agent conversation's socket seam — built when the
   // agent module assembles, carried out by createServerRouter for the boot
   // to hand to the gateway.
@@ -486,6 +492,19 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       // identity-plane display names through this injected callback — the
       // same DI boundary shape as the two resolvers above.
       memberNames: identityModule ? (dids: string[]) => identityModule.accountService.namesFor(dids) : undefined,
+      // PORCH-243: the agent-plane presence seam behind the delivery
+      // candidates' eligibility state (the recipient pickers' rows carry
+      // agentEnabled: enabled agent → agent-delivered; none → plain
+      // notification; presence IS the enablement law). The agent module
+      // assembles after this engine — the seam resolves LAZILY through
+      // the module ref, live per call; unwired, the state degrades null.
+      agentPresence: async (dids: string[]) => {
+        const seam = agentPresenceSeam;
+        if (!seam) {
+          throw Object.assign(new Error("the agent presence seam is not wired on this hub — no agent module resolved the member-agent rows"), { code: "E_PRESENCE_UNWIRED" });
+        }
+        return seam(dids);
+      },
       // PORCH-031: the owner-bind handoff mints the single-use device-link
       // grant at founder binding through the identity device service —
       // same injected-callback boundary, no identity import anywhere.
@@ -1216,6 +1235,13 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
     // PORCH-201: the late-bound owner-gates reference is live (the engine's
     // gate thunk resolved the agent module's tool gates on first check).
     agentModuleRef = agentModule;
+    // PORCH-243: the delivery candidates' eligibility seam goes live with
+    // the agent module — presence IS the enablement law (no agent row
+    // means no enabled agent), read live per call.
+    agentPresenceSeam = async (dids: string[]) => {
+      const rows = await Promise.all(dids.map((did) => agentModule.memberAgentService.forMember(did)));
+      return rows.map((row, index) => ({ did: dids[index], hasAgent: Boolean(row) }));
+    };
     // PORCH-201: the jobs machine of record is the jobs engine itself (the
     // in-process scheduler, never a sidecar) — the ONE engine the agent
     // module consumed.

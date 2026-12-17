@@ -167,6 +167,9 @@ declare module "@porchlight/social" {
       registeredDeviceKey?: (did: string, deviceId: string) => Promise<{ publicKeyJwk: Record<string, unknown> } | null>;
       /** PORCH-029: identity-plane name resolver for the member directory. */
       memberNames?: (dids: string[]) => Promise<Array<{ did: string; displayName: string | null }>>;
+      /** PORCH-243: agent-plane presence seam behind the delivery candidates'
+       *  eligibility state (recipient pickers); unwired → agentEnabled null. */
+      agentPresence?: (dids: string[]) => Promise<Array<{ did: string; hasAgent: boolean }>>;
       /** PORCH-031: identity-plane device-link mint for the owner-bind handoff. */
       mintOwnerDeviceLink?: (did: string) => Promise<{ grantId: string; token: string; expiresAt: string }>;
       /** PORCH-070: the member-purge cascade step — identity-side avatar retirement (late-bind). */
@@ -1038,7 +1041,12 @@ declare module "@porchlight/agent" {
       list(input?: { limit?: number; offset?: number }): Promise<{ rows: Array<Record<string, unknown>>; total?: number }>;
     };
     /** PORCH-162: the per-member agent-entity service (the naming/creation flow). */
-    memberAgentService: { create(input: { actorDid: string; name: string }): Promise<unknown>; forMember(did: string): Promise<{ name?: string | null } | null> };
+    memberAgentService: {
+      create(input: { actorDid: string; name: string }): Promise<unknown>;
+      forMember(did: string): Promise<{ name?: string | null } | null>;
+      /** PORCH-243: the presence set the delivery candidates' eligibility resolves through. */
+      forMembers(dids: string[]): Promise<Array<{ memberId: string } | null>>;
+    };
     /** PORCH-165/181: the member conversation service (surface read; the socket-plane send/stop seams). */
     conversationService: {
       surface(did: string): Promise<{ agent: { agentId: string; name: string; createdAt: string } | null; model: object; entries: Array<object> }>;

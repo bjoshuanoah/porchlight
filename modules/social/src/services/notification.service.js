@@ -28,12 +28,31 @@ export class NotificationService {
    *   behavior unchanged).
    * @param {import("@porchlight/shared").CollectionLike} [deps.groups]
    *   PORCH-068: the group collection behind the private-group suppression.
+   * @param {boolean} [deps.deliveryMode] — PORCH-243: the delivery-target
+   *   option mode the jobs drawer's and Automations' recipient pickers
+   *   ride (never the mention composer). The configuring member IS a
+   *   valid recipient of their own job's notifications (the delivery
+   *   law — the worked example notifies Brian through his own agent), so
+   *   the session member stays a candidate and each row carries its
+   *   identity (`self`) and its delivery-route state (`agentEnabled` —
+   *   the eligibility law per recipient: enabled agent → agent-delivered;
+   *   none → the plain notification). The default mention mode keeps the
+   *   PORCH-070 shape exactly: the session member never mentions
+   *   themself, rows stay name-only.
+   * @param {(dids: string[]) => Promise<Array<{ did: string; hasAgent: boolean }>>} [deps.agentPresence]
+   *   PORCH-243: the agent-plane presence seam the delivery-candidate
+   *   mode resolves eligibility through (the hub injects it from the
+   *   agent module's member-agent entity rows — presence IS the
+   *   enablement law, no agent row means no enabled agent). Unwired, the
+   *   row's `agentEnabled` degrades to null — a candidate without its
+   *   state hint is honest; a manufactured one is not.
    */
-  constructor({ notifications, membership, push = null, groups = null }) {
+  constructor({ notifications, membership, push = null, groups = null, agentPresence = null }) {
     this.notifications = notifications;
     this.membership = membership;
     this.push = push ?? null;
     this.groups = groups;
+    this.agentPresence = typeof agentPresence === "function" ? agentPresence : null;
     this.models = socialModels;
   }
 
@@ -179,8 +198,11 @@ export class NotificationService {
    * @param {string} [deps.accessToken]
    * @param {string} [deps.q] substring filter on the family-facing member name
    *   (PORCH-037: autocomplete keys on the name, never on an identifier)
+   * @param {boolean} [deps.deliveryMode] PORCH-243: the recipient-picker
+   *   option mode — the session member stays a candidate and every row
+   *   carries `self` + `agentEnabled` (see the constructor deps).
    */
-  async mentionCandidates({ accessToken, q } = {}) {
+  async mentionCandidates({ accessToken, q, deliveryMode = false } = {}) {
     if (!accessToken) {
       throw typedError("E_MUST_SIGN_IN", "Sign in to your membership to mention someone.");
     }
@@ -189,12 +211,37 @@ export class NotificationService {
       throw typedError("E_NOT_PERMITTED", "This action is not available to you in this network.");
     }
     const networkId = perimeter.membership.networkId;
+    const selfDid = perimeter.session.did;
+    // PORCH-243: the delivery-target mode keeps the session member in the
+    // roster — the configuring member is a first-class recipient of their
+    // own job's notifications. The default mention mode keeps PORCH-070's
+    // answer: the session member never mentions themself.
     const rows = (await this.membership.listMembers({ networkId }))
-      .filter((row) => row.state === "active" && row.did !== perimeter.session.did);
+      .filter((row) => row.state === "active" && (deliveryMode || row.did !== selfDid));
     const names = await this.membership.attributionNames({ networkId, dids: rows.map((row) => row.did) });
     const query = typeof q === "string" ? q.trim().toLowerCase() : "";
+    // PORCH-243: the delivery-mode rows carry their delivery-route state —
+    // the eligibility law the delivery routing resolves against, rendered
+    // per candidate (enabled agent → agent-delivered; none → the plain
+    // notification). The presence seam degrades alone: an unreachable
+    // read leaves the state null, never a manufactured hint.
+    let presence = null;
+    if (deliveryMode && this.agentPresence && rows.length > 0) {
+      try {
+        presence = await this.agentPresence(rows.map((row) => row.did));
+      } catch {
+        presence = null;
+      }
+    }
+    const withAgent = new Set(Array.isArray(presence) ? presence.filter((row) => row?.hasAgent === true).map((row) => row.did) : []);
     const candidates = rows
-      .map((row) => ({ did: row.did, name: names.get(String(row.did))?.name ?? null, role: row.role, admittedAt: row.admittedAt }))
+      .map((row) => ({
+        did: row.did,
+        name: names.get(String(row.did))?.name ?? null,
+        role: row.role,
+        admittedAt: row.admittedAt,
+        ...(deliveryMode ? { self: row.did === selfDid, agentEnabled: presence != null ? withAgent.has(row.did) : null } : {}),
+      }))
       .filter((candidate) => query === "" || (candidate.name !== null && candidate.name.toLowerCase().includes(query)))
       .sort((a, b) => {
         const names = (a.name ?? "").localeCompare(b.name ?? "");

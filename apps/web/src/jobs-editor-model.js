@@ -264,3 +264,21 @@ export function deliveryDraftOfDelivery(delivery) {
 export function deliveryDraftEmpty() {
 	return deliveryDraftOfDelivery(null);
 }
+
+/** PORCH-243: the notify switch's honest turn — the configuring member is
+ * a first-class recipient of their own job's notifications (the delivery
+ * law: the worked example notifies Brian through his own agent), so a
+ * switch turned on over an empty recipient set seeds the member's own row
+ * (sensibly defaulted on; the picker still offers self). Turning the
+ * switch off keeps the named set — a re-enable resumes it. Disabling
+ * never mutates recipients. */
+export function notifySwitchDraft(delivery, selfRow = null) {
+	const next = { ...(delivery ?? deliveryDraftEmpty()) };
+	next.notifyEnabled = !next.notifyEnabled;
+	if (!next.notifyEnabled) return next;
+	const recipients = Array.isArray(next.notifyRecipients) ? next.notifyRecipients : [];
+	if (recipients.length > 0 || !(selfRow?.did)) return next;
+	next.notifyRecipients = [selfRow.did];
+	next.notifyNames = [typeof selfRow.name === "string" && selfRow.name.trim() ? selfRow.name : "You"];
+	return next;
+}

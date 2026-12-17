@@ -45,6 +45,9 @@ import { relativeTime } from "./time.js";
 // the same picker every other recipient surface on this app collects with
 // (no DID field anywhere on the surface).
 import { AddUserPicker, ChannelDestinationPicker } from "./picker.jsx";
+// PORCH-243: the notify switch's configuring-member default rides the ONE
+// seed helper the jobs drawer's DeliveryEditor rides.
+import { notifySwitchDraft } from "./jobs-editor-model.js";
 
 const messageOf = (error) => error?.message || "That did not work. Please try again.";
 
@@ -347,6 +350,24 @@ export function AutomationsSurface({ home, actions, devices = [], visitorAccess 
   const [saving, setSaving] = useState(false);
   const [cameras, setCameras] = useState([]);
   const [recipientsOpen, setRecipientsOpen] = useState(false);
+  // PORCH-243: the configuring member's own row (the delivery-mode
+  // candidate read, once per surface) — the notify switch turned on over
+  // an empty recipient set sensibly defaults them on; a failed or
+  // unwired read claims nothing (the picker still carries self).
+  const [selfRow, setSelfRow] = useState(null);
+  useEffect(() => {
+    if (typeof actions?.loadMemberNames !== "function") return undefined;
+    let alive = true;
+    actions.loadMemberNames("", { delivery: true })
+      .then((result) => {
+        if (!alive) return;
+        const self = (Array.isArray(result?.members) ? result.members : []).find((row) => row?.self === true) ?? null;
+        setSelfRow(self?.did ? { did: self.did, name: self.name ?? null } : null);
+      })
+      .catch(() => { /* no default is claimed — the picker remains self-complete */ });
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps — one read per surface mount
+  }, []);
 
   const deviceNameOf = (deviceId) => (Array.isArray(devices) ? devices : []).find((device) => device?._id === deviceId)?.name ?? null;
   const resolvers = { deviceNameOf, cameraNameOf: null };
@@ -788,7 +809,7 @@ export function AutomationsSurface({ home, actions, devices = [], visitorAccess 
                     <Switch
                       data-testid="automations-builder-notify-switch"
                       checked={draft.notifyEnabled}
-                      onChange={(event) => setDraftField({ notifyEnabled: event.target.checked })}
+                      onChange={() => setDraftField(notifySwitchDraft(draft, selfRow))}
                     />
                   )}
                   label="Notify family members"
@@ -870,7 +891,9 @@ export function AutomationsSurface({ home, actions, devices = [], visitorAccess 
           subtitle="Search the hub's identities by name."
           confirmLabel="Notify these members"
           loadCandidates={async (q) => {
-            const result = await actions.loadMemberNames(typeof q === "string" ? q : "");
+            // PORCH-243: the delivery-target option mode — self rides the
+            // candidates (never omitted again) with its honest route state.
+            const result = await actions.loadMemberNames(typeof q === "string" ? q : "", { delivery: true });
             return { candidates: (Array.isArray(result?.members) ? result.members : []).map((row) => ({ did: row.did, name: row.name, role: row.role })) };
           }}
           onConfirm={(rows) => {

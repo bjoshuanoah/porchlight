@@ -35,9 +35,15 @@ export async function resolvePreview(connection, url) {
 // with same-origin members only — the origin is the post's own connection, so
 // candidates never cross networks. DIDs returned here ride the write payload;
 // they are never rendered on any mention surface.
-export async function mentionCandidates(connection, q = "") {
+// PORCH-243: the delivery editors' recipient pickers call this with
+// `{ delivery: true }` — the recipient-option mode (never the mention
+// composer): the session member stays a candidate (their own job may
+// notify them) and every row carries its delivery-route state
+// (`self`, `agentEnabled`).
+export async function mentionCandidates(connection, q = "", opts = {}) {
   const member = device(connection);
-  return request(member, `social/mentions/candidates?q=${encodeURIComponent(q)}`);
+  const mode = opts?.delivery ? "&delivery=1" : "";
+  return request(member, `social/mentions/candidates?q=${encodeURIComponent(q)}${mode}`);
 }
 
 // Frequently-used emoji usage (PORCH-120): the member's own account-level

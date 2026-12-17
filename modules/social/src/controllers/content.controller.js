@@ -208,7 +208,13 @@ export class ContentController {
    */
   mentionCandidates = async (req, res) => {
     return this.#delegate(res, () =>
-      this.notifications.mentionCandidates({ accessToken: this.bearer(req), q: req.query?.q }),
+      this.notifications.mentionCandidates({
+        accessToken: this.bearer(req),
+        q: req.query?.q,
+        // PORCH-243: the delivery-target option mode the jobs drawer's and
+        // Automations' recipient pickers request explicitly (`delivery=1`).
+        deliveryMode: req.query?.delivery === "1" || req.query?.delivery === "true",
+      }),
     );
   };
 
