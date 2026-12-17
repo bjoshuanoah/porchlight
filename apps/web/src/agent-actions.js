@@ -106,8 +106,15 @@ export function createAgentActions({ active } = {}) {
     // conversation organization of record); the topics of record read the
     // runtime topic model through the one store.
     loadConversations: () => request(connection(), "agent/me/conversations"),
-    loadConversationEntries: (conversationId, { before } = {}) =>
-      request(connection(), `agent/me/conversations/${enc(conversationId)}/entries${before ? `?before=${enc(before)}` : ""}`),
+    loadConversationEntries: (conversationId, { before, topic } = {}) => {
+      const params = new URLSearchParams();
+      if (before) params.set("before", enc(before));
+      // PORCH-235: the deep link's topic pointer of record rides the same
+      // read (the member-scoped entries route).
+      if (topic) params.set("topic", enc(topic));
+      const qs = params.toString();
+      return request(connection(), `agent/me/conversations/${enc(conversationId)}/entries${qs ? `?${qs}` : ""}`);
+    },
     startConversation: (label = null) => request(connection(), "agent/me/conversations", {
       method: "POST", body: JSON.stringify({ label: label ?? null }),
     }),

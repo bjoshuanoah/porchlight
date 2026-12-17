@@ -815,6 +815,22 @@ declare module "@porchlight/agent-runtime" {
 		});
 		agentFor(memberId: string): RuntimeEntity;
 	}
+	/** PORCH-235 test seam: the runtime's member-scoped store group (the read-time seeding discipline). */
+	export function createMemberStores(opts: { memberId: string; backend: KeyValueBackend; refuse?: () => void }): {
+		memory: unknown;
+		topics: unknown;
+		[key: string]: unknown;
+	};
+	/** PORCH-235 test seam: the runtime's one memory stream (topic- and session-tagged appends). */
+	export class MemoryStream {
+		constructor(opts: { store: unknown; topics: unknown });
+		append(input: { role: string; text: string; topic?: string; session?: string }): Promise<{ id: string; role: string; text: string; topic: string; session: string }>;
+	}
+	/** PORCH-235 test seam: the runtime's topic records (the topic ids of record). */
+	export class TopicsStore {
+		constructor(opts: { store: unknown });
+		ensure(name: string): Promise<{ id: string; name: string }>;
+	}
 }
 
 declare module "@porchlight/jobs" {
