@@ -40,6 +40,7 @@ import {
 	unlinkSync,
 	writeFileSync,
 	renameSync,
+	rmdirSync,
 } from "node:fs";
 import { isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 
@@ -540,6 +541,116 @@ export class WorkspaceService {
 	}
 
 	/**
+	 * The move seam (PORCH-246, Brian's Dec 17 “mv has been a command
+	 * since 1971” ruling, PORCH-I-013 pair 2): ONE jailed move with the
+	 * consumers of record — the agent's workspace_move registry tool, the
+	 * member-acting move route the drag-and-drop gesture calls (PORCH-248),
+	 * and future surfaces only by ruling. The operation is the move:
+	 *
+	 * - Binary-safe (bytes move under the seam — a rename, never a
+	 *   read-into-context rewrite — so PNGs, PDFs, and any binary move
+	 *   identically to text files).
+	 * - Atomic (a destination collision refuses with plain language naming
+	 *   it before any write; a mid-operation failure rolls the parent
+	 *   directories the move itself created back and leaves the source
+	 *   intact — no partial state, no half-lands, no temp artifact).
+	 * - Metadata preserved (renameSync keeps the modified timestamp and the
+	 *   bytes byte-identical; MIME derives from the destination extension —
+	 *   unchanged extension, unchanged type).
+	 * - The standing laws on BOTH resolved paths: the jail (normalization,
+	 *   traversal, encoded-path, symlink refusal) before any filesystem
+	 *   touch, quota-neutral intra-member (incoming == replaced, the usage
+	 *   projection never moves), audit rows with the acting attribution,
+	 *   member scoping structural (a cross-member path resolves nothing).
+	 * - A whole-directory move carries the subtree intact under the same
+	 *   laws (one rename, one audit row); a directory refuses to move into
+	 *   its own subtree.
+	 *
+	 * @returns {Promise<{ moved: boolean, from: string, to: string, name: string, size: number, directory: boolean }>}
+	 */
+	async move(memberId, { path, destination, via = null, session = null }) {
+		const source = this.#jail(memberId, path, { mustExist: true });
+		if (!source.path) {
+			throw failWorkspace("E_VALIDATION", "Name the workspace path to move — the workspace root itself never moves.");
+		}
+		const target = this.#jail(memberId, destination);
+		if (!target.path) {
+			throw failWorkspace("E_VALIDATION", "Name the destination path — a move lands somewhere, or it is not a move.");
+		}
+		const sourceStat = lstatSync(source.resolved);
+		const directory = sourceStat.isDirectory();
+		if (!directory && !sourceStat.isFile()) {
+			throw failWorkspace("E_WORKSPACE_FILE_NOT_FOUND", `“${describePath(source.path)}” is not a file or folder in this workspace — nothing moved.`);
+		}
+		if (existsSync(target.resolved)) {
+			// A directory source collides the same way (a rename onto an
+			// existing empty directory never merges silently).
+			throw failWorkspace(
+				"E_WORKSPACE_NAME_COLLISION",
+				`Your workspace already holds something at “${target.path}” — the move refused and nothing moved. Choose another destination.`,
+			);
+		}
+		if (directory && target.resolved.startsWith(source.resolved + sep)) {
+			throw failWorkspace(
+				"E_WORKSPACE_MOVE_INTO_SELF",
+				`“${target.path}” sits inside “${source.path}” — a folder never moves into itself, so nothing moved.`,
+			);
+		}
+		const size = directory ? walkSize(source.resolved) : sourceStat.size;
+		// Quota-neutral of record: a move re-accounts nothing (incoming ==
+		// replaced), so the projection never moves and never refuses an
+		// intra-member move.
+		await this.#checkQuota(memberId, size, size);
+		// The parent directories the move itself creates are tracked so a
+		// mid-operation failure rolls them back (no empty half-landed dirs,
+		// no temp artifact rendered anywhere).
+		const created = [];
+		try {
+			let made = mkdirSync(resolve(target.resolved, ".."), { recursive: true });
+			if (made) {
+				// recursive: true returns every directory it created, deepest
+				// first — exactly the rollback set (only when the parent did
+				// not already exist).
+				for (const dir of made) created.push(resolve(dir));
+			}
+			renameSync(source.resolved, target.resolved);
+		} catch {
+			for (const dir of created.reverse()) {
+				try {
+					rmdirSync(dir);
+				} catch {
+					// The dir gained other content after creation: leave it —
+					// never rmdir anything we did not create empty.
+				}
+			}
+			throw failWorkspace(
+				"E_WORKSPACE_MOVE_FAILED",
+				`The move of “${describePath(source.path)}” to “${describePath(target.path)}” did not go through — nothing moved, the file stands where it was.`,
+			);
+		}
+		await this.#audit.record({
+			type: "workspace-move",
+			actorIdentityRef: memberId,
+			detail: { from: source.path, to: target.path, bytes: size, directory, via: via ?? "unknown", session: session ?? null },
+			outcome: "recorded",
+		});
+		// The live workspace change (PORCH-202) — one envelope, and the
+		// CLOSED change vocabulary carries it: a move is a path change, so
+		// it rides the renamed action's from/to shape; the browser re-reads
+		// the real tree on the envelope either way.
+		this.#change(memberId, {
+			action: "renamed",
+			path: source.path,
+			to: target.path,
+			name: target.path.split("/").pop(),
+			bytes: size,
+			session: session ?? null,
+			via: via ?? "move",
+		});
+		return { moved: true, from: source.path, to: target.path, name: target.path.split("/").pop(), size, directory };
+	}
+
+	/**
 	 * The standard browser's tree read (PORCH-239): the member's REAL
 	 * workspace structure — the directories the agent's writes actually
 	 * created and every live file inside them, rooted at the member root.
@@ -652,13 +763,24 @@ export class WorkspaceService {
 		for (const row of [...(provenance ?? [])].sort((a, b) => String(a.at).localeCompare(String(b.at)))) {
 			// A rename touches the NEW path only: the old path's attribution
 			// clears (nothing lives there) and the new path carries the
-			// rename's own context forward.
-			if (row.type === "workspace-rename") {
+			// rename's own context forward. A move (PORCH-246) carries the
+			// same re-key — and a whole-directory move re-keys every live
+			// file under the destination tree, so the subtree's provenance
+			// carries through the move (the row is the newest touch each
+			// child has).
+			if (row.type === "workspace-rename" || row.type === "workspace-move") {
 				const from = row?.detail?.from;
 				const to = row?.detail?.to;
 				if (typeof from === "string" && from) attributed.delete(from);
+				const context = { session: row.detail.session ?? null, project: row.detail.project ?? null, via: row.detail.via ?? null, at: row.at };
 				if (typeof to === "string" && to && live.has(to)) {
-					attributed.set(to, { session: row.detail.session ?? null, project: row.detail.project ?? null, via: row.detail.via ?? null, at: row.at });
+					attributed.set(to, context);
+				}
+				if (row.type === "workspace-move" && row.detail.directory === true && typeof to === "string" && to) {
+					const movedTo = `${to}/`;
+					for (const path of live.keys()) {
+						if (path.startsWith(movedTo)) attributed.set(path, context);
+					}
 				}
 				continue;
 			}

@@ -34,7 +34,7 @@ const SCHEMA_ADDITIONAL = false;
 export const WORKSPACE_TOOL_CONTRACT = Object.freeze({
 	family: "workspace",
 	gateKey: "workspace",
-	methods: Object.freeze(["list", "read", "create", "update", "delete", "parse", "deliver"]),
+	methods: Object.freeze(["list", "read", "create", "update", "delete", "parse", "deliver", "move"]),
 	tools: Object.freeze({
 		workspace_list: Object.freeze({
 			phrase: "Listed the files in your workspace", name: "workspace_list",
@@ -83,6 +83,19 @@ export const WORKSPACE_TOOL_CONTRACT = Object.freeze({
 					path: { type: "string", description: "The workspace file's path of record." },
 				},
 				required: ["path"],
+				additionalProperties: SCHEMA_ADDITIONAL,
+			}),
+		}),
+		workspace_move: Object.freeze({
+			phrase: "Moved one of your files", name: "workspace_move",
+			description: "Move one workspace file or folder to a destination path in the workspace (rename is a move within the same directory). Binary-safe and atomic: bytes never leave the store, an existing destination refuses, timestamps carry through, and a folder move takes its whole subtree.",
+			parameters: Object.freeze({
+				type: "object",
+				properties: {
+					path: { type: "string", description: "The workspace source path of record." },
+					destination: { type: "string", description: "The destination workspace path of record (something already there refuses the move)." },
+				},
+				required: ["path", "destination"],
 				additionalProperties: SCHEMA_ADDITIONAL,
 			}),
 		}),

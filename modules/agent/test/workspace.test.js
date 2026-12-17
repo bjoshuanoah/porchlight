@@ -181,7 +181,7 @@ test("the workspace family registers through the contract seam with the owner ga
   t.after(() => void 0);
   const hub = workspaceHub();
   const names = (await hub.mod.toolRegistry.list({ memberId: MEMBER })).map((tool) => tool.name).filter((n) => n.startsWith("workspace_"));
-  assert.deepEqual(names.sort(), ["workspace_delete", "workspace_deliver", "workspace_list", "workspace_parse", "workspace_read", "workspace_write"]);
+  assert.deepEqual(names.sort(), ["workspace_delete", "workspace_deliver", "workspace_list", "workspace_move", "workspace_parse", "workspace_read", "workspace_write"]);
 });
 
 test("a disabled gate refuses a direct workspace call with plain language, audited — and undeclares the family", async (t) => {
@@ -633,7 +633,7 @@ test("the workspace tools' parse returns the structured content under the ceilin
   const tools = createWorkspaceTools({ workspace: hub.mod.workspaceService });
   assert.deepEqual(
     tools.map((tool) => tool.name).sort(),
-    ["workspace_delete", "workspace_deliver", "workspace_list", "workspace_parse", "workspace_read", "workspace_write"],
+    ["workspace_delete", "workspace_deliver", "workspace_list", "workspace_move", "workspace_parse", "workspace_read", "workspace_write"],
   );
 });
 
