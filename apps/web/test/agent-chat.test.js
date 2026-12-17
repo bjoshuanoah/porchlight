@@ -31,7 +31,7 @@ const actionsSource = await src("agent-actions.js");
 const topicsPanel = await src("agent-chat-topics.jsx");
 const curationContract = await src("agent-chat-curation.js");
 const sidebarSource = await src("agent-chat-sidebar.jsx");
-
+const listSource = await src("agent-chat-list.jsx");
 const EXTERNALS = ["react", "react-dom", "@mui/*", "@emotion/*", "@noble/*"];
 const tmpRoot = join(here, `.tmp165-${process.pid}`);
 await mkdir(tmpRoot, { recursive: true });
@@ -1658,4 +1658,147 @@ test("reconnect-toast ac (PORCH-228 ac-2): the 20-second grace window of record 
     "the layout-occupying inline reconnect line is retired (source pin)");
   assert.match(surfaceSource, /data-testid="reconnect-toast"/,
     "the floating toast is the reconnecting affordance of record (source pin)");
+});
+
+/* ---- PORCH-233 (pair 14): message spacing — the stream breathes; the rows stay tight -- */
+
+/** The measured constant of record on a message block element (renderToString
+ * serializes the block's inline style into the element's markup — the DOM
+ * source the browser hydrates — so the margin reads straight off the element:
+ * measured evidence, never eyeball). */
+const MESSAGE_SPACING_STYLE = 'style="margin:10px 0"';
+
+/** The opening tag of one element of record, sliced from its testid to the
+ * tag's close — the element's own serialized markup. */
+const elementTag = (html, testId) => {
+  const at = html.indexOf(`data-testid="${testId}"`);
+  if (at < 0) return null;
+  const end = html.indexOf(">", at);
+  return html.slice(at, end + 1);
+};
+
+const spacingAgent = (html) => elementTag(html, "agent-message-row");
+const spacingUser = (html) => elementTag(html, "user-message-row");
+
+test("spacing ac (PORCH-233 ac-1): agent and user message blocks measure 10px 0 — live streaming, settle, and history replay (DOM-measured, never eyeball)", async () => {
+  const { AgentChatSurface } = await paneSurface();
+  const USER_EVENT = { type: "conversation.entry", did: "did:porchlight:member", entry: { id: "e_sp_u", role: "user", text: "Where are the porch cameras?", topic: "porch", at: "2026-12-16T10:06:00.000Z" } };
+  const AGENT_EVENT = { type: "conversation.entry", did: "did:porchlight:member", entry: { id: "e_sp_a", role: "agent", text: "Two porch cameras are armed tonight.", topic: "porch", at: "2026-12-16T10:06:01.000Z" } };
+
+  // LIVE STREAMING: the member's echo rows and the composing turn — the
+  // stream breathes while it runs.
+  let state = emptyConversationState();
+  state = applyConversationEvent(state, USER_EVENT);
+  state = applyConversationEvent(state, token("Composing now for you…", "turn_sp"));
+  const live = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: state, conversations: [], degraded: null, onSend: () => {},
+  }));
+  assert.ok(spacingUser(live)?.includes(MESSAGE_SPACING_STYLE),
+    "the user message block measures 10px 0 in the live state");
+  assert.ok(elementTag(live, "pending-bubble")?.includes(MESSAGE_SPACING_STYLE),
+    "the streaming agent block measures 10px 0 (the live state of the same record)");
+
+  // SETTLE: the folded entries.
+  state = applyConversationEvent(state, AGENT_EVENT);
+  const settled = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: state, conversations: [], degraded: null, onSend: () => {},
+  }));
+  assert.ok(spacingUser(settled)?.includes(MESSAGE_SPACING_STYLE),
+    "the user message block measures 10px 0 at settle");
+  assert.ok(spacingAgent(settled)?.includes(MESSAGE_SPACING_STYLE),
+    "the agent message block measures 10px 0 at settle");
+
+  // HISTORY REPLAY: the same records read back from the one store.
+  const replayed = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: conversationFromEntriesPage(
+      { entries: [USER_EVENT.entry, AGENT_EVENT.entry], hasMore: false, session: { id: "default", label: null } }, "default",
+    ), conversations: [], degraded: null, onSend: () => {},
+  }));
+  assert.ok(spacingUser(replayed)?.includes(MESSAGE_SPACING_STYLE)
+    && spacingAgent(replayed)?.includes(MESSAGE_SPACING_STYLE),
+    "history replay measures the identical 10px 0 on both blocks");
+
+  // BOTH FORMS: the spacing of record is one constant — the value is not
+  // breakpoint-gated (same markup hydrates on both forms), pinned in the
+  // renderer beside the constant.
+  assert.ok(listSource.includes('style={{ margin: "10px 0" }}'),
+    "the spacing of record is the single 10px 0 constant in the renderer (source pin)");
+});
+
+test("rows-exclusion ac (PORCH-233 ac-2): tool activity rows carry NO added margin — the tight counted-rows presentation stands (the ruled walk-back: 'no extra margins needed for the tool calls')", async () => {
+  const { AgentChatSurface } = await paneSurface();
+  // Every row anatomy of record: the executed tool row, the refused row,
+  // and the live timeline rows — measured on their own elements.
+  const state = {
+    ...emptyConversationState(),
+    entries: [
+      { entry: JOBS_ROW_EVENT.entry },
+      { entry: REFUSAL_EVENT.entry },
+      { entry: {
+        id: "e_sp_tl", role: "agent", text: "On it.", topic: "general", at: "2026-12-16T10:04:00.000Z",
+        events: [
+          { type: "tool_call_start", tool: "job_schedule", at: "2026-12-16T10:03:50.000Z" },
+          { type: "tool_call_end", tool: "job_read", durationMs: 1500, at: "2026-12-16T10:03:52.000Z" },
+        ],
+      } },
+    ],
+  };
+  const html = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: state, conversations: [], degraded: null, onSend: () => {},
+  }));
+  for (const testId of ["tool-row", "tool-refusal-row", "turn-timeline"]) {
+    const tag = elementTag(html, testId);
+    assert.ok(tag, `the ${testId} element renders`);
+    assert.ok(!/style="/.test(tag ?? "") || !/margin/.test(tag ?? ""),
+      `the ${testId} row carries no margin at all — the spacing pass never touches rows (measured)`);
+  }
+  // The exclusion is pinned in the row renderer — the scope line of record.
+  assert.match(listSource, /SPACING EXCLUSION PIN/,
+    "the rows-exclusion is pinned in the row renderer (source pin)");
+});
+
+test("one-renderer ac (PORCH-233 ac-3): the same record measures identical spacing across states; the store stays byte-identical; the column laws ride untouched", async () => {
+  const { AgentChatSurface } = await paneSurface();
+  const RAW_TEXT = "Porch watch:\n\n| Room | Status |\n| --- | --- |\n| Porch | armed |";
+  const ENTRY = { id: "e_sp_1", role: "agent", text: RAW_TEXT, topic: "porch", at: "2026-12-16T10:05:00.000Z" };
+
+  // SETTLE and REPLAY: the identical record through the identical block
+  // element — the measured spacing is byte-identical markup.
+  const settledHtml = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: conversationFromEntriesPage(READ_PAGE([ENTRY]), CONVERSATION_DEFAULT_ID),
+    conversations: [], degraded: null, onSend: () => {},
+  }));
+  const replayedHtml = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: conversationFromEntriesPage(READ_PAGE([ENTRY]), CONVERSATION_DEFAULT_ID),
+    conversations: [], degraded: null, onSend: () => {},
+  }));
+  assert.equal(spacingAgent(settledHtml), spacingAgent(replayedHtml),
+    "one renderer composes the identical block element for settle and replay");
+  assert.ok(spacingAgent(settledHtml)?.includes(MESSAGE_SPACING_STYLE),
+    "the measured constant holds on the shared block element");
+
+  // STORE UNTOUCHED: the record is byte-identical through rendering.
+  assert.equal(READ_PAGE([ENTRY]).entries[0].text, RAW_TEXT, "the read carries the record byte-identical");
+  assert.equal(conversationFromEntriesPage(READ_PAGE([ENTRY]), CONVERSATION_DEFAULT_ID).entries.at(-1).entry.text,
+    RAW_TEXT, "the store record is byte-identical through rendering");
+
+  // COLUMN LAWS UNTOUCHED: the margin is vertical-only (the serialized
+  // `margin:10px 0` carries zero horizontal component) and the wide table
+  // still scrolls INSIDE its message block (overflow-x on the wrapper).
+  const WIDE = { id: "e_sp_2", role: "agent",
+    text: "| Room | Fixture | Status | Note |\n| --- | --- | --- | --- |\n| Porch | floodlight | off | bulbs replaced last week |",
+    topic: "porch", at: "2026-12-16T10:07:00.000Z" };
+  const wideHtml = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: conversationFromEntriesPage(READ_PAGE([WIDE]), CONVERSATION_DEFAULT_ID),
+    conversations: [], degraded: null, onSend: () => {},
+  }));
+  const blockTag = spacingAgent(wideHtml);
+  assert.ok(blockTag?.includes('style="margin:10px 0"'),
+    "the measured margin is exactly 10px 0 — vertical-only, no horizontal component (never widens the column)");
+  const at = wideHtml.indexOf('data-testid="chat-table"');
+  assert.ok(at > -1, "the wide table composes");
+  assert.match(wideHtml.slice(at, at + 400), /overflow-x:\s*auto/,
+    "the wide table still scrolls horizontally within the message block");
+  assert.ok(wideHtml.indexOf('data-testid="chat-table"') > wideHtml.indexOf('data-testid="agent-message-row"'),
+    "the table composes inside the message block — the column law rides unchanged");
 });
