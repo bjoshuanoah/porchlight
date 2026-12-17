@@ -177,7 +177,8 @@ test("ac-3: the projects panel renders the member's projects with their member-a
     loading: false, error: "", busy: null,
     onCreate: () => {}, onMoveConversation: () => {}, onOpenConversation: () => {},
     onStartConversation: () => {}, onReload: () => {},
-    // Sections minimize by default (PORCH-222 follow-up, Dec 16); this
+    // Project sections minimize by default (PORCH-222 follow-up, Dec 16);
+    // General expands by default (PORCH-231, the Dec 16 amendment) — this
     // anatomy assertions render ride the controlled expansion.
     expandedIds: ["memberproject_1", "general"],
   }));

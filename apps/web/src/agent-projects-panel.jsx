@@ -258,8 +258,11 @@ function AddConversationPicker({ conversations, membersOf, busy, onPick }) {
  * clickable conversation rows, and the section's workspace browser. A
  * drop target: dragging a conversation here re-files it through the ONE
  * audited membership move (projectId null for General = the unfiled
- * group). Sections minimize by default (Brian, Dec 16, live use:
- * "Projects should be minimized by default"): the chevron-titled header
+ * group). Project sections minimize by default (Brian, Dec 16, live
+ * use: "Projects should be minimized by default") while General — the
+ * member's standing home for fresh conversations — expands by default
+ * (Brian, Dec 16, live use: "On the projects tab, 'General' should not
+ * be minimized by default"): the chevron-titled header
  * toggles the body — rows, "+ conversation" affordance, browser — open
  * or closed; the expansion is the panel's controlled state so the
  * section the member is working in opens with it. The "+ conversation"
@@ -399,19 +402,38 @@ function activeSectionOf(activeId, rows, conversationRows) {
   return conversationRows.some((row) => row?.id === activeId) ? "general" : null;
 }
 
+/** The default expansion of record (the Dec 16 amendment, live use:
+ * "On the projects tab, 'General' should not be minimized by default"):
+ * the unfiled group (General) is open on every entry — it is the
+ * member's standing home for fresh conversations, so its rows,
+ * browser, and "+ conversation" CTA are visible without a toggle — and
+ * the ACTIVE conversation's project section opens alongside it (a
+ * "general" active section needs no companion entry; General is the
+ * open section when the member works there). A project section with no
+ * active conversation inside stays minimized — the shipped law. */
+function defaultExpanded(activeSectionKey) {
+  return activeSectionKey && activeSectionKey !== "general"
+    ? new Set(["general", activeSectionKey])
+    : new Set(["general"]);
+}
+
 /**
  * The combined projects + workspace panel of record. Refusals render
  * verbatim in the panel's error row; every write rides the section
  * callbacks the surface wires (all of them the audited membership move
- * or the create vertical). Sections minimize by default (Brian, Dec 16,
- * live use): "Projects should be minimized by default" — the expansion
- * is uncontrolled state seeded from the open conversation (the section
- * the member is working in opens with it; the highlight of record is
- * visible without hunting), resynced when the active conversation
- * changes; `expandedIds` overrides it (controlled, for deep-link and
- * render consumers). "+ conversation" starts a NEW conversation filed
- * into the section through the audited move — bottom of each project,
- * top of General.
+ * or the create vertical). Project sections minimize by default (Brian,
+ * Dec 16, live use: "Projects should be minimized by default") with the
+ * active conversation's section opening alongside; General expands by
+ * default on every entry (Brian, Dec 16, live use: "On the projects
+ * tab, 'General' should not be minimized by default" — the member's
+ * standing home for fresh conversations never ships collapsed) — the
+ * expansion is uncontrolled state seeded by that law (General always,
+ * with the section the member is working in opening alongside it; the
+ * highlight of record is visible without hunting), resynced when the
+ * active conversation changes; `expandedIds` overrides it (controlled,
+ * for deep-link and render consumers). "+ conversation" starts a NEW
+ * conversation filed into the section through the audited move — bottom
+ * of each project, top of General.
  */
 export function ProjectsPanel({ projects = null, conversations = [], mirror = null, loading = false, error = "", busy = null, onCreate = null, onMoveConversation = null, onOpenConversation = null, onStartConversation = null, onReload = null, onFileAction = null, activeId = null, expandedIds = null }) {
   const [creating, setCreating] = useState(false);
@@ -419,15 +441,18 @@ export function ProjectsPanel({ projects = null, conversations = [], mirror = nu
   const rows = Array.isArray(projects) ? projects : [];
   const conversationRows = Array.isArray(conversations) ? conversations : [];
 
-  // The minimized-by-default expansion state of record: keyed by section
-  // (String(project.id), or "general" for the unfiled group). Seeded with
-  // the ACTIVE conversation's section (the working context opens with
-  // the member); toggling is local; a controlled `expandedIds` carries
-  // its Set verbatim when provided.
+  // The expansion state of record (the Dec 16 amendment, live use: "On
+  // the projects tab, 'General' should not be minimized by default"):
+  // keyed by section (String(project.id), or "general" for the unfiled
+  // group). General is seeded OPEN on every entry (rows and the "
+  // conversation" CTA visible without a toggle); the ACTIVE
+  // conversation's project section opens alongside it (project sections
+  // keep the shipped minimize-by-default law); toggling is local; a
+  // controlled `expandedIds` carries its Set verbatim when provided.
   const activeSectionKey = activeSectionOf(activeId, rows, conversationRows);
-  const [expandedState, setExpandedState] = useState(() => new Set(activeSectionKey ? [activeSectionKey] : []));
+  const [expandedState, setExpandedState] = useState(() => defaultExpanded(activeSectionKey));
   useEffect(() => {
-    setExpandedState(new Set(activeSectionKey ? [activeSectionKey] : []));
+    setExpandedState(defaultExpanded(activeSectionKey));
   }, [activeSectionKey]);
   const expanded = Array.isArray(expandedIds) ? new Set(expandedIds.map(String)) : expandedState;
   const toggleSection = (key) => setExpandedState((prev) => {
