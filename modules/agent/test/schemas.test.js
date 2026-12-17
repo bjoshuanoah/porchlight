@@ -19,6 +19,11 @@ test("the InferenceProfile schema carries TS 2's schema of record", () => {
   assert.deepEqual(schema.properties.endpointRef.type, ["string", "null"], "endpointRef optional; native classes use the platform's own runtime");
   assert.equal(schema.properties.memberSelectable.type, "boolean", "memberSelectable: true|false (the availability gate; admin-flippable, audited)");
   assert.deepEqual(schema.properties.safetyFields.type, "object", "safetyFields (build-defined)");
+  assert.deepEqual(
+    schema.properties.capabilitySource.enum,
+    ["discovered", "hand"],
+    "capabilitySource (PORCH-251): the define-time declarations record where they came from — the probe's learning or the hand path",
+  );
 });
 
 test("the ProfileAssignment schema carries TS 2's schema of record", () => {
@@ -28,6 +33,12 @@ test("the ProfileAssignment schema carries TS 2's schema of record", () => {
   assert.equal(schema.properties.profileRef.type, "string", "profileRef rides the profile");
   assert.equal(schema.properties.assignedBy.type, "string");
   assert.equal(schema.properties.assignedAt.type, "string");
+});
+
+test("the inferenceEndpoint schema keeps the probe's last-known capability learning (PORCH-251)", () => {
+  const schema = agentModels.inferenceEndpoint;
+  assert.deepEqual(schema.properties.modelCapabilities.type, "object", "per-model learning rides the endpoint row of record");
+  assert.deepEqual(schema.properties.modelCapabilities.additionalProperties, { type: "array", items: { type: "string" } }, "each model's learning is the provider's own capability names — never a guess");
 });
 
 test("defined profiles live with provider class and model named; the write path enforces the schema", async () => {

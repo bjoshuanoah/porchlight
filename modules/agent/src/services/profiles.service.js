@@ -75,8 +75,11 @@ export class ProfileService {
    * never a URL with credentials; native classes use the platform's own
    * runtime and carry none), memberSelectable default true.
    */
-  async define({ actorDid, isAdmin, name, providerClass, modelId, endpointRef = null, memberSelectable = true, safetyFields = {}, visionInput = false } = {}) {
+  async define({ actorDid, isAdmin, name, providerClass, modelId, endpointRef = null, memberSelectable = true, safetyFields = {}, visionInput = false, capabilitySource = "hand" } = {}) {
     await requireAdmin({ actorDid, isAdmin, audit: this.audit, action: "profile-define" });
+    if (capabilitySource !== "discovered" && capabilitySource !== "hand") {
+      return fail("E_VALIDATION", `capabilitySource must be "discovered" or "hand".`);
+    }
     const trimmed = typeof name === "string" ? name.trim() : "";
     if (!trimmed) return fail("E_NAME_REQUIRED", "A profile needs a name.");
     if (!PROVIDER_CLASSES.includes(providerClass)) {
@@ -112,6 +115,11 @@ export class ProfileService {
       // the model's image-input support at definition; an undeclared profile
       // never receives reference-resolved media.
       visionInput: Boolean(visionInput),
+      // PORCH-251: where the define-time declarations came from —
+      // "discovered" (pre-filled from the probe's learning, reviewed at
+      // define time) or "hand" (the advanced path, or a model whose protocol
+      // reported nothing — honest zero, never guessed).
+      capabilitySource: capabilitySource === "discovered" ? "discovered" : "hand",
       createdAt: this.now(),
       createdBy: actorDid,
     };
@@ -119,7 +127,7 @@ export class ProfileService {
     await this.audit.record({
       type: "profile-defined",
       actorIdentityRef: actorDid,
-      detail: { profileId: profile._id, name: trimmed, providerClass, modelId: profile.modelId, memberSelectable: profile.memberSelectable, visionInput: profile.visionInput },
+      detail: { profileId: profile._id, name: trimmed, providerClass, modelId: profile.modelId, memberSelectable: profile.memberSelectable, visionInput: profile.visionInput, capabilitySource: profile.capabilitySource },
     });
     this.#publish({ type: "profile-changed", profileId: profile._id });
     return profile;

@@ -58,10 +58,20 @@ export function discoveryShape(result) {
   };
 }
 
+/** The capability learning the probe earned for a picked model (an empty or
+ * missing entry: the model's protocol revealed nothing learnable — honest
+ * zero, never guessed). */
+export function learnedCapabilities(candidate, modelId) {
+  const learned = candidate?.modelCapabilities?.[modelId];
+  return Array.isArray(learned) ? learned : [];
+}
+
 /** A picked candidate yields the define payload: provider class and model
  * from the discovered list, endpoint REFERENCE from the confirmed endpoint
- * (never the address), and the availability default. */
-export function candidatePayload({ name, candidate, modelId, memberSelectable = true, endpointRef, visionInput = false }) {
+ * (never the address), the availability default, and the declaration
+ * provenance — "discovered" when the define flow pre-filled from the probe's
+ * learning, "hand" otherwise (never guessed). */
+export function candidatePayload({ name, candidate, modelId, memberSelectable = true, endpointRef, visionInput = false, capabilitySource = "hand" }) {
   return {
     name,
     providerClass: candidate?.providerClass ?? "",
@@ -69,6 +79,7 @@ export function candidatePayload({ name, candidate, modelId, memberSelectable = 
     endpointRef: endpointRef ?? null,
     memberSelectable,
     visionInput: Boolean(visionInput),
+    capabilitySource: capabilitySource === "discovered" ? "discovered" : "hand",
   };
 }
 

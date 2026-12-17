@@ -139,6 +139,16 @@ export const agentModels = {
        * "can't take a look" answer instead — never silent, never invented.
        */
       visionInput: { type: "boolean" },
+      /**
+       * capabilitySource (PORCH-251): where the define-time capability
+       * declarations came from — "discovered" when the define flow pre-filled
+       * them from the probe's learning (the admin reviews and keeps or flips
+       * down at define time), "hand" otherwise (the advanced hand-entry path,
+       * or a model whose protocol reported nothing: the fields stay at the
+       * schema defaults, never guessed). The flip affordance on the profile
+       * row remains the review surface for both sources.
+       */
+      capabilitySource: { type: "string", enum: ["discovered", "hand"] },
       createdAt: { type: "string" },
       /** Actor DID of the admin who defined the profile. */
       createdBy: { type: "string" },
@@ -287,6 +297,17 @@ export const agentModels = {
       serviceIdentity: { type: ["string", "null"] },
       /** The last-known model list the endpoint enumerated. */
       models: { type: "array", items: { type: "string" } },
+      /**
+       * The last-known per-model capability learning the probe earned over
+       * the provider's own protocol (PORCH-251; Ollama-class POST /api/show
+       * `capabilities`, e.g. { "glm-5.3": ["completion", "vision"] }) —
+       * learned, never guessed: models whose protocol reveals nothing carry
+       * nothing.
+       */
+      modelCapabilities: {
+        type: "object",
+        additionalProperties: { type: "array", items: { type: "string" } },
+      },
       /** discovery | advanced | manual — how the row landed, explicitly labeled. */
       source: { type: "string" },
       /** Secrets handling reference — never record text. */

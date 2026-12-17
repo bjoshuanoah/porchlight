@@ -13,9 +13,11 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 
 import express from "express";
 
+import { defaultProbeService } from "../src/services/discovery.service.js";
 import { makeAgentHub, assertDenied } from "./helpers/fixture.js";
 
 const SERVICES = [
@@ -214,3 +216,106 @@ test("the REST vertical: discovery scan, endpoint confirm, agent naming, and the
     srv.close();
   }
 });
+
+// PORCH-251, ac-1: capability discovery — at probe time the probe
+// interrogates the provider-class protocol for what a discovered MODEL can
+// do, the learning rides every discovery result beside the model identity,
+// and a model whose protocol reveals nothing declares nothing (honest zero,
+// never guessed).
+
+const CAP_SERVICES = [
+  { providerClass: "local-server", serviceAddress: "http://127.0.0.1:11434", serviceIdentity: "Ollama on the deployment host", models: ["glm-5.3"], modelCapabilities: { "glm-5.3": ["completion", "vision"] } },
+  { providerClass: "openai-spec", serviceAddress: "http://127.0.0.1:1234", serviceIdentity: null, models: ["gpt-6-mini"] },
+];
+
+test("capability discovery: the probe learns what the provider's OWN protocol reports — and nothing it doesn't", async () => {
+  // A fake Ollama-class server answering its own protocol: /api/tags names
+  // two models; /api/show carries the server's own `capabilities` declaration
+  // for one and none for the other.
+  const seen = [];
+  const fake = createServer((req, res) => {
+    let raw = "";
+    req.on("data", (chunk) => { raw += chunk; });
+    req.on("end", () => {
+      seen.push({ path: req.url, method: req.method, model: raw ? JSON.parse(raw).model : null });
+      if (req.url === "/api/tags") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ models: [{ name: "glm-5.3" }, { name: "gemma4:e2b" }] }));
+      } else if (req.url === "/v1/models") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ data: [{ id: "gpt-6-mini" }] }));
+      } else if (req.url === "/api/show") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify(raw && JSON.parse(raw).model === "glm-5.3"
+          ? { family: "qwen4", capabilities: ["Completion", "vision"] }
+          : { family: "gemma3n" }));
+      } else {
+        res.writeHead(404).end();
+      }
+    });
+  });
+  await new Promise((resolve) => fake.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${fake.address().port}`;
+  try {
+    const verdict = await defaultProbeService({ providerClass: "local-server", serviceAddress: base, models: [] }, 500);
+    assert.equal(verdict.status, "alive");
+    assert.deepEqual(verdict.models, ["glm-5.3", "gemma4:e2b"]);
+    assert.deepEqual(
+      verdict.modelCapabilities,
+      { "glm-5.3": ["completion", "vision"] },
+      "the learning carries exactly what /api/show declared — the model whose protocol revealed nothing declares nothing (honest zero)",
+    );
+    assert.ok(
+      seen.some((row) => row.path === "/api/show" && row.model === "glm-5.3") && seen.some((row) => row.path === "/api/show" && row.model === "gemma4:e2b"),
+      "the learning interrogated each enumerated model over the provider's own protocol",
+    );
+
+    // OpenAI-spec: no per-model capability metadata at build — the class
+    // learns nothing (an empty learning, never an inference from a name).
+    const openai = await defaultProbeService({ providerClass: "openai-spec", serviceAddress: base, models: [] }, 500);
+    assert.equal(openai.status, "alive");
+    assert.deepEqual(openai.models, ["gpt-6-mini"]);
+    assert.deepEqual(openai.modelCapabilities, {}, "a class with no learnable capability metadata declares nothing");
+  } finally {
+    fake.close();
+  }
+});
+
+test("capability discovery: the learning rides every discovery result and lands the scan's audit row", async () => {
+  let alive = true;
+  const hub = makeAgentHub({
+    admins: ["did:porch:admin"],
+    discoverySeam: {
+      discoverServices: async () => CAP_SERVICES,
+      probeService: async (endpoint) => (alive
+        ? { status: "alive", models: endpoint.models ?? [], reason: null, modelCapabilities: { "glm-5.3": ["completion", "vision"] } }
+        : { status: "unreachable", models: endpoint.models ?? [], reason: `${endpoint.serviceAddress} did not answer the ${endpoint.providerClass} enumeration call.` }),
+    },
+  });
+  const saved = await hub.mod.discoveryService.saveCandidate({
+    actorDid: "did:porch:admin", isAdmin: true,
+    providerClass: "local-server", serviceAddress: "http://127.0.0.1:11434", serviceIdentity: "Ollama", models: ["glm-5.3"], source: "discovery",
+  });
+  assert.deepEqual(saved.modelCapabilities, { "glm-5.3": ["completion", "vision"] }, "the probe-earned learning persists on the endpoint row of record");
+
+  const scan = await hub.mod.discoveryService.scan({ actorDid: "did:porch:admin", isAdmin: true });
+  const ollama = scan.candidates.find((candidate) => candidate.providerClass === "local-server");
+  assert.deepEqual(ollama.modelCapabilities, { "glm-5.3": ["completion", "vision"] }, "the alive candidate carries exactly what this probe learned");
+  const native = scan.candidates.find((candidate) => candidate.providerClass === "native-mlx");
+  assert.deepEqual(native.modelCapabilities, {}, "native introspection at build reports nothing learnable — honest zero");
+  const trail = await hub.mod.auditService.list({ limit: 10 });
+  const scanRow = trail.rows.find((row) => row.type === "inference-discovery");
+  assert.equal(scanRow.detail.learnedCapabilityModels, 1, "the scan's audit row names what the learning covered (one deduped Ollama candidate)");
+  const discloseRow = trail.rows.find((row) => row.type === "endpoint-disclosed");
+  assert.equal(discloseRow.detail.learnedCapabilityModels, 1, "the disclosure's audit row names the learned models too");
+
+  // The unreachable state keeps the LAST-KNOWN learning beside the
+  // last-known model list — never silently cleared, never a fresh guess.
+  alive = false;
+  const degraded = await hub.mod.discoveryService.scan({ actorDid: "did:porch:admin", isAdmin: true });
+  const dead = degraded.unreachable.find((candidate) => candidate.endpointRef === saved._id);
+  assert.equal(dead.status, "unreachable");
+  assert.deepEqual(dead.modelCapabilities, { "glm-5.3": ["completion", "vision"] }, "the unreachable state keeps the last-known learning");
+  assert.deepEqual(dead.models, ["glm-5.3"], "the last-known model list stays too");
+});
+

@@ -21,7 +21,7 @@ import { renderToString } from "react-dom/server";
 
 import {
   PROVIDER_CLASSES, advancedFormReady, agentTypeLabel, assignmentPayload, assignmentTargetLabel,
-  candidatePayload, discoveryShape, memberModelChoiceVisible, memberStateCopy, narrowingPayload, profileFormReady, providerClassLabel,
+  candidatePayload, discoveryShape, learnedCapabilities, memberModelChoiceVisible, memberStateCopy, narrowingPayload, profileFormReady, providerClassLabel,
 } from "../src/agent-model.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -469,13 +469,13 @@ test("wire ac: every contract route rides request() with the exact path, method,
   await run("admin-profiles", actions.loadAdminProfiles(), { url: `${base}/profiles` });
   await run("define", actions.defineProfile({ name: "Kids", providerClass: "native-mlx", modelId: "gemma4:e2b-mlx", endpointRef: "" }), {
     method: "POST", url: `${base}/profiles`,
-    body: { name: "Kids", providerClass: "native-mlx", modelId: "gemma4:e2b-mlx", endpointRef: null, memberSelectable: true, visionInput: false },
+    body: { name: "Kids", providerClass: "native-mlx", modelId: "gemma4:e2b-mlx", endpointRef: null, memberSelectable: true, visionInput: false, capabilitySource: "hand" },
   });
   await run("flip", actions.setProfileAvailability("p_premium", false), { method: "PUT", url: `${base}/profiles/p_premium/availability`, body: { memberSelectable: false } });
   // PORCH-209: the vision declaration flip rides the same governance vertical.
   await run("define-vision", actions.defineProfile({ name: "Studio", providerClass: "local-server", modelId: "qwen4", endpointRef: "e_1", visionInput: true }), {
     method: "POST", url: `${base}/profiles`,
-    body: { name: "Studio", providerClass: "local-server", modelId: "qwen4", endpointRef: "e_1", memberSelectable: true, visionInput: true },
+    body: { name: "Studio", providerClass: "local-server", modelId: "qwen4", endpointRef: "e_1", memberSelectable: true, visionInput: true, capabilitySource: "hand" },
   });
   await run("vision-flip", actions.setProfileVision("p_qwen", true), { method: "PUT", url: `${base}/profiles/p_qwen/vision-input`, body: { visionInput: true } });
   await run("assignments", actions.loadAssignments(), { url: `${base}/assignments` });
@@ -568,7 +568,7 @@ test("wiring ac: the wire file carries the full contract of routes", () => {
 test("model ac: the discovery scan shapes candidates apart from degraded rows; the advanced path stays honest", () => {
   const result = {
     candidates: [
-      { providerClass: "local-server", serviceAddress: "http://127.0.0.1:11434", serviceIdentity: "Ollama", models: ["glm-5.3"], status: "alive", endpointRef: null },
+      { providerClass: "local-server", serviceAddress: "http://127.0.0.1:11434", serviceIdentity: "Ollama", models: ["glm-5.3"], modelCapabilities: { "glm-5.3": ["vision"] }, status: "alive", endpointRef: null },
       { providerClass: "openai-spec", serviceAddress: "http://127.0.0.1:1234", serviceIdentity: null, models: [], status: "alive", endpointRef: null },
     ],
     unreachable: [
@@ -588,9 +588,17 @@ test("model ac: the discovery scan shapes candidates apart from degraded rows; t
   // capability ships unusable) and carrying an explicit declaration through.
   assert.deepEqual(
     candidatePayload({ name: "Ollama GLM", candidate: shaped.candidates[0], modelId: "glm-5.3", endpointRef: "endpoint_9", memberSelectable: true }),
-    { name: "Ollama GLM", providerClass: "local-server", modelId: "glm-5.3", endpointRef: "endpoint_9", memberSelectable: true, visionInput: false },
+    { name: "Ollama GLM", providerClass: "local-server", modelId: "glm-5.3", endpointRef: "endpoint_9", memberSelectable: true, visionInput: false, capabilitySource: "hand" },
   );
   assert.equal(candidatePayload({ name: "Studio", candidate: shaped.candidates[0], modelId: "qwen4", endpointRef: "endpoint_9", visionInput: true }).visionInput, true);
+  // PORCH-251: the define payload records where the declarations came from —
+  // "discovered" (pre-filled from the probe's learning) or "hand" (default;
+  // the advanced path, or a model whose protocol revealed nothing).
+  assert.equal(candidatePayload({ name: "Studio", candidate: shaped.candidates[0], modelId: "glm-5.3", endpointRef: "endpoint_9", visionInput: true, capabilitySource: "discovered" }).capabilitySource, "discovered");
+  assert.equal(candidatePayload({ name: "Studio", candidate: shaped.candidates[0], modelId: "glm-5.3", endpointRef: "endpoint_9", capabilitySource: "guessed" }).capabilitySource, "hand", "an unknown provenance never masquerades as a discovery");
+  assert.deepEqual(learnedCapabilities(shaped.candidates[0], "glm-5.3"), ["vision"], "the learned capabilities a model was picked for ride the pick flow");
+  assert.deepEqual(learnedCapabilities(shaped.candidates[0], "not-listed"), [], "a model with no learned entry is an honest empty learning");
+  assert.deepEqual(learnedCapabilities(null, "glm-5.3"), [], "shaping never crashes on malformed candidates");
   // The advanced hand-entry path gates on the same field presence as before —
   // hub-side law stays hub-side; presence only here.
   assert.equal(advancedFormReady({ name: "Native", providerClass: "native-mlx", modelId: "gemma4:e2b-mlx" }), true);
