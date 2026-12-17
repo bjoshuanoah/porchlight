@@ -254,6 +254,14 @@ function TurnTimeline({ events }) {
  * as a HANDOFF ROW (the drafted text's preview and the compose-surface
  * affordance riding the row; the member's finger does the posting). */
 function ToolRow({ entry, onFileAction = null, onDraftAction = null }) {
+  // PORCH-233 (pair 14) SPACING EXCLUSION PIN (the ruled scope, Brian's
+  // walk-back: "no extra margins needed for the tool calls"): the message
+  // spacing pass of record (10px 0 on agent and user message blocks) never
+  // touches tool activity rows — every row anatomy below (the compact tool
+  // row, the refusal row, the file row, the handoff row) and the live
+  // TurnTimeline rows carry NO added margin; the tight counted-rows
+  // presentation stands. A spacing margin landing on any row is the
+  // defect class this exclusion retires.
   const delivery = workspaceDeliveryFile(entry);
   if (delivery) {
     return (
@@ -410,9 +418,18 @@ function MessageRow({ row, agent, showModelLine, onReply, onFileAction = null, o
     );
   }
   const isUser = entry.role === "user";
+  // PORCH-233 (pair 14): the message block's spacing of record — a 10px 0
+  // vertical margin on every agent and user message block (Brian's
+  // verified number), the same constant in all three render states (this
+  // block element carries settle and history replay; the live streaming
+  // state's block carries it on PendingBubble) and both forms (the value
+  // is not breakpoint-gated). Render-layer only: nothing in the store
+  // record moves, and the vertical-only margin never widens the message
+  // column (the wide-table scroll-inside-the-block law rides unchanged).
   return (
     <Box data-testid={isUser ? "user-message-row" : "agent-message-row"}
       onDoubleClick={onReply ? () => onReply(row) : undefined}
+      style={{ margin: "10px 0" }}
       sx={{ maxWidth: { xs: "90%", sm: "80%" }, alignSelf: isUser ? "flex-end" : "flex-start",
         display: "flex", flexDirection: "column", alignItems: isUser ? "flex-end" : "flex-start", width: "100%", minWidth: 0 }}>
       <TimestampLine at={entry.at ?? null} />
@@ -445,9 +462,13 @@ function pendingTextLength(pendings) {
  * (folded to one replacing notice, the reference's folding law). */
 function PendingBubble({ turn, conversation, agent }) {
   const thinking = Boolean(conversation?.thinking?.[turn.turnId]);
+  // PORCH-233 (pair 14): the live streaming state's agent message block
+  // carries the same 10px 0 spacing of record — one renderer's constant
+  // across all three states, not a per-state variant.
   const retries = Number(conversation?.retries?.[turn.turnId] ?? 0);
   return (
     <Box role="status" data-testid="pending-bubble"
+      style={{ margin: "10px 0" }}
       sx={{ maxWidth: { xs: "90%", sm: "80%" }, alignSelf: "flex-start", display: "flex", flexDirection: "column", alignItems: "flex-start", width: "100%", minWidth: 0 }}>
       <Typography variant="caption" color="text.secondary">{agent?.name ?? "Your agent"}</Typography>
       {thinking && !turn.text && retries === 0 && <Typography variant="body2" color="text.secondary">Thinking…</Typography>}
