@@ -249,7 +249,8 @@ test("PORCH-209 tool-sight: workspace_read on an image file returns the file's p
   const read = await hub.mod.toolRegistry.execute("workspace_read", { path: intake.file.path }, authority);
   assert.deepEqual(read.media, [{ mime: "image/png", imageBase64: TINY_PNG.toString("base64") }], "the pixels ride the result in the loop's media row shape");
   assert.equal(read.content, null);
-  assert.match(read.note, /pixels are attached to this turn as image content/);
+  assert.match(read.note, /Its pixels ride this turn only when your model accepts images/, "the honest conditional note of record — the claim rides only when the declaration gate delivers the pixels");
+  assert.doesNotMatch(read.note, /pixels are attached/, "the note never claims attached pixels unconditionally — on a non-vision profile the gate strips them and the claim would lie");
 });
 
 test("PORCH-209 tool-sight: a text file read is unchanged and a non-image binary keeps the parse note", async (t) => {

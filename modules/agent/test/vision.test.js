@@ -532,4 +532,14 @@ test("tool-sight: a non-vision profile's workspace image read hands no pixels an
   const system = turns[1].messages.map((row) => row.content).join("\n");
   assert.match(system, /cannot take a look|cannot receive images|Non-vision/i, "the plain can't-view direction rides the composition");
   assert.ok(!JSON.stringify(turns[1].messages).includes(TINY_PNG.toString("base64")), "the pixels reach neither the provider nor the composed prompt");
+
+  // PORCH-209 round 4: the read's own note never contradicts the gate. The
+  // note re-enters context as the tool row, so an unconditional "pixels are
+  // attached" claim (the live Dec 17 contradiction) would sit beside the
+  // can't-view direction and push the answer into reporting machinery lies.
+  const toolRow = turns[1].messages.find((row) => row.role === "tool");
+  assert.ok(toolRow, "the read's outcome re-enters the composition as the tool row");
+  assert.doesNotMatch(toolRow.content, /pixels are attached/, "the read's note never claims attached pixels the gate strips");
+  assert.match(toolRow.content, /only when your model accepts images/, "the note's conditional claim is exactly the fact the gate decides");
+  assert.match(toolRow.content, /cannot receive images|cannot take a look/, "the note's fallback line matches the directive's plain family-facing language");
 });
