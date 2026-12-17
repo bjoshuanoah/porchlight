@@ -469,10 +469,10 @@ export class AgentEntity {
 	 * the four-way evaluation on its cadence, the checkpoint audit on its
 	 * milestones, and the refresh leg of the summarization pipeline.
 	 *
-	 * @param {{ text: string, topic?: string, session?: string, maxToolTurns?: number, onToken?: (delta: string) => void, onTool?: (event: { tool: string, ok: boolean, error: string | null, entry: object }) => void, onSteer?: () => Promise<Array<string | { text: string }>>, onSteered?: (entry: object) => void, onEvent?: (event: object) => void, signal?: AbortSignal, notes?: string[], media?: { mime?: string, imageBase64: string, note?: string }[], trigger?: object }} input
+	 * @param {{ text: string, topic?: string, session?: string, maxToolTurns?: number, onToken?: (delta: string) => void, onTool?: (event: { tool: string, ok: boolean, error: string | null, entry: object }) => void, onSteer?: () => Promise<Array<string | { text: string }>>, onSteered?: (entry: object) => void, onEvent?: (event: object) => void, onUserEntry?: (entry: object) => void, signal?: AbortSignal, notes?: string[], media?: { mime?: string, imageBase64: string, note?: string }[], trigger?: object }} input
 	 * @returns {Promise<{ text: string, provenance: object, toolsUsed: string[], stopped?: boolean, stopReason?: string, capped?: boolean }>}
 	 */
-	async runTurn({ text, topic = null, session, maxToolTurns = DEFAULT_MAX_TOOL_TURNS, onToken, onTool, onAgentEntry, onSteer, onSteered, onEvent, signal, notes, media, trigger }) {
+	async runTurn({ text, topic = null, session, maxToolTurns = DEFAULT_MAX_TOOL_TURNS, onToken, onTool, onAgentEntry, onUserEntry, onSteer, onSteered, onEvent, signal, notes, media, trigger }) {
 		if ((text === undefined || text === null) && trigger == null) {
 			throw new TypeError("AgentEntity.runTurn: text required (or a structured trigger envelope)");
 		}
@@ -563,7 +563,13 @@ export class AgentEntity {
 		// appends the member's input as always.
 		const triggerNote = trigger != null ? triggerEnvelopeNote(trigger) : null;
 		if (trigger == null) {
-			await this.memory.append({ role: "user", text, topic: activeTopic, session: sid });
+			// PORCH-236: the appended user entry reports through the loop's
+			// observational seam (`onUserEntry`) — the hub surfaces it to the
+			// member from the append itself, so per-conversation parallel
+			// turns never need to guess which turn's first inference appended
+			// it (the seam carries the entry by value, exactly as appended).
+			const userEntry = await this.memory.append({ role: "user", text, topic: activeTopic, session: sid });
+			if (userEntry && typeof onUserEntry === "function") onUserEntry(userEntry);
 		}
 		const toolsUsed = [];
 		// PORCH-165 reopen (Dec 15, 2026): every agent entry reports as the

@@ -2140,7 +2140,7 @@ function App() {
     // the ONE app-scope stream. The REST message-send route carries no
     // member sends: this is the send transport of record.
     conversationSend: (message = {}) => conversationStreamRef.current?.sendConversation(message) ?? Promise.resolve(null),
-    conversationStop: () => conversationStreamRef.current?.stopTurn() ?? Promise.resolve(null),
+    conversationStop: (message = {}) => conversationStreamRef.current?.stopTurn(message) ?? Promise.resolve(null),
     // The member-chosen name is the nav label of record (the pane's write
     // path reports it; the standing read below covers the app boot).
     onAgentNamed: (agentName) => setAgentNavName(String(agentName ?? "").trim() || null),

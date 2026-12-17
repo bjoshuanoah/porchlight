@@ -38,7 +38,7 @@ import { AddUserPicker } from "./picker.jsx";
 // reads ride the same pure module — no parallel state, no second store.
 import {
   applyConversationEvent, conversationFromEntriesPage, conversationRowsAfterActivity,
-  conversationRowsAfterLabel, conversationsFromList, echoMessage, dropEcho, emptyConversationState, isProviderDegraded, prependConversationPage,
+  conversationRowsAfterLabel, conversationsFromList, echoMessage, dropEcho, emptyConversationState, foldConversationPage, isProviderDegraded, prependConversationPage,
   upsertConversationRow,
 } from "./agent-conversation.js";
 // PORCH-190: the workspace's pure half — the mirror projection, the
@@ -903,8 +903,16 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
   const deepLinkTopicRef = useRef(null);
   const [topicFocus, setTopicFocus] = useState(null);
   const [streamState, setStreamState] = useState(null);
+  // The stream connection fact of record, tracked by key (the reconnect
+  // fold below reacts to the false→true edge only — ac-5: reconnect
+  // resolves the store's current state, never a "resume").
+  const streamLiveRef = useRef(false);
   const [degraded, setDegraded] = useState(null);
-  const [sendBusy, setSendBusy] = useState(false);
+  // PORCH-236: the busy fact is PER CONVERSATION (the session ids with a
+  // send in flight) — conversation A's send-in-flight never shows
+  // conversation B's composer as responding, and every conversation's
+  // Stop addresses its own turn.
+  const [sendBusyFor, setSendBusyFor] = useState(() => new Set());
   const [paneError, setPaneError] = useState("");
   // The topics layer of record (PORCH-176, unchanged): the runtime's
   // topics re-read from the one store on arrival; the surface derives each
@@ -1519,7 +1527,28 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
           setUnreadIds((set) => (set.has(sid) ? set : new Set([...set, sid])));
         }
       },
-      onState: (state) => setStreamState(state),
+      onState: (state) => {
+        // PORCH-236 ac-5: the transport reconnecting is the store resolving,
+        // never a "resume" — work that settled while the socket was down
+        // folds in from the one store (deduped by id, the pending live turn
+        // preserved), so the landed view renders the store's current state
+        // and the live fan-out re-attaches to it. The fold reacts to the
+        // false→true connection edge only.
+        const wasLive = streamLiveRef.current;
+        streamLiveRef.current = Boolean(state?.established === true && state?.connected === true);
+        setStreamState(state);
+        if (streamLiveRef.current && !wasLive && selectedIdRef.current && typeof actions?.loadConversationEntries === "function") {
+          const reconnectedId = selectedIdRef.current;
+          void actions.loadConversationEntries(reconnectedId, {})
+            .then((page) => {
+              setConversation((st) => (st.sessionId === reconnectedId ? foldConversationPage(st, page, reconnectedId) : st));
+            })
+            .catch(() => {
+              // The fold never becomes an error surface: the stream's own
+              // arrivals keep composing and the next open re-reads.
+            });
+        }
+      },
     });
   }, [agent?.agentId, typeof actions?.subscribeConversation]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -1556,7 +1585,11 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
   // send consumes it (a refused send keeps it for the next one).
   const sendConversation = async (text, quote = null, payload = null) => {
     const attachment = attachmentPayloadOf(payload?.attachment ?? null);
-    setSendBusy(true);
+    // PORCH-236: the busy fact rides the SENT conversation (captured — the
+    // member may switch while the turn runs; the flag stays on the sent
+    // conversation until its ack), never the surface globally.
+    const sentSession = selectedIdRef.current ?? null;
+    setSendBusyFor((set) => (sentSession !== null && set.has(sentSession) ? set : new Set([...set, sentSession])));
     setConversation((state) => (state.sessionId === null || state.sessionId === selectedId ? echoMessage(state, text, null, quote) : state));
     try {
       // PORCH-194: the member's browser timezone rides every send (the
@@ -1587,15 +1620,17 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
         void reloadConversations().catch(() => {});
       }
     } finally {
-      setSendBusy(false);
+      setSendBusyFor((set) => new Set([...set].filter((id) => id !== sentSession || sentSession === null)));
     }
   };
 
-  // The stop control (PORCH-181's abort seam): a real stop — the loop
-  // aborts, the partial content is preserved and rendered honestly, and
-  // the stop's turn_end (reason "member") folds the still-empty bubble.
+  // The stop control (PORCH-181's abort seam; PORCH-236): a real stop — the
+  // loop aborts, the partial content is preserved and rendered honestly,
+  // and the stop's turn_end (reason "member") folds the still-empty
+  // bubble. The stop names the OPEN conversation's session: parallel
+  // conversations stop their own turns, never each other's.
   const stopConversation = () => {
-    void actions.conversationStop?.();
+    void actions.conversationStop?.({ session: selectedIdRef.current ?? null });
   };
 
   // The member renames the conversation of record (PORCH-172): the label
@@ -1791,7 +1826,7 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
       degraded={degraded}
       paneError={paneError}
       profilesCount={profilesCount}
-      sendBusy={sendBusy}
+      sendBusy={selectedId !== null && sendBusyFor.has(selectedId)}
       pendingSteers={pendingSteers}
       unreadIds={unreadIds}
       respondingIds={respondingIds}

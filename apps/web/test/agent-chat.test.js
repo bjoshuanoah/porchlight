@@ -1013,6 +1013,62 @@ test("sessions ac (PORCH-172 ac-4): the long history serves windowed — the pag
   assert.equal(prependConversationPage(merged, { entries: [], hasMore: true }, "s000042-abc"), merged, "another conversation's page changes nothing here");
 });
 
+test("reconnect fold ac (PORCH-236 ac-5): the store resolves over the re-attach — settled work folds in, the in-flight turn carries, nothing duplicates, another conversation's page never touches", async () => {
+  const { emptyConversationState, echoMessage, applyConversationEvent, foldConversationPage } = await import("../src/agent-conversation.js");
+  // The pane was live on "default", the member's echo outstanding (the
+  // turn had not yet reached its first inference when the socket died),
+  // and one live turn streaming when the connection dropped.
+  let state = emptyConversationState();
+  state = applyConversationEvent({ ...state, sessionId: "default" }, {
+    type: "conversation.entry",
+    session: "default",
+    entry: { id: "e1", role: "user", text: "earlier settled words", topic: "porch", session: "default", at: "2026-12-16T10:00:00.000Z" },
+  });
+  state = echoMessage(state, "the still-unsettled echo");
+
+  // The live turn's composing state at severance: tokens streamed into the
+  // pending bubble, the thinking marker riding, the provenance association
+  // of the settled prior turn.
+  state = applyConversationEvent(state, { type: "conversation.thinking", session: "default", turnId: "turn_live" });
+  state = applyConversationEvent(state, { type: "conversation.token", session: "default", turnId: "turn_live", delta: "partial " });
+  state = applyConversationEvent(state, { type: "conversation.token", session: "default", turnId: "settled_prev", delta: "prior turn stream" });
+
+  // The store resolves: the fresh page carries the settled rows (including
+  // rows the live wire already delivered — deduped) and nothing live was
+  // in the store yet besides the user entry.
+  const page = {
+    entries: [
+      { id: "e1", role: "user", text: "earlier settled words", topic: "porch", session: "default", at: "2026-12-16T10:00:00.000Z" },
+      { id: "e2", role: "agent", text: "settled while away", topic: "porch", session: "default", at: "2026-12-16T10:00:05.000Z" },
+    ],
+    hasMore: false,
+    session: { id: "default", label: "Porch lights" },
+  };
+  const folded = foldConversationPage(state, page, "default");
+  assert.deepEqual(
+    folded.entries.map((row) => row.entry.id),
+    ["e1", "e2", state.entries[1].entry.id],
+    "the store's rows lead, the still-unsettled echo rides after — exactly once each",
+  );
+  assert.deepEqual(folded.entries.map((row) => row.entry.text), ["earlier settled words", "settled while away", "the still-unsettled echo"]);
+  assert.equal(folded.label, "Porch lights", "the conversation's label rides the resolved page");
+  assert.equal(folded.hasMore, false);
+  // The in-flight turn state carries untouched — the fold is the store
+  // resolving, never a reset of the composing turn.
+  assert.deepEqual(folded.pending, state.pending, "the live streamed partial survived the fold");
+  assert.deepEqual(folded.pendingOrder, state.pendingOrder);
+  assert.deepEqual(folded.thinking, state.thinking, "the composing marker survived the fold");
+  assert.deepEqual(folded.provenanceByTurn, state.provenanceByTurn);
+  // Idempotent: the same page folds again to the same state (the wire may
+  // re-resolve), and another conversation's page changes nothing here.
+  assert.equal(foldConversationPage(folded, page, "default"), folded, "an identical re-resolution folds nothing");
+  assert.equal(foldConversationPage(state, { entries: [], hasMore: false, session: { id: "second-room" } }, "default"), state, "another conversation's page changes nothing here");
+  // The live turn continues composing onto the folded view — the next
+  // arrival folds in cleanly (nothing stopped, nothing resumed).
+  const continuing = applyConversationEvent(folded, { type: "conversation.token", session: "default", turnId: "turn_live", delta: "more" });
+  assert.equal(continuing.pending.turn_live, "partial more");
+});
+
 test("sessions ac (PORCH-172 ac-1): the surface mounts the conversations list on the member's named agent — one stream, no store invented", async () => {
   const { MemberAgentEntry, ConversationSidebar } = await paneSurface();
   const entry = renderToString(React.createElement(MemberAgentEntry, {
@@ -1142,6 +1198,11 @@ test("porch-181 ac: the transport handle carries the socket plane — send (stee
   const stopAck = await handle.stopTurn();
   assert.deepEqual(stopAck, { ok: true });
   assert.deepEqual(stops[0], { token: "t_send" }, "the stop carries the current credential");
+  // PORCH-236: the conversation of record rides the stop when the caller
+  // names it — parallel conversations stop their own turns.
+  const stopSessionAck = await handle.stopTurn({ session: "second-room-id" });
+  assert.deepEqual(stopSessionAck, { ok: true });
+  assert.deepEqual(stops[1], { token: "t_send", session: "second-room-id" }, "the named conversation rides the stop transport");
   handle.close();
 });
 
@@ -1161,7 +1222,7 @@ test("porch-182 ac (composer): Enter-to-send, the Send-to-Stop morph at the live
   assert.ok(queued.includes("add-context-pending") && queued.includes("and the garage"),
     "a queued steer renders as pending context until its entry confirms");
   // The abort + steering seams ride the surface wiring:
-  assert.match(agentSource, /actions\.conversationStop\?\.\(\)/, "the Stop control rides the live-loop's abort seam");
+  assert.match(agentSource, /actions\.conversationStop\?\.\(\{ session: selectedIdRef\.current \?\? null \}\)/, "the Stop control rides the live-loop's abort seam and names its conversation (PORCH-236)");
   assert.match(agentSource, /ack\?\.steered/, "the steer fact queues the member's context row");
 });
 

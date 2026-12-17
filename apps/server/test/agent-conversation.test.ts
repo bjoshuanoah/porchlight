@@ -314,9 +314,11 @@ test("the socket round-trip (PORCH-181): agent gating, the turn's envelopes, the
   assert.deepEqual(sent, { ok: true }, "the send ack carries no settled turn — no user entry, no answer, no provenance, no toolsUsed");
   const rows = await channel.received(8);
   const types = rows.map((row) => row.type);
+  // PORCH-236: the user's entry rides the loop's append itself (the
+  // observational onUserEntry seam) — before the round's composing state.
   assert.deepEqual(types.slice(0, 8), [
-    "conversation.thinking",
     "conversation.entry",
+    "conversation.thinking",
     "conversation.token",
     "conversation.token",
     "conversation.token",
@@ -324,7 +326,7 @@ test("the socket round-trip (PORCH-181): agent gating, the turn's envelopes, the
     "conversation.entry",
     "conversation.state",
   ]);
-  const userEvent = rows[1];
+  const userEvent = rows[0];
   assert.equal(userEvent.did, owner.did, "the did key is the member's own (client routing only)");
   assert.equal((userEvent.entry as Json).role, "user");
   assert.equal((userEvent.entry as Json).text, "hi there");
@@ -468,13 +470,14 @@ test("socket conversation:subscribe rides the device-bound identity plane: envel
   const sentAck = await sendTurn(secondSession, owner.token, "hi again");
   assert.deepEqual(sentAck, { ok: true });
 
-  // The second session receives the exact fan-out: thinking → user entry →
-  // token deltas → turn_end → agent entry → provenance state.
+  // The second session receives the exact fan-out: user entry (the loop's
+  // append, PORCH-236) → thinking → token deltas → turn_end → agent entry
+  // → provenance state.
   const rows = await secondSession.received(8);
   const types = rows.map((row) => row.type);
   assert.deepEqual(types.slice(0, 8), [
-    "conversation.thinking",
     "conversation.entry",
+    "conversation.thinking",
     "conversation.token",
     "conversation.token",
     "conversation.token",
@@ -482,7 +485,7 @@ test("socket conversation:subscribe rides the device-bound identity plane: envel
     "conversation.entry",
     "conversation.state",
   ]);
-  const userEvent = rows[1] as Json;
+  const userEvent = rows[0] as Json;
   assert.equal(userEvent.did, owner.did, "the did key is the member's own (client routing only)");
   assert.equal((userEvent.entry as Json).role, "user");
   const tokenRows = rows.slice(2, 5) as Json[];
@@ -1000,4 +1003,240 @@ test("the deep-link pointers ride the REST entries route (PORCH-235): session an
   // The address bar's law, asserted at the boundary: the carried values
   // are the records' own ids; no DID and no member key rides the read.
   assert.equal(JSON.stringify(scoped.body).includes("did:porch"), false, "no DID rides the deep-link read's payload");
+});
+
+/**
+ * A provider whose held rounds (per the conversation-scoped predicate)
+ * open FIFO gates: each test released via releaseRound()/releaseAll().
+ * The settle path's own machinery (the first-exchange naming call, the
+ * drift pipeline) re-enters the provider, so tests release ALL held
+ * rounds wherever an ack must flow.
+ */
+function heldProvider(holdPredicate: ((messages: Array<{ content?: unknown }>) => boolean) | null = null) {
+  const holds: Array<PromiseWithResolvers<void>> = [];
+  const started = Promise.withResolvers<void>();
+  const holdThis = (request: unknown) => {
+    if (!holdPredicate) return true;
+    const messages = (request as { messages?: Array<{ content?: unknown }> }).messages ?? [];
+    return holdPredicate(messages);
+  };
+  const provider = {
+    name: "held-p236",
+    providerClass: "local-server",
+    complete: async (request: { onToken?: (delta: string) => void; modelId?: string }) => {
+      request.onToken?.("Held");
+      if (!holdThis(request)) {
+        return { text: "Held answer settled", modelId: request.modelId };
+      }
+      started.resolve();
+      const gate = Promise.withResolvers<void>();
+      holds.push(gate);
+      await gate.promise;
+      return { text: "Held answer settled", modelId: request.modelId };
+    },
+  };
+  return {
+    provider,
+    started: started.promise,
+    release: () => holds.shift()?.resolve(),
+    releaseAll: () => {
+      while (holds.length > 0) holds.shift()?.resolve();
+    },
+  };
+}
+
+/** The conversation-scoped hold: only conversation A's opening words hold their turn. */
+function holdsConversationAText(messages: Array<{ content?: unknown }>): boolean {
+  return messages.some((m) => typeof m?.content === "string" && m.content.includes("porch A hello"))
+    || messages.some((m) => typeof m?.content === "string" && m.content.includes("hold this work open"));
+}
+
+/** The member's named agent + assigned profile, the turn configuration chain every conversation turn rides. */
+async function memberConversationConfiguration(hub: ConversationHub, owner: { token: string }, providerName = "local-server"): Promise<void> {
+  await api(hub, "/agent/me/agent", { method: "POST", token: owner.token, body: { name: "Jarvis" } });
+  const profile = await api(hub, "/agent/profiles", {
+    method: "POST",
+    token: owner.token,
+    body: { name: "Family GLM", providerClass: providerName, modelId: "glm-5.3", endpointRef: SECRET_REF },
+  });
+  assert.equal(profile.status, 200);
+  const profileId = ((profile.body.profile ?? profile.body) as Json)._id as string;
+  await api(hub, "/agent/assignments", {
+    method: "POST",
+    token: owner.token,
+    body: { target: { agentType: "household-member" }, profileId },
+  });
+}
+
+test("socket parallel turns (PORCH-236): conversation B's turn proceeds on its own connection while conversation A holds — one socket plane, each turn's envelopes name their conversation", async (t) => {
+  const scripted = heldProvider(holdsConversationAText);
+  const hub = conversationHub({ memberKvBackend: memoryKvBackend(), agentInferenceProviders: { "local-server": scripted.provider } });
+  t.after(hub.close);
+  const owner = await identitySession(hub, homePair("p236-owner-1"));
+  await memberConversationConfiguration(hub, owner);
+
+  const channel = await openConversationChannel(hub, owner.token, t);
+  // Conversation B: a second real conversation on the member's stream.
+  const created = await api(hub, "/agent/me/conversations", { method: "POST", token: owner.token, body: {} });
+  assert.equal(created.status, 200);
+  const secondId = ((created.body.conversation ?? {}) as Json).id as string;
+  assert.ok(secondId && secondId !== "default", "conversation B is its own record");
+
+  // Conversation A (default) holds at its first inference round. The send
+  // ack rides the SETTLE (the ack is the acceptance fact at most, but the
+  // gateway emits it when the turn completes) — the held turn's ack is
+  // awaited after its release below, never here.
+  const ackA = sendTurn(channel, owner.token, "porch A hello");
+  await scripted.started;
+  // The plane stayed alive with the hold: a bogus credential still refuses
+  // promptly (the transport is not the execution gate).
+  await new Promise<Json>((resolve) => {
+    channel.socket.emit("conversation:send", { token: "bogus-token", text: "probe" }, (ack2: Json) => {
+      assert.equal(ack2.ok, false, "a bogus credential still refuses while a turn holds");
+      resolve(ack2);
+    });
+  });
+
+  // Conversation B composes and sends while A holds: B's send is its own
+  // turn — immediately accepted, never a steer, never queued behind A.
+  const ackB = await sendTurn(channel, owner.token, "porch B hello", secondId);
+  assert.equal((ackB as Json).ok, true, "B's send accepted as its own parallel turn");
+  assert.equal((ackB as Json).steered, undefined, "B's send is never a steer into A's live turn");
+
+  // B settles while A still holds.
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  const historyB = await api(hub, `/agent/me/conversations/${secondId}/entries`, { token: owner.token });
+  assert.equal(historyB.status, 200);
+  assert.ok(
+    (historyB.body.entries as Json[]).some((entry) => entry.role === "agent" && entry.text === "Held answer settled"),
+    "B's answer settled in B's record while A still runs",
+  );
+  // The settle machinery's own provider rounds (the first-exchange naming)
+  // ride the same plane — all held rounds release together here.
+  scripted.releaseAll();
+  const settledAckA = await ackA;
+  assert.deepEqual(settledAckA, { ok: true }, "A's turn settled on its own connection and its ack rode the settle");
+  // The severed-socket law's positive half rides the parallel plane: the
+  // settle rode the fan-out when it landed; both turns' envelopes named
+  // their conversation of record, and neither turn's words rode the
+  // other's envelopes.
+  for (const envelope of channel.envelopes) {
+    if (envelope.type === "conversation.topic" && envelope.session === null) continue;
+    assert.equal(typeof envelope.session, "string", `the turn envelope (${String(envelope.type)}) names its conversation`);
+  }
+  const aEnvelopes = channel.envelopes.filter((row) => row.session === "default");
+  const bEnvelopes = channel.envelopes.filter((row) => row.session === secondId);
+  assert.ok(aEnvelopes.length > 0 && bEnvelopes.length > 0, "both conversations' turns rode the one channel, keyed by conversation");
+  assert.equal(
+    aEnvelopes.some((row) => JSON.stringify(row).includes("porch B hello")) || bEnvelopes.some((row) => JSON.stringify(row).includes("porch A hello")),
+    false,
+    "no cross-conversation bleed: neither turn's words rode the other's envelopes",
+  );
+});
+
+test("socket severed mid-turn (PORCH-236): the agent keeps working and completes hub-side — reconnect finds the settled answer in the store, once", async (t) => {
+  const scripted = heldProvider();
+  const hub = conversationHub({ memberKvBackend: memoryKvBackend(), agentInferenceProviders: { "local-server": scripted.provider } });
+  t.after(hub.close);
+  const owner = await identitySession(hub, homePair("p236-owner-2"));
+  await memberConversationConfiguration(hub, owner);
+
+  const channel = await openConversationChannel(hub, owner.token, t);
+  // The send's ack rides the settle — and THIS socket dies first: the ack
+  // (and the settle envelopes) are lost to the severed socket, never to
+  // the store.
+  void sendTurn(channel, owner.token, "hold this work open");
+  await scripted.started;
+
+  // The socket connection SEVERS (network drop, client gone) mid-turn:
+  // the client is gone; the hub's channel unsubscribes (the only thing a
+  // disconnect handler does).
+  channel.socket.disconnect();
+  await new Promise((resolve) => setTimeout(resolve, 80));
+
+  // The work completes hub-side with the client absent: no disconnect
+  // handler pauses, suspends, or cancels the loop; no reconnect is
+  // required for the work to proceed. (The settle machinery's own provider
+  // rounds release alongside the turn — the turn itself never gates on
+  // them.)
+  scripted.releaseAll();
+  for (let waited = 0; waited < 100; waited++) {
+    const history = await api(hub, "/agent/me/conversation", { token: owner.token });
+    const roles = ((history.body.entries ?? []) as Json[]).map((entry) => entry.role);
+    if (roles.includes("agent")) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  const settled = await api(hub, "/agent/me/conversation", { token: owner.token });
+  assert.equal(settled.status, 200);
+  const settledRoles = ((settled.body.entries ?? []) as Json[]).map((entry) => entry.role);
+  assert.deepEqual(settledRoles, ["user", "agent"], "the severed socket never stopped the turn: the settled answer landed in the store");
+  const agentRow = ((settled.body.entries ?? []) as Json[]).find((entry) => entry.role === "agent") as Json;
+  assert.equal(agentRow.text, "Held answer settled", "the work completed exactly as the ruling demands");
+
+  // Reconnection resolves the store's current state: the member lands in
+  // the conversation's current record (never a "resume"), and the store's
+  // record is the settled turn — no duplicated messages or artifacts.
+  const reconnect = await openConversationChannel(hub, owner.token, t);
+  const history = await api(hub, `/agent/me/conversations/default/entries`, { token: owner.token });
+  assert.equal(history.status, 200);
+  assert.deepEqual(
+    (history.body.entries as Json[]).map((entry) => [entry.role, entry.text]),
+    [["user", "hold this work open"], ["agent", "Held answer settled"]],
+    "the reconnect's store read is exactly the settled turn, nothing duplicated",
+  );
+  reconnect.socket.disconnect();
+});
+
+test("socket stop names its conversation (PORCH-236): the open conversation's stop stops its own turn, another conversation's stop stops nothing", async (t) => {
+  const scripted = heldProvider();
+  const hub = conversationHub({ memberKvBackend: memoryKvBackend(), agentInferenceProviders: { "local-server": scripted.provider } });
+  t.after(hub.close);
+  const owner = await identitySession(hub, homePair("p236-owner-3"));
+  await memberConversationConfiguration(hub, owner);
+
+  const channel = await openConversationChannel(hub, owner.token, t);
+  const created = await api(hub, "/agent/me/conversations", { method: "POST", token: owner.token, body: {} });
+  const secondId = ((created.body.conversation ?? {}) as Json).id as string;
+  const ackA = sendTurn(channel, owner.token, "porch A hello");
+  await scripted.started;
+
+  // A stop for conversation B (idle) stops nothing — A keeps running.
+  const idleStop = await new Promise<Json>((resolve) => {
+    channel.socket.emit("conversation:stop", { token: owner.token, session: secondId }, (ack: Json) => resolve(ack));
+  });
+  assert.deepEqual(idleStop, { ok: true }, "the stop acks (the ack carries no turn facts)");
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  const stillRunning = await api(hub, "/agent/me/conversations/default/entries", { token: owner.token });
+  assert.equal(
+    (stillRunning.body.entries as Json[]).some((entry) => entry.role === "agent"),
+    false,
+    "another conversation's stop never touched A's live turn",
+  );
+
+  // The stop that names ITS conversation stops it — the turn_end
+  // (reason member) rides the fan-out naming A's conversation.
+  await new Promise<Json>((resolve) => {
+    channel.socket.emit("conversation:stop", { token: owner.token, session: "default" }, (ack: Json) => resolve(ack));
+  });
+  // The turn's own hold releases here; the settle machinery's own provider
+  // round (the first-exchange naming) re-enters after the abort settles and
+  // releases with the second sweep before the ack must flow.
+  scripted.release();
+  // The turn_end lands hub-side the moment the abort settles; the channel
+  // awaits its own arrival (integration e2e against the real gateway — no
+  // deterministic clock controls the transport latency).
+  for (let waited = 0; waited < 100 && !channel.envelopes.some((row) => row.type === "conversation.turn_end"); waited++) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  const turnEnd = channel.envelopes.find((row) => row.type === "conversation.turn_end") as Json | undefined;
+  assert.ok(turnEnd, "the stop's turn_end rode the fan-out");
+  assert.equal(turnEnd?.reason, "member", "the honest stop named its reason");
+  assert.equal(turnEnd?.session, "default", "the stop's turn_end keyed to A's conversation");
+  // The settle machinery's own provider round (the first-exchange naming)
+  // re-enters after the abort settles — the sweep frees it so the ack can
+  // flow.
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  scripted.releaseAll();
+  const settledAckA = await ackA;
+  assert.deepEqual(settledAckA, { ok: true }, "the aborted turn settled and its send ack rode the settle");
 });

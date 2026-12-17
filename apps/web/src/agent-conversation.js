@@ -230,6 +230,53 @@ export function prependConversationPage(state, page, sessionId) {
   };
 }
 
+/**
+ * PORCH-236 ac-5: the reconnect fold — the re-attached wire resolves the
+ * one store's current state, never a "resume" (nothing stopped, so nothing
+ * resumes). The fresh page's rows and the pane's live rows merge deduped
+ * by entry id (a row the page already carries stays once; a live row the
+ * read raced arrives once), the order stays the store's own id order, and
+ * the IN-FLIGHT turn state carries untouched — the pending streams, the
+ * thinking markers, the provenance associations, and the retry counts all
+ * ride, so the turn's live composition continues on the folded view. A
+ * page for another conversation returns the state unchanged (the routing
+ * law the envelopes carry).
+ */
+export function foldConversationPage(state, page, sessionId) {
+  if (state.sessionId !== (sessionId ?? null)) return state;
+  const loaded = conversationFromEntriesPage(page, sessionId);
+  const pageIds = new Set(loaded.entries.map((row) => row.entry.id));
+  const stateIds = new Set(state.entries.map((row) => row.entry.id).filter((id) => typeof id === "string"));
+  const carried = [];
+  for (const row of state.entries) {
+    const id = row.entry?.id;
+    if (typeof id === "string" && pageIds.has(id)) continue;
+    if (typeof id === "string") stateIds.add(id);
+    carried.push(row);
+  }
+  const entries = [...carried, ...loaded.entries].sort((a, b) => String(a.entry.id).localeCompare(String(b.entry.id)));
+  // Idempotent: an identical re-resolution folds nothing (the fold is
+  // copy-on-write, like every intake here).
+  const same = entries.length === state.entries.length
+    && entries.every((row, index) => JSON.stringify(row) === JSON.stringify(state.entries[index]))
+    && Boolean(page?.hasMore) === state.hasMore
+    && (loaded.label ?? null) === (state.label ?? null);
+  if (same) return state;
+  return {
+    ...state,
+    entries,
+    ...(loaded.label ?? null) !== null ? { label: loaded.label } : {},
+    hasMore: Boolean(page?.hasMore),
+    // The in-flight live turn state rides untouched: the fold is the store
+    // resolving, never a reset of the composing turn.
+    pending: state.pending,
+    pendingOrder: state.pendingOrder,
+    provenanceByTurn: state.provenanceByTurn,
+    thinking: state.thinking,
+    retries: state.retries,
+  };
+}
+
 function rowEntry(entry, extras = null) {
   return {
     id: entry.id, role: entry.role, text: typeof entry.text === "string" ? entry.text : "",
