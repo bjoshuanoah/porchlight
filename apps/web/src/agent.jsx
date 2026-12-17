@@ -44,7 +44,7 @@ import {
 // PORCH-190: the workspace's pure half — the mirror projection, the
 // intake attachment of record, and the delivered-file rows' payload ride
 // this module; the surfaces render its projections.
-import { attachmentFromIntake, attachmentPayloadOf, isHtmlFamilyOf } from "./agent-workspace.js";
+import { attachmentFromIntake, attachmentPayloadOf, envelopePulseOf, entriesAfterEnvelope, isHtmlFamilyOf } from "./agent-workspace.js";
 // PORCH-234: the left panel tab's own derivation — the deep-link echo and
 // the member's own selection choreography (the first click navigates).
 import { panelTabOfProps, propsKeyOf, propsKeyOfTab } from "./agent-panel-tabs.js";
@@ -948,6 +948,15 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
   // pending attachment the NEXT send composes, its upload's busy fact, and
   // a refusal's plain language near the composer).
   const [workspaceEntries, setWorkspaceEntries] = useState(null);
+  // PORCH-248: the socket-driven live tree applies its envelopes IN PLACE —
+  // the ref is the authoritative read the apply composes from (never a
+  // poll, never a full refetch), the pulse carries the affected rows to
+  // the panel's animation, and the stream-live fact gates the fallback
+  // full read (only when no stream ever delivered the change).
+  const workspaceEntriesRef = useRef(null);
+  const [workspacePulse, setWorkspacePulse] = useState(null);
+  const workspacePulseSeqRef = useRef(0);
+  const workspaceStreamLiveRef = useRef(false);
   const [workspaceLoading, setWorkspaceLoading] = useState(false);
   const [workspaceError, setWorkspaceError] = useState("");
   const [workspaceAttachment, setWorkspaceAttachment] = useState(null);
@@ -999,7 +1008,9 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
     setWorkspaceLoading(true);
     try {
       const read = await actions.loadWorkspaceTree();
-      setWorkspaceEntries(Array.isArray(read?.entries) ? read.entries : []);
+      const entries = Array.isArray(read?.entries) ? read.entries : [];
+      workspaceEntriesRef.current = entries;
+      setWorkspaceEntries(entries);
     } catch (failure) {
       setWorkspaceError(messageOf(failure));
     } finally {
@@ -1091,22 +1102,44 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
     });
   }, [agent?.agentId, typeof actions?.subscribeJobs]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // PORCH-202: the workspace panel's live updates of record — the
-  // workspace stream's change envelopes re-read the project mirror (the
-  // browser renders files grouped under their projects; the hub's
-  // mirror read is the ONE projection of record) and the change renders in
-  // place. NO member is ever instructed to refresh; a re-established
-  // stream re-reads once so nothing missed while the socket was down sits
-  // unseen.
+  // ─────────────── PORCH-202 → PORCH-248: the workspace panel's live updates ───────────────
+  // The animated-tree ruling of record (Brian, Dec 17, 2026: "animate file
+  // addition/removal/moving. that way it's not jerky."): the workspace
+  // stream's change envelopes apply IN PLACE through the pure projection —
+  // the tree updates at the affected node on the event, never a poll,
+  // never a full refetch — and the pulse carries the affected rows to the
+  // browser, which settles arrivals and fades departures (reduced motion
+  // renders instantly; a re-established stream re-reads once so nothing
+  // missed while the socket was down sits unseen).
   useEffect(() => {
     if (typeof actions?.subscribeWorkspace !== "function") return undefined;
     return actions.subscribeWorkspace({
       onEvent: (envelope) => {
         if (envelope?.type !== "workspace.change") return;
-        void reloadWorkspaceTree().catch(() => {});
+        const current = workspaceEntriesRef.current;
+        if (!Array.isArray(current)) return; // the landing read composes the first tree
+        const applied = entriesAfterEnvelope(current, envelope);
+        if (!applied.changed) return;
+        workspaceEntriesRef.current = applied.entries;
+        setWorkspaceEntries(applied.entries);
+        const pulse = envelopePulseOf(envelope);
+        setWorkspacePulse({
+          key: `evt-${++workspacePulseSeqRef.current}`,
+          arrived: pulse.arrived ?? [],
+          left: pulse.left ?? [],
+          // The ghost rows carry the pre-change row facts (the fading
+          // presentation renders the real thing that left, nothing guessed).
+          ghosts: (pulse.left ?? []).map((path) => {
+            const row = current.find((entry) => entry?.path === path);
+            return row ? { ...row } : null;
+          }).filter(Boolean),
+        });
       },
       onState: (state) => {
-        if (state?.connected && state?.established && Number(state?.attempts ?? 0) > 0) void reloadWorkspaceTree().catch(() => {});
+        if (state?.connected && state?.established) {
+          workspaceStreamLiveRef.current = true;
+          if (Number(state?.attempts ?? 0) > 0) void reloadWorkspaceTree().catch(() => {});
+        }
       },
     });
   }, [agent?.agentId, typeof actions?.subscribeWorkspace]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1638,7 +1671,7 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
           steerSeq.current += 1;
           setPendingSteers((rows) => (rows.some((row) => row.text === text) ? rows : [...rows, { id: `steer-${steerSeq.current}`, text }]));
         }
-        if (attachment) void reloadWorkspaceTree().catch(() => {});
+        if (attachment && !workspaceStreamLiveRef.current) void reloadWorkspaceTree().catch(() => {}); // the envelope carries the arrival when the stream is live
       }
       void reloadConversations().catch(() => {});
     } catch (failure) {
@@ -1767,7 +1800,11 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
   // state, and the actions the panel rides (the refresh, the file
   // view/download, the card rename/delete through the member-acting
   // routes, the attach/clear). persistScope keys the persisted folder
-  // expansion per member scope and surface origin.
+  // expansion per member scope and surface origin. PORCH-248: the drop's
+  // member-acting move rides the same routes; every landed change updates
+  // the tree from its closed change envelope on the event (a full read is
+  // only the fallback when no stream ever delivered the change), and the
+  // pulse carries the affected rows to the browser's animation.
   const workspace = {
     entries: workspaceEntries,
     loading: workspaceLoading,
@@ -1781,15 +1818,21 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
     onRename: async (path, name) => {
       if (!actions?.renameWorkspaceFile) throw new Error("The hub has no workspace write surface wired yet — nothing was renamed.");
       await actions.renameWorkspaceFile(path, name);
-      await reloadWorkspaceTree();
+      if (!workspaceStreamLiveRef.current) await reloadWorkspaceTree();
+    },
+    onMove: async (path, destination) => {
+      if (!actions?.moveWorkspaceFile) throw new Error("The hub has no workspace move surface wired yet — the drop moved nothing.");
+      await actions.moveWorkspaceFile(path, destination);
+      if (!workspaceStreamLiveRef.current) await reloadWorkspaceTree();
     },
     onDelete: async (path) => {
       if (!actions?.deleteWorkspaceFile) throw new Error("The hub has no workspace write surface wired yet — nothing was deleted.");
       await actions.deleteWorkspaceFile(path);
-      await reloadWorkspaceTree();
+      if (!workspaceStreamLiveRef.current) await reloadWorkspaceTree();
     },
     onAttach: (file) => void intakeWorkspaceFile(file),
     onClearAttachment: () => { setWorkspaceAttachment(null); setIntakeError(""); },
+    pulse: workspacePulse,
   };
 
   // PORCH-194: the jobs panel's wiring of record — the list and the three

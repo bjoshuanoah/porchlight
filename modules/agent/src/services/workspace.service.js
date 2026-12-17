@@ -41,6 +41,7 @@ import {
 	writeFileSync,
 	renameSync,
 	rmdirSync,
+	rmSync,
 } from "node:fs";
 import { isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 
@@ -422,11 +423,17 @@ export class WorkspaceService {
 		});
 		// The live workspace change (PORCH-202): one envelope per write — a
 		// first landing reads "added", an in-place update reads "edited".
+		// PORCH-248: the envelopes carry the row meta the browser's in-place
+		// tree update applies on arrival (kind, mime, modified time) — the
+		// animated tree never refetches to place a new row.
 		this.#change(memberId, {
 			action: existed ? "edited" : "added",
 			path: jailed.path,
 			name: jailed.path.split("/").pop(),
+			kind: "file",
 			bytes: bytes.byteLength,
+			mime: mimeOfPath(jailed.path),
+			at,
 			session: session ?? null,
 			via: via ?? "unknown",
 		});
@@ -495,6 +502,40 @@ export class WorkspaceService {
 	}
 
 	/**
+	 * One jailed subtree delete (PORCH-248, the directory-delete carry of
+	 * the context-menu ruling: "a directory delete carries its subtree
+	 * under the confirm-and-irreversible-in-V1 law"). The member-acting
+	 * delete of a FOLDER removes the directory and every file beneath it
+	 * — the agent-facing delete stays file-by-file (the agent's contract
+	 * is unchanged); this is the member surface's confirmed irreversible
+	 * shape. The path resolves through the SAME jail first (existence and
+	 * containment before any filesystem touch — an escape or a link that
+	 * leaves refuses fail-closed), nothing is invented, no trash is kept,
+	 * and ONE audit row carries the whole operation with the acting
+	 * attribution and the removed byte count. Quota: the deleted bytes
+	 * free the usage projection by ceasing to exist — the next write's
+	 * check projects the live store.
+	 * @returns {Promise<{ deleted: boolean, path: string, name: string, bytes: number, directory: boolean }>}
+	 */
+	async deleteTree(memberId, { path, via = null }) {
+		const jailed = this.#jail(memberId, path, { mustExist: true });
+		if (!lstatSync(jailed.resolved).isDirectory()) {
+			throw failWorkspace("E_WORKSPACE_FILE_NOT_FOUND", `“${describePath(jailed.path)}” is not a folder in this workspace — files delete one at a time.`);
+		}
+		const bytes = walkSize(jailed.resolved);
+		const name = jailed.path.split("/").pop();
+		rmSync(jailed.resolved, { recursive: true });
+		await this.#audit.record({
+			type: "workspace-delete",
+			actorIdentityRef: memberId,
+			detail: { path: jailed.path, bytes, directory: true, via: via ?? null },
+			outcome: "recorded",
+		});
+		this.#change(memberId, { action: "removed", path: jailed.path, name, bytes, session: null, via: via ?? "delete" });
+		return { deleted: true, path: jailed.path, name, bytes, directory: true };
+	}
+
+	/**
 	 * One jailed rename (PORCH-239): the member's card action and any
 	 * future mover both resolve through HERE — the path jail holds on BOTH
 	 * endpoints (source must-exist; target fail-closed), a collision
@@ -533,6 +574,7 @@ export class WorkspaceService {
 			path: source.path,
 			to: target.path,
 			name: target.path.split("/").pop(),
+			directory: false,
 			bytes: size,
 			session: session ?? null,
 			via: via ?? "rename",
@@ -643,6 +685,7 @@ export class WorkspaceService {
 			path: source.path,
 			to: target.path,
 			name: target.path.split("/").pop(),
+			directory,
 			bytes: size,
 			session: session ?? null,
 			via: via ?? "move",
@@ -696,6 +739,7 @@ export class WorkspaceService {
 			action: "added",
 			path: jailed.path,
 			name: jailed.path.split("/").pop(),
+			kind: "dir",
 			bytes: 0,
 			session: session ?? null,
 			via: via ?? "project-seed",
@@ -970,6 +1014,7 @@ function statRow(jailed) {
 	return {
 		path: jailed.path,
 		name: jailed.path.split("/").pop(),
+		kind: stat.isDirectory() ? "dir" : "file",
 		size: stat.size,
 		at: stat.mtimeMs ? new Date(stat.mtimeMs).toISOString() : null,
 		mime: mimeOfPath(jailed.path),

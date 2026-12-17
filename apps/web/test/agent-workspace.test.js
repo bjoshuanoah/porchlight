@@ -23,6 +23,7 @@ import {
   renderNameOf, fileIconKindOf, workspaceTreeNodes, treeFileNodes, treeIsEmpty,
   expandedFoldersKeyOf, loadExpandedFolders, saveExpandedFolders,
   attachmentFromIntake, attachmentPayloadOf, parseRefusalCopy, quotaUsageLine, quotaByteValue,
+  entriesAfterEnvelope, envelopePulseOf,
 } from "../src/agent-workspace.js";
 import { emptyConversationState, applyConversationEvent, conversationFromEntriesPage } from "../src/agent-conversation.js";
 import { closeConversationStreams, openConversationStream } from "../src/agent-chat.js";
@@ -659,12 +660,182 @@ test("wire ac: the live seams ride the app-scope registries — no view opens a 
   assert.equal((mainSrc.match(/openJobsStream\(/g) ?? []).length, 1, "ONE jobs stream per app");
   assert.equal((mainSrc.match(/openConversationStream\(/g) ?? []).length, 1, "ONE conversation stream per app (the discipline the seams share)");
   // The entry applies the envelopes live: created/updated/removed land in
-  // place; the run envelopes and the workspace changes re-read the ONE
-  // projections of record — event-triggered, never a poll cadence, never a
-  // refresh instruction.
+  // place for both families; the run envelopes re-read their list of
+  // record (the ONE hub order — event-triggered, never a poll cadence,
+  // never a refresh instruction). PORCH-248: the workspace tree applies
+  // its change envelopes IN PLACE too — never a refetch.
   assert.match(agentSource, /jobsRowsAfterEnvelope\(rows \?\? \[\], envelope\)/, "the drawer applies jobs envelopes in place");
   assert.match(agentSource, /type === "jobs\.run\.fired" \|\| type === "jobs\.run\.settled"/, "the run envelopes re-read the list of record");
+  assert.match(agentSource, /entriesAfterEnvelope\(current, envelope\)/, "the workspace tree applies its change envelopes in place");
+  assert.doesNotMatch(agentSource, /onEvent: \(envelope\) => \{[\s\S]{0,200}reloadWorkspaceTree\(\)/, "the workspace listener never refetches on the event — the animated tree law");
   assert.match(agentSource, /envelope\?\.type !== "workspace\.change"/, "the workspace listener filters the workspace envelope vocabulary");
   assert.match(agentSource, /subscribeWorkspace\(\{/, "the entry subscribes the workspace panel live");
   assert.doesNotMatch(agentSource, /refresh the page|hit refresh|pull to refresh/i, "no refresh instruction exists anywhere in the family");
+});
+
+/* ---- PORCH-248: the drag-and-drop, the second trigger, the animated tree ---- */
+
+test("pure ac (PORCH-248): the change envelope applies the tree IN PLACE — an added file rides with its meta, an added dir shows itself, edited refreshes, removed drops — and the input is never mutated", () => {
+  const read = structuredClone(TREE_READ);
+  const added = entriesAfterEnvelope(read, { action: "added", kind: "file", path: "snek/castles/tower.png", name: "tower.png", bytes: 4096, mime: "image/png", at: "2026-12-17T10:00:00.000Z" });
+  assert.equal(added.changed, true);
+  assert.equal(added.arrived.length === 1 && added.arrived[0] === "snek/castles/tower.png", true);
+  assert.deepEqual(added.left, []);
+  const row = added.entries.find((entry) => entry.path === "snek/castles/tower.png");
+  assert.ok(row, "the added file lands in place");
+  assert.equal(row.kind, "file");
+  assert.equal(row.size, 4096);
+  assert.equal(row.mime, "image/png");
+  assert.equal(row.name, "tower", "the render name carries no extension");
+  assert.deepEqual(read, TREE_READ, "the input array is never mutated — the projection is pure");
+
+  const dir = entriesAfterEnvelope(read, { action: "added", kind: "dir", path: "snek/moat" });
+  assert.ok(dir.entries.find((entry) => entry.path === "snek/moat").kind === "dir", "an added directory shows itself in the tree");
+
+  const edited = entriesAfterEnvelope(read, { action: "edited", kind: "file", path: "snek/plan.txt", name: "plan.txt", bytes: 24, mime: "text/plain", at: "2026-12-17T11:00:00.000Z" });
+  const plan = edited.entries.find((entry) => entry.path === "snek/plan.txt");
+  assert.equal(plan.size, 24, "the edited row takes the envelope's size");
+  assert.equal(plan.at, "2026-12-17T11:00:00.000Z");
+  assert.ok(edited.entries.find((entry) => entry.path === "snek/castles/report.html").provenance, "the untouched rows carry their provenance");
+
+  const removed = entriesAfterEnvelope(read, { action: "removed", path: "snek/plan.txt", name: "plan.txt", bytes: 12 });
+  assert.equal(removed.changed, true);
+  assert.equal(removed.left[0], "snek/plan.txt");
+  assert.equal(removed.entries.some((entry) => entry.path === "snek/plan.txt"), false, "the row drops on the event");
+
+  // The never-guess law: an envelope without a kind lands nothing — the
+  // store's real tree read stays the truth.
+  const unknown = entriesAfterEnvelope(read, { action: "added", path: "mystery.bin", name: "mystery.bin", bytes: 1 });
+  assert.equal(unknown.changed, false, "a kind-less added envelope never invents a row");
+});
+
+test("pure ac (PORCH-248): a file move re-homes its row in place carrying the file's own meta, and a directory move re-homes the WHOLE subtree on the one event", () => {
+  const renamed = entriesAfterEnvelope(TREE_READ, { action: "renamed", path: "snek/plan.txt", to: "notes/plan.txt", name: "plan.txt", directory: false, bytes: 12, via: "member" });
+  assert.equal(renamed.changed, true);
+  assert.deepEqual(renamed.arrived, ["notes/plan.txt"]);
+  assert.deepEqual(renamed.left, ["snek/plan.txt"], "the moved row's old path is the departure the panel fades");
+  const row = renamed.entries.find((entry) => entry.path === "notes/plan.txt");
+  assert.ok(row, "the row stands at its destination on the event");
+  assert.equal(row.name, "plan");
+  assert.ok(row.rawName === "plan.txt");
+  assert.equal(row.size, 12, "the file's own meta carries — bytes never ride the event");
+  assert.equal(row.mime, "text/plain");
+  assert.equal(renamed.entries.some((entry) => entry.path === "snek/plan.txt"), false, "the old path resolves nothing");
+
+  const subtree = structuredClone(TREE_READ.concat([
+    { path: "snek/castles/deep/dungeon.md", kind: "file", name: "dungeon.md", size: 5, mime: "text/markdown", at: "2026-12-01T00:00:00.000Z" },
+  ]));
+  const dirMove = entriesAfterEnvelope(subtree, { action: "renamed", path: "snek/castles", to: "forts", name: "forts", directory: true, bytes: 95, via: "member" });
+  const movedDir = dirMove.entries.find((entry) => entry.path === "forts");
+  assert.ok(movedDir && movedDir.kind === "dir", "the moved directory's row re-derives at its new path");
+  assert.equal(movedDir.name, "forts");
+  const report = dirMove.entries.find((entry) => entry.path === "forts/report.html");
+  assert.ok(report, "every child re-homes under the new subtree on the ONE event");
+  assert.equal(report.name, "report.html", "the child's own name never changes — only the prefix carried");
+  const dungeon = dirMove.entries.find((entry) => entry.path === "forts/deep/dungeon.md");
+  assert.ok(dungeon && dungeon.size === 5, "the nested file carries its meta through the re-home");
+  assert.equal(dirMove.entries.some((entry) => entry.path.startsWith("snek/castles")), false, "the old subtree resolves nowhere");
+  // The tree re-renders the re-homed folder inside its real parent.
+  const nodes = workspaceTreeNodes(dirMove.entries);
+  assert.ok(nodes.some((node) => node.path === "forts"), "the moved folder renders at its destination in the render tree");
+  const snek = nodes.find((node) => node.path === "snek");
+  assert.equal((snek.children ?? []).some((child) => child.path === "snek/castles"), false, "the old folder renders nowhere");
+});
+
+test("pure ac (PORCH-248): the pulse derives purely from the envelope — the affected node's arrive/depart pair, no data flow added", () => {
+  assert.deepEqual(envelopePulseOf({ action: "renamed", path: "a/old.txt", to: "b/new.txt" }), { arrived: ["b/new.txt"], left: ["a/old.txt"] });
+  assert.deepEqual(envelopePulseOf({ action: "added", path: "x.txt" }), { arrived: ["x.txt"], left: [] });
+  assert.deepEqual(envelopePulseOf({ action: "removed", path: "y.txt" }), { arrived: [], left: ["y.txt"] });
+  assert.deepEqual(envelopePulseOf({ action: "nonsense", path: "" }), { arrived: [], left: [] });
+});
+
+test("pane ac (PORCH-248): the browser carries the drag-and-drop of record — rows drag, folders are the drop targets, the root zone composes the drag-out, and the file-to-file drop is the deliberate no-op", async () => {
+  const { WorkspaceBrowser } = await workspaceSurface();
+  const storage = {
+    getItem: (key) => (key === "porchlight:agent-workspace-expanded:default" ? JSON.stringify(["snek", "snek/castles"]) : null),
+    setItem: () => {},
+  };
+  const html = renderToString(React.createElement(WorkspaceBrowser, { entries: TREE_READ, storage }));
+  // The rows carry the drag affordance and the drop-zone facts the gesture
+  // composes from (the SSR anatomy; the handlers ride the source of record).
+  assert.match(html, /data-drop-zone="snek\/castles"/, "a real folder row IS the drop target");
+  assert.match(html, /data-drop-zone="__file-row-noop__"/, "a file row composes nothing on a drop — the no-op affordance");
+  assert.match(html, /data-row-kind="folder"/, "the folder rows mark their kind for the touch machine");
+  assert.match(html, /data-testid="workspace-tree"/, "the tree's root zone renders");
+  assert.match(html, /data-drop-zone=""/, "the tree's root zone is the drag-out's drop of record");
+  assert.doesNotMatch(html, /data-testid="workspace-ghost-row"/, "nothing ghosts on a quiet tree");
+
+  // The source of record: one drag payload family, the destination
+  // composition, and the never-false-move guards.
+  assert.match(panelSource, /event\.dataTransfer\.setData\("text\/plain", dragPayloadOf\(/, "the row drags its own path");
+  assert.match(panelSource, /const destination = destinationOf\(from, node\.path, true\)/, "a folder drop composes the folder destination");
+  assert.match(panelSource, /destinationOf\(from, "", false\)/, "the root zone composes the drag-out");
+  assert.match(panelSource, /already at the root — nothing moves/, "a row already at the root composes nothing");
+  assert.match(panelSource, /already there — nothing moves/, "a row dropped where it already lives composes nothing (no false move)");
+  assert.match(panelSource, /never into its own subtree/, "a folder never composes a move into its own subtree");
+  assert.match(panelSource, /moveWorkspaceFile|onMove\(from, destination\)/, "the composed destination rides the member-acting move");
+
+  // The refusals render in place: the drop's inline alert carries the hub's
+  // plain language, never a toast over everything.
+  assert.match(panelSource, /data-testid="workspace-drop-error"/, "a refused drop renders its plain language in place");
+  assert.doesNotMatch(panelSource, /optimistic/i, "the move is never optimistic — the tree re-renders from the route's own envelope");
+});
+
+test("pane ac (PORCH-248): the row menu is the second trigger over the SAME operation set — right-click and long-press open view/save/rename/delete on files, rename/delete on folders", async () => {
+  const { WorkspaceBrowser, WorkspaceHoverCard } = await workspaceSurface();
+  const storage = { getItem: () => null, setItem: () => {} };
+  const html = renderToString(React.createElement(WorkspaceBrowser, { entries: TREE_READ, storage }));
+  assert.match(html, /data-testid="workspace-panel"/, "the browser renders while the menu stays closed — the trigger opens it live");
+  assert.match(panelSource, /data-testid="workspace-row-menu"/, "the row menu renders its anchor of record");
+  assert.match(panelSource, /onContextMenu=\{\(event\) => \{ event\.preventDefault\(\);/, "right-click opens the row menu");
+  assert.match(panelSource, /LONG_PRESS_MS/, "the touch long-press arms the same menu");
+  // The menu's items ARE the hover card's operation set, through the same handlers.
+  for (const marker of ["workspace-menu-view", "workspace-menu-save", "workspace-menu-rename", "workspace-menu-delete"]) {
+    assert.match(panelSource, new RegExp(`data-testid="${marker}"`), `${marker.replace("workspace-menu-", "")} rides the same handlers as the card`);
+  }
+  assert.match(panelSource, /openRename\(row\)[\s\S]{0,80}openDelete\(row\)|setMenu\(null\); openRename\(row\)/, "the menu invokes the card's dialogs — one trigger family, one mechanism");
+  // The folder's own card carries exactly the folder set (no view/save).
+  const folderCard = renderToString(React.createElement(WorkspaceHoverCard, { file: { path: "snek", name: "snek", rawName: "snek", kind: "dir" }, folder: true, onRename: () => {}, onDelete: () => {} }));
+  assert.ok(!folderCard.includes("workspace-file-view") && !folderCard.includes("workspace-file-download"), "the folder card carries no file actions — folders rename and delete only");
+  assert.ok(folderCard.includes("workspace-file-rename") && folderCard.includes("workspace-file-delete"));
+});
+
+test("pane ac (PORCH-248): the animated tree law — sockets drive the changes, the rows settle and fade, no skeleton or spinner ever renders for a change, and reduced motion renders instantly", async () => {
+  const { WorkspaceBrowser } = await workspaceSurface();
+  const storage = { getItem: () => null, setItem: () => {} };
+  const html = renderToString(React.createElement(WorkspaceBrowser, {
+    entries: TREE_READ.concat([{ path: "just-landed.md", kind: "file", name: "just-landed.md", size: 3, mime: "text/plain", at: "2026-12-17T12:00:00.000Z" }]),
+    storage,
+    pulse: { key: "evt-1", arrived: ["just-landed.md"], left: [] },
+  }));
+  assert.match(html, /workspace-file-name/, "the row renders at its destination");
+  // The keyframes exist once and the rows carry the settle animation.
+  assert.match(panelSource, /@keyframes wsWorkspaceArrive/, "the arrival settles in place");
+  assert.match(panelSource, /@keyframes wsWorkspaceLeave/, "the departure fades out briefly");
+  assert.match(panelSource, /animation: "wsWorkspaceArrive 260ms ease"/);
+  assert.match(panelSource, /animation: "wsWorkspaceLeave 420ms ease forwards"/);
+  // Reduced motion renders instantly — the media query kills the animation
+  // on every animated row (beside the theme's global kill-switch).
+  const reducedCount = (panelSource.match(/"@media \(prefers-reduced-motion: reduce\)": \{ animation: "none" \}/g) ?? []).length;
+  assert.ok(reducedCount >= 3, `every animated surface renders instantly under reduced motion (${reducedCount} sites)`);
+  // No skeleton, no spinner, no fake progress for a live change: the only
+  // spinner is the landing read's own (and the ghost is the fade of
+  // record).
+  assert.doesNotMatch(panelSource, /Skeleton|LinearProgress|fake.?progress/i);
+  assert.doesNotMatch(panelSource, /setInterval|setTimeout\(\(\) => \{ onReload/, "no poll cadence exists — the socket drives the tree");
+  const ghostHtml = renderToString(React.createElement(WorkspaceBrowser, {
+    entries: TREE_READ,
+    storage,
+    pulse: { key: "evt-2", arrived: [], left: [] },
+    // The ghosts ride the pulse's own facts; here the pulse is already
+    // cleared (SSR) — the source carries the ghost machinery.
+  }));
+  assert.match(ghostHtml, /data-testid="workspace-panel"/);
+  assert.match(panelSource, /workspace-ghost-row/, "a departure renders its fading row — the fade-out is the ghost");
+  assert.match(panelSource, /pointerEvents: "none"/, "a ghost row takes no interaction — it is presentation only");
+});
+
+test("wire ac (PORCH-248): the drop rides the member-acting move route over the storage seam — PUT agent/me/workspace/move carries {path, destination}", () => {
+  assert.match(actionsSource, /moveWorkspaceFile: \(path, destination\) => request\(connection\(\), "agent\/me\/workspace\/move"/, "the drop's route is the member-acting move");
+  assert.match(actionsSource, /"agent\/me\/workspace\/move"[\s\S]{0,80}method: "PUT"/, "the move rides PUT — the mutation verb the family's write routes carry");
 });

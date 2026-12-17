@@ -110,6 +110,10 @@ export function createAgentRouter({ governance, member }) {
   // other consumers, superseded only as the browser's presentation.
   router.get("/me/workspace/tree", member.workspaceTree);
   router.put("/me/workspace/file", member.workspaceRename);
+  // PORCH-248: the member-acting move route — the drag-and-drop trigger rides the
+  // SAME jailed storage-seam move the agent's workspace_move tool uses (one
+  // operation, two consumers), audited with the member's attribution.
+  router.put("/me/workspace/move", member.workspaceMove);
   router.delete("/me/workspace/file", member.workspaceDelete);
   router.get("/me/workspace/mirror", member.workspaceMirror);
   router.post("/me/workspace/files", member.workspaceIntake);

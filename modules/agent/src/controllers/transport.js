@@ -59,6 +59,11 @@ const STATUS_BY_CODE = {
   // an occupied path refuses in plain language and nothing moves (a 409,
   // never an overwrite).
   E_WORKSPACE_NAME_COLLISION: 409,
+  // PORCH-248: the member-acting move vocabulary — a move into a folder's
+  // own subtree is a bad destination (a 400 in plain language), and a move
+  // that failed at the filesystem is the 500 named state (source intact).
+  E_WORKSPACE_MOVE_INTO_SELF: 400,
+  E_WORKSPACE_MOVE_FAILED: 500,
   E_PARSE_UNSUPPORTED: 400,
   E_PARSE_LIMIT: 413,
   // PORCH-194: the scheduled-jobs vocabulary — the member's job documents

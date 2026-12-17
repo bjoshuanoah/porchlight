@@ -326,6 +326,182 @@ test("the rename rides the closed change vocabulary as its own envelope — one 
 	assert.equal(envelopes[0].to, "folder/b.txt");
 });
 
+// ═══════════════ the member's move (PORCH-248, the drop's route) ═══════════════
+
+test("the member's confirmed folder delete carries its subtree — one audited irreversibility, the member's attribution, and one envelope that drops the whole subtree on the event", async (t) => {
+	const root = freshRoots();
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const envelopes = [];
+	const auditor = seamAuditor();
+	const workspace = new WorkspaceService({ root, quotas: null, now: () => "t0", audit: auditor, emit: (did, event) => envelopes.push({ did, ...event }) });
+	const member = new MemberWorkspaceService({ workspace, conversations: null });
+	await workspace.write(MEMBER, { path: "snek/castles/a.md", content: "alpha", via: "agent-tool" });
+	await workspace.write(MEMBER, { path: "snek/castles/deep/c.md", content: "gamma", via: "agent-tool" });
+	envelopes.length = 0;
+	auditor.rows.length = 0;
+
+	const deleted = await member.deleteFile(MEMBER, { path: "snek/castles" });
+	assert.equal(deleted.deleted, true);
+	assert.equal(existsSync(join(root, key(MEMBER), "snek", "castles")), false, "the folder is gone");
+	assert.equal(existsSync(join(root, key(MEMBER), "snek", "vault")), false); // nothing invented
+	const tree = workspace.tree(MEMBER);
+	assert.equal(tree.entries.some((entry) => entry.path.startsWith("snek/castles")), false, "no entry lists beneath the deleted folder — the subtree went with it");
+	assert.equal(auditor.rows.filter((row) => row.type === "workspace-delete").length, 1, "ONE audit row carries the whole subtree delete");
+	assert.equal(auditor.rows[0].detail.directory, true, "the row says the delete was a directory");
+	assert.equal(auditor.rows[0].detail.via, "member", "the member's attribution rides");
+	assert.ok(Number.isFinite(auditor.rows[0].detail.bytes) && auditor.rows[0].detail.bytes > 0, "the removed byte count rides the row");
+	assert.equal(envelopes.length, 1, "one removed envelope rode the subtree delete");
+	assert.equal(envelopes[0].action, "removed");
+	assert.equal(envelopes[0].path, "snek/castles");
+	// Files keep deleting one at a time; a file is never a folder delete.
+	await workspace.write(MEMBER, { path: "loose.md", content: "loose", via: "agent-tool" });
+	const fileDelete = await member.deleteFile(MEMBER, { path: "loose.md" });
+	assert.equal(fileDelete.deleted, true && fileDelete.directory === undefined, "a file's delete keeps its file shape");
+	await assert.rejects(
+		() => member.deleteFile(MEMBER, { path: "nowhere/folder" }),
+		(error) => error.code === "E_WORKSPACE_FILE_NOT_FOUND",
+		"a forged reference resolves nothing",
+	);
+});
+
+test("the member's move rides the ONE jailed seam the agent tool uses: drag into a folder lands it there, the drop at the root moves it up a level, and every refusal leaves the store untouched", async (t) => {
+	const root = freshRoots();
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const auditor = seamAuditor();
+	const workspace = new WorkspaceService({ root, quotas: null, now: () => "t0", audit: auditor });
+	const member = new MemberWorkspaceService({ workspace, conversations: null });
+	await workspace.write(MEMBER, { path: "report.md", content: "castle report", via: "agent-tool" });
+	mkdirSync(join(root, key(MEMBER), "castles"), { recursive: true });
+	await workspace.write(MEMBER, { path: "castles/blueprint.png", content: "png-bytes", via: "agent-tool" });
+
+	// The drop target composes the destination — the folder path plus the
+	// row's own name; the route stays the seam.
+	const into = await member.moveFile(MEMBER, { path: "report.md", destination: "castles/report.md" });
+	assert.equal(into.moved, true);
+	assert.equal(existsSync(join(root, key(MEMBER), "castles", "report.md")), true, "the file moved into the folder");
+	assert.equal(existsSync(join(root, key(MEMBER), "report.md")), false, "the source holds nothing — the move carried the file");
+	assert.equal(readFileSync(join(root, key(MEMBER), "castles", "report.md"), "utf8"), "castle report", "the bytes are the moved file's own");
+
+	// A drop at the root composes the bare name — the file moves up a level.
+	const up = await member.moveFile(MEMBER, { path: "castles/blueprint.png", destination: "blueprint.png" });
+	assert.equal(up.moved, true);
+	assert.equal(existsSync(join(root, key(MEMBER), "blueprint.png")), true, "the file moved up a level to the root");
+	assert.equal(existsSync(join(root, key(MEMBER), "castles", "blueprint.png")), false);
+
+	// A collision refuses in plain language and nothing moves.
+	await workspace.write(MEMBER, { path: "draft.md", content: "draft", via: "agent-tool" });
+	await assert.rejects(
+		() => member.moveFile(MEMBER, { path: "draft.md", destination: "castles/report.md" }),
+		(error) => error.code === "E_WORKSPACE_NAME_COLLISION" && /already holds something/.test(error.message),
+		"the refusal names the collision in plain language",
+	);
+	assert.equal(readFileSync(join(root, key(MEMBER), "draft.md"), "utf8"), "draft", "the source stands untouched — nothing half-landed");
+
+	// An escape-shaped drop target refuses closed at the jail.
+	await assert.rejects(
+		() => member.moveFile(MEMBER, { path: "draft.md", destination: "../outside.md" }),
+		(error) => error.code === "E_WORKSPACE_PATH_ESCAPED",
+	);
+	assert.equal(readFileSync(join(root, key(MEMBER), "draft.md"), "utf8"), "draft", "the escape refused with the store exactly as it was");
+
+	// A folder never moves into its own subtree.
+	await assert.rejects(
+		() => member.moveFile(MEMBER, { path: "castles", destination: "castles/moat" }),
+		(error) => error.code === "E_WORKSPACE_MOVE_INTO_SELF",
+	);
+	assert.equal(existsSync(join(root, key(MEMBER), "castles")), true, "the folder stands where it was");
+
+	// The audit rows carry the member-acting attribution (via "member").
+	const moveRows = auditor.rows.filter((row) => row.type === "workspace-move");
+	assert.equal(moveRows.length, 2, "every landed move carries its audit row");
+	assert.ok(moveRows.every((row) => row.actorIdentityRef === MEMBER && row.detail?.via === "member"), "the member's attribution rides every member-acting row");
+});
+
+test("the route mounts as PUT /me/workspace/move: signed session moves, unsigned refuses 401, collision renders 409 plain language", async (t) => {
+	const workspaceRoot = freshRoots();
+	t.after(() => rmSync(workspaceRoot, { recursive: true, force: true }));
+	const hub = await startServer({ workspaceRoot });
+	const token = hub.hub.sign(MEMBER);
+	await hub.hub.mod.workspaceService.write(MEMBER, { path: "note.md", content: "hello", via: "agent-tool" });
+	mkdirSync(join(workspaceRoot, key(MEMBER), "notes"), { recursive: true });
+
+	const unsigned = await fetch(`http://127.0.0.1:${hub.port}/agent/me/workspace/move`, { method: "PUT", body: "{}", headers: { "content-type": "application/json" } });
+	assert.equal(unsigned.status, 401, "the move route rides the identity perimeter like every member route");
+
+	const moved = await hub.call("/agent/me/workspace/move", { method: "PUT", token, body: { path: "note.md", destination: "notes/note.md" } });
+	assert.equal(moved.status, 200, JSON.stringify(moved.body));
+	assert.equal(existsSync(join(workspaceRoot, key(MEMBER), "notes", "note.md")), true, "the file moved into the named folder");
+
+	const collision = await hub.call("/agent/me/workspace/move", { method: "PUT", token, body: { path: "notes/note.md", destination: "notes/note.md" } });
+	assert.equal(collision.status, 409);
+	assert.match(String(collision.body?.error ?? ""), /already holds something/);
+
+	const audit = await hub.hub.mod.auditService.list({ limit: 100, offset: 0 });
+	assert.ok((audit.rows ?? []).some((row) => row.type === "workspace-move" && row.detail?.via === "member" && row.actorIdentityRef === MEMBER), "the route's audit row carries the member-acting attribution");
+
+	await hub.close();
+});
+
+test("the member renames a directory through the same seam and the subtree re-homes — children move with it, collision refuses, a project-seeded dir renames identically, and the envelope says directory", async (t) => {
+	const root = freshRoots();
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const envelopes = [];
+	const auditor = seamAuditor();
+	const workspace = new WorkspaceService({
+		root, quotas: null, now: () => "t0", audit: auditor, emit: (did, event) => envelopes.push({ did, ...event }),
+	});
+	const member = new MemberWorkspaceService({ workspace, conversations: null });
+	await workspace.write(MEMBER, { path: "snek/castles/a.md", content: "alpha", via: "agent-tool" });
+	await workspace.write(MEMBER, { path: "snek/castles/deep/c.md", content: "gamma", via: "agent-tool" });
+	await workspace.ensureDir(MEMBER, { path: "Proj-Zeta", via: "project-seed", project: "proj_1" });
+	await workspace.write(MEMBER, { path: "Proj-Zeta/zeta.md", content: "zeta", via: "agent-tool" });
+	envelopes.length = 0;
+
+	const renamed = await member.renameFile(MEMBER, { path: "snek/castles", name: "vault" });
+	assert.equal(renamed.moved, true, "the directory rename landed through the seam's move");
+	assert.equal(existsSync(join(root, key(MEMBER), "snek", "vault", "a.md")), true, "the nested file re-homed");
+	assert.equal(existsSync(join(root, key(MEMBER), "snek", "vault", "deep", "c.md")), true, "the whole subtree re-homed");
+	assert.equal(readFileSync(join(root, key(MEMBER), "snek", "vault", "deep", "c.md"), "utf8"), "gamma", "the bytes moved untouched");
+	assert.equal(existsSync(join(root, key(MEMBER), "snek", "castles")), false, "the old directory is gone");
+	const moveRows = auditor.rows.filter((row) => row.type === "workspace-move");
+	assert.equal(moveRows.length, 1, "the subtree move lands ONE audit row");
+	assert.equal(moveRows[0].detail.directory, true, "the row says the move was a directory");
+	assert.equal(moveRows[0].detail.via, "member", "the member-acting attribution rides");
+	assert.equal(envelopes.length, 1, "one live change envelope rode the rename");
+	assert.equal(envelopes[0].action, "renamed");
+	assert.equal(envelopes[0].directory, true, "the envelope says directory — the browser re-homes the subtree on the event");
+	assert.equal(envelopes[0].to, "snek/vault");
+
+	// A collision refuses and the original stands.
+	mkdirSync(join(root, key(MEMBER), "snek", "taken"), { recursive: true });
+	await assert.rejects(
+		() => member.renameFile(MEMBER, { path: "snek/vault", name: "taken" }),
+		(error) => error.code === "E_WORKSPACE_NAME_COLLISION" && /already holds something/.test(error.message),
+	);
+	assert.equal(existsSync(join(root, key(MEMBER), "snek", "vault", "a.md")), true, "the refusal left the subtree exactly as it was");
+
+	// The rename escapes refuse at the member-name validation before the seam.
+	await assert.rejects(
+		() => member.renameFile(MEMBER, { path: "snek/vault", name: "../escape" }),
+		(error) => error.code === "E_VALIDATION",
+	);
+
+	// The project-seeded directory renames identically; the project grouping
+	// never follows it (the member operated the directory, nothing chases).
+	const seeded = await member.renameFile(MEMBER, { path: "Proj-Zeta", name: "Alpha Zeta" });
+	assert.equal(seeded.moved, true);
+	assert.equal(existsSync(join(root, key(MEMBER), "Alpha Zeta", "zeta.md")), true, "the seeded directory carries its file under the new name");
+	const tree = member.workspace.tree(MEMBER);
+	assert.ok(tree.entries.some((entry) => entry.kind === "dir" && entry.path === "Alpha Zeta"), "the tree re-reads the renamed seeded directory at its new path");
+	assert.equal(tree.entries.some((entry) => entry.path === "Proj-Zeta"), false, "the old path resolves nowhere");
+	const attributed = workspace.attributionOf(
+		tree.entries.filter((entry) => entry.kind === "file"),
+		auditor.rows,
+	);
+	assert.ok(attributed.has("Alpha Zeta/zeta.md"), "the moved file's provenance re-keyed to the new path");
+});
+
+
 // ═══════════════ the express vertical ═══════════════
 
 async function startServer(assembleOptions = {}) {
