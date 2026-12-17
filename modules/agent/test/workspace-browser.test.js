@@ -356,7 +356,8 @@ test("the member's confirmed folder delete carries its subtree — one audited i
 	// Files keep deleting one at a time; a file is never a folder delete.
 	await workspace.write(MEMBER, { path: "loose.md", content: "loose", via: "agent-tool" });
 	const fileDelete = await member.deleteFile(MEMBER, { path: "loose.md" });
-	assert.equal(fileDelete.deleted, true && fileDelete.directory === undefined, "a file's delete keeps its file shape");
+	assert.equal(fileDelete.deleted, true, "a file's delete keeps its file shape");
+	assert.equal(fileDelete.directory, undefined, "a file's delete carries no subtree semantics");
 	await assert.rejects(
 		() => member.deleteFile(MEMBER, { path: "nowhere/folder" }),
 		(error) => error.code === "E_WORKSPACE_FILE_NOT_FOUND",
