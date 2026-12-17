@@ -1073,12 +1073,14 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       // re-enforces the member's authorizeMember verdicts live. The
       // delegation law is enforced hub-side by the agent module's registry.
       homeSurface: homeModule.toolSurface,
-      // PORCH-165: the conversation wiring — the per-member storage seam (the
-      // boot hands over `memberKvBackend(deps.db)`; absent → fail closed) and
-      // the live fan-out through the SAME registry the gateway registers
+      // PORCH-165/PORCH-187: the per-member storage seam — the boot hands
+      // over `memberKvBackend(deps.db)`; conversation history and migration
+      // landing share this namespace, and absence makes each path fail closed.
+      // The live fan-out still rides the SAME registry the gateway registers
       // channels into. `agentInferenceProviders` rides the SAME public
       // assemble options (test seam, never a parallel injection path).
       memberBackend: options.memberKvBackend ?? null,
+      migrationBackend: options.memberKvBackend ?? null,
       conversationEmit: (did: string, envelope: unknown) => agentChannels.fanout(did, envelope),
       // PORCH-207: the settled agent-entry notification seam — the general
       // agent-message law rides the social module's push pipeline from ONE

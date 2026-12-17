@@ -7,6 +7,7 @@ import type { PorchlightConfig, StoreLike } from "@porchlight/shared";
 import { BootstrapService } from "../src/services/bootstrap.service.js";
 import { createServer } from "../src/router.js";
 import type { Probe } from "../src/dependencies.js";
+import type { KeyValueBackend } from "@porchlight/agent-runtime";
 
 /**
  * PORCH-148 transport contract: the agent module's model-profile vertical
@@ -24,11 +25,31 @@ function mutableConfig(): PorchlightConfig {
   return normalizeConfig(JSON.parse(JSON.stringify(DEFAULT_CONFIG)) as PorchlightConfig);
 }
 
-function testHub() {
+function memoryKvBackend(): KeyValueBackend {
+  const values = new Map<string, unknown>();
+  return {
+    async get(key) { return values.get(key); },
+    async set(key, value) { values.set(key, value); return value; },
+    async delete(key) { values.delete(key); return true; },
+    async list(prefix) {
+      return [...values.entries()]
+        .filter(([key]) => key.startsWith(prefix))
+        .map(([key, value]) => ({ key, value }));
+    },
+  };
+}
+
+function testHub({ memberKvBackend }: { memberKvBackend?: KeyValueBackend } = {}) {
   const db = createMemoryStore() as StoreLike;
   const config = mutableConfig();
   const bootstrap = new BootstrapService(db, config, "/tmp/porchlight-agent-test");
-  const app = createServer({ store: db, readiness: OK_PROBES, config, bootstrap });
+  const app = createServer({
+    store: db,
+    readiness: OK_PROBES,
+    config,
+    bootstrap,
+    ...(memberKvBackend ? { memberKvBackend } : {}),
+  });
   const { promise, resolve } = Promise.withResolvers<number>();
   const listener = app.listen(0, () => {
     const address = listener.address();
@@ -224,6 +245,44 @@ test("every member-side availability attempt survives the withheld ceiling, and 
     const profiles = (adminList.body as Json).profiles as Array<Record<string, unknown>>;
     const premiumRow = profiles.find((p) => p.modelId === "premium-model");
     assert.equal(premiumRow?.memberSelectable, true, "the flip survives reads");
+  } finally {
+    hub.close();
+  }
+});
+
+test("the running hub wires its member storage backend into the owner migration route", async () => {
+  const backend = memoryKvBackend();
+  const hub = testHub({ memberKvBackend: backend });
+  try {
+    const admin = await firstAccountSession(hub, homePair("migration-admin"));
+    const result = await api(hub, "/agent/migrations", {
+      method: "POST",
+      token: admin.token,
+      body: {
+        format: "porchlight-agent-migration/1",
+        source: "nanobot-class",
+        memberId: "memberA",
+        exportId: "exp_memberA_1",
+        exportedAt: "2026-11-25T09:00:00.000Z",
+        config: {
+          soul: { identity: "Member A's agent", voice: "warm, concise", law: ["answer for Member A only"] },
+          keyset: {},
+        },
+        memory: {
+          entries: [{
+            role: "user",
+            text: "hello",
+            topic: "welcome",
+            at: "2026-11-20T15:00:00.000Z",
+          }],
+        },
+        topics: [{ name: "welcome", createdAt: "2026-11-01T10:00:00.000Z" }],
+      },
+    });
+    assert.equal(result.status, 200);
+    assert.equal(result.body.state, "imported");
+    assert.equal(result.body.readBack, "verified");
+    assert.ok((await backend.list("member:memberA:")).length > 0, "migration landed in the hub member backend");
   } finally {
     hub.close();
   }
