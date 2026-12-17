@@ -202,6 +202,25 @@ test("the vision declaration flips over the REST vertical (PORCH-209 remediation
     });
     assert.equal(created.status, 200);
     assert.equal(created.body.visionInput, false, "an undeclared capability ships unusable — the schema default");
+    assert.equal(created.body.capabilitySource, "hand", "a define body without provenance stores the honest hand default");
+
+    // PORCH-251: the define body records where the declarations came from —
+    // the define flow pre-fills from the probe's learning and marks the
+    // provenance discovered; the advanced hand path marks hand.
+    const discovered = await call(srv.port, "/profiles", {
+      method: "POST",
+      token: admin,
+      body: { name: "Discovered Studio", providerClass: "local-server", modelId: "qwen4:35b-a3b-dflash2-nvfp4", endpointRef: "engine:ollama-endpoint", visionInput: true, capabilitySource: "discovered" },
+    });
+    assert.equal(discovered.status, 200);
+    assert.equal(discovered.body.capabilitySource, "discovered", "the stored profile records the declaration's source");
+    const guessed = await call(srv.port, "/profiles", {
+      method: "POST",
+      token: admin,
+      body: { name: "Guessy", providerClass: "local-server", modelId: "glm-5.3", endpointRef: "engine:ollama-endpoint", capabilitySource: "guessed" },
+    });
+    assert.equal(guessed.status, 400);
+    assert.equal(guessed.body.code, "E_VALIDATION");
 
     // A member can never widen their own agent's sight.
     const refused = await call(srv.port, `/profiles/${created.body._id}/vision-input`, { method: "PUT", token: member, body: { visionInput: true } });

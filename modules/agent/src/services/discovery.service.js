@@ -18,6 +18,18 @@
  * by address. Every scan lands an audit row; a previously disclosed endpoint
  * that stops answering scans out with the named, rendered unreachable state —
  * never silent (the TS-2 degradation law composes with the profile surfaces).
+ *
+ * Capability discovery (PORCH-251, Brian's Dec 17, 2026 ruling): at
+ * probe/enumeration time the probe also interrogates the provider-class
+ * protocol for what a discovered MODEL can do. The Ollama-class class rides
+ * POST /api/show and counts ONLY the server's own `capabilities`
+ * declaration; the OpenAI-spec and native classes report nothing learnable
+ * per model at build. A model whose protocol reveals nothing declares
+ * nothing (honest zero — never guessed from a name or a family). The
+ * learning rides every discovery result beside the model identity
+ * (`modelCapabilities`, keyed by model id), the define flow pre-fills from
+ * it, and the endpoint row keeps the last-known learning beside its
+ * last-known model list.
  */
 import { randomUUID } from "node:crypto";
 import { PROVIDER_CLASSES } from "@porchlight/agent-runtime";
@@ -46,11 +58,16 @@ function authHeaders(credentialText) {
  * model call itself 401s is exactly the lie the probe must never tell).
  * Null: the endpoint did not answer at all (network/timeout).
  */
-async function fetchJson(url, timeoutMs, credentialText, extraHeaders = {}) {
+async function fetchJson(url, timeoutMs, credentialText, extraHeaders = {}, postBody = null) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(url, { signal: controller.signal, headers: { ...authHeaders(credentialText), ...extraHeaders } });
+    const response = await fetch(url, {
+      method: postBody ? "POST" : "GET",
+      signal: controller.signal,
+      headers: { ...authHeaders(credentialText), ...(postBody ? { "content-type": "application/json" } : {}), ...extraHeaders },
+      body: postBody ? JSON.stringify(postBody) : undefined,
+    });
     if (!response.ok) return { refused: response.status };
     return { models: null, json: await response.json() };
   } catch {
@@ -77,12 +94,46 @@ async function openaiSpecModels(serviceAddress, timeoutMs, credentialText) {
 }
 
 /**
+ * Capability learning over the provider's own protocol (PORCH-251). The
+ * Ollama-class learnable read of record is POST /api/show for the model:
+ * ONLY the server's own `capabilities` declaration is counted — the probe
+ * never infers a capability from a model name, a family, or a codebook
+ * field. A server that does not answer, or answers without the field,
+ * teaches nothing (empty learning — honest zero, never guessed).
+ */
+async function ollamaShowCapabilities(serviceAddress, modelId, timeoutMs, credentialText) {
+  const result = await fetchJson(new URL("/api/show", serviceAddress), timeoutMs, credentialText, {}, { model: modelId });
+  if (!result || result.refused) return [];
+  const capabilities = Array.isArray(result.json?.capabilities)
+    ? result.json.capabilities.map((name) => (typeof name === "string" ? name.trim().toLowerCase() : null)).filter((name) => name)
+    : [];
+  return [...new Set(capabilities)];
+}
+
+/**
+ * Per-model capability learning for one service, over each provider class's
+ * OWN protocol: the Ollama-class class calls /api/show per enumerated model;
+ * the OpenAI-spec and native classes report no per-model capability metadata
+ * at build, and a class with nothing learnable returns an EMPTY learning —
+ * never a guess that invents a capability the provider cannot demonstrate.
+ */
+async function learnServiceCapabilities(providerClass, serviceAddress, modelIds, timeoutMs, credentialText = null) {
+  if (providerClass !== "local-server") return {};
+  const learned = {};
+  for (const modelId of modelIds) {
+    const capabilities = await ollamaShowCapabilities(serviceAddress, modelId, timeoutMs, credentialText);
+    if (capabilities.length > 0) learned[modelId] = capabilities;
+  }
+  return learned;
+}
+
+/**
  * The default runtime probe: scan the deployment host's well-known inference
  * ports for Ollama-class and OpenAI-spec servers; the native runtime is the
  * hub itself (always present where the platform runs). Deployments needing
  * deeper network discovery or native model enumeration inject `probes`.
  */
-function defaultDiscoverServices(_, timeoutMs) {
+export function defaultDiscoverServices(_, timeoutMs) {
   return Promise.all(
     Object.entries(WELL_KNOWN_PORTS).map(async ([providerClass, ports]) => {
       const found = await Promise.all(
@@ -97,6 +148,7 @@ function defaultDiscoverServices(_, timeoutMs) {
             serviceAddress,
             serviceIdentity: enumeration.models.length > 0 ? enumeration.models[0] : serviceAddress,
             models: enumeration.models,
+            modelCapabilities: await learnServiceCapabilities(providerClass, serviceAddress, enumeration.models, timeoutMs),
           };
         }),
       );
@@ -105,14 +157,14 @@ function defaultDiscoverServices(_, timeoutMs) {
   ).then((groups) => groups.flat());
 }
 
-function defaultProbeService(endpoint, timeoutMs, credentialText = null) {
+export function defaultProbeService(endpoint, timeoutMs, credentialText = null) {
   if (endpoint.providerClass === "native-mlx") {
-    return Promise.resolve({ status: "alive", models: [], reason: null });
+    return Promise.resolve({ status: "alive", models: [], reason: null, modelCapabilities: {} });
   }
   const enumeration = endpoint.providerClass === "local-server"
     ? ollamaModels(endpoint.serviceAddress, timeoutMs, credentialText)
     : openaiSpecModels(endpoint.serviceAddress, timeoutMs, credentialText);
-  return enumeration.then((result) => {
+  return enumeration.then(async (result) => {
     if (result?.refused) {
       const reason = (result.refused === 401 || result.refused === 403)
         ? `${endpoint.serviceAddress} refused the ${endpoint.providerClass} enumeration call (HTTP ${result.refused}) — ${credentialText
@@ -124,7 +176,8 @@ function defaultProbeService(endpoint, timeoutMs, credentialText = null) {
     if (!result) {
       return { status: "unreachable", models: endpoint.models ?? [], reason: `${endpoint.serviceAddress} did not answer the ${endpoint.providerClass} enumeration call.` };
     }
-    return { status: "alive", models: result.models, reason: null };
+    const modelCapabilities = await learnServiceCapabilities(endpoint.providerClass, endpoint.serviceAddress, result.models, timeoutMs, credentialText);
+    return { status: "alive", models: result.models, reason: null, modelCapabilities };
   });
 }
 
@@ -139,8 +192,8 @@ export class InferenceDiscoveryService {
    *   lists; endpointRef resolution target).
    * @param {import("./audit.service.js").AgentAuditService} audit
    * @param {{
-   *   discoverServices?: (timeoutMs: number) => Promise<Array<{providerClass, serviceAddress, serviceIdentity, models}>>,
-   *   probeService?: (endpoint: object, timeoutMs: number, credentialText: string|null) => Promise<{status: "alive"|"unreachable", models: string[], reason: string|null}>,
+   *   discoverServices?: (timeoutMs: number) => Promise<Array<{providerClass, serviceAddress, serviceIdentity, models, modelCapabilities?: Record<string, string[]>}>>,
+   *   probeService?: (endpoint: object, timeoutMs: number, credentialText: string|null) => Promise<{status: "alive"|"unreachable", models: string[], reason: string|null, modelCapabilities?: Record<string, string[]>}>,
    *   timeoutMs?: number,
    * }} [seam] — the injectable scan seam (tests fake it; the defaults probe
    *   the real deployment host).
@@ -220,11 +273,19 @@ export class InferenceDiscoveryService {
     const candidates = [];
     const unreachable = [];
     for (const { endpoint, result } of probes) {
+      // Capability law: an alive probe carries exactly what THIS probe
+      // learned over the provider's own protocol (empty when the protocol
+      // revealed nothing); an unreachable save keeps the last-known
+      // learning beside its last-known model list — never a fresh guess.
+      const modelCapabilities = result.status === "alive"
+        ? (result.modelCapabilities && typeof result.modelCapabilities === "object" ? result.modelCapabilities : {})
+        : (endpoint.modelCapabilities && typeof endpoint.modelCapabilities === "object" ? endpoint.modelCapabilities : {});
       const candidate = {
         providerClass: endpoint.providerClass,
         serviceAddress: endpoint.serviceAddress ?? null,
         serviceIdentity: endpoint.serviceIdentity ?? endpoint.name ?? endpoint.serviceAddress ?? null,
         models: Array.isArray(result.models) ? result.models : (endpoint.models ?? []),
+        modelCapabilities,
         status: result.status,
         reason: result.reason ?? null,
         endpointRef: endpoint._id,
@@ -243,6 +304,7 @@ export class InferenceDiscoveryService {
         serviceAddress: service.serviceAddress ?? null,
         serviceIdentity: service.serviceIdentity ?? service.serviceAddress ?? null,
         models: Array.isArray(service.models) ? service.models : [],
+        modelCapabilities: service.modelCapabilities && typeof service.modelCapabilities === "object" ? service.modelCapabilities : {},
         status: "alive",
         reason: null,
         endpointRef: null,
@@ -254,6 +316,7 @@ export class InferenceDiscoveryService {
       serviceAddress: null,
       serviceIdentity: "This hub's own runtime",
       models: [],
+      modelCapabilities: {},
       status: "alive",
       reason: null,
       endpointRef: null,
@@ -266,6 +329,7 @@ export class InferenceDiscoveryService {
         candidates: candidates.length,
         unreachable: unreachable.length,
         disclosedEndpoints: saved.length,
+        learnedCapabilityModels: candidates.reduce((count, candidate) => count + Object.keys(candidate.modelCapabilities ?? {}).length, 0),
         at,
       },
     });
@@ -322,6 +386,10 @@ export class InferenceDiscoveryService {
       serviceAddress: address,
       serviceIdentity: typeof serviceIdentity === "string" && serviceIdentity.trim() ? serviceIdentity.trim() : (address ?? "This hub's own runtime"),
       models: modelIds.length > 0 ? modelIds : (Array.isArray(verdict.models) ? verdict.models.filter((m) => typeof m === "string" && m) : []),
+      // Capability learning earned this probe rides the row of record; the
+      // endpoint keeps the LAST-KNOWN learning beside its last-known model
+      // list (learned over the provider's own protocol — never guessed).
+      modelCapabilities: verdict.modelCapabilities && typeof verdict.modelCapabilities === "object" ? verdict.modelCapabilities : {},
       source: normalizedSource,
       // PORCH-164: an optional credential rides the hub's secrets handling as
       // a REFERENCE — the record never carries the credential text.
@@ -343,6 +411,7 @@ export class InferenceDiscoveryService {
         serviceAddress: row.serviceAddress,
         source: normalizedSource,
         modelCount: row.models.length,
+        learnedCapabilityModels: Object.keys(row.modelCapabilities).length,
         probeStatus: row.probe.status,
         credentialSet: row.credentialRef !== null,
       },
@@ -371,6 +440,7 @@ export class InferenceDiscoveryService {
         serviceAddress: endpoint.serviceAddress ?? null,
         serviceIdentity: endpoint.serviceIdentity ?? null,
         models: Array.isArray(endpoint.models) ? endpoint.models : [],
+        modelCapabilities: endpoint.modelCapabilities && typeof endpoint.modelCapabilities === "object" ? endpoint.modelCapabilities : {},
         source: endpoint.source ?? null,
         credentialSet: Boolean(endpoint.credentialRef),
         state: verdict.status,
@@ -440,18 +510,26 @@ export class InferenceDiscoveryService {
     // endpoint behind it). A typed list always wins — never discarded.
     const enumerated = Array.isArray(verdict.models) ? verdict.models.filter((m) => typeof m === "string" && m) : [];
     const finalModels = modelIds.length > 0 ? modelIds : (enumerated.length > 0 ? enumerated : modelIds);
+    // Capability learning: an alive probe refreshes the row's last-known
+    // learning; an unreachable probe keeps the last-known one — never a fresh
+    // guess, never a silent clearing.
+    const modelCapabilities = verdict.status === "alive"
+      ? (verdict.modelCapabilities && typeof verdict.modelCapabilities === "object" ? verdict.modelCapabilities : {})
+      : (endpoint.modelCapabilities && typeof endpoint.modelCapabilities === "object" ? endpoint.modelCapabilities : {});
     const updated = {
       ...endpoint,
       name: updatedName,
       serviceIdentity: updatedName,
       serviceAddress: address,
       models: finalModels,
+      modelCapabilities,
       credentialRef: await this.#rotateCredential(endpoint, credentialText),
       probe: { status: verdict.status, reason: verdict.reason ?? null, at: this.now() },
     };
     await this.endpoints.updateOne({ _id: endpointId }, { $set: {
       name: updated.name, serviceIdentity: updated.serviceIdentity, serviceAddress: updated.serviceAddress,
-      models: updated.models, credentialRef: updated.credentialRef, probe: updated.probe,
+      models: updated.models, modelCapabilities: updated.modelCapabilities,
+      credentialRef: updated.credentialRef, probe: updated.probe,
     } });
     await this.audit.record({
       type: "endpoint-updated",

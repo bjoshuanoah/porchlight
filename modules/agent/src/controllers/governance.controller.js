@@ -80,6 +80,7 @@ export class GovernanceController {
         memberSelectable: body.memberSelectable,
         safetyFields: body.safetyFields,
         visionInput: body.visionInput,
+        capabilitySource: body.capabilitySource,
       });
     });
   };

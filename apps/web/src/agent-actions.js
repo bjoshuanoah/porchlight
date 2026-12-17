@@ -362,6 +362,9 @@ export function createAgentActions({ active } = {}) {
         endpointRef: (profile?.endpointRef ?? "") || null,
         memberSelectable: profile?.memberSelectable !== false,
         visionInput: Boolean(profile?.visionInput),
+        // PORCH-251: the declaration provenance — "discovered" when the
+        // define flow pre-filled from the probe's learning, "hand" otherwise.
+        capabilitySource: profile?.capabilitySource === "discovered" ? "discovered" : "hand",
       }),
     }),
     setProfileAvailability: (profileId, memberSelectable) =>

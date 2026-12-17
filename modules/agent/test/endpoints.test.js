@@ -356,7 +356,18 @@ test("ac-2 amendment: the save probe rides the typed credential, names an auth v
     assert.equal(saved.probe.status, "alive");
     assert.equal(saved.probe.reason, null);
     assert.deepEqual(saved.models, ["qwen3.8", "glm-5.3-flash"]);
-    assert.deepEqual(seen.at(-1), { path: "/api/tags", auth: "Bearer ollama-cloud-key-12345" }, "the probe sends the SAME credential inference will send");
+    assert.deepEqual(
+      seen.filter((row) => row.path === "/api/tags"),
+      [{ path: "/api/tags", auth: null }, { path: "/api/tags", auth: "Bearer ollama-cloud-key-12345" }],
+      "the probe sends the SAME credential inference will send",
+    );
+    // The capability learning rides the provider's own protocol after the
+    // enumeration — under the same credential law.
+    assert.deepEqual(
+      seen.filter((row) => row.path === "/api/show").map((row) => row.auth),
+      ["Bearer ollama-cloud-key-12345", "Bearer ollama-cloud-key-12345"],
+      "the /api/show capability learning rides the stored credential too",
+    );
 
     // Secret-law sweep: the text lives ONLY in the credential store of
     // record, keyed by the ref the endpoint row carries — the endpoint
@@ -470,5 +481,55 @@ test("ac-2 amendment: an endpoint whose stored credential is rejected probes unr
     await assertDenied(refused, "E_VALIDATION", /no credential store mounted/);
   } finally {
     gated.server.close();
+  }
+});
+
+// PORCH-251, ac-1/ac-3: the probe earns its capability learning over the
+// provider's OWN protocol (Ollama-class POST /api/show) against a live
+// per-class wire — nothing guessed from names. The learning persists on the
+// endpoint row of record, rides the LLM Settings read, and an edit that
+// re-probes an honest-zero protocol never invents a capability.
+test("ac: the probe's capability learning persists on the endpoint of record and rides the live read", async () => {
+  // A live Ollama-class wire: /api/tags names two models; /api/show declares
+  // capabilities for one and reveals nothing for the other.
+  const fake = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (chunk) => { raw += chunk; });
+    req.on("end", () => {
+      const model = raw ? JSON.parse(raw).model : null;
+      if (req.url === "/api/tags") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ models: [{ name: "glm-5.3" }, { name: "gemma4:e2b" }] }));
+      } else if (req.url === "/api/show") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify(model === "glm-5.3" ? { capabilities: ["completion", "vision"] } : {}));
+      } else {
+        res.writeHead(404).end();
+      }
+    });
+  });
+  await new Promise((resolve) => fake.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${fake.address().port}`;
+  try {
+    const hub = makeAgentHub({ admins: ["did:porch:admin"] });
+    const saved = await hub.mod.discoveryService.saveCandidate({
+      actorDid: "did:porch:admin", isAdmin: true,
+      providerClass: "local-server", serviceAddress: base, models: [], source: "manual",
+    });
+    assert.deepEqual(saved.models, ["glm-5.3", "gemma4:e2b"], "the enumeration the save probe earned fills the typed-empty list");
+    assert.deepEqual(
+      saved.modelCapabilities,
+      { "glm-5.3": ["completion", "vision"] },
+      "the learning persists from the provider's own /api/show declaration — the model that revealed nothing stays an honest zero",
+    );
+
+    const live = await hub.mod.discoveryService.listEndpointsLive({ actorDid: "did:porch:admin", isAdmin: true });
+    assert.deepEqual(live.endpoints[0].modelCapabilities, { "glm-5.3": ["completion", "vision"] }, "the LLM Settings read carries the last-known learning");
+
+    // An edit re-probes; the learning refreshes from the same protocol.
+    const edited = await hub.mod.discoveryService.updateEndpoint({ actorDid: "did:porch:admin", isAdmin: true, endpointId: saved._id, name: "Ollama" });
+    assert.deepEqual(edited.modelCapabilities, { "glm-5.3": ["completion", "vision"] }, "the edit re-earns the learning over the same protocol");
+  } finally {
+    fake.close();
   }
 });

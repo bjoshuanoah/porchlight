@@ -71,7 +71,8 @@ import {
   MEMBER_AGENT_TYPE_LABEL, PROVIDER_CLASSES, advancedFormReady, agentTypeLabel,
   assignmentNameRows, assignmentPayload, assignmentPickerCandidates,
   assignmentTargetLabel, candidatePayload, discoveryShape,
-  endpointFormReady, endpointSaveCopy, endpointStateCopy, memberModelChoiceVisible, memberStateCopy, modelsFromText,
+  endpointFormReady, endpointSaveCopy, endpointStateCopy, learnedCapabilities,
+  memberModelChoiceVisible, memberStateCopy, modelsFromText,
   narrowingPayload, profileFormReady, providerClassLabel,
 } from "./agent-model.js";
 
@@ -148,7 +149,9 @@ export function MyAgentCard({ agentName, memberLabel = null, model, profiles, bu
  * projection only — the member-facing surfaces never receive this field),
  * the availability flip whose withholding is the hub's audited ceiling, the
  * PORCH-209 vision declaration flip (a profile whose model receives image
- * input must declare it, or referenced media never rides the turn), and the
+ * input must declare it, or referenced media never rides the turn) with the
+ * PORCH-251 declaration provenance beside it (discovered vs. hand — the
+ * flip affordance is the review surface for both sources), and the
  * PORCH-169 removal control (the hub's guarded delete — refusals render
  * in place on the list, naming every reference in plain language). */
 export function ProfileRow({ profile, busy, onAvailability, onVision, onDelete }) {
@@ -171,6 +174,7 @@ export function ProfileRow({ profile, busy, onAvailability, onVision, onDelete }
           onChange={(event) => onVision?.(profile, event.target.checked)} />}
         label={<Typography variant="body2" sx={{ color: "text.secondary" }}>
           {profile.visionInput ? "Takes images (vision)" : "Text only"}
+          {profile.capabilitySource === "discovered" ? " · discovered" : " · hand"}
         </Typography>}
       />
       <Button size="small" color="error" disabled={busy} onClick={() => onDelete(profile)}>Remove</Button>
@@ -242,7 +246,7 @@ export function DiscoveryCandidateList({ discovery, pick, pickModel, onPick }) {
  * candidate into the endpoint of record; the profile carries its REFERENCE,
  * never the address. */
 export function CreateProfileDialog({ open, busy, error, onClose, onSubmit, loadDiscovery, confirmDiscoveryEndpoint }) {
-  const emptyAdvanced = { name: "", providerClass: "local-server", modelId: "", endpointRef: "", memberSelectable: true, visionInput: false };
+  const emptyAdvanced = { name: "", providerClass: "local-server", modelId: "", endpointRef: "", memberSelectable: true, visionInput: false, capabilitySource: "hand" };
   const [draft, setDraft] = useState(emptyAdvanced);
   const [pick, setPick] = useState(null);
   const [pickModel, setPickModel] = useState("");
@@ -289,16 +293,32 @@ export function CreateProfileDialog({ open, busy, error, onClose, onSubmit, load
         setConfirmError("The picked service could not be confirmed as the endpoint of record.");
         return;
       }
-      submit(event, candidatePayload({ name: pick.name.trim(), candidate: pick, modelId: pickModel, endpointRef: endpoint._id, memberSelectable: pick.memberSelectable, visionInput: pick.visionInput }));
+      submit(event, candidatePayload({ name: pick.name.trim(), candidate: pick, modelId: pickModel, endpointRef: endpoint._id, memberSelectable: pick.memberSelectable, visionInput: pick.visionInput, capabilitySource: pick.capabilitySource }));
     } catch (failure) {
       setConfirmError(messageOf(failure));
     }
   };
 
   const pickCandidate = (candidate) => {
-    setPick({ ...candidate, name: "", memberSelectable: true, visionInput: false });
+    setPick({ ...candidate, name: "", memberSelectable: true, visionInput: false, capabilitySource: "hand" });
     setPickModel("");
     setAdvancedOpen(false);
+  };
+
+  // PORCH-251: picking a model pre-fills the declarations default-on from
+  // what the probe learned over the provider's own protocol — the admin
+  // reviews and keeps or flips down at define time; a model whose protocol
+  // revealed nothing learns nothing (fields stay at the schema defaults).
+  const pickModelWithLearning = (candidate, modelId) => {
+    pickCandidate(candidate);
+    setPickModel(modelId);
+    if (!modelId) return;
+    const learned = learnedCapabilities(candidate, modelId);
+    setPick((value) => ({
+      ...value,
+      visionInput: learned.includes("vision"),
+      capabilitySource: learned.length > 0 ? "discovered" : "hand",
+    }));
   };
 
   return (
@@ -313,7 +333,23 @@ export function CreateProfileDialog({ open, busy, error, onClose, onSubmit, load
         {discovery !== null && !scanError && (
           <Stack spacing={1.5} sx={{ mt: 0.5 }}>
             <DiscoveryCandidateList discovery={discovery} pick={pick} pickModel={pickModel}
-              onPick={(candidate, modelId) => { pickCandidate(candidate); if (modelId) setPickModel(modelId); }} />
+              onPick={(candidate, modelId) => pickModelWithLearning(candidate, modelId)} />
+            {!!pick && !!pickModel && (
+              learnedCapabilities(pick, pickModel).length > 0 ? (
+                <Alert severity="info">
+                  <Typography variant="body2">
+                    Discovery learned from {pickModel}'s own protocol: {learnedCapabilities(pick, pickModel).join(", ")} —
+                    the matching declaration pre-filled on the form below; review it and keep or flip it down.
+                  </Typography>
+                </Alert>
+              ) : (
+                <Alert severity="info">
+                  <Typography variant="body2">
+                    Discovery reports no known capabilities for {pickModel} — nothing was pre-filled; declare by hand if you know the model can.
+                  </Typography>
+                </Alert>
+              )
+            )}
             {!!pick && (
               <Box component="form" onSubmit={defineFromPick}>
                 <Stack spacing={1.5}>
