@@ -55,6 +55,33 @@ function defaultNow() {
  * network's timeline, groupId null on the post write). */
 export const TIMELINE_DESTINATION = "timeline";
 
+/** The conversation destination family prefix of record (PORCH-242):
+ * "conversation:<sessionId>" names a conversation the member is part of —
+ * the delivered post writes into that conversation's transcript. */
+export const CONVERSATION_DESTINATION_PREFIX = "conversation:";
+
+/**
+ * The destination family of record for a stored channel destination:
+ * "timeline" | "conversation" | "group". A destination that names no
+ * supported family (a scheme-prefixed ref the write path cannot deliver
+ * to, the defect of PORCH-242's picker) resolves null — unsupported — and
+ * the engine refuses it at write, never stores it as undiscriminated
+ * option text.
+ * @returns {string | null} the family, or null when unsupported
+ */
+export function destinationFamily(destination) {
+	const ref = typeof destination === "string" ? destination.trim() : "";
+	if (!ref) return null;
+	if (ref === TIMELINE_DESTINATION) return "timeline";
+	if (ref.startsWith(CONVERSATION_DESTINATION_PREFIX)) {
+		return ref.slice(CONVERSATION_DESTINATION_PREFIX.length).trim().length > 0 ? "conversation" : null;
+	}
+	// A bare group id is the group family (the shipped shape of record);
+	// a scheme-prefixed ref that names no supported family is unsupported.
+	if (ref.includes(":")) return null;
+	return "group";
+}
+
 const OUTCOME_PHRASES = Object.freeze({
 	success: "succeeded",
 	failure: "failed",

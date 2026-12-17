@@ -970,6 +970,59 @@ export class ConversationService {
   }
 
   /**
+   * PORCH-242: the automation-post-into-conversation seam of record — the
+   * delivery law's channel path when the job's explicit destination is a
+   * conversation the member is part of. ONE write: the delivered post
+   * appends into that conversation's transcript as an automation-attributed
+   * entry (role "agent" text carrying `automationAttribution` — the
+   * automation face, never the agent's own voice, never a member message),
+   * fans out live on the conversation.entry envelope (the same fan-out the
+   * turn machinery rides), and never mints a conversation. A destination
+   * conversation that does not exist (or is gone) refuses closed —
+   * E_CONVERSATION_NOT_FOUND — and the delivery layer lands the refusal as
+   * the run's own failed delivery row. The engine's channel destination
+   * family ("conversation:<sessionId>") is the caller's; the member's own
+   * scoping rides the store keying (a foreign session resolves nowhere —
+   * the containment posture PORCH-172 carries).
+   * @returns {Promise<{sessionId: string, entry: object}>}
+   */
+  async deliverPost({ did, sessionId, text, automationRef } = {}) {
+    if (typeof did !== "string" || did.length === 0) {
+      return fail("E_VALIDATION", "Every delivered automation post names its member.");
+    }
+    if (!(typeof sessionId === "string" && sessionId.trim().length > 0)) {
+      return fail("E_VALIDATION", "A delivered automation post names its conversation — the destination of record.");
+    }
+    if (typeof text !== "string" || text.trim().length === 0) {
+      return fail("E_VALIDATION", "A delivered automation post carries its text — nothing posts silently.");
+    }
+    if (typeof automationRef !== "string" || automationRef.trim().length === 0) {
+      return fail("E_VALIDATION", "A delivered automation post carries its automation attribution — no attribution, no write.");
+    }
+    const agent = await this.agents.forMember(did);
+    if (!agent) {
+      return fail("E_AGENT_REQUIRED", "The delivery lands in a conversation your agent holds — name your agent first.");
+    }
+    this.#requireStore();
+    const sid = await this.#resolveSession(did, sessionId.trim());
+    const entity = this.#runtime.agentFor(did);
+    // NOT the per-conversation turn chain: the delivery resolution can run
+    // MID-TURN — job_complete settles its verdict (and the delivery with
+    // it) while the fired turn is still live, so waiting on the turn chain
+    // here would deadlock against the settle itself. Entry order is the
+    // stream's own append chain (PORCH-236): every append serializes on it,
+    // so the delivered post lands after whatever entries already exist.
+    const entry = await entity.memory.append({
+      role: "agent",
+      text,
+      session: sid,
+      automationAttribution: { source: "jobs-engine", ref: automationRef.trim() },
+    });
+    this.#emit(did, sid, { type: "conversation.entry", did, session: sid, entry });
+    return { sessionId: sid, entry };
+  }
+
+  /**
    * One conversation's history (PORCH-172), page-bounded. `before` (a
    * memory entry id) pages back through the stream; the served window is
    * the newest `limit` entries not newer than it. `hasMore` names whether

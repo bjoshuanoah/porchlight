@@ -3,7 +3,7 @@ import { fail } from "./errors.js";
 import { JobsAuditService } from "./audit.service.js";
 import { assertScheduleSpec, describeSchedule, nextOccurrence } from "./schedule.js";
 import { jobProjection, runProjection } from "./projection.js";
-import { JobDeliveryService } from "./delivery.service.js";
+import { JobDeliveryService, destinationFamily } from "./delivery.service.js";
 
 /**
  * PORCH-201: the ONE shared job engine of record — one system across
@@ -169,6 +169,14 @@ export class JobEngineService {
 		}
 		if (channel.enabled && !(typeof channel.destination === "string" && channel.destination.trim())) {
 			fail("E_JOB_BODY", "A channel switch that is on names its explicit destination — a channel or the Porchlight timeline. No implicit destination, ever.");
+		}
+		// PORCH-242: an offered destination is one the write path can
+		// deliver to live. A destination naming no supported family —
+		// timeline, "conversation:<sessionId>", or a group id — refuses the
+		// write with the reason named; it never stores as option text the
+		// delivery path can only fail.
+		if (channel.enabled && destinationFamily(channel.destination?.trim()) == null) {
+			fail("E_JOB_BODY", 'That destination is not one this hub can deliver to — name the timeline (the catch-all), "conversation:<conversation id>", or a group you belong to.');
 		}
 		return {
 			notify: { enabled: notify.enabled, recipients },

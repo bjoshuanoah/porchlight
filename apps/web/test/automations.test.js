@@ -29,6 +29,7 @@ const homeSource = await readFileOf("src/home.jsx");
 const panelSource = await readFileOf("src/automations-panel.jsx");
 const actionsSource = await readFileOf("src/home-actions.js");
 const modelSource = await readFileOf("src/automations-model.js"); // eslint-disable-line @typescript-eslint/no-unused-vars
+const pickerSource = await readFileOf("src/picker.jsx");
 
 const EXTERNALS = ["react", "react-dom", "@mui/*", "@emotion/*", "@noble/*", "socket.io-client", "unicode-emoji-json", "react-transition-group", "hoist-non-react-statics"];
 const tmpRoot = join(here, `.tmp203-${process.pid}`);
@@ -395,7 +396,14 @@ test("wiring ac: the builder dialog — the drawer's create editor shape with th
   assert.match(panelSource, /data-testid="automations-builder-control-command"/);
   assert.match(panelSource, /data-testid="automations-builder-notify-switch"/);
   assert.match(panelSource, /data-testid="automations-builder-channel-switch"/);
-  assert.match(panelSource, /data-testid="automations-builder-channel-destination"/);
+  // PORCH-242: the destination rides the shared ChannelDestinationPicker —
+  // the offered options are the families the write path can deliver to
+  // live, and the testids render from the prefix (picker.jsx's own source
+  // proves the select's anatomy).
+  assert.match(panelSource, /<ChannelDestinationPicker/);
+  assert.match(panelSource, /testPrefix="automations-builder-channel"/);
+  assert.match(pickerSource, /data-testid=\{`\$\{testPrefix\}-destination`\}/, "the shared picker names its destination select");
+  assert.match(pickerSource, /testPrefix/, "the shared picker renders the conversation and group families");
   assert.match(panelSource, /data-testid="automations-builder-error"/, "the builder's refusal renders inline in the dialog");
   assert.match(panelSource, /data-testid="automations-builder-save"/);
   // The validation refuses before a round trip; the hub's refusal renders

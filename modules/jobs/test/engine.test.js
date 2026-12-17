@@ -370,6 +370,29 @@ test("the delivery law's shape is validated at the engine boundary", async () =>
 	assert.equal(ok.delivery.channel.destination, "timeline");
 });
 
+// PORCH-242: a destination the write path cannot deliver to never saves.
+test("ac-2: the channel destination family validates at the boundary — a conversation ref saves, an unsupported family refuses with the reason named", async () => {
+	const { engine } = await fakeEngine({ now: () => NOW });
+	// The conversation family saves under its resolved ref.
+	const ok = await seedJob(engine, { delivery: { notify: { enabled: false, recipients: [] }, channel: { enabled: true, destination: "conversation:s000001-abcd1234" } } });
+	assert.equal(ok.delivery.channel.destination, "conversation:s000001-abcd1234");
+	// A scheme-prefixed ref that names no supported family refuses the
+	// write — never stored as option text the delivery path can only fail.
+	await assert.rejects(
+		() => seedJob(engine, { delivery: { notify: { enabled: false, recipients: [] }, channel: { enabled: true, destination: "chat:somewhere" } } }),
+		(error) => error.code === "E_JOB_BODY",
+	);
+	// The prefix without its conversation id is unsupported (the resolved
+	// reference the pickers save always carries it).
+	await assert.rejects(
+		() => seedJob(engine, { delivery: { notify: { enabled: false, recipients: [] }, channel: { enabled: true, destination: "conversation:" } } }),
+		(error) => error.code === "E_JOB_BODY",
+	);
+	// A legacy bare group id keeps the group family (the shipped shape).
+	const group = await seedJob(engine, { delivery: { notify: { enabled: false, recipients: [] }, channel: { enabled: true, destination: "grp_9" } } });
+	assert.equal(group.delivery.channel.destination, "grp_9");
+});
+
 // PORCH-217 (Brian, Dec 16, 2026): the once class's relative timer form —
 // {class:"once", delayMs}. The write materializes nextRunAt = write moment
 // + delay (timezone-independent); recovery consumes the materialized

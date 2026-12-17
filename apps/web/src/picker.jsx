@@ -6,9 +6,9 @@
 // and never renders anywhere in this component.
 import React, { useEffect, useRef, useState } from "react";
 import {
-  Alert, Button, Checkbox, Chip, CircularProgress, Dialog, DialogActions,
-  DialogContent, DialogTitle, List, ListItemButton, ListItemText,
-  Stack, TextField, Typography,
+  Alert, Box, Button, Checkbox, Chip, CircularProgress, Dialog, DialogActions,
+  DialogContent, DialogTitle, FormControl, InputLabel, LinearProgress, List,
+  ListItemButton, ListItemText, MenuItem, Select, Stack, TextField, Typography,
 } from "@mui/material";
 
 const messageOf = (error) => error?.message || error?.body?.error || "That did not work. Please try again.";
@@ -131,6 +131,92 @@ export function AddUserPicker({
       <Button variant="contained" disabled={busy || chosen.length === 0} onClick={confirm}>{confirmLabel}</Button>
     </DialogActions>
   </Dialog>;
+}
+
+// PORCH-242: the shared channel-destination picker — the ONE enumeration
+// surface both delivery editors ride (the jobs drawer's Post-to-channel
+// and the Automations builder's "Post where the family can see it").
+// Offered options are exactly the destinations the write path can deliver
+// to live: the timeline catch-all, the conversations the member is part
+// of, and the groups the member holds — nothing else renders as an
+// option, ever.
+
+/** @param {object} destinations — { conversations: Array<{id, label}> | null, groups: Array<{id, label}> | null, loading?, error? } — each enumeration is what the member is part of; an empty family offers nothing. */
+export function ChannelDestinationPicker({
+  destinations = null,
+  family = "timeline",
+  conversationId = "",
+  groupId = "",
+  onPick,
+  testPrefix = "destination",
+}) {
+  const conversations = Array.isArray(destinations?.conversations) ? destinations.conversations : [];
+  const groups = Array.isArray(destinations?.groups) ? destinations.groups : [];
+  const loading = Boolean(destinations?.loading);
+  return (
+    <Box sx={{ display: "block" }}>
+      {loading && <LinearProgress data-testid={`${testPrefix}-destinations-loading`} sx={{ mb: 1 }} />}
+      {!loading && destinations?.error && (
+        <Alert severity="warning" data-testid={`${testPrefix}-destinations-error`}>
+          {destinations.error}
+        </Alert>
+      )}
+      <FormControl fullWidth size="small" sx={{ mt: 0.5 }}>
+        <InputLabel id={`${testPrefix}-family-label`}>Where it posts</InputLabel>
+        <Select
+          labelId={`${testPrefix}-family-label`} data-testid={`${testPrefix}-destination`} label="Where it posts"
+          value={family}
+          onChange={(event) => onPick({
+            family: event.target.value,
+            conversationId,
+            groupId,
+          })}
+        >
+          <MenuItem value="timeline">The Porchlight timeline</MenuItem>
+          {conversations.length > 0 && <MenuItem value="conversation">One conversation</MenuItem>}
+          {groups.length > 0 && <MenuItem value="group">One group</MenuItem>}
+        </Select>
+      </FormControl>
+      {family === "conversation" && (
+        <FormControl fullWidth size="small" sx={{ mt: 1, display: "block" }} error={conversations.length === 0}>
+          <InputLabel id={`${testPrefix}-conversation-label`}>Which conversation</InputLabel>
+          <Select
+            labelId={`${testPrefix}-conversation-label`} data-testid={`${testPrefix}-conversation`} label="Which conversation"
+            value={conversationId}
+            onChange={(event) => onPick({ family, conversationId: event.target.value, groupId })}
+          >
+            {conversations.map((row) => (
+              <MenuItem key={row.id} value={row.id}>{row.label || row.id}</MenuItem>
+            ))}
+          </Select>
+          {!conversationId && conversations.length > 0 && (
+            <Typography variant="caption" color="text.secondary" data-testid={`${testPrefix}-conversation-hint`}>
+              Pick the conversation the job posts into.
+            </Typography>
+          )}
+        </FormControl>
+      )}
+      {family === "group" && (
+        <FormControl fullWidth size="small" sx={{ mt: 1, display: "block" }} error={groups.length === 0}>
+          <InputLabel id={`${testPrefix}-group-label`}>Which group</InputLabel>
+          <Select
+            labelId={`${testPrefix}-group-label`} data-testid={`${testPrefix}-group`} label="Which group"
+            value={groupId}
+            onChange={(event) => onPick({ family, conversationId, groupId: event.target.value })}
+          >
+            {groups.map((row) => (
+              <MenuItem key={row.id} value={row.id}>{row.label || row.id}</MenuItem>
+            ))}
+          </Select>
+          {!groupId && groups.length > 0 && (
+            <Typography variant="caption" color="text.secondary" data-testid={`${testPrefix}-group-hint`}>
+              Pick the group the job posts into.
+            </Typography>
+          )}
+        </FormControl>
+      )}
+    </Box>
+  );
 }
 
 export default AddUserPicker;

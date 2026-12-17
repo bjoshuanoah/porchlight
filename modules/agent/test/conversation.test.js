@@ -1064,3 +1064,70 @@ test("PORCH-235 ac-6: a topic contradicting its session refuses closed — the s
     "pointer does not resolve",
   );
 });
+
+// PORCH-242: the channel path's conversation destination — the delivered
+// automation post writes into the member's conversation, automation-
+// attributed, live-fanned, and never minting a session.
+test("PORCH-242: a delivered automation post appends an attributed entry into the named conversation and fans out live", async () => {
+  // setupHub wires the member's own agent (Jarvis).
+  const { mod } = await setupHub();
+  await assignProfile(mod);
+  const conversation = (await mod.conversationService.conversations(MEMBER)).conversations[0];
+
+  const delivered = await mod.conversationService.deliverPost({
+    did: MEMBER,
+    sessionId: conversation.id,
+    text: "Drink water — the job succeeded. Result: 8 glasses logged.",
+    automationRef: "job_242",
+  });
+  assert.equal(delivered.sessionId, conversation.id);
+  assert.equal(delivered.entry.role, "agent");
+  assert.equal(delivered.entry.text, "Drink water — the job succeeded. Result: 8 glasses logged.");
+  // The attribution face of record rides the entry itself — never the
+  // agent's own voice, never a member message.
+  assert.deepEqual(delivered.entry.automationAttribution, { source: "jobs-engine", ref: "job_242" });
+
+  // The read surface serves the same entry (the ONE memory stream).
+  const page = await mod.conversationService.conversationEntries(MEMBER, conversation.id, { limit: 50 });
+  const row = page.entries[page.entries.length - 1];
+  assert.equal(row.id, delivered.entry.id);
+  assert.deepEqual(row.automationAttribution, { source: "jobs-engine", ref: "job_242" });
+  // The live fan-out carries the same entry on the conversation.entry envelope.
+  const live = sessions[0].filter((call) => call.event?.type === "conversation.entry");
+  assert.equal(live.length, 1);
+  assert.equal(live[0].did, MEMBER);
+  assert.equal(live[0].event.session, conversation.id);
+  assert.equal(live[0].event.entry.id, delivered.entry.id);
+});
+
+test("PORCH-242: a delivered post refuses closed — a foreign session never mints, an unattributed write never lands, no agent refuses", async () => {
+  // setupHub wires the member's own agent (Jarvis).
+  const { mod } = await setupHub();
+  await assignProfile(mod);
+  await mod.conversationService.conversations(MEMBER);
+  const before = (await mod.conversationService.conversations(MEMBER)).conversations.length;
+
+  // An unknown session refuses (E_CONVERSATION_NOT_FOUND) and never mints.
+  await assertDenied(
+    await mod.conversationService.deliverPost({ did: MEMBER, sessionId: "s999999-gone", text: "hello", automationRef: "job_1" }).catch((e) => e),
+    "E_CONVERSATION_NOT_FOUND",
+    "not on your agent's stream",
+  );
+  // No attribution, no write.
+  await assertDenied(
+    await mod.conversationService.deliverPost({ did: MEMBER, sessionId: (await mod.conversationService.conversations(MEMBER)).conversations[0].id, text: "hello", automationRef: null }).catch((e) => e),
+    "E_VALIDATION",
+    "no attribution",
+  );
+  // A member without an agent refuses (the conversation the delivery law
+  // writes into is the agent's own).
+  const bare = await setupHub({ withAgent: false });
+  await assignProfile(bare.mod);
+  await assertDenied(
+    await bare.mod.conversationService.deliverPost({ did: MEMBER, sessionId: "default", text: "hello", automationRef: "job_1" }).catch((e) => e),
+    "E_AGENT_REQUIRED",
+    "name your agent first",
+  );
+  const after = (await mod.conversationService.conversations(MEMBER)).conversations.length;
+  assert.equal(after, before, "a refused delivery never mints a session");
+});

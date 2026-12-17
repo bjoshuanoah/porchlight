@@ -444,6 +444,14 @@ function MessageRow({ row, agent, showModelLine, onReply, onFileAction = null, o
         {isUser
           ? <Typography variant="body2" sx={{ whiteSpace: "pre-wrap", overflowWrap: "break-word" }}>{entry.text}</Typography>
           : <MessageHtml content={entry.text} />}
+        {/* PORCH-242: a delivered automation post carries its attribution
+            face — the member-ambient "posted by an automation" line, never
+            the agent's own voice and never a human member's post. */}
+        {entry.automationAttribution && (
+          <Typography variant="caption" sx={{ display: "block", mt: "4px", color: "text.secondary" }} data-testid="automation-attribution">
+            Posted by an automation
+          </Typography>
+        )}
         {!isUser && showModelLine && row.provenance?.modelId && (
           <Chip size="small" variant="outlined" data-testid="model-attribution" label={row.provenance.modelId}
             sx={{ mt: "4px", height: 18, fontSize: "0.65rem", maxWidth: "90%" }} />

@@ -428,7 +428,11 @@ async function bundledActions() {
   // nothing and the `spec ?? schedule` backstop is theirs to prove).
   const seeded = real
     .replace(/import \{[^}]*\} from "\.\/api\.js";/, `${ACTIONS_STUB}\nconst markUnreachable = (cause) => cause;`)
-    .replace(/import \{[^}]*\} from "\.\/jobs-schedule\.js";/, "const scheduleSpecOfCopy = () => null;");
+    .replace(/import \{[^}]*\} from "\.\/jobs-schedule\.js";/, "const scheduleSpecOfCopy = () => null;")
+    // PORCH-242: the destination-candidate mapping is jobs-editor-model's
+    // pure half — these route-shape tests never exercise it, so the stub
+    // answers honest empty rows (the model's own tests prove the mapping).
+    .replace(/import \{[^}]*\} from "\.\/jobs-editor-model\.js";/, 'const destinationCandidates = (conversationsRead, groupsRead) => ({ conversations: [], groups: [] });');
   assert.notEqual(seeded, real, "the api.js import is the stub seam");
   const outfile = join(tmpRoot, "actions.built.mjs");
   await build({

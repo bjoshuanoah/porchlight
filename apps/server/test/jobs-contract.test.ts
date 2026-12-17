@@ -824,3 +824,88 @@ test("PORCH-207: the fired job's settled reply notifies through the agent-messag
 	assert.equal(claims.length, 1, `exactly one agent-message evaluation rode the fire: ${JSON.stringify(String(Object.keys(claims)))}`);
 	assert.equal(String(((claims[0] ?? {}) as Json)._id).startsWith("agentMessage:"), true, "the claim keys the settled entry id — idempotency at the emission seam");
 });
+
+// PORCH-242: the channel path's conversation destination — end to end
+// over the running hub. The save takes the resolved "conversation:<id>"
+// ref, the fire writes the automation-attributed post into that
+// conversation's transcript, the run record carries the honest delivery
+// row, and a destination no family supports refuses the save.
+test("PORCH-242: a job with a conversation destination delivers into that conversation on its fired run — an unsupported family refuses the save", async (t) => {
+	const world = await setupWorld(t);
+
+	// The member opens their conversation of record (the delivery lands
+	// there; the entry read rides the same vertical the drawer serves).
+	const opened = await world.callAs("/api/agent/me/conversations");
+	assert.equal(opened.status, 200, JSON.stringify(opened.body));
+	const conversations = opened.body.conversations as Array<{ id: string }>;
+	assert.ok(conversations.length > 0, JSON.stringify(opened.body));
+	const sessionId = conversations[0].id;
+
+	// A destination no supported family names refuses the save with the
+	// reason named — never stored as option text the write path cannot
+	// deliver to.
+	const refused = await world.callAs("/api/jobs", "POST", {
+		title: "Unsupported destination",
+		instructions: "never delivered",
+		action: "agent-check",
+		schedule: { spec: { class: "daily", time: "15:00" }, tz: null },
+		delivery: { notify: { enabled: false, recipients: [] }, channel: { enabled: true, destination: "chat:somewhere" } },
+	});
+	assert.equal(refused.status, 400, JSON.stringify(refused.body));
+	assert.match(String(refused.body.error), /not one this hub can deliver/i, JSON.stringify(refused.body));
+
+	// The conversation destination saves under its resolved ref.
+	const created = await world.callAs("/api/jobs", "POST", {
+		title: "Transcript post",
+		instructions: "Post the run's result into my conversation",
+		action: "agent-check",
+		schedule: { class: "once", at: futureAt(60) },
+		delivery: { notify: { enabled: false, recipients: [] }, channel: { enabled: true, destination: `conversation:${sessionId}` } },
+	});
+	assert.equal(created.status, 200, JSON.stringify(created.body));
+	const listed = (await world.callAs("/api/jobs")).body.jobs as Json[];
+	const job = listed.find((row) => row.title === "Transcript post") as Json;
+	assert.ok(job, JSON.stringify(listed));
+
+	// The fire: the run settles, the delivery resolver writes the post —
+	// awaited on the engine's own jobs.run.delivered envelope (the real
+	// event, never a guessed wall-clock wait). ONE persistent listener —
+	// the settled and delivered envelopes can flush to the socket back to
+	// back, so the per-envelope once() re-arm race must never drop one.
+	const joined = await socketJoin(world.hub, world.member.token);
+	t.after(() => joined.socket.disconnect());
+	const deliver = Promise.withResolvers<Record<string, unknown>>();
+	const onEnvelope = (envelope: Record<string, unknown>) => {
+		if (envelope.type === "jobs.run.delivered") deliver.resolve(envelope);
+	};
+	joined.socket.on("jobs-event", onEnvelope);
+	t.after(() => joined.socket.off("jobs-event", onEnvelope));
+	const due = new Date(job.nextRunAt as string).getTime() + 10_000;
+	const beat = await world.jobs.tick(new Date(due).toISOString());
+	assert.deepEqual(beat, { fired: 1, skipped: 0, deferred: 0, held: null });
+	const deliveredEnvelope = await deliver.promise;
+	const jobId = job.jobId as string;
+	const envelopeRows = deliveredEnvelope.deliveryResults as Array<Record<string, unknown>> | undefined;
+	assert.ok(Array.isArray(envelopeRows), JSON.stringify(deliveredEnvelope));
+
+	// The transcript carries the delivered post: the automation-attributed
+	// entry, never a human member's message, never the agent's own voice.
+	const page = await world.callAs(`/api/agent/me/conversations/${encodeURIComponent(sessionId)}/entries`);
+	assert.equal(page.status, 200, JSON.stringify(page.body));
+	const entries = page.body.entries as Array<Json>;
+	const deliveredPost = entries.filter((entry) => (
+		entry.automationAttribution as Json | undefined
+	)?.ref === jobId);
+	assert.ok(deliveredPost.length >= 1, `the delivered post landed: ${JSON.stringify(entries.at(-1))}`);
+	assert.equal(String(deliveredPost.at(-1)?.role), "agent");
+	assert.deepEqual(deliveredPost.at(-1)?.automationAttribution, { source: "jobs-engine", ref: jobId }, JSON.stringify(entries.at(-1)));
+
+	// The run record's delivery result is honest: delivered, the resolved
+	// destination ref of record on the row.
+	const runs = (await world.callAs(`/api/jobs/${encodeURIComponent(jobId)}/runs`)).body.runs as Array<Json>;
+	const settled = runs.find((row) => row.outcome === "success") ?? runs[0];
+	const channelRow = (settled?.deliveryResults as Array<Json> | undefined)?.find((row) => row.kind === "channel");
+	assert.ok(channelRow, JSON.stringify(settled));
+	assert.equal(channelRow?.status, "delivered", JSON.stringify(channelRow));
+	assert.equal(channelRow?.destination, `conversation:${sessionId}`, JSON.stringify(channelRow));
+});

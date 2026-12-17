@@ -10,6 +10,7 @@
 // engine's own schedule.readback is the ONE readback of record).
 import { parseScheduleCopy, whenCopy } from "./agent-jobs.js";
 import { scheduleSpecOfCopy } from "./jobs-schedule.js";
+import { destinationFamily, destinationRef } from "./jobs-editor-model.js";
 
 /** One rule row as the surface renders it. Rows without a renderable id
  * or title are dropped, never guessed into shape. */
@@ -127,7 +128,13 @@ export function deliveryCopy(rule) {
   const parts = [];
   const recipients = Array.isArray(notify?.recipients) ? notify.recipients : [];
   if (notify?.enabled === true) parts.push(`Sends a notification to ${recipients.length} ${recipients.length === 1 ? "member" : "members"}`);
-  if (channel?.enabled === true) parts.push(channel.destination === "timeline" ? "Posts to the timeline" : "Posts to the group");
+  if (channel?.enabled === true) {
+    const family = destinationFamily(channel.destination);
+    parts.push(family === "timeline" ? "Posts to the timeline"
+      : family === "conversation" ? "Posts to a conversation"
+        : family === "group" ? "Posts to the group"
+          : "Posts to a destination");
+  }
   return parts.length ? parts.join(" · ") : null;
 }
 
@@ -144,7 +151,10 @@ export function ruleWhenCopy(rule, resolvers = {}) {
   return whenCopy(rule);
 }
 
-/** One run row as the surface renders it. Rows without a run id drop. */
+/** One run row as the surface renders it. Rows without a run id drop.
+ * The delivery results ride (PORCH-242: a failed channel delivery renders
+ * its refusal honestly beside the run — never a silent or faked
+ * success). */
 export function runRow(doc) {
   if (!doc || typeof doc.runId !== "string" || !doc.runId) return null;
   return {
@@ -153,8 +163,25 @@ export function runRow(doc) {
     firedAt: typeof doc.firedAt === "string" ? doc.firedAt : null,
     outcome: typeof doc.outcome === "string" && doc.outcome ? doc.outcome : null,
     log: typeof doc.log === "string" && doc.log ? doc.log : null,
+    deliveryResults: Array.isArray(doc.deliveryResults)
+      ? doc.deliveryResults.filter((row) => row && typeof row === "object")
+      : [],
     settledAt: typeof doc.settledAt === "string" ? doc.settledAt : null,
   };
+}
+
+/** The plain-language line for one failed delivery row (ac-3's honest
+ * face): the switch, the destination when it resolved, and the reason
+ * the post or notification never landed. */
+export function deliveryFailureCopy(row) {
+  if (!row || row.status !== "failed") return null;
+  const subject = row.kind === "channel" ? "Channel post"
+    : row.kind === "notify" ? "Notification"
+      : "Delivery";
+  const destination = typeof row.destination === "string" && row.destination ? ` to ${row.destination}` : "";
+  const reason = typeof row.error === "string" && row.error.trim() ? `: ${row.error}`
+    : typeof row.reason === "string" && row.reason ? `: ${row.reason}` : "";
+  return `${subject}${destination} failed${reason}`;
 }
 
 /** The run history read (GET …/runs) as the list's rows. */
@@ -222,15 +249,17 @@ function conditionValue(value) {
 }
 
 /** The delivery body from the builder's switches — notify on names its
- * recipients, channel on names its destination (a group id or the
- * timeline), never implicit, ever. Exported for the jobs drawer's editors
- * (PORCH-202's two independent switches ride the ONE serialization). */
+ * recipients, channel on names its destination (the resolved reference of
+ * record: the timeline catch-all, "conversation:<id>" for a conversation
+ * the member is part of, or a group id), never implicit, ever. Exported
+ * for the jobs drawer's editors (PORCH-202's two independent switches ride
+ * the ONE serialization). */
 export function deliveryBody(draft) {
   const notify = Boolean(draft?.notifyEnabled);
   const channel = Boolean(draft?.channelEnabled);
-  const destination = draft?.channelDestination === "group"
-    ? String(draft?.channelGroupId ?? "").trim()
-    : "timeline";
+  const destination = destinationRef(draft?.channelDestination, draft?.channelDestination === "conversation"
+    ? draft?.channelConversationId
+    : draft?.channelGroupId);
   return {
     notify: { enabled: notify, recipients: notify ? (Array.isArray(draft.notifyRecipients) ? draft.notifyRecipients : []) : [] },
     channel: { enabled: channel, destination: channel ? destination : null },
@@ -342,6 +371,9 @@ export function ruleDraftRefusal(draft = {}) {
   }
   if (draft.notifyEnabled && !(Array.isArray(draft.notifyRecipients) && draft.notifyRecipients.length > 0)) {
     return "With notifications on, choose who receives them — no implicit recipients, ever.";
+  }
+  if (draft.channelEnabled && draft.channelDestination === "conversation" && !(typeof draft.channelConversationId === "string" && draft.channelConversationId.trim())) {
+    return "With posting on, name where it lands — pick the conversation the job posts into.";
   }
   if (draft.channelEnabled && draft.channelDestination === "group" && !(typeof draft.channelGroupId === "string" && draft.channelGroupId.trim())) {
     return "With posting on, name where it lands — the timeline or one group.";

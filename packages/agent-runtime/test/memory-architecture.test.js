@@ -55,6 +55,33 @@ function buildRuntime({ inference, backend, windowSize = 60, floor = 5, driftBat
 
 const summarizerCalls = (calls, extra = "") => calls.filter((c) => (c.messages[0]?.content ?? "").startsWith("You write a topic's title" + extra)).length;
 
+// PORCH-242: the delivered automation post's write carries its attribution
+// of record on the appended entry — validated, passed through, present
+// only when the writer carried it.
+test("PORCH-242: the delivered automation post's append carries its automationAttribution — validated passthrough, absent otherwise", async () => {
+	const runtime = buildRuntime({ inference: inferenceDouble().provider });
+	const entity = runtime.agentFor("alice");
+
+	const delivered = await entity.memory.append({ role: "agent", text: "the delivered post", session: "s000001-abcd", automationAttribution: { source: "jobs-engine", ref: "job_242" } });
+	assert.deepEqual(delivered.automationAttribution, { source: "jobs-engine", ref: "job_242" });
+
+	// A write the delivery layer never carried stays clean — no invented
+	// attribution, and no session tag change (the delivered entry rides
+	// its named conversation by session).
+	const readBack = (await entity.memory.bySession("s000001-abcd")).at(-1);
+	assert.equal(readBack.id, delivered.id);
+	assert.deepEqual(readBack.automationAttribution, { source: "jobs-engine", ref: "job_242" });
+
+	const plain = await entity.memory.append({ role: "agent", text: "the agent's own reply" });
+	assert.equal(plain.automationAttribution, undefined);
+
+	// A malformed attribution (no ref) refuses the write.
+	await assert.rejects(
+		() => entity.memory.append({ role: "agent", text: "x", automationAttribution: { source: "jobs-engine" } }),
+		TypeError,
+	);
+});
+
 test("ac-1: topic records carry the tri-state curation model — the guards hold in both directions", async () => {
 	const inf = inferenceDouble();
 	const runtime = buildRuntime({ inference: inf.provider });

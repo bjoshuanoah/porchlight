@@ -22,6 +22,7 @@ import { createDeviceRegistration, openDeviceSession, getDeviceKey, getDeviceJwk
 import { sha256Hex } from "./device-crypto.js";
 import { resolveStoredNames } from "./name-heal.js";
 import { publishPost, publishReply, publishReaction, unpublishReaction, publishCommentReaction, unpublishCommentReaction, publishVote, unpublishVote, uploadOriginals, exportOriginals, bulkPostOriginals, mentionCandidates as fetchMentionCandidates, loadEmojiUsage as fetchEmojiUsage, resolvePreview, setGroupAvatar, setGroupColor, removeGroupPost, editPost as sendPostEdit, deletePost as sendPostDelete, editComment as sendCommentEdit, deleteComment as sendCommentDelete } from "./member-actions.js";
+import { destinationCandidates } from "./jobs-editor-model.js";
 import {
   snapshotPostRow, applyPostEditedRow, revertPostEditedRow,
   applyCommentEditedRow, applyCommentDeletedRows,
@@ -1549,6 +1550,17 @@ function App() {
     // picker rides on every membership surface — the hub resolves names to
     // identities; no surface collects or renders the DID.
     loadMemberNames: (q = "") => fetchMentionCandidates(active, typeof q === "string" ? q : "").then((result) => ({ members: result?.candidates ?? [] })),
+    // PORCH-242: the channel-destination enumeration the Automations
+    // builder's picker rides — the member's own conversations plus the
+    // groups they hold, the exact families the write path can deliver to
+    // live (destinationCandidates is the ONE mapping of record client-side).
+    loadDestinations: async () => {
+      const [conversationsRead, groupsRead] = await Promise.all([
+        request(active, "agent/me/conversations").catch(() => null),
+        request(active, "social/groups").catch(() => null),
+      ]);
+      return destinationCandidates(conversationsRead, groupsRead);
+    },
     // Paginated activity read (PORCH-058 ac-3): a newer/older page turn
     // fetches directly from the paginated endpoint — no console reload.
     loadAuditPage: (offset = 0) => request(active, `social/console/audit?limit=${AUDIT_PAGE}&offset=${offset}`),

@@ -845,6 +845,10 @@ declare module "@porchlight/jobs" {
     firedAt?: string;
     outcome?: string | null;
   }
+  /** PORCH-242: the conversation destination family prefix of record. */
+  export const CONVERSATION_DESTINATION_PREFIX: "conversation:";
+  /** PORCH-242: the destination family of a stored channel destination — "timeline" | "conversation" | "group", null when unsupported. */
+  export function destinationFamily(destination: unknown): "timeline" | "conversation" | "group" | null;
   /** PORCH-201: the ONE shared job engine's services of record (plain-JS, typed once at the hub boundary). */
   export interface JobEngineServiceLike {
     createJob(input: {
@@ -936,7 +940,7 @@ declare module "@porchlight/jobs" {
       deliverTurn?: ((input: { did: string; job: Record<string, unknown>; run: Record<string, unknown> | null; instruction: string }) => Promise<unknown>) | null;
       /** PORCH-204: the plain-notification seam (the social module's push send pipeline: master switch, per-event toggle, `jobResult` class, live membership per member at send time). */
       notify?: ((input: { networkId: string; targetDids: string[]; excerpt: string | null }) => Promise<{ sent: number; skipped: number; failed?: boolean }>) | null;
-      /** PORCH-204: the automation-attributed channel post write (the social module's post pipeline with the automation attribution). */
+      /** PORCH-204, amended PORCH-242: the automation-attributed post write — destination "timeline" names the origin timeline (groupId null), a group id its containment-checked group, "conversation:<sessionId>" (PORCH-242) the member's conversation write through the agent module's deliverPost seam. */
       post?: ((input: { job: Record<string, unknown>; run: Record<string, unknown> | null; destination: string; text: string }) => Promise<{ postId: string | null }>) | null;
       /** PORCH-204: the origin network of record resolver for notification/post delivery (the social plane's network row). */
       resolveNetworkId?: (() => Promise<string | null>) | null;
@@ -1057,6 +1061,8 @@ declare module "@porchlight/agent" {
       renameConversation(did: string, sessionId: string, label: string): Promise<{ agent: unknown; conversation: { id: string; label: string | null; updatedAt: string } }>;
       /** PORCH-194: the scheduled-fire seam of record (the trigger envelope — never a member message; the reply lands in the originating conversation). */
       scheduledTurn(input: { did: string; jobId: string; conversationId?: string | null; instruction: string; firedAt?: string | null; jobKind?: string | null; schedule?: object | null; action?: object | null }): Promise<{ turnId: string; session: string; user: null; answer: object | null; provenance: { provider: string; providerClass: string; modelId: string | null; at: string }; toolsUsed: string[]; toolEntries: Array<object>; trigger: object }>;
+      /** PORCH-242: the delivered automation post write — the jobs channel path's conversation destination writes the automation-attributed entry into the member's conversation; refusal never mints a session. */
+      deliverPost(input: { did: string; sessionId: string; text: string; automationRef: string }): Promise<{ sessionId: string; entry: { id?: string; [key: string]: unknown } }>;
     };
     /** PORCH-201: the injected @porchlight/jobs surface — the ONE jobs engine of record rides it (the hub's scheduler holder is its engine; null when the hub serves no jobs engine). */
     jobsSurface: import("@porchlight/jobs").JobsModuleSurface | null;

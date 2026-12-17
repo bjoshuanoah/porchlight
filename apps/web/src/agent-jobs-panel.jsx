@@ -41,7 +41,7 @@ import PauseOutlined from "@mui/icons-material/PauseOutlined";
 import PlayArrowOutlined from "@mui/icons-material/PlayArrowOutlined";
 import EditOutlined from "@mui/icons-material/EditOutlined";
 import DeleteOutlineOutlined from "@mui/icons-material/DeleteOutlineOutlined";
-import { AddUserPicker } from "./picker.jsx";
+import { AddUserPicker, ChannelDestinationPicker } from "./picker.jsx";
 import { jobsIsEmpty, nextRunCopy, whenCopy, jobEditRefusal, browserTimezone } from "./agent-jobs.js";
 import { deliveryBody } from "./automations-model.js";
 import {
@@ -231,6 +231,22 @@ export function DeliveryEditor({ delivery, onDelivery, actions = null }) {
 	const [pickOpen, setPickOpen] = useState(false);
 	const recipients = Array.isArray(delivery?.notifyRecipients) ? delivery.notifyRecipients : [];
 	const names = Array.isArray(delivery?.notifyNames) ? delivery.notifyNames : [];
+	// PORCH-242 (ac-1): the destination candidates load once per open
+	// editor — the offered options are the conversations + groups this
+	// member is part of, the exact families the write path can deliver to
+	// live; an option that cannot deliver never renders as an option.
+	const [destinations, setDestinations] = useState({ loading: true, error: null, conversations: [], groups: [] });
+	useEffect(() => {
+		let alive = true;
+		if (typeof actions?.loadDestinations !== "function") {
+			setDestinations({ loading: false, error: null, conversations: [], groups: [] });
+			return undefined;
+		}
+		actions.loadDestinations()
+			.then((read) => { if (alive) setDestinations({ loading: false, error: null, conversations: read?.conversations ?? [], groups: read?.groups ?? [] }); })
+			.catch((failure) => { if (alive) setDestinations({ loading: false, error: failure?.message ?? "The destinations could not be read.", conversations: [], groups: [] }); });
+		return () => { alive = false; };
+	}, []);
 	return (
 		<Box data-testid="jobs-editor-delivery" sx={{ mt: 1 }}>
 			<Stack direction="row" justifyContent="space-between" alignItems="center">
@@ -272,30 +288,27 @@ export function DeliveryEditor({ delivery, onDelivery, actions = null }) {
 				<Typography variant="subtitle2">Post to channel</Typography>
 				<Switch
 					data-testid="jobs-editor-channel-switch" checked={Boolean(delivery?.channelEnabled)}
-					onChange={(event) => onDelivery({ ...delivery, channelEnabled: event.target.checked })}
+					onChange={(event) => onDelivery({
+						...delivery,
+						channelEnabled: event.target.checked,
+						...(event.target.checked && !delivery?.channelDestination ? { channelDestination: "timeline" } : {}),
+					})}
 				/>
 			</Stack>
 			{delivery?.channelEnabled && (
-				<Stack spacing={1}>
-					<FormControl size="small">
-						<InputLabel>Where it posts</InputLabel>
-						<Select
-							data-testid="jobs-editor-channel-destination" label="Where it posts"
-							value={delivery.channelDestination === "group" ? "group" : "timeline"}
-							onChange={(event) => onDelivery({ ...delivery, channelDestination: event.target.value })}
-						>
-							<MenuItem value="timeline">The Porchlight timeline</MenuItem>
-							<MenuItem value="group">One group</MenuItem>
-						</Select>
-					</FormControl>
-					{delivery.channelDestination === "group" && (
-						<TextField
-							size="small" label="The group's id" fullWidth
-							data-testid="jobs-editor-channel-group" value={delivery.channelGroupId ?? ""}
-							onChange={(event) => onDelivery({ ...delivery, channelGroupId: event.target.value })}
-						/>
-					)}
-				</Stack>
+				<ChannelDestinationPicker
+					destinations={destinations}
+					family={delivery.channelDestination ?? "timeline"}
+					conversationId={delivery.channelConversationId ?? ""}
+					groupId={delivery.channelGroupId ?? ""}
+					onPick={({ family, conversationId, groupId }) => onDelivery({
+						...delivery,
+						channelDestination: family,
+						channelConversationId: conversationId ?? delivery.channelConversationId ?? "",
+						channelGroupId: groupId ?? delivery.channelGroupId ?? "",
+					})}
+					testPrefix="jobs-editor-channel"
+				/>
 			)}
 			<Typography variant="caption" sx={{ display: "block", mt: 0.5, color: "text.secondary" }} data-testid="jobs-editor-silent">
 				Runs are still logged — with both switches off, the job runs silently and Run history records its work.
