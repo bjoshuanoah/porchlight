@@ -25,7 +25,7 @@ test("the five generic families declare contracts with real parameter schemas", 
 	assert.equal(CODE_TOOL_CONTRACT.family, "code");
 	// The workspace contract carries the full behavior contract: list, read,
 	// create + update (write), delete, parse, deliver.
-	assert.deepEqual(WORKSPACE_TOOL_CONTRACT.methods, ["list", "read", "create", "update", "delete", "parse", "deliver"]);
+	assert.deepEqual(WORKSPACE_TOOL_CONTRACT.methods, ["list", "read", "create", "update", "delete", "parse", "deliver", "move"]);
 	for (const [name, tool] of Object.entries(TOOL_CONTRACT_TOOLS)) {
 		assert.equal(typeof name, "string");
 		assert.ok(tool.parameters && typeof tool.parameters === "object", `${name} declares a real parameter schema`);

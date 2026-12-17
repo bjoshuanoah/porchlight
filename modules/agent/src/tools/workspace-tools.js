@@ -5,7 +5,8 @@ import { imageOf } from "../services/image-bytes.js";
 /**
  * The workspace family's hub implementations (PORCH-190, the code-home
  * split): the runtime package declares the contract
- * (WORKSPACE_TOOL_CONTRACT — list, read, write, delete, parse, deliver);
+ * (WORKSPACE_TOOL_CONTRACT — list, read, write, delete, parse, deliver,
+ * move);
  * the agent module implements behind it over the workspace storage seam.
  * Every run calls THIS module's WorkspaceService — the jail, the quota,
  * the audit provenance, and member scoping ride the seam, never the tool:
@@ -110,6 +111,12 @@ export function createWorkspaceTools({ workspace, projects = null }) {
 				}
 				case "workspace_delete": {
 					return workspace.delete(memberId, { path: input.path });
+				}
+				case "workspace_move": {
+					// The move ruling (PORCH-246): the tool names the seam's
+					// move — binary-safe, atomic, metadata-preserving, both
+					// paths jailed, quota-neutral, audited. Nothing else.
+					return workspace.move(memberId, { path: input.path, destination: input.destination, via: "agent-tool", session });
 				}
 				case "workspace_parse": {
 					const { bytes, row } = workspace.read(memberId, input.path);
