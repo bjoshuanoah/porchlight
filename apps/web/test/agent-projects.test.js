@@ -339,7 +339,7 @@ test("ac-7: the projects panel is the default active panel on entry (the promote
   assert.deepEqual(PANEL_TABS.map((tab) => tab.key), ["projects", "conversations", "jobs", "workspace"], "the four tabs carry the mockup order: Projects | Conversations | Jobs | Workspace");
   assert.match(html, /data-testid="panel-content-projects"/, "the projects panel is the default active panel on entry");
   assert.match(html, /data-testid="projects-panel"/, "the projects panel's content holds the slot on entry");
-  assert.match(agentSource, /workspaceActive \? "workspace" : jobsActive \? "jobs" : projectsActive \? "projects" : "projects"/, "the entry panel of record is the projects panel (the deep links still seed their own tab)");
+  assert.match(agentSource, /panelTabOfProps\(workspaceActive, jobsActive, projectsActive\)/, "the entry panel of record is the projects panel (the deep links still seed their own tab)");
   // The platform machinery (task pills, initiatives, boards) renders nowhere.
   const machinery = ["task-pill", "initiative", "board-card"];
   for (const marker of machinery) assert.ok(!html.includes(marker), `no platform machinery render (${marker})`);
