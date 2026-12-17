@@ -8,6 +8,7 @@
 // browse/scan/list capability anywhere in the tool registry (absence of the
 // tool is the enforcement).
 
+import { createServer } from "node:http";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
@@ -285,49 +286,112 @@ test("the unreadable item lands an honest note instead of pixels", () => {
   assert.match(notes[0], /describe nothing you did not actually see/);
 });
 
-/* ---- the wire: both protocol shapes carry the payload ------------------- */
+/* ---- the wire: REAL captured request bodies ----------------------------- */
 
-function ndjsonFetch(lines) {
-  const seen = [];
-  const fetchImpl = async (url, init) => {
-    seen.push({ url: String(url), body: JSON.parse(init.body) });
-    const chunks = [...lines];
-    return { ok: true, body: (async function* () { for (const line of chunks) yield line + "\n"; })(), json: async () => JSON.parse(chunks.at(-1) ?? "{}") };
+/**
+ * A REAL loopback endpoint: raw request bytes land at a live socket and the
+ * reply streams back over the same wire — never a fetch stub. The hub's
+ * production providers (createHubInferenceProviders with real fetch) point
+ * at it, so every capture is the exact outbound request body of record, not
+ * a parsed shape a fake fetchImpl handed back.
+ */
+async function wireCapture() {
+  const captures = []; // { url, contentType, raw, parsed, byteLength }
+  let toolOnce = null; // one-shot tool-call reply (a tool-sight round driver)
+  let toolFired = false;
+  const server = createServer((req, res) => {
+    const bufs = [];
+    req.on("data", (b) => bufs.push(b));
+    req.on("end", () => {
+      const raw = Buffer.concat(bufs);
+      let parsed = null;
+      try { parsed = JSON.parse(raw.toString("utf8")); } catch { /* non-JSON body: keep null */ }
+      captures.push({ url: String(req.url), contentType: String(req.headers["content-type"] ?? ""), raw, parsed, byteLength: raw.length });
+      const messages = Array.isArray(parsed?.messages) ? parsed.messages : [];
+      const isNaming = messages.some((m) => typeof m.content === "string" && m.content.includes("Name this conversation"));
+      const postTool = messages.some((m) => m.role === "tool");
+      let contentType = "application/x-ndjson";
+      let chunks;
+      if (req.url.includes("/chat/completions")) {
+        contentType = "text/event-stream";
+        chunks = [
+          `data: ${JSON.stringify({ choices: [{ delta: { content: "a " } }] })}\n\n`,
+          `data: ${JSON.stringify({ choices: [{ delta: { content: "rowboat" } }] })}\n\n`,
+          "data: [DONE]\n\n",
+        ];
+      } else if (isNaming) {
+        // the post-settle naming call asks WITHOUT onToken: the settled single
+        // JSON document the Ollama-class endpoint returns for stream:false.
+        contentType = "application/json";
+        chunks = [`${JSON.stringify({ message: { content: "dock visit", role: "assistant" }, done: true })}\n`];
+      } else if (!postTool && toolOnce && !toolFired) {
+        toolFired = true;
+        chunks = [`\n${JSON.stringify({ message: { role: "assistant", content: "", tool_calls: toolOnce }, done: true })}\n`, "\n"];
+      } else {
+        // The streamed text answer: the body splits at a BYTE INSIDE the
+        // four-byte anchor emoji (mid-UTF-8), so the TextDecoder's reassembly
+        // is exercised on real socket chunks, never on pre-chunked strings.
+        const utf8 = Buffer.from(`${JSON.stringify({ message: { content: "a rowboat ⚓ dock 🛊", role: "assistant" }, done: false })}\n`, "utf8");
+        const at = utf8.indexOf(Buffer.from("🛊", "utf8"));
+        chunks = [utf8.subarray(0, at + 2), utf8.subarray(at + 2), Buffer.from(`${JSON.stringify({ done: true })}\n`, "utf8")]; // first ends mid-emoji (2 of its 4 bytes)
+      }
+      res.writeHead(200, { "content-type": contentType });
+      void (async () => {
+        for (const chunk of chunks) {
+          await new Promise((r) => setTimeout(r, 20));
+          res.write(chunk);
+        }
+        res.end();
+      })();
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  return {
+    captures,
+    driveToolOnce: (calls) => { toolOnce = calls; toolFired = false; },
+    serviceAddress: `http://127.0.0.1:${server.address().port}`,
+    close: () => new Promise((r) => server.close(r)),
   };
-  return { seen, fetchImpl };
 }
 
-test("the local-server wire: media rides the member message row as base64 images", async () => {
-  const rows = [
-    { _id: "endpoint_ref", serviceAddress: "http://127.0.0.1:0", credentialRef: null },
-  ];
-  const endpoints = { findOne: async (q) => ({ ...rows[0], _id: q._id }) };
-  const { fetchImpl, seen } = ndjsonFetch([JSON.stringify({ message: { content: "a rowboat", role: "assistant" }, done: true })]);
-  const providers = createHubInferenceProviders({ endpoints, fetchImpl });
+function realProviders(serviceAddress) {
+  return createHubInferenceProviders({
+    endpoints: { findOne: async (q) => ({ _id: q._id, serviceAddress, credentialRef: null }) },
+  });
+}
+
+test("the real local-server wire: the user message row carries its base64 images array on the wire", async (t) => {
+  const wire = await wireCapture();
+  t.after(wire.close);
+  const providers = realProviders(wire.serviceAddress);
   await providers["local-server"].complete({
     modelId: "glm-5.3",
     endpointRef: "endpoint_ref",
+    onToken: () => {},
     messages: [
       { role: "system", content: "laws" },
       { role: "user", content: "what's in this photo?" },
     ],
     media: [{ mime: "image/jpeg", imageBase64: "aGk=" }],
   });
-  const messages = seen[0].body.messages;
-  assert.deepEqual(messages[1].images, ["aGk="], "Ollama-class: the row's images array carries the base64 payload");
+  const capture = wire.captures[0];
+  assert.equal(capture.url.endsWith("/api/chat"), true, "Ollama-class: the native /api/chat path");
+  assert.equal(capture.contentType, "application/json", "the wire projection posts JSON");
+  const body = capture.parsed;
+  assert.deepEqual(body.messages[1].images, ["aGk="], "Ollama-class: the row's native images array carries the raw base64 payload");
+  assert.equal(String(body.messages[1].images[0]).startsWith("data:"), false, "no data URI wrapper");
+  assert.deepEqual(body.messages.filter((m) => Array.isArray(m.images)).length, 1, "media rides exactly one row (the member's own turn)");
+  assert.equal(body.stream, true, "the answered stream rides as the model's own stream");
 });
 
-test("the openai-spec wire: media rides the member message row as content parts", async () => {
-  const endpoints = { findOne: async (q) => ({ _id: q._id, serviceAddress: "http://127.0.0.1:0", credentialRef: null }) };
-  const seen = [];
-  const fetchImpl = async (url, init) => {
-    seen.push({ url: String(url), body: JSON.parse(init.body) });
-    return { ok: true, body: (async function* () { yield `data: ${JSON.stringify({ choices: [{ delta: { content: "" } }] })}\n` })(), json: async () => ({ choices: [{ message: { content: "a rowboat" }, finish_reason: "stop" }] }) };
-  };
-  const providers = createHubInferenceProviders({ endpoints, fetchImpl });
+test("the real openai-spec wire: the user message row carries its content-parts image_url data URIs on the wire", async (t) => {
+  const wire = await wireCapture();
+  t.after(wire.close);
+  const providers = realProviders(wire.serviceAddress);
   await providers["openai-spec"].complete({
     modelId: "gpt-6",
     endpointRef: "endpoint_ref",
+    onToken: () => {},
     messages: [
       { role: "system", content: "laws" },
       { role: "user", content: "what's in this photo?" },
@@ -337,10 +401,99 @@ test("the openai-spec wire: media rides the member message row as content parts"
       { mime: "image/jpeg", imageBase64: "eWVw" },
     ],
   });
-  const content = seen[0].body.messages[1].content;
+  const capture = wire.captures[0];
+  assert.equal(capture.url.endsWith("/chat/completions"), true, "OpenAI-spec: the /chat/completions path");
+  const content = capture.parsed.messages[1].content;
   assert.equal(content[0].type, "text");
   assert.deepEqual(content[1], { type: "image_url", image_url: { url: "data:image/webp;base64,aGk=" } });
   assert.deepEqual(content[2], { type: "image_url", image_url: { url: "data:image/jpeg;base64,eWVw" } });
+});
+
+test("the real wire answers reassemble across packet splits (mid-UTF-8 chunk boundaries included)", async (t) => {
+  const wire = await wireCapture();
+  t.after(wire.close);
+  const providers = realProviders(wire.serviceAddress);
+  const expected = "a rowboat ⚓ dock 🛊";
+  let heard = "";
+  await providers["local-server"].complete({
+    modelId: "glm-5.3",
+    endpointRef: "endpoint_ref",
+    onToken: (delta) => { heard += delta; },
+    messages: [
+      { role: "system", content: "laws" },
+      { role: "user", content: "what's in this photo?" },
+    ],
+    media: [],
+  });
+  assert.equal(heard, expected, "the streamed answer reassembles from real socket chunks");
+  assert.equal(wire.captures.length, 1);
+});
+
+test("the real wire through the loop: the turn's own request bodies ride the pixels and the naming call rides none", async (t) => {
+  const wire = await wireCapture();
+  t.after(wire.close);
+  const providers = realProviders(wire.serviceAddress);
+  const { mod } = await hubWith({ providers: providers["local-server"], surface: visionSurface(), visionInput: true });
+  const result = await mod.conversationService.send({
+    did: MEMBER,
+    text: `what's going on in this one — https://porchlight.family/posts/${POST_ID}`,
+    session: "default",
+  });
+  assert.equal(result.answer.text, "a rowboat ⚓ dock 🛊");
+  const turn = wire.captures.filter((c) => !JSON.stringify(c.parsed).includes("Name this conversation"));
+  const naming = wire.captures.filter((c) => JSON.stringify(c.parsed).includes("Name this conversation"));
+  assert.ok(turn.length >= 1 && naming.length >= 1, "both the turn and the naming call hit the real endpoint");
+  const row = turn[0].parsed.messages.filter((m) => m.role === "user").at(-1);
+  assert.deepEqual(
+    row.images,
+    ["cGhvdG8=", "ZnJhbWUx", "ZnJhbWUy", "ZnJhbWUz"],
+    "the referenced post's 1 photo + 3 frames ride the member's own row on the wire",
+  );
+  assert.deepEqual(turn[0].parsed.messages.filter((m) => Array.isArray(m.images)).length, 1, "exactly one row carries images");
+  assert.equal(naming.some((c) => c.parsed.messages.some((m) => Array.isArray(m.images))), false, "the naming call stays text-only");
+});
+
+test("the real wire through the loop, non-vision: zero pixel payloads reach the endpoint and the directive rides the composition", async (t) => {
+  const wire = await wireCapture();
+  t.after(wire.close);
+  const providers = realProviders(wire.serviceAddress);
+  const { mod } = await hubWith({ providers: providers["local-server"], surface: visionSurface(), visionInput: false });
+  await mod.conversationService.send({
+    did: MEMBER,
+    text: `what's going on in this one — https://porchlight.family/posts/${POST_ID}`,
+    session: "default",
+  });
+  for (const capture of wire.captures) {
+    assert.equal(JSON.stringify(capture.parsed).includes('"images"'), false, `no images field anywhere on the wire (${capture.url})`);
+  }
+  const turn = wire.captures.find((c) => !JSON.stringify(c.parsed).includes("Name this conversation"));
+  assert.ok(turn, "the turn's own capture exists");
+  assert.deepEqual(
+    turn.parsed.messages.filter((m) => m.role === "system").map((m) => m.content).filter((c) => c === NON_VISION_MEDIA_DIRECTIVE),
+    [NON_VISION_MEDIA_DIRECTIVE],
+    "the loop's plain can't-view direction rides the composition verbatim",
+  );
+});
+
+test("the real wire tool round: the workspace read's promoted pixels ride the post-tool request body, never stored text", async (t) => {
+  const wire = await wireCapture();
+  t.after(wire.close);
+  const root = attachmentRoot();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const providers = realProviders(wire.serviceAddress);
+  const { mod } = await hubWith({ providers: providers["local-server"], surface: visionSurface(), visionInput: true, workspaceRoot: root });
+  const intake = await mod.memberWorkspaceService.intake(MEMBER, { fileName: "library.png", mime: "image/png", bytes: TINY_PNG, session: "default" });
+  wire.driveToolOnce([{ function: { name: "workspace_read", arguments: { path: intake.file.path } } }]);
+  const result = await mod.conversationService.send({ did: MEMBER, text: `open ${intake.file.path} and tell me what it shows`, session: "default" });
+  assert.equal(result.answer.text, "a rowboat ⚓ dock 🛊");
+  assert.equal(JSON.stringify(wire.captures[0].parsed).includes('"images"'), false, "round one rides no pixels (the read has not executed)");
+  assert.ok(wire.captures.length >= 2, "the post-tool round re-entered the real endpoint");
+  const post = wire.captures[1];
+  const row = post.parsed.messages.filter((m) => m.role === "user").at(-1);
+  assert.deepEqual(row.images, [TINY_PNG.toString("base64")], "the read's own pixels ride the post-tool round at the wire");
+  const toolRows = post.parsed.messages.filter((m) => m.role === "tool");
+  assert.equal(toolRows.length, 1, "the tool result re-enters exactly once");
+  assert.equal(toolRows.map((m) => m.content).join("").includes(TINY_PNG.toString("base64")), false, "the pixels ride the images array, never stored tool-row text");
 });
 
 /* ---- PORCH-218: the member's OWN attachment rides the same seam --------- */
