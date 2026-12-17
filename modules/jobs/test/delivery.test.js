@@ -8,7 +8,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fakeDelivery, fakeEngine, seedJob, wiredEngine } from "./helpers/fakes.js";
-import { TIMELINE_DESTINATION, deliveryInstruction } from "../src/services/delivery.service.js";
+import { TIMELINE_DESTINATION, destinationFamily, deliveryInstruction } from "../src/services/delivery.service.js";
 
 const NOW = "2026-12-15T17:00:00.000Z";
 
@@ -299,4 +299,33 @@ test("an engine assembled without a delivery layer records nothing invented — 
 	assert.equal(stored.outcome, "success");
 	assert.deepEqual(stored.deliveryResults, []);
 	assert.equal(stored.deliveredAt, undefined);
+});
+
+// PORCH-242: the destination family of record — the timeline catch-all, the
+// "conversation:<id>" conversation family, a bare group id, and nothing
+// else; a family the write path cannot deliver to resolves null.
+test("ac-1: destinationFamily resolves exactly the families the write path can deliver to", () => {
+	assert.equal(destinationFamily(TIMELINE_DESTINATION), "timeline");
+	assert.equal(destinationFamily("conversation:s000001-abcd1234"), "conversation");
+	assert.equal(destinationFamily("grp_9"), "group");
+	assert.equal(destinationFamily(" conversation:s000001 "), "conversation");
+	assert.equal(destinationFamily("conversation:"), null);
+	assert.equal(destinationFamily("chat:somewhere"), null);
+	assert.equal(destinationFamily(""), null);
+	assert.equal(destinationFamily(null), null);
+});
+
+// The channel path carries the resolved ref of record verbatim — the
+// conversation destination reaches the post seam as its own family ref
+// (the hub's seam resolves the family; the engine never rewrites it).
+test("ac-2: a conversation destination rides the channel post seam as its resolved ref", async () => {
+	const posts = postLog();
+	const { delivery } = await fakeDelivery({ now: () => NOW, post: posts.post });
+	const conversationJob = { ...jobRow, delivery: { notify: { enabled: false }, channel: { enabled: true, destination: "conversation:s000001-abcd1234" } } };
+	const results = await delivery.resolveDelivery({ job: conversationJob, run: runRow });
+	assert.equal(results.length, 1);
+	assert.equal(results[0].kind, "channel");
+	assert.equal(results[0].status, "delivered");
+	assert.equal(posts.calls[0].destination, "conversation:s000001-abcd1234");
+	assert.equal(posts.calls[0].text, "Check guest house — the job succeeded. Result: Lights still on.");
 });

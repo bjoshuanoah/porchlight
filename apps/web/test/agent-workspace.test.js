@@ -401,7 +401,10 @@ test("actions ac: the intake upload rides the binary lane — the file's raw byt
   // job actions, so the resolver stubs honest nothing).
   const seeded = real
     .replace(/import \{[^}]*\} from "\.\/api\.js";/, `${STUB}\nconst markUnreachable = (cause) => cause;`)
-    .replace(/import \{[^}]*\} from "\.\/jobs-schedule\.js";/, "const scheduleSpecOfCopy = () => null;");
+    .replace(/import \{[^}]*\} from "\.\/jobs-schedule\.js";/, "const scheduleSpecOfCopy = () => null;")
+    // PORCH-242: the destination-candidate mapping is jobs-editor-model's
+    // pure half — this intake test never exercises it; honest empty rows.
+    .replace(/import \{[^}]*\} from "\.\/jobs-editor-model\.js";/, 'const destinationCandidates = (conversationsRead, groupsRead) => ({ conversations: [], groups: [] });');
   assert.notEqual(seeded, real, "the api.js import is the stub seam");
   const outfile = join(tmpRoot, "ws-actions.built.mjs");
   await build({

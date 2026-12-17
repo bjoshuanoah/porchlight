@@ -39,6 +39,10 @@ export const SESSION_DEFAULT = "default";
  * @property {"member"|"agent"} [actor] curation rows only: whose
  *   choice of record landed this curation — member choices are protected
  *   from agent curation; the full-history view renders the attribution.
+ * @property {{ source: string, ref: string }} [automationAttribution]
+ *   the delivered automation post's attribution of record (PORCH-242):
+ *   the write the automation made into this conversation, never the
+ *   agent's or a member's own voice.
  *
  * Curation rows carry no session tag: they are member-level management
  * records, never a conversation's turns (bySession/recent exclude them;
@@ -110,18 +114,24 @@ export class MemoryStream {
 	 * turns share this stream, and the append is its atomic unit.
 	 * @returns {Promise<MemoryEntry>}
 	 */
-	async append({ role, text, topic = "general", at, tool, args, events, session, origin, count = true }) {
+	async append({ role, text, topic = "general", at, tool, args, events, session, origin, automationAttribution, count = true }) {
 		if (!ALLOWED_ROLES.has(role)) {
 			throw new TypeError(`MemoryStream.append: role ${JSON.stringify(role)} not in ${[...ALLOWED_ROLES].join(", ")}`);
 		}
 		if (typeof text !== "string") {
 			throw new TypeError("MemoryStream.append: text must be a string");
 		}
-		return this.#chained(() => this.#appendLocked({ role, text, topic, at, tool, args, events, session, origin, count }));
+		if (automationAttribution !== undefined && !(automationAttribution
+			&& typeof automationAttribution === "object"
+			&& typeof automationAttribution.source === "string" && automationAttribution.source.trim().length > 0
+			&& typeof automationAttribution.ref === "string" && automationAttribution.ref.trim().length > 0)) {
+			throw new TypeError("MemoryStream.append: automationAttribution carries its source and ref when present");
+		}
+		return this.#chained(() => this.#appendLocked({ role, text, topic, at, tool, args, events, session, origin, automationAttribution, count }));
 	}
 
 	/** The append body under the chain's exclusive link. */
-	async #appendLocked({ role, text, topic = "general", at, tool, args, events, session, origin, count = true }) {
+	async #appendLocked({ role, text, topic = "general", at, tool, args, events, session, origin, automationAttribution, count = true }) {
 		const sid = normalizeSession(session);
 		const seq = await this.#nextSeq();
 		const entry = {
@@ -143,6 +153,14 @@ export class MemoryStream {
 			// provider_retry, turn_end — durable, never only live.
 			...(role === "agent" && Array.isArray(events) && events.length > 0
 				? { events: events.map((row) => ({ ...row })) }
+				: {}),
+			// The automation-attribution passthrough (PORCH-242): the
+			// delivered automation post appended into a conversation carries
+			// its attribution of record on the entry — the presentation that
+			// keeps platform output from ever reading as the agent's or a
+			// member's own voice. Present only when the writer carries it.
+			...(automationAttribution
+				? { automationAttribution: { source: String(automationAttribution.source), ref: String(automationAttribution.ref) } }
 				: {}),
 		};
 		await this.#store.set(`entry:${entry.id}`, entry);

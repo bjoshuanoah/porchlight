@@ -9,6 +9,7 @@
 // PORCH-148's one assignment path.
 
 import { markUnreachable, request } from "./api.js";
+import { destinationCandidates } from "./jobs-editor-model.js";
 
 const enc = encodeURIComponent;
 
@@ -106,6 +107,19 @@ export function createAgentActions({ active } = {}) {
     // conversation organization of record); the topics of record read the
     // runtime topic model through the one store.
     loadConversations: () => request(connection(), "agent/me/conversations"),
+    // PORCH-242: the channel-destination enumeration the delivery editors'
+    // pickers ride (jobs-editor-model.js destinationCandidates) — the
+    // member's own conversations plus the groups they hold, the exact
+    // families the write path can deliver to live. A failed read resolves
+    // its family empty on the client — never an option the picker cannot
+    // back.
+    loadDestinations: async () => {
+      const [conversationsRead, groupsRead] = await Promise.all([
+        request(connection(), "agent/me/conversations").catch(() => null),
+        request(connection(), "social/groups").catch(() => null),
+      ]);
+      return destinationCandidates(conversationsRead, groupsRead);
+    },
     loadConversationEntries: (conversationId, { before, topic } = {}) => {
       const params = new URLSearchParams();
       if (before) params.set("before", enc(before));

@@ -17,6 +17,70 @@
 // shape verbatim (automations-model.js deliveryBody) — delivery
 // execution is PORCH-204's carrier; the editor edits the config object
 // only.
+//
+// PORCH-242: the channel destination families of record, client-side —
+// the same semantics the engine's delivery.service resolves ("timeline"
+// catches all, "conversation:<id>" names a conversation the member is
+// part of, a bare id names a group; a scheme-prefixed ref naming no
+// supported family is unsupported and neither surface offers it).
+
+/** The conversation destination family prefix of record (PORCH-242). */
+export const CONVERSATION_DESTINATION_PREFIX = "conversation:";
+
+/** The timeline destination sentinel of record. */
+export const TIMELINE_DESTINATION = "timeline";
+
+/** The destination family of a stored destination ref: "timeline" |
+ * "conversation" | "group", or null when the ref names no family the
+ * write path can deliver to — the family of record never invents one. */
+export function destinationFamily(destination) {
+	const ref = typeof destination === "string" ? destination.trim() : "";
+	if (!ref) return null;
+	if (ref === TIMELINE_DESTINATION) return "timeline";
+	if (ref.startsWith(CONVERSATION_DESTINATION_PREFIX)) {
+		return ref.slice(CONVERSATION_DESTINATION_PREFIX.length).trim().length > 0 ? "conversation" : null;
+	}
+	if (ref.includes(":")) return null;
+	return "group";
+}
+
+/** The stored destination ref of a family + picked id — the resolved
+ * reference the job saves (selection saving requires the resolved
+ * destination reference; the engine keeps refusing
+ * enabled-but-destinationless configs). */
+export function destinationRef(family, id = "") {
+	if (family === "timeline") return TIMELINE_DESTINATION;
+	const ref = String(id ?? "").trim();
+	if (!ref) return null;
+	if (family === "conversation") return `${CONVERSATION_DESTINATION_PREFIX}${ref}`;
+	return ref;
+}
+
+/** The destination-candidate rows of record (PORCH-242, ac-1) from the two
+ * hub reads — GET /agent/me/conversations and GET /social/groups. Offered
+ * options are exactly the destinations the write path can deliver to live:
+ * the conversations the member is part of plus the groups they hold. A
+ * failed groups read resolves null (the family renders nothing — never an
+ * option the picker cannot back); a failed conversations read resolves an
+ * empty family the same way.
+ * @returns {{ conversations: Array<{id: string, label: string}> | Array, groups: Array<{id: string, label: string}> | null }} */
+export function destinationCandidates(conversationsRead, groupsRead) {
+	const conversations = (Array.isArray(conversationsRead?.conversations) ? conversationsRead.conversations : [])
+		.filter((row) => typeof row?.id === "string" && row.id)
+		.map((row) => ({
+			id: row.id,
+			label: typeof row.label === "string" && row.label.trim() ? row.label
+				: (typeof row.preview === "string" && row.preview.trim() ? row.preview : row.id),
+		}));
+	const groups = groupsRead == null ? null : (Array.isArray(groupsRead.groups) ? groupsRead.groups : [])
+		.filter((row) => row?.isMember === true)
+		.map((row) => {
+			const id = String(row._id ?? row.id ?? "");
+			return id ? { id, label: typeof row.name === "string" && row.name.trim() ? row.name : id } : null;
+		})
+		.filter(Boolean);
+	return { conversations, groups };
+}
 
 /** The recurrence classes of record, in the segmented control's order —
  * the engine's own list, never a second enumeration. */
@@ -172,7 +236,12 @@ export function zoneOptions(browserZone = null, storedZone = null) {
 
 /** The delivery draft from a stored job's delivery config — the two
  * independent switches of record (notify + recipients, channel +
- * destination), the same shape the Automations builder edits. */
+ * destination families: the timeline catch-all, one conversation the
+ * member is part of, or one group), the same shape the Automations
+ * builder edits. The destination family resolves from the stored ref of
+ * record ("conversation:<id>" prefixes the conversation family); a
+ * legacy raw group id reads as the group family, exactly as it will
+ * deliver. */
 export function deliveryDraftOfDelivery(delivery) {
 	const notify = delivery && typeof delivery === "object" ? delivery.notify : null;
 	const channel = delivery && typeof delivery === "object" ? delivery.channel : null;
@@ -182,8 +251,11 @@ export function deliveryDraftOfDelivery(delivery) {
 		notifyRecipients: Array.isArray(notify?.recipients) ? notify.recipients : [],
 		notifyNames: [],
 		channelEnabled: Boolean(channel && channel.enabled === true),
-		channelDestination: destination && destination !== "timeline" ? "group" : "timeline",
-		channelGroupId: destination && destination !== "timeline" ? destination : "",
+		channelDestination: destinationFamily(destination),
+		channelGroupId: destination && destinationFamily(destination) === "group" ? destination : "",
+		channelConversationId: destination && destinationFamily(destination) === "conversation"
+			? destination.slice(CONVERSATION_DESTINATION_PREFIX.length)
+			: "",
 	};
 }
 

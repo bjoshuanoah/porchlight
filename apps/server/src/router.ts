@@ -17,7 +17,7 @@ import { assembleIdentityModule, treatAvatar } from "@porchlight/identity";
 import { assembleSocialModule } from "@porchlight/social";
 import { assembleAgentModule } from "@porchlight/agent";
 import type { AgentModuleServices } from "@porchlight/agent";
-import { assembleJobsModule } from "@porchlight/jobs";
+import { assembleJobsModule, CONVERSATION_DESTINATION_PREFIX, destinationFamily } from "@porchlight/jobs";
 import type { JobsModuleSurface } from "@porchlight/jobs";
 import { assembleHomeModule, createHttpEngineAdapter, createMqttEngineConsumer, createEngineBrowse, ENGINE_DETECTIONS_PREFIX, DeviceDiscoveries, createMdnsDiscoverer, createSsdpDiscoverer, createCameraScanPipeline, MatterAdapter, createMatterController } from "@porchlight/home";
 import type { DeviceAdapterManager, EngineAdapter, EngineSeamConfig, HomeModule } from "@porchlight/home";
@@ -684,11 +684,40 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
         return socialModule.pushService.notify({ networkId, type: "jobResult", targetDids, excerpt });
       },
       post: async ({ job, destination, text }: { job: Record<string, unknown>; run: Record<string, unknown> | null; destination: string; text: string }) => {
+        const automationRef = typeof job._id === "string" ? job._id : null;
+        const authorDid = typeof job.ownerId === "string" ? job.ownerId : null;
+        // PORCH-242: the conversation family — "conversation:<sessionId>"
+        // writes the delivered post into that conversation the member is
+        // part of, through the agent module's own seam (the automation-
+        // attributed entry of record); no conversation write rides the
+        // post pipeline, and an unwired agent module refuses honestly.
+        const family = destinationFamily(destination);
+        if (family === "conversation") {
+          if (!agentModuleRef?.conversationService) {
+            throw new Error("the conversation delivery seam is not wired on this hub — no agent module resolved the member's conversations");
+          }
+          if (!authorDid) {
+            throw new Error("no acting member scope resolved this hub — the conversation post resolves nothing");
+          }
+          if (automationRef == null) {
+            throw new Error("the job of record carries no id — the delivered post cannot attribute itself");
+          }
+          const sessionId = (destination ?? "").slice(CONVERSATION_DESTINATION_PREFIX.length).trim();
+          const delivered = await agentModuleRef.conversationService.deliverPost({
+            did: authorDid,
+            sessionId,
+            text,
+            automationRef,
+          });
+          const entryId = typeof delivered?.entry?._id === "string"
+            ? delivered.entry._id
+            : typeof delivered?.entry?.id === "string" ? delivered.entry.id : null;
+          return { postId: entryId };
+        }
         if (!socialModule?.postService) {
           throw new Error("the social module's post pipeline is not wired on this hub — no channel post resolves");
         }
         const networkId = typeof job.networkId === "string" && job.networkId ? job.networkId : (await socialModule.networkService.get())?._id ?? null;
-        const authorDid = typeof job.ownerId === "string" ? job.ownerId : null;
         if (!networkId || !authorDid) {
           throw new Error("no origin network of record or acting member scope resolved this hub — the channel post resolves nothing");
         }
@@ -697,7 +726,7 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
           did: authorDid,
           text,
           groupId: destination === "timeline" ? null : destination,
-          automationRef: typeof job._id === "string" ? job._id : null,
+          automationRef,
         });
         const postId = typeof created.post?._id === "string" ? created.post._id : null;
         return { postId };

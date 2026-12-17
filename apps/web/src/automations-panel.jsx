@@ -37,14 +37,14 @@ import DeleteOutlineOutlined from "@mui/icons-material/DeleteOutlineOutlined";
 import { browserTimezone, nextRunCopy } from "./agent-jobs.js";
 import {
   CONDITION_OPS, CONTROL_COMMANDS, RECOGNITION_CLASSES, actionCopy, automationRulesFromRead,
-  automationsIsEmpty, buildRuleBody, deliveryCopy, ruleDraftRefusal, ruleWhenCopy, runOutcomeCopy,
+  automationsIsEmpty, buildRuleBody, deliveryCopy, deliveryFailureCopy, ruleDraftRefusal, ruleWhenCopy, runOutcomeCopy,
   runsFromRead, rulesAfterEnvelope, triggerCopy,
 } from "./automations-model.js";
 import { relativeTime } from "./time.js";
 // The notifications switch's recipients ride the shared add-user picker —
 // the same picker every other recipient surface on this app collects with
 // (no DID field anywhere on the surface).
-import { AddUserPicker } from "./picker.jsx";
+import { AddUserPicker, ChannelDestinationPicker } from "./picker.jsx";
 
 const messageOf = (error) => error?.message || "That did not work. Please try again.";
 
@@ -94,6 +94,7 @@ const RESTING_DRAFT = () => ({
   channelEnabled: false,
   channelDestination: "timeline",
   channelGroupId: "",
+  channelConversationId: "",
 });
 
 /** One rule row: the compact two lines, row select expanding the details
@@ -224,6 +225,17 @@ export function RuleRow({ row, busy = null, resolvers = {}, expanded = false, ru
                 <Typography variant="caption" sx={{ color: "text.muted", whiteSpace: "pre-wrap", wordBreak: "break-word" }} data-testid="automations-run-log">
                   {run.log || "No note from this run."}
                 </Typography>
+                {/* PORCH-242 (ac-3): a failed delivery renders its refusal
+                    honestly beside the run — never a silent miss, never a
+                    faked success while the post never appeared. */}
+                {(run.deliveryResults ?? []).map((row, index) => {
+                  const copy = deliveryFailureCopy(row);
+                  return copy ? (
+                    <Typography key={index} variant="caption" sx={{ display: "block", color: "error.main", whiteSpace: "pre-wrap", wordBreak: "break-word" }} data-testid="automations-run-delivery-failure">
+                      {copy}
+                    </Typography>
+                  ) : null;
+                })}
               </Stack>
             ))}
           </Box>
@@ -313,6 +325,21 @@ export function AutomationsSurface({ home, actions, devices = [], visitorAccess 
   const [error, setError] = useState("");
   const [busyRuleId, setBusyRuleId] = useState(null);
   const [expandedId, setExpandedId] = useState(null);
+  // PORCH-242 (ac-1): the destination candidates load once per surface —
+  // the builder's options are the destination families the write path can
+  // deliver to live, never an offered option that cannot deliver.
+  const [destinations, setDestinations] = useState({ loading: true, error: null, conversations: [], groups: [] });
+  useEffect(() => {
+    let alive = true;
+    if (typeof actions?.loadDestinations !== "function") {
+      setDestinations({ loading: false, error: null, conversations: [], groups: [] });
+      return undefined;
+    }
+    actions.loadDestinations()
+      .then((read) => { if (alive) setDestinations({ loading: false, error: null, conversations: read?.conversations ?? [], groups: read?.groups ?? [] }); })
+      .catch((failure) => { if (alive) setDestinations({ loading: false, error: failure?.message ?? "The destinations could not be read.", conversations: [], groups: [] }); });
+    return () => { alive = false; };
+  }, []);
   const [runs, setRuns] = useState({});
   const [builderOpen, setBuilderOpen] = useState(false);
   const [draft, setDraft] = useState(null);
@@ -807,30 +834,18 @@ export function AutomationsSurface({ home, actions, devices = [], visitorAccess 
                   labelPlacement="start"
                 />
                 {draft.channelEnabled && (
-                  <>
-                    <FormControl fullWidth margin="dense">
-                      <InputLabel>Where it posts</InputLabel>
-                      <Select
-                        value={draft.channelDestination}
-                        label="Where it posts"
-                        data-testid="automations-builder-channel-destination"
-                        onChange={(event) => setDraftField({ channelDestination: event.target.value })}
-                      >
-                        <MenuItem value="timeline">The Porchlight timeline</MenuItem>
-                        <MenuItem value="group">One group</MenuItem>
-                      </Select>
-                    </FormControl>
-                    {draft.channelDestination === "group" && (
-                      <TextField
-                        margin="dense"
-                        label="The group's id"
-                        fullWidth
-                        data-testid="automations-builder-channel-group"
-                        value={draft.channelGroupId}
-                        onChange={(event) => setDraftField({ channelGroupId: event.target.value })}
-                      />
-                    )}
-                  </>
+                  <ChannelDestinationPicker
+                    destinations={destinations}
+                    family={draft.channelDestination}
+                    conversationId={draft.channelConversationId}
+                    groupId={draft.channelGroupId}
+                    onPick={({ family, conversationId, groupId }) => setDraftField({
+                      channelDestination: family,
+                      channelConversationId: conversationId ?? draft.channelConversationId ?? "",
+                      channelGroupId: groupId ?? draft.channelGroupId ?? "",
+                    })}
+                    testPrefix="automations-builder-channel"
+                  />
                 )}
               </Box>
               {draftError && <Alert severity="warning" data-testid="automations-builder-error" sx={{ borderRadius: 0, mt: 2 }}>{draftError}</Alert>}

@@ -183,6 +183,9 @@ export function jobEditRefusal({ title, instructions, schedule, delivery } = {})
 	if (delivery?.notifyEnabled && !(Array.isArray(delivery.notifyRecipients) && delivery.notifyRecipients.length > 0)) {
 		return "A notification switch that is on names who receives the notification — no implicit recipients, ever.";
 	}
+	if (delivery?.channelEnabled && delivery.channelDestination === "conversation" && !(typeof delivery.channelConversationId === "string" && delivery.channelConversationId.trim())) {
+		return "A channel switch that is on names its explicit destination — pick the conversation it posts into. No implicit destination, ever.";
+	}
 	if (delivery?.channelEnabled && delivery.channelDestination === "group" && !(typeof delivery.channelGroupId === "string" && delivery.channelGroupId.trim())) {
 		return "A channel switch that is on names its explicit destination — a channel or the Porchlight timeline. No implicit destination, ever.";
 	}
