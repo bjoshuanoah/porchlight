@@ -465,3 +465,164 @@ test("ac-3: a delay timer past its fire grace is a missed run — it skips forwa
 	assert.equal(job.status, "paused", "the once-class missed run consumes the job as paused");
 	assert.equal((await engine.runs.find({})).filter((run) => run.outcome === "skipped-forward").length, 1);
 });
+
+// PORCH-241: the in-flight verification-pass law. A job that fired within
+// the fire grace and is still settling is handled evidence — the ~60s
+// verification pass reads it pending/deferred, never "the moment passed",
+// and the phantom skipped-forward family (a second run for one moment, a
+// false missedAt stamp) cannot occur.
+const settleGapMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+test("ac-5: a one-shot's in-flight run stays the one run of record across the ~60s verification pass — no phantom, no miss, and the settle writes the verdict (reported repro pinned)", async () => {
+	let releaseFire;
+	const turnInFlight = new Promise((resolve) => { releaseFire = resolve; });
+	const { engine, runs } = await fakeEngine({
+		now: () => NOW,
+		fire: async () => {
+			await turnInFlight; // the web-work turn settles long after the grace passes
+			return { toolsUsed: ["web_search", "web_fetch"] };
+		},
+	});
+	// The report's repro: a one-shot reminder ~2 minutes out with a
+	// web-search instruction.
+	const job = await seedJob(engine, {
+		title: "Mystery Box hunt",
+		instructions: "Search the web for today's Mystery Box and report back.",
+		schedule: { spec: { class: "once", at: "2026-12-15T17:02" }, tz: null },
+	});
+	// The on-time fire (scheduled + 5s, inside the grace).
+	const first = engine.tick("2026-12-15T17:02:05.000Z");
+	await settleGapMs(10);
+	// The ~60s verification pass while the turn is still in flight.
+	const beat = await engine.tick("2026-12-15T17:03:06.000Z");
+	assert.equal(beat.fired, 0, "the occurrence is never re-fired");
+	assert.equal(beat.skipped, 0, "an in-flight run is never skipped-forward");
+	assert.equal(beat.deferred, 1, "the pass reads the in-flight run as deferred handled evidence");
+	// Exactly one run record for the occurrence; the verdict is the
+	// settling turn's to write.
+	let history = await runs.find({ jobId: job._id });
+	assert.equal(history.length, 1);
+	assert.equal(history[0].outcome, null);
+	// No miss stamp on a fired occurrence, mid-flight or after.
+	let row = await engine.jobs.findOne({ _id: job._id });
+	assert.equal(row.missedAt, null, "a fired-and-settling occurrence is never marked missed");
+	assert.equal(row.nextRunAt, "2026-12-15T17:02:00.000Z", "the stamp still names the fired moment while in flight");
+	// The turn settles: the real verdict lands on the one run, the
+	// once-class is consumed by its own fire, no miss anywhere.
+	releaseFire();
+	const firstResult = await first;
+	assert.equal(firstResult.fired, 1);
+	await settleGapMs(5);
+	history = await runs.find({ jobId: job._id });
+	assert.equal(history.length, 1);
+	assert.equal(history[0].outcome, "non-outcome");
+	assert.deepEqual(history[0].toolsUsed, ["web_search", "web_fetch"]);
+	assert.ok(history[0].settledAt);
+	row = await engine.jobs.findOne({ _id: job._id });
+	assert.ok(row.consumedAt, "the one-shot is consumed by its fire's own truth");
+	assert.equal(row.nextRunAt, null);
+	assert.equal(row.missedAt, null, "no miss stamp rides a fired occurrence");
+});
+
+test("ac-2: a recurring job's in-flight occurrence never spawns a phantom skipped-forward second run — the settle advances the schedule", async () => {
+	let releaseFire;
+	const turnInFlight = new Promise((resolve) => { releaseFire = resolve; });
+	const { engine, runs } = await fakeEngine({
+		now: () => NOW,
+		fire: async () => {
+			await turnInFlight;
+			return { toolsUsed: [] };
+		},
+	});
+	const job = await seedJob(engine, { schedule: { spec: { class: "daily", time: "15:00" }, tz: null } });
+	await engine.jobs.updateOne({ _id: job._id }, { $set: { nextRunAt: "2026-12-15T15:00:00.000Z" } });
+	const first = engine.tick("2026-12-15T15:00:04.000Z");
+	await settleGapMs(10);
+	// The ~60s verification pass: the in-flight run is the handled evidence.
+	const beat = await engine.tick("2026-12-15T15:01:05.000Z");
+	assert.equal(beat.skipped, 0);
+	assert.equal(beat.deferred, 1);
+	const history = await runs.find({ jobId: job._id });
+	assert.equal(history.length, 1, "one run record for one occurrence");
+	const row = await engine.jobs.findOne({ _id: job._id });
+	assert.equal(row.missedAt, null);
+	assert.equal(row.status, "active", "a settling recurring job never pauses");
+	// The settle writes the verdict; the post-fire truth advanced the
+	// schedule from the fired beat — the next occurrence fires normally,
+	// no phantom record of the first ever appears.
+	releaseFire();
+	await first;
+	await settleGapMs(5);
+	const advanced = await engine.jobs.findOne({ _id: job._id });
+	assert.equal(advanced.nextRunAt, "2026-12-16T15:00:00.000Z");
+	const again = await engine.tick("2026-12-16T15:00:22.000Z");
+	assert.equal(again.fired, 1);
+	const after = await runs.find({ jobId: job._id });
+	assert.equal(after.length, 2, "two occurrences, two run records");
+	assert.equal(after.filter((run) => run.outcome === "skipped-forward").length, 0, "no skipped-forward record ever entered the history");
+});
+
+test("ac-3: missedAt stays reserved for genuinely unfired moments — the recovery settles a crash-orphaned run as its non-outcome, never a miss", async () => {
+	// A never-resolving fire seam stands for the process that died holding
+	// the turn: the fired run row stays open forever from its side.
+	const { engine, runs } = await fakeEngine({
+		now: () => NOW,
+		fire: () => new Promise(() => {}),
+	});
+	// A genuine miss first: no run record exists for the occurrence (the
+	// hub was down across the moment) — the carried law stamps exactly it.
+	const genuineJob = await seedJob(engine, { title: "Nightly sweep", schedule: { spec: { class: "daily", time: "15:00" }, tz: null } });
+	await engine.jobs.updateOne({ _id: genuineJob._id }, { $set: { nextRunAt: "2026-12-15T15:00:00.000Z" } });
+	const genuine = await engine.tick("2026-12-15T18:00:12.000Z");
+	assert.equal(genuine.skipped, 1, "a moment with no run record rides the missed-run policy");
+	assert.equal(genuine.deferred, 0);
+	const stamped = await engine.jobs.findOne({ _id: genuineJob._id });
+	assert.ok(stamped.missedAt, "the genuinely unfired occurrence is stamped missed");
+	// The fired-but-interrupted occurrence: a one-shot fired on time; the
+	// process crashed before the turn settled.
+	const crashJob = await seedJob(engine, { title: "Interrupted timer", schedule: { spec: { class: "once", at: "2026-12-15T19:05" }, tz: null } });
+	const _orphaned = engine.tick("2026-12-15T19:05:03.000Z"); // pends forever — the crash
+	await settleGapMs(10);
+	// The post-restart verification passes read the orphan as pending
+	// evidence — deferred, never a phantom skipped-forward, never a miss.
+	const preRecovery = await engine.tick("2026-12-15T19:06:05.000Z");
+	assert.equal(preRecovery.deferred, 1);
+	assert.equal(preRecovery.skipped, 0);
+	// The boot recovery settles the orphan honestly (its non-outcome) and
+	// re-derives the schedule from the fired truth: the one-shot is
+	// consumed by its verdict, no missedAt anywhere.
+	const recovered = await engine.settleCrashOrphans("2026-12-15T20:00:00.000Z");
+	assert.equal(recovered.recovered, 1);
+	const settled = (await runs.find({ jobId: crashJob._id }))[0];
+	assert.equal(settled.outcome, "non-outcome");
+	assert.match(settled.log, /restarted.*non-outcome/);
+	const row = await engine.jobs.findOne({ _id: crashJob._id });
+	assert.ok(row.consumedAt);
+	assert.equal(row.nextRunAt, null);
+	assert.equal(row.missedAt, null);
+	// A later beat finds nothing pending — the occurrence resolved once.
+	const post = await engine.tick("2026-12-15T20:01:00.000Z");
+	assert.equal(post.fired, 0);
+	assert.equal(post.skipped, 0);
+	assert.equal(post.deferred, 0);
+	assert.equal((await runs.find({ jobId: crashJob._id })).length, 1, "exactly one run record, never a phantom second");
+	// The genuine miss's stamp survived the recovery untouched.
+	const stillStamped = await engine.jobs.findOne({ _id: genuineJob._id });
+	assert.ok(stillStamped.missedAt);
+});
+
+test("ac-3: the recovery spares this process's own in-flight fires — only runs created before the boot ride the crash line", async () => {
+	const { engine, runs } = await fakeEngine({
+		now: () => NOW,
+		fire: () => new Promise(() => {}),
+	});
+	const job = await seedJob(engine, { schedule: { spec: { class: "once", at: "2026-12-15T19:05" }, tz: null } });
+	void engine.tick("2026-12-15T19:05:03.000Z");
+	await settleGapMs(10);
+	// A recovery pass whose boot line precedes the run's createdAt is a
+	// pass THIS process is holding — the live turn never qualifies.
+	const outcome = await engine.settleCrashOrphans("2026-12-15T19:05:00.000Z");
+	assert.equal(outcome.recovered, 0);
+	const live = (await runs.find({ jobId: job._id }))[0];
+	assert.equal(live.outcome, null, "the live in-flight run stays open for its settle");
+});

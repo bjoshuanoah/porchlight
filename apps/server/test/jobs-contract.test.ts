@@ -621,7 +621,7 @@ test("PORCH-201 ac-3: a fired reminder's trigger rides the scheduled turn — th
 	// member send.
 	const due = new Date(job.nextRunAt as string).getTime() + 10_000;
 	const beat = await world.jobs.tick(new Date(due).toISOString());
-	assert.deepEqual(beat, { fired: 1, skipped: 0, held: null });
+	assert.deepEqual(beat, { fired: 1, skipped: 0, deferred: 0, held: null });
 
 	// The envelope of record: the structured trigger rode the system
 	// composition, bound to the job and ITS conversation.
@@ -817,7 +817,7 @@ test("PORCH-207: the fired job's settled reply notifies through the agent-messag
 	// agent-message emission seam — with the conversation channel LIVE, the
 	// job provenance (source "jobs-engine") bypasses the active-view guard.
 	const beat = await world.jobs.tick(new Date(due).toISOString());
-	assert.deepEqual(beat, { fired: 1, skipped: 0, held: null });
+	assert.deepEqual(beat, { fired: 1, skipped: 0, deferred: 0, held: null });
 	await new Promise((wait) => setTimeout(wait, 50));
 
 	const claims = await (world.hub.db as unknown as { collection(name: string): { find(filter?: Json): Promise<Json[]> } }).collection("push_notice_keys").find({});
