@@ -4,7 +4,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fakeEngine, seedJob } from "./helpers/fakes.js";
+import { fakeEngine, seedJob, wiredEngine } from "./helpers/fakes.js";
 
 const NOW = "2026-12-15T17:00:00.000Z";
 
@@ -207,6 +207,58 @@ test("ac-4: both delivery switches off — the silent run still logs", async () 
 	await engine.tick("2026-12-15T18:00:00.000Z");
 	assert.equal(runs.rows.length, 1, "the run is logged with no delivery config at all");
 	assert.equal(runs.rows[0].outcome, "non-outcome");
+});
+
+test("PORCH-244 ac-2: delivery enabled later is honored by the next fired run, and earlier runs keep their history and rows", async () => {
+	let engineRef = null;
+	let notifyCalls = 0;
+	const notify = async ({ targetDids }) => { notifyCalls += 1; return { sent: targetDids.length, skipped: 0 }; };
+	const { engine, runs } = await wiredEngine({
+		now: () => NOW,
+		fire: async ({ ownerId, _id }) => {
+			await engineRef.recordCompletion({ memberId: ownerId, jobId: _id, outcome: "success", log: "Checked the porch lights; off — nothing sent." });
+			return { toolsUsed: ["web_search", "job_complete"] };
+		},
+		notify,
+		resolveNetworkId: async () => "net_1",
+	});
+	engineRef = engine;
+	// Created silent: both delivery switches off. The run settles, delivers
+	// nowhere, and its silent decision row is the record.
+	const job = await seedJob(engine, {
+		ownerId: "did:porch:alice",
+		schedule: { spec: { class: "interval", hours: 1 / 60 }, tz: null },
+		delivery: { notify: { enabled: false, recipients: [] }, channel: { enabled: false, destination: null } },
+	});
+	await engine.tick(job.nextRunAt);
+	const firstRun = (await runs.find({}))[0];
+	assert.equal(firstRun.outcome, "success");
+	assert.deepEqual(firstRun.deliveryResults.map((row) => ({ kind: row.kind, status: row.status })), [{ kind: "none", status: "silent" }]);
+	// The member enables Notifications later — the edit persists on the
+	// live job doc.
+	await engine.updateJob({
+		actorDid: job.ownerId,
+		jobId: job._id,
+		delivery: { notify: { enabled: true, recipients: ["did:porch:bob"] }, channel: { enabled: false } },
+	});
+	// The next fired run delivers through the resolved path (the resolver
+	// re-reads the live job doc at settle); the beat rides the stored
+	// post-fire stamp.
+	const afterEnable = await engine.jobs.findOne({ _id: job._id });
+	await engine.tick(afterEnable.nextRunAt);
+	const history = await runs.find({});
+	assert.equal(history.length, 2);
+	const secondRun = history.find((run) => run._id !== firstRun._id);
+	assert.equal(secondRun.outcome, "success");
+	assert.deepEqual(secondRun.deliveryResults.map((row) => ({ kind: row.kind, status: row.status })), [{ kind: "notify", status: "delivered" }]);
+	assert.equal(notifyCalls, 1);
+	// The earlier runs STAY in the run history with their own rows — not
+	// only the newly delivered ones.
+	const read = await engine.listRuns({ actorDid: job.ownerId, jobId: job._id });
+	assert.equal(read.total, 2);
+	const storedFirst = read.runs.find((row) => row.runId === firstRun._id);
+	assert.equal(storedFirst.log, "Checked the porch lights; off — nothing sent.");
+	assert.deepEqual(storedFirst.deliveryResults.map((row) => ({ kind: row.kind, status: row.status })), [{ kind: "none", status: "silent" }]);
 });
 
 test("ac-6: a disabled family gate holds the whole beat and refuses creation", async () => {

@@ -215,6 +215,11 @@ export function createAgentActions({ active } = {}) {
     // hub's refusals render verbatim (never silently, never invented
     // client-side).
     loadJobs: () => request(connection(), "jobs"),
+    // PORCH-244 (silent runs are member-visible): the drawer's run history
+    // read — the engine's own GET /jobs/:jobId/runs vertical, the same
+    // runs read the Automations surface serves; one read per expansion and
+    // per run envelope for the expanded job, never a parallel store.
+    loadJobRuns: (jobId) => request(connection(), `jobs/${enc(jobId)}/runs?limit=20`),
     // PORCH-202 (the reopened schedule editor, Brian, Dec 2026): the
     // editor's class controls resolve into the STRUCTURED recurrence spec
     // of record client-side (jobs-editor-model.js specOfEditorDraft) and

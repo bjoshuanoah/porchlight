@@ -839,7 +839,7 @@ declare module "@porchlight/agent-runtime" {
 declare module "@porchlight/jobs" {
   /** PORCH-201: the jobs engine's live-event envelope (the socket channel's payload). */
   export interface JobsEventEnvelope {
-    type: "jobs.job.created" | "jobs.job.updated" | "jobs.job.removed" | "jobs.run.fired" | "jobs.run.settled";
+    type: "jobs.job.created" | "jobs.job.updated" | "jobs.job.removed" | "jobs.run.fired" | "jobs.run.settled" | "jobs.run.delivered";
     ownerId: string;
     houseId?: string | null;
     jobId?: string;
@@ -847,6 +847,8 @@ declare module "@porchlight/jobs" {
     runId?: string;
     firedAt?: string;
     outcome?: string | null;
+    // PORCH-204's delivery event (the resolver emits it after a verdict settles).
+    deliveryResults?: Array<Record<string, unknown>>;
   }
   /** PORCH-242: the conversation destination family prefix of record. */
   export const CONVERSATION_DESTINATION_PREFIX: "conversation:";

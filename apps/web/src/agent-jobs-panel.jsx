@@ -24,10 +24,18 @@
 // agent, from the ONE engine — modules/jobs); the server scopes every
 // route, and a cross-member reference resolves NOTHING.
 //
+// PORCH-244 (silent runs are member-visible): the expanded job's details
+// carry the run history the editor's "Runs are still logged" note
+// corresponds to — a settled run's outcome, its work, its result or
+// non-outcome, when it fired, and the delivery decision rows (a silent
+// run reads as its configuration, never as loss). One read per expansion
+// and per run envelope for the expanded job; a run that has not run yet
+// says so.
+//
 // Live updates ride the jobs:subscribe stream (agent-jobs-stream.js) —
 // the panel also keeps its explicit refresh as an affordance, never an
 // instruction.
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
 	Alert, Box, Button, Chip, CircularProgress, FormControl, FormControlLabel, IconButton, InputLabel,
 	ListItemIcon, ListItemText, Menu, MenuItem, Select, Stack, Switch, TextField, ToggleButton,
@@ -42,8 +50,9 @@ import PlayArrowOutlined from "@mui/icons-material/PlayArrowOutlined";
 import EditOutlined from "@mui/icons-material/EditOutlined";
 import DeleteOutlineOutlined from "@mui/icons-material/DeleteOutlineOutlined";
 import { AddUserPicker, ChannelDestinationPicker } from "./picker.jsx";
-import { jobsIsEmpty, nextRunCopy, whenCopy, jobEditRefusal, browserTimezone } from "./agent-jobs.js";
-import { deliveryBody } from "./automations-model.js";
+import { jobsIsEmpty, nextRunCopy, whenCopy, jobEditRefusal, browserTimezone, jobRunsRowsFromRead, jobRunOutcomeCopy, jobRunWorkCopy, jobRunDeliveryCopy } from "./agent-jobs.js";
+import { deliveryBody, deliveryFailureCopy } from "./automations-model.js";
+import { relativeTime } from "./time.js";
 import {
 	RECURRENCE_CLASSES, WEEKDAY_OPTIONS, ORDINAL_OPTIONS,
 	editorDraftOfSpec, specOfEditorDraft, editScheduleDraft, refusalFieldOf,
@@ -329,7 +338,7 @@ export function DeliveryEditor({ delivery, onDelivery, actions = null }) {
 				/>
 			)}
 			<Typography variant="caption" sx={{ display: "block", mt: 0.5, color: "text.secondary" }} data-testid="jobs-editor-silent">
-				Runs are still logged — with both switches off, the job runs silently and Run history records its work.
+				Runs are still logged — with both switches off, the job runs silently and every run's outcome shows in Run history, here in the job's details.
 			</Typography>
 			{typeof actions?.loadMemberNames === "function" && (
 				<AddUserPicker
@@ -365,7 +374,7 @@ export function DeliveryEditor({ delivery, onDelivery, actions = null }) {
  * and the editor surface — the title field and the full instructions are
  * separate fields by law, and expanding opens the SAME schedule editor
  * populated from the row's stored spec. */
-export function JobsRow({ row, busy, expanded = false, onExpand = null, onToggle = null, onEdit = null, onDelete = null, actions = null, onPreviewSchedule = null }) {
+export function JobsRow({ row, busy, expanded = false, runs = null, onExpand = null, onToggle = null, onEdit = null, onDelete = null, actions = null, onPreviewSchedule = null }) {
 	const editing = busy?.editing === row.jobId;
 	const [draft, setDraft] = useState(null);
 	const [draftError, setDraftError] = useState(null);
@@ -516,6 +525,65 @@ export function JobsRow({ row, busy, expanded = false, onExpand = null, onToggle
 					<Typography variant="caption" sx={{ display: "block", color: "text.secondary", whiteSpace: "pre-wrap", wordBreak: "break-word" }} data-testid="jobs-row-instructions">
 						{row.instructions}
 					</Typography>
+					{/* PORCH-244: the run history the editor's "Runs are still
+					    logged" note corresponds to — a settled run's outcome,
+					    its work (the tools the engine recorded), its result or
+					    non-outcome in the log, when it fired, and the delivery
+					    decision rows (a silent run reads as its configuration,
+					    never as loss). The same engine runs read the Automations
+					    surface serves; a run that has not run yet says so. */}
+					<Box data-testid="jobs-row-runs" sx={{ mt: 0.5 }}>
+						<Typography variant="caption" sx={{ display: "block", color: "text.secondary", fontWeight: 600 }}>Run history</Typography>
+						{runs?.loading && (
+							<Stack direction="row" spacing={1} alignItems="center" sx={{ py: 0.5 }} data-testid="jobs-run-loading">
+								<CircularProgress size={14} />
+								<Typography variant="caption" sx={{ color: "text.secondary" }}>Reading the run history…</Typography>
+							</Stack>
+						)}
+						{!runs?.loading && runs?.error && (
+							<Alert severity="warning" sx={{ borderRadius: 0 }} data-testid="jobs-run-error">{runs.error}</Alert>
+						)}
+						{!runs?.loading && !runs?.error && (runs?.rows ?? []).length === 0 && (
+							<Typography variant="caption" sx={{ display: "block", color: "text.secondary" }} data-testid="jobs-run-empty">
+								It has not run yet.
+							</Typography>
+						)}
+						{(runs?.rows ?? []).map((run) => (
+							<Stack key={run.runId} spacing={0} sx={{ py: "2px", minWidth: 0 }} data-testid="jobs-run">
+								<Stack direction="row" spacing={1} alignItems="baseline" sx={{ minWidth: 0 }}>
+									<Typography variant="caption" sx={{ fontWeight: 600, minWidth: 92, flexShrink: 0 }} data-testid="jobs-run-outcome">
+										{jobRunOutcomeCopy(run.outcome) ?? "Not settled yet"}
+									</Typography>
+									<Typography variant="caption" sx={{ color: "text.secondary", flexShrink: 0 }} data-testid="jobs-run-fired">
+										{run.firedAt ? relativeTime(run.firedAt) : "—"}
+									</Typography>
+									<Typography variant="caption" sx={{ color: "text.muted", whiteSpace: "pre-wrap", wordBreak: "break-word" }} data-testid="jobs-run-log">
+										{run.log || "No note from this run."}
+									</Typography>
+								</Stack>
+								{jobRunWorkCopy(run) && (
+									<Typography variant="caption" sx={{ display: "block", color: "text.secondary", whiteSpace: "pre-wrap", wordBreak: "break-word" }} data-testid="jobs-run-work">
+										{jobRunWorkCopy(run)}
+									</Typography>
+								)}
+								{jobRunDeliveryCopy(run.deliveryResults) && (
+									<Typography variant="caption" sx={{ display: "block", color: "text.secondary", whiteSpace: "pre-wrap", wordBreak: "break-word" }} data-testid="jobs-run-delivery">
+										{jobRunDeliveryCopy(run.deliveryResults)}
+									</Typography>
+								)}
+								{/* A refused delivery renders its refusal beside the
+								    run — never a silent miss, never a faked success. */}
+								{(run.deliveryResults ?? []).map((deliveryRow, index) => {
+									const failureCopy = deliveryFailureCopy(deliveryRow);
+									return failureCopy ? (
+										<Typography key={index} variant="caption" sx={{ display: "block", color: "error.main", whiteSpace: "pre-wrap", wordBreak: "break-word" }} data-testid="jobs-run-delivery-failure">
+											{failureCopy}
+										</Typography>
+									) : null;
+								})}
+							</Stack>
+						))}
+					</Box>
 				</Stack>
 			)}
 			{editing && activeDraft != null && (
@@ -575,6 +643,51 @@ export function JobsPanel({ jobs = [], loading = false, error = "", busy = null,
 	const [creating, setCreating] = useState(false);
 	const [draft, setDraft] = useState(null);
 	const [draftError, setDraftError] = useState(null);
+	// PORCH-244: the expanded job's run history — one read per expansion
+	// and per run envelope naming the expanded job (the live refill, never
+	// a poll), through the engine's own runs vertical.
+	const [runs, setRuns] = useState({});
+	const expandedIdRef = useRef(null);
+	const reloadRuns = async (jobId) => {
+		if (!jobId || typeof actions?.loadJobRuns !== "function") return;
+		setRuns((current) => ({ ...current, [jobId]: { ...(current[jobId] ?? { rows: [] }), loading: true, error: "" } }));
+		try {
+			const read = await actions.loadJobRuns(jobId);
+			setRuns((current) => ({ ...current, [jobId]: { rows: jobRunsRowsFromRead(read), loading: false, error: "" } }));
+		} catch (failure) {
+			setRuns((current) => ({ ...current, [jobId]: { rows: [], loading: false, error: failure?.message || failure?.error || "The run history could not be read." } }));
+		}
+	};
+	const expand = (jobId) => {
+		setExpandedId((current) => {
+			const next = current === jobId ? null : jobId;
+			if (next && next !== current) void reloadRuns(jobId);
+			return next;
+		});
+	};
+	// PORCH-244: the run-history refill of record — the same app-scope
+	// jobs stream the row list rides (no view opens a socket): a fired or
+	// settled envelope naming the expanded job re-reads its runs, and a
+	// re-established stream re-reads the expanded job's history once so
+	// nothing missed while the socket was down sits unseen.
+	useEffect(() => {
+		if (typeof actions?.subscribeJobs !== "function") return undefined;
+		return actions.subscribeJobs({
+			onEvent: (envelope) => {
+				const type = typeof envelope?.type === "string" ? envelope.type : "";
+				if ((type === "jobs.run.fired" || type === "jobs.run.settled" || type === "jobs.run.delivered")
+					&& typeof envelope?.jobId === "string" && envelope.jobId === expandedIdRef.current) {
+					void reloadRuns(envelope.jobId);
+				}
+			},
+			onState: (state) => {
+				if (state?.connected && state?.established && Number(state?.attempts ?? 0) > 0 && expandedIdRef.current) {
+					void reloadRuns(expandedIdRef.current);
+				}
+			},
+		});
+	}, [typeof actions?.subscribeJobs]); // eslint-disable-line react-hooks/exhaustive-deps
+	expandedIdRef.current = expandedId;
 	const previewState = useSchedulePreview({
 		scheduleDraft: creating ? draft?.schedule ?? null : null,
 		onPreviewSchedule,
@@ -680,7 +793,8 @@ export function JobsPanel({ jobs = [], loading = false, error = "", busy = null,
 								row={row}
 								busy={busy}
 								expanded={expandedId === row.jobId}
-								onExpand={() => setExpandedId((current) => (current === row.jobId ? null : row.jobId))}
+								runs={expandedId === row.jobId ? (runs[row.jobId] ?? null) : null}
+								onExpand={() => expand(row.jobId)}
 								onToggle={onToggle}
 								onEdit={onEdit}
 								onDelete={onDelete}
