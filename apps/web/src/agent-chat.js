@@ -153,8 +153,13 @@ export function openConversationStream({ url, identityToken = null, getAuth, onE
           ? { attachment: { path: message.attachment.path } } : {}),
       },
     ),
-    /** The member's stop (the abort seam's socket entry). */
-    stopTurn: () => withAck("conversation:stop", { token: readAuth()?.token ?? null }),
+    /** The member's stop (the abort seam's socket entry). PORCH-236: the
+     * conversation of record rides the stop ({ session }) — parallel
+     * conversations stop their own turns, never each other's. */
+    stopTurn: (message = {}) => withAck("conversation:stop", {
+      token: readAuth()?.token ?? null,
+      ...(message?.session ? { session: String(message.session) } : {}),
+    }),
     close() {
       entry.refs.delete(ref);
       if (entry.refs.size === 0) {

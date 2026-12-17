@@ -149,11 +149,12 @@ test("ac-2: token deltas, entry order user → agent, multi-session fan-out of t
 
   const types = firstSession.map((row) => row.event.type);
   // PORCH-181: the activity family rides the same fan-out and the closed
-  // vocabulary — thinking opens the round, turn_end closes the loop's
-  // emission, and the user entry lands as the loop's first inference call
-  // opens.
-  assert.equal(types[0], "conversation.thinking", "the thinking event opens the turn's live stream");
-  assert.deepEqual(types.slice(1, 5), ["conversation.entry", "conversation.token", "conversation.token", "conversation.token"]);
+  // vocabulary — the user entry rides the loop's append itself (PORCH-236:
+  // the onUserEntry observational seam, before the round's composing
+  // state), thinking opens the round, turn_end closes the loop's emission.
+  assert.equal(types[0], "conversation.entry", "the user's entry rides the append itself");
+  assert.equal(types[1], "conversation.thinking", "the thinking event opens the turn's live stream");
+  assert.deepEqual(types.slice(2, 5), ["conversation.token", "conversation.token", "conversation.token"]);
   assert.equal(types[5], "conversation.turn_end", "the settled turn's turn_end closes the loop's emission");
   assert.equal(types[6], "conversation.entry", "the agent entry settles the stream");
   assert.equal(types[7], "conversation.state");
@@ -164,7 +165,7 @@ test("ac-2: token deltas, entry order user → agent, multi-session fan-out of t
   assert.deepEqual(types.slice(10), [], "nothing else is emitted — the vocabulary is closed");
   assert.ok(firstSession.slice(8).every((row) => row.event.topic === "general"), "each topic event names the turn's topic");
 
-  const userEvent = firstSession[1];
+  const userEvent = firstSession[0];
   assert.equal(userEvent.did, MEMBER, "the envelope's did key is the member's own (routing key only)");
   assert.equal(userEvent.event.entry.role, "user");
   const tokens = firstSession.filter((row) => row.event.type === "conversation.token");
@@ -231,14 +232,16 @@ test("ac-3: a degraded provider names the state (E_PROVIDER_DEGRADED), the user 
   // The view never leaks: the degradation reason is family-facing copy.
   assertMemberVisible(surface, events);
 
-  // The emitted stream: the thinking event opened the round, the user's
-  // entry rode out beside it, and the failed turn settles with the
-  // settled+empty turn_end (PORCH-182) — the member's surface folds its
-  // composing state and streaming bubble (no stuck Stop control, no
-  // lingering Thinking row). No answer, no provenance, no fake settled
-  // turn: the fold carries the honest empty end.
-  assert.deepEqual(events.map((row) => row.event.type), ["conversation.thinking", "conversation.entry", "conversation.turn_end"]);
-  assert.equal(events[1].event.entry.role, "user");
+  // The emitted stream: the user's entry rides the loop's append itself
+  // (PORCH-236: the observational onUserEntry seam — the entry surfaces at
+  // the append, before the round's composing state), the thinking event
+  // opens the round, and the failed turn settles with the settled+empty
+  // turn_end (PORCH-182) — the member's surface folds its composing state
+  // and streaming bubble (no stuck Stop control, no lingering Thinking
+  // row). No answer, no provenance, no fake settled turn: the fold carries
+  // the honest empty end.
+  assert.deepEqual(events.map((row) => row.event.type), ["conversation.entry", "conversation.thinking", "conversation.turn_end"]);
+  assert.equal(events[0].event.entry.role, "user");
   assert.equal(events[2].event.reason, "settled");
   assert.equal(events[2].event.empty, true);
 });

@@ -76,6 +76,21 @@ export class MemoryStream {
 
 	#store;
 	#topics;
+	// PORCH-236: the member's stream appends serialize on this chain. Member
+	// conversations now run in parallel (per-conversation connections), so
+	// two turns of one member may append concurrently — the seq counter is
+	// a read-modify-write and the entry id minting must never interleave,
+	// or two entries mint the same id and one is silently lost. The chain
+	// is the stream's own guarantee (per-member, PORCH-178): entries land
+	// one at a time, ids stay unique, ordering stays the appends' own.
+	#appendChain = Promise.resolve();
+
+	/** @returns {Promise<T>} the next exclusive link in the append chain */
+	#chained(task) {
+		const run = this.#appendChain.then(task, task);
+		this.#appendChain = run.then(() => {}, () => {});
+		return run;
+	}
 
 	async #nextSeq() {
 		const current = await this.#store.get("seq");
@@ -91,6 +106,8 @@ export class MemoryStream {
 	 * appended COPY (the parent session and parent entry) — the append of a
 	 * fork, never a rewrite of an existing entry. `count: false` skips the
 	 * topic count (a fork copy rides its parent's already-counted topic).
+	 * Appends serialize on the stream's chain (PORCH-236): parallel member
+	 * turns share this stream, and the append is its atomic unit.
 	 * @returns {Promise<MemoryEntry>}
 	 */
 	async append({ role, text, topic = "general", at, tool, args, events, session, origin, count = true }) {
@@ -100,6 +117,11 @@ export class MemoryStream {
 		if (typeof text !== "string") {
 			throw new TypeError("MemoryStream.append: text must be a string");
 		}
+		return this.#chained(() => this.#appendLocked({ role, text, topic, at, tool, args, events, session, origin, count }));
+	}
+
+	/** The append body under the chain's exclusive link. */
+	async #appendLocked({ role, text, topic = "general", at, tool, args, events, session, origin, count = true }) {
 		const sid = normalizeSession(session);
 		const seq = await this.#nextSeq();
 		const entry = {
@@ -215,6 +237,11 @@ export class MemoryStream {
 		if (typeof topic !== "string" || topic.trim().length === 0) {
 			throw new TypeError("MemoryStream.curate: topic string required");
 		}
+		return this.#chained(() => this.#curateLocked({ action, topic, actor, at }));
+	}
+
+	/** The curation-row append body under the chain's exclusive link. */
+	async #curateLocked({ action, topic, actor, at }) {
 		const who = actor === "member" ? "The member" : "Your agent";
 		const did =
 			action === "remember" ? "remembered the topic"

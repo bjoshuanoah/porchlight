@@ -43,7 +43,7 @@ export interface AgentChatGatewayOptions {
    * seam. Both verify the SAME device-bound identity token.
    */
   send?: (input: { did: string; text: string; session?: string | null; guided?: boolean; attachment?: { path: string } | null; timezone?: string | null }) => Promise<unknown>;
-  stop?: (did: string) => Promise<unknown> | unknown;
+  stop?: (did: string, session?: string | null) => Promise<unknown> | unknown;
 }
 
 /**
@@ -294,12 +294,16 @@ export function attachRealtimeGateway(httpServer: HttpServer, deps: RealtimeGate
     });
     // PORCH-181: the member's stop — the abort seam's socket entry; the
     // stop is real (the turn actually stops) and the ack says only that.
-    socket.on("conversation:stop", async (message: { token?: unknown } = {}, ack?: (result: Record<string, unknown>) => void) => {
+    // PORCH-236: the stop names its conversation when the client carries
+    // it — parallel conversations stop their own turns, never each
+    // other's.
+    socket.on("conversation:stop", async (message: { token?: unknown; session?: unknown } = {}, ack?: (result: Record<string, unknown>) => void) => {
       if (!deps.agentChat?.stop) {
         ack?.({ ok: false, code: "E_AGENT_CHAT_UNAVAILABLE", message: "The agent conversation is not available on this hub." });
         return;
       }
       const token = typeof message?.token === "string" ? message.token : null;
+      const stopSession = typeof message?.session === "string" && message.session.trim().length > 0 ? message.session : null;
       let view: { did: string } | null = null;
       try {
         view = await deps.agentChat.subscribe(token);
@@ -310,7 +314,7 @@ export function attachRealtimeGateway(httpServer: HttpServer, deps: RealtimeGate
         ack?.({ ok: false, code: "E_MUST_SIGN_IN", message: "Sign in to stop your agent's turn." });
         return;
       }
-      await deps.agentChat.stop(view.did);
+      await deps.agentChat.stop(view.did, stopSession);
       ack?.({ ok: true });
     });
     socket.on("disconnect", () => {

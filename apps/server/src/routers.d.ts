@@ -1040,8 +1040,8 @@ declare module "@porchlight/agent" {
        * settled turn never returns through this ack path.
        */
       converse(input: { did: string; text: string; session?: string | null; guided?: boolean; timezone?: string | null }): Promise<{ steered?: boolean; turnId?: string; session?: string; code?: string; message?: string }>;
-      /** PORCH-181: the member's stop through the abort seam. */
-      stopTurn(did: string): { stopped: boolean; turnId?: string; session?: string };
+      /** PORCH-181: the member's stop through the abort seam; PORCH-236: the conversation of record names the turn. */
+      stopTurn(did: string, session?: string | null): { stopped: boolean; turnId?: string; session?: string };
       /** PORCH-172: the member's conversations of record. */
       conversations(did: string): Promise<{ agent: unknown; conversations: Array<{ id: string; label: string | null; updatedAt: string }> }>;
       /** PORCH-172: one conversation's history (page-bounded). */
@@ -1113,7 +1113,7 @@ declare module "@porchlight/agent" {
     send(input: { did: string; text: string; onEvent?: (event: object) => void }): Promise<{ turnId: string; user: object; answer: object | null; provenance: { provider: string; providerClass: string; modelId: string | null; at: string }; toolsUsed: string[]; toolEntries: Array<{ id?: string; text?: string; tool?: string }>; stopped?: boolean; stopReason?: string; capped?: boolean; session?: string }>;
     /** PORCH-181: the steer-aware send seam the socket plane rides. */
     converse(input: { did: string; text: string; session?: string | null; guided?: boolean; timezone?: string | null }): Promise<{ steered?: boolean; turnId?: string; session?: string; code?: string; message?: string }>;
-    /** PORCH-181: the member's stop through the abort seam. */
-    stopTurn(did: string): { stopped: boolean; turnId?: string; session?: string };
+    /** PORCH-181: the member's stop through the abort seam; PORCH-236: the conversation of record names the turn. */
+    stopTurn(did: string, session?: string | null): { stopped: boolean; turnId?: string; session?: string };
   }
 }
