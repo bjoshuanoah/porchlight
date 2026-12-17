@@ -503,6 +503,52 @@ test("the member renames a directory through the same seam and the subtree re-ho
 });
 
 
+// ═══════════════ the image viewer's serving class (PORCH-245) ═══════════════
+
+test("the image viewer's fetch class rides the member-scoped serving route: anonymous refuses, a cross-member session resolves nothing, the member's own fetch serves the stored bytes inline, and the overlay's save rides the same route", async (t) => {
+	const workspaceRoot = freshRoots();
+	t.after(() => rmSync(workspaceRoot, { recursive: true, force: true }));
+	const hub = await startServer({ workspaceRoot });
+	try {
+		const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
+		await hub.hub.mod.workspaceService.write(MEMBER, { path: "snek/tower.png", content: bytes, via: "agent-tool" });
+		const a = hub.hub.sign(MEMBER);
+		const b = hub.hub.sign(MEMBER_B);
+		const url = (path, mode) => `/agent/me/workspace/file?path=${encodeURIComponent(path)}&mode=${mode}`;
+
+		// Anonymous viewer fetch (no session) refuses on the identity perimeter.
+		const anonymous = await fetch(`http://127.0.0.1:${hub.port}${url("snek/tower.png", "view")}`);
+		assert.equal(anonymous.status, 401, "an anonymous viewer fetch refuses — the serving family never serves unauthenticated");
+
+		// A second member's session re-resolves the path through the jail
+		// against THEIR own root — member A's image resolves nothing.
+		const cross = await fetch(`http://127.0.0.1:${hub.port}${url("snek/tower.png", "view")}`, { headers: { authorization: `Bearer ${b}` } });
+		assert.equal(cross.status, 404, "a cross-member viewer fetch resolves nothing (the jail re-resolves against the requesting member's root)");
+
+		// The member's own fetch (the viewer's slide load / zoom-original
+		// class): the stored bytes serve inline with the stored mime — the
+		// object-fit contain surface — riding the no-store serving headers.
+		const inline = await fetch(`http://127.0.0.1:${hub.port}${url("snek/tower.png", "view")}`, { headers: { authorization: `Bearer ${a}` } });
+		assert.equal(inline.status, 200);
+		assert.equal(inline.headers.get("content-type"), "image/png", "the slide serves with the stored mime");
+		assert.match(String(inline.headers.get("content-disposition") ?? ""), /^inline/, "mode=view serves inline — the viewer's display surface");
+		assert.equal(inline.headers.get("cache-control"), "no-store");
+		assert.equal(Buffer.from(await inline.arrayBuffer()).equals(bytes), true, "the stored bytes serve unmodified — no parallel serving path");
+
+		// The overlay's single save rides the SAME route with the family's
+		// save disposition (mode=download).
+		const save = await fetch(`http://127.0.0.1:${hub.port}${url("snek/tower.png", "download")}`, { headers: { authorization: `Bearer ${a}` } });
+		assert.equal(save.status, 200);
+		assert.match(String(save.headers.get("content-disposition") ?? ""), /^attachment/, "the save rides the same serving route with the save disposition");
+
+		// An escape-shaped viewer path refuses at the jail before any touch.
+		const escape = await fetch(`http://127.0.0.1:${hub.port}${url("../outside.png", "view")}`, { headers: { authorization: `Bearer ${a}` } });
+		assert.equal(escape.status, 400, "an escape-shaped viewer fetch refuses at the jail");
+	} finally {
+		await hub.close();
+	}
+});
+
 // ═══════════════ the express vertical ═══════════════
 
 async function startServer(assembleOptions = {}) {

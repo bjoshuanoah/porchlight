@@ -98,7 +98,11 @@ export function mediaFileName(mediaId, blob) {
   };
   const type = String(blob?.type ?? "").split(";")[0];
   const ext = extByType[type] ?? (type.startsWith("video/") ? "mp4" : type.startsWith("image/") ? "jpg" : "bin");
-  return `${mediaId}.${ext}`;
+  // PORCH-245: an id that already carries the file's real extension (the
+  // workspace mount names its media by the workspace path) keep the name
+  // as-is — the save lands the file's own name, never a doubled one. Post
+  // media ids (uuids) never carry extensions, so their names are unchanged.
+  return String(mediaId).toLowerCase().endsWith(`.${ext}`) ? mediaId : `${mediaId}.${ext}`;
 }
 
 /**

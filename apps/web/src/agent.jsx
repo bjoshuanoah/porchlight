@@ -20,7 +20,7 @@
 // exists anywhere else.
 //
 // Pure logic and copy ride agent-model.js; the wire rides agent-actions.js.
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle,
   FormControl, FormControlLabel, IconButton, InputLabel, MenuItem, Paper,
@@ -1349,6 +1349,32 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
     }
   };
 
+  // PORCH-245: the workspace image viewer's wiring of record. The open
+  // path hands the file ENTRY in (the row click, the hover card's view
+  // icon, the row menu's View); the mount state holds that entry — the
+  // mime and the real name ride it — and every fetch the viewer makes
+  // (slide load, zoom-original, the overlay's save) rides ONE actions seam
+  // into the SAME member-scoped serving route the hover card's view and
+  // save ride (GET /agent/me/workspace/file — the jailed seam, no parallel
+  // serving path, no new egress; the asset is hub-local).
+  const [workspaceImageFile, setWorkspaceImageFile] = useState(null); // the open image's file entry
+  const workspaceViewerActions = useMemo(() => ({
+    getMedia: (mediaId) => actions.workspaceFileBytes(mediaId, "view"),
+  }), [actions]);
+  const workspaceViewer = useMemo(() => {
+    const file = workspaceImageFile ?? null;
+    if (!file?.path) return null;
+    return {
+      post: {
+        text: file.name || file.rawName || "Workspace image",
+        mediaMeta: { [file.path]: { contentType: typeof file.mime === "string" ? file.mime : "application/octet-stream" } },
+      },
+      ids: [file.path],
+      actions: workspaceViewerActions,
+      onClose: () => setWorkspaceImageFile(null),
+    };
+  }, [workspaceImageFile, workspaceViewerActions]);
+
   // The view + download of record: both ride the authorized serving route
   // (the identity bearer — an anchor href cannot carry it), the bytes open
   // as a blob URL (view opens a tab; download triggers the browser's own
@@ -1851,6 +1877,11 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
     persistScope,
     onReload: () => void reloadWorkspaceTree(),
     onFileAction: (path, mode, name) => void workspaceFileAction(path, mode, name),
+    // PORCH-245: the image open of record — the browser's image triggers
+    // hand the file entry in; the mount state above composes the viewer
+    // payload over the served-single-image shape.
+    onImageView: (file) => { if (file?.path) setWorkspaceImageFile(file); },
+    imageViewer: workspaceViewer,
     onRename: async (path, name) => {
       if (!actions?.renameWorkspaceFile) throw new Error("The hub has no workspace write surface wired yet — nothing was renamed.");
       await actions.renameWorkspaceFile(path, name);

@@ -368,8 +368,10 @@ test("ac-2: source — every per-media download control is mobile-conditional on
   // The card/detail overlay: share on touch, the ruled download on desktop.
   assert.match(socialSource, /const shareOriginalHere = overlayOriginalAction\(\) === 'share';/);
   assert.match(socialSource, /shareAction=\{shareOriginalHere \?/);
-  // The full-screen viewer's chrome control carries the same law.
-  assert.match(viewerSource, /const shareActive = overlayOriginalAction\(\) === 'share';/);
+  // The full-screen viewer's chrome control carries the same law; PORCH-245
+  // gates the touch share to the posts set shape — the workspace
+  // single-image mount carries the original download only.
+  assert.match(viewerSource, /const shareActive = !singleImage && overlayOriginalAction\(\) === 'share';/);
   assert.match(viewerSource, /const run = shareActive \? shareFromViewer : downloadOriginal;/);
   assert.match(viewerSource, /shareOriginal\(blob, mediaFileName\(activeId, blob\)\)/,
     "the original's bytes hand to the sheet under the media's real name");

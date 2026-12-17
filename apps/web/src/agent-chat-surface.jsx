@@ -52,6 +52,10 @@ import MessageList from "./agent-chat-list.jsx";
 // PORCH-190: the workspace browser panel — the swapped panel content of
 // record (the conversations panel's own family, its content swapped).
 import WorkspaceBrowser from "./agent-workspace-panel.jsx";
+// PORCH-245: the workspace image viewer — the SHARED posts full-screen
+// viewer mounted in its single-image shape over the workspace surface; no
+// second viewer exists anywhere.
+import { PhotoViewer } from "./photo-viewer.jsx";
 // PORCH-194: the jobs panel — the same panel family; the one-at-a-time
 // rule lives in the tab state.
 import JobsPanel from "./agent-jobs-panel.jsx";
@@ -473,6 +477,26 @@ export function AgentChatSurface({ agent, conversation, conversations, topics = 
           </Drawer>
         )}
       </Stack>
+      {/* PORCH-245: the workspace image viewer of record — the shipped
+          full-screen viewer (the posts PhotoViewer, single-image shape)
+          opened by the workspace browser's image triggers. It overlays
+          above the workspace tab on BOTH forms (fixed full-viewport with
+          the viewer's own z-1300 chrome) and never changes the panel's
+          layout: the panel swap mechanics are untouched. The mount rides
+          the member-scoped workspace serving routes alone — every fetch
+          (load, zoom-original, save) goes through the one actions seam the
+          pane wires; posts surfaces mount the same component unchanged
+          with their own sets. */}
+      {workspace?.imageViewer && (
+        <PhotoViewer
+          post={workspace.imageViewer.post}
+          ids={workspace.imageViewer.ids}
+          actions={workspace.imageViewer.actions}
+          startIndex={0}
+          singleImage
+          onClose={() => workspace.imageViewer.onClose()}
+        />
+      )}
     </Box>
   );
 }
