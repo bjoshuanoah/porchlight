@@ -25,6 +25,7 @@ import { TRACKED_CLASSES, extendTrackedVocabulary } from "@porchlight/overwatch"
 import mqtt from "mqtt";
 import { loadConfig, saveConfig, loadToolDependencyManifest, ensureToolDependency, ensureToolDependencies, TOOL_DEPENDENCY_CONSUMERS } from "@porchlight/shared";
 import { createBootTooldepsEnsure, type BootTooldepsEnsureOutcome } from "./services/tooldeps-boot.service.js";
+import { createBootProjectWorkspaceSeed, type BootProjectWorkspaceSeedOutcome } from "./services/projects-seed-boot.service.js";
 import { HealthService } from "./services/health.service.js";
 import { UpdateService, npmInstaller, npmRegistry } from "./services/update.service.js";
 import { spawnMigrator } from "./services/migration.service.js";
@@ -63,6 +64,8 @@ export interface ExpressWithRealtime extends Express {
   };
   /** PORCH-214: the boot-time tooldeps ensure starter (the boot fires it fire-and-forget; never blocks traffic readiness). */
   bootTooldepsEnsure?: () => Promise<BootTooldepsEnsureOutcome | null>;
+  /** PORCH-247: the boot-time project workspace-directory seeding starter (the retroactive pass; fire-and-forget, never blocks traffic). */
+  bootProjectWorkspaceSeed?: () => Promise<BootProjectWorkspaceSeedOutcome | null>;
 }
 
 export interface ServerOptions {
@@ -236,7 +239,7 @@ export interface OgTagSet {
  * module routers so bootstrap progress is recorded without any module
  * depending on the system layer.
  */
-export function createServerRouter(options: ServerOptions): { api: Router; wellKnown: Router | null; realtime: unknown; ogTags: ((path: string) => Promise<OgTagSet | null>) | null; agentChat: AgentChatGatewayOptions | null; jobsChat: JobsChatGatewayOptions | null; workspaceChat: WorkspaceChatGatewayOptions | null; workspaceServing: Router | null; jobsScheduler: { start: () => void; stop: () => void } | null; heartbeatScheduler: { start: () => void; stop: () => void } | null; agentToolProvisionService: ExpressWithRealtime["agentToolProvisionService"]; bootTooldepsEnsure: ExpressWithRealtime["bootTooldepsEnsure"] } {
+export function createServerRouter(options: ServerOptions): { api: Router; wellKnown: Router | null; realtime: unknown; ogTags: ((path: string) => Promise<OgTagSet | null>) | null; agentChat: AgentChatGatewayOptions | null; jobsChat: JobsChatGatewayOptions | null; workspaceChat: WorkspaceChatGatewayOptions | null; workspaceServing: Router | null; jobsScheduler: { start: () => void; stop: () => void } | null; heartbeatScheduler: { start: () => void; stop: () => void } | null; agentToolProvisionService: ExpressWithRealtime["agentToolProvisionService"]; bootTooldepsEnsure: ExpressWithRealtime["bootTooldepsEnsure"]; bootProjectWorkspaceSeed: ExpressWithRealtime["bootProjectWorkspaceSeed"] } {
   const router: Router = Router();
   // PORCH-170: the assembled home module reference the front door's
   // machine-local engine connect route reads (null when home serving is off).
@@ -364,6 +367,10 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
   // fires it fire-and-forget after the stores are reachable. Null without
   // the agent assembly (the attempt rows ride the agent audit family).
   let bootTooldepsEnsure: ExpressWithRealtime["bootTooldepsEnsure"];
+  // PORCH-247: the boot-time project workspace-directory seeding starter
+  // of record — the boot fires it fire-and-forget after the stores are
+  // reachable. Null without the agent assembly.
+  let bootProjectWorkspaceSeed: ExpressWithRealtime["bootProjectWorkspaceSeed"];
   // PORCH-070: the member avatar plane — identity stores its rendition bytes
   // through the media pipeline's content-addressed blob store (same root,
   // same re-point) and SERVES to a member token of this hub; social
@@ -1264,6 +1271,17 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       ...(options.tooldepsEnsure ? { ensure: options.tooldepsEnsure } : {}),
       log: (line: string) => process.stdout.write(`${line}\n`),
     });
+    // PORCH-247: the boot-time project workspace-directory seeding — the
+    // retroactive pass over the member_projects records through the SAME
+    // jailed ensureDir seam creation rides (idempotent, exactly-once per
+    // project, creates only, machinery attribution). Started once by the
+    // boot after the stores are reachable, never blocking boot or traffic
+    // readiness; the test seam rides the module's own service, never a
+    // parallel injection path.
+    bootProjectWorkspaceSeed = createBootProjectWorkspaceSeed({
+      seed: () => agentModule.memberProjectsService?.ensureWorkspaceDirs?.() ?? null,
+      log: (line: string) => process.stdout.write(`${line}\n`),
+    });
     // PORCH-206: the heartbeat wake's cadence machine of record (the ONE
     // scheduler over the agent entities — never a jobs component).
     heartbeatScheduler = agentModule.heartbeatScheduler;
@@ -1460,6 +1478,10 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
     // PORCH-214: the boot-time tooldeps ensure's starter of record — the
     // boot fires it fire-and-forget; tests may drive it directly.
     bootTooldepsEnsure,
+    // PORCH-247: the retroactive project workspace-directory seeding's
+    // starter of record — the boot fires it fire-and-forget; tests drive
+    // it directly.
+    bootProjectWorkspaceSeed,
   };
 }
 
@@ -1559,6 +1581,10 @@ export function createServer(options: ServerOptions) {
   // PORCH-214: the boot-time tooldeps ensure rides the app seam the same
   // way — the boot fires it fire-and-forget after the stores are reachable.
   app.bootTooldepsEnsure = routers.bootTooldepsEnsure ?? undefined;
+  // PORCH-247: the retroactive project workspace-directory seeding rides
+  // the app seam the same way — the boot fires it fire-and-forget after
+  // the stores are reachable.
+  app.bootProjectWorkspaceSeed = routers.bootProjectWorkspaceSeed ?? undefined;
   if (routers.wellKnown) {
     // RFC-style discovery paths live at the host root, not under /api.
     app.use("/", routers.wellKnown);

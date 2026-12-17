@@ -651,6 +651,59 @@ export class WorkspaceService {
 	}
 
 	/**
+	 * One jailed directory creation (PORCH-247, the project seeding): the
+	 * machinery seam that ensures the member's workspace holds a
+	 * directory. Created ONLY — seeding is never a mover: nothing
+	 * existing ever relocates, reorganizes, or is overwritten. The path
+	 * resolves through the SAME jail the writes ride before any
+	 * filesystem touch; a directory already present no-ops idempotently;
+	 * a FILE at the path refuses plainly (the store keeps reality as
+	 * written). Quota rides untouched (a directory holds no bytes; files
+	 * inside stay quota-accounted on their own writes). The audit row
+	 * carries machinery attribution (actorIdentityRef null — renders
+	 * "the hub", never a member or agent name, never a DID); a no-op
+	 * repeat lands no audit row (the boot-ensure law: no-op rows land
+	 * nothing).
+	 *
+	 * @param {{ path: string, via?: string, project?: string|null, session?: string|null }} input
+	 * @returns {Promise<{ created: boolean, path: string, name: string }>}
+	 */
+	async ensureDir(memberId, { path, via = "project-seed", project = null, session = null }) {
+		const jailed = this.#jail(memberId, path);
+		const exists = existsSync(jailed.resolved);
+		if (exists && statSync(jailed.resolved).isDirectory()) {
+			return { created: false, path: jailed.path, name: jailed.path.split("/").pop() };
+		}
+		if (exists) {
+			throw failWorkspace(
+				"E_WORKSPACE_NAME_COLLISION",
+				`The workspace already holds a file at “${jailed.path}” — the directory seeding refused and nothing was written, moved, or overwritten (the store keeps reality as written).`,
+			);
+		}
+		mkdirSync(jailed.resolved, { recursive: true });
+		await this.#audit.record({
+			type: "workspace-dir-seed",
+			// Machinery attribution of record: null renders "the hub" —
+			// seeding is the hub's own act beside every member or agent one.
+			actorIdentityRef: null,
+			detail: { path: jailed.path, name: jailed.path.split("/").pop(), via: via ?? "project-seed", project: project ?? null, session: session ?? null },
+			outcome: "recorded",
+		});
+		// The live workspace change (PORCH-202): the browser re-reads the
+		// real tree on arrival — the seeded directory is an ordinary real
+		// folder the store already holds (no special casing).
+		this.#change(memberId, {
+			action: "added",
+			path: jailed.path,
+			name: jailed.path.split("/").pop(),
+			bytes: 0,
+			session: session ?? null,
+			via: via ?? "project-seed",
+		});
+		return { created: true, path: jailed.path, name: jailed.path.split("/").pop() };
+	}
+
+	/**
 	 * The standard browser's tree read (PORCH-239): the member's REAL
 	 * workspace structure — the directories the agent's writes actually
 	 * created and every live file inside them, rooted at the member root.

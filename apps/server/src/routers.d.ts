@@ -1042,6 +1042,13 @@ declare module "@porchlight/agent" {
       record(input: object): Promise<unknown>;
       list(input?: { limit?: number; offset?: number }): Promise<{ rows: Array<Record<string, unknown>>; total?: number }>;
     };
+    /** PORCH-212/247: the member projects service — create/list, the membership move, and the retroactive workspace-directory seeding pass the boot runs. */
+    memberProjectsService: {
+      create(input: { memberId: string; name: string }): Promise<Record<string, unknown>>;
+      list(memberId: string): Promise<{ projects: Array<Record<string, unknown>> }>;
+      projectForConversation(memberId: string, conversationId: string): Promise<{ id: string; name: string; conversationIds: string[]; workspaceDir?: string | null } | null>;
+      ensureWorkspaceDirs(): Promise<{ seeded: string[]; present: string[] }>;
+    };
     /** PORCH-162: the per-member agent-entity service (the naming/creation flow). */
     memberAgentService: {
       create(input: { actorDid: string; name: string }): Promise<unknown>;

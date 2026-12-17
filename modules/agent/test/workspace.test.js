@@ -681,3 +681,82 @@ test("one change envelope per jailed write/delete rides the emit seam — added/
   const row = await broken.write(MEMBER, { path: "ok.md", content: "fine", via: "agent-tool" });
   assert.equal(row.name, "ok.md", "a dead channel never blocks the jailed write");
 });
+
+// ═══════════════ the project directory seeding seam (PORCH-247) ═══════════════
+
+test("ensureDir seeds a real directory through the jail — machinery-attributed audit, one added envelope, quota untouched", async (t) => {
+	const root = freshRoots();
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const envelopes = [];
+	const auditor = seamAuditor();
+	const workspace = new WorkspaceService({ root, quotas: createMemoryStore().collection("agent_workspace_quotas"), now: () => "t0", audit: auditor, emit: (did, event) => envelopes.push({ did, ...event }) });
+	const result = await workspace.ensureDir(MEMBER, { path: "Snek-Castles", via: "project-seed", project: "memberproject_1" });
+	assert.equal(result.created, true, "the first ensure creates the directory");
+	assert.deepEqual(readDirSafe(join(root, memberKey(MEMBER))), ["Snek-Castles"], "the directory exists under the member root");
+	const row = auditor.rows.find((entry) => entry.type === "workspace-dir-seed");
+	assert.ok(row, "the seeding landed its audit row");
+	assert.equal(row.actorIdentityRef, null, "machinery attribution — never a member or agent identity, never a DID");
+	assert.equal(row.detail.project, "memberproject_1", "the row names the project it seeded for");
+	assert.equal(row.detail.path, "Snek-Castles", "the row carries the seeded path");
+	assert.equal(envelopes.length, 1, "one live workspace.change envelope rode the creation");
+	assert.equal(envelopes[0].action, "added");
+	assert.equal(envelopes[0].path, "Snek-Castles");
+
+	// Idempotent repeat: no second row, no second envelope, directory untouched.
+	envelopes.length = 0;
+	const repeat = await workspace.ensureDir(MEMBER, { path: "Snek-Castles", via: "project-seed", project: "memberproject_1" });
+	assert.equal(repeat.created, false, "the repeat no-ops");
+	assert.equal(auditor.rows.filter((entry) => entry.type === "workspace-dir-seed").length, 1, "a no-op repeat lands no audit row");
+	assert.equal(envelopes.length, 0, "a no-op repeat emits nothing");
+});
+
+test("ensureDir refuses the jail's escapes and a file squatting at the path — never an overwrite, never a mover", async (t) => {
+	const root = freshRoots();
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const outside = join(root, "outside");
+	mkdirSync(outside, { recursive: true });
+	const auditor = seamAuditor();
+	const workspace = new WorkspaceService({ root, quotas: null, now: () => "t0", audit: auditor });
+	await assert.rejects(
+		() => workspace.ensureDir(MEMBER, { path: "../outside/steal-dir", via: "project-seed" }),
+		(error) => error.code === "E_WORKSPACE_PATH_ESCAPED",
+		"the traversal escape refuses fail closed",
+	);
+	await assert.rejects(
+		() => workspace.ensureDir(MEMBER, { path: "nested\0/dir", via: "project-seed" }),
+		(error) => error.code === "E_WORKSPACE_PATH_ESCAPED",
+		"the null-byte path refuses fail closed",
+	);
+	assert.deepEqual(readDirSafe(outside), [], "nothing landed outside the member root");
+
+	// A symlink at the created spot pointing OUT of the member root refuses.
+	mkdirSync(join(root, memberKey(MEMBER)), { recursive: true });
+	symlinkSync(outside, join(root, memberKey(MEMBER), "linked"));
+	await assert.rejects(
+		() => workspace.ensureDir(MEMBER, { path: "linked/sub", via: "project-seed" }),
+		(error) => error.code === "E_WORKSPACE_PATH_ESCAPED",
+		"a symlinked escape refuses before any filesystem touch",
+	);
+
+	// A FILE at the project's directory name: a plain refusal — the store
+	// keeps reality as written; the file never moves or converts.
+	writeFileSync(join(root, memberKey(MEMBER), "Ghost-Town"), "squatting file");
+	await assert.rejects(
+		() => workspace.ensureDir(MEMBER, { path: "Ghost-Town", via: "project-seed" }),
+		(error) => error.code === "E_WORKSPACE_NAME_COLLISION" && /file/i.test(error.message),
+		"a file at the path refuses with plain language",
+	);
+	assert.equal(readFileSync(join(root, memberKey(MEMBER), "Ghost-Town"), "utf8"), "squatting file", "the file was never overwritten");
+	assert.equal(auditor.rows.filter((entry) => entry.type === "workspace-dir-seed").length, 0, "no audit row rode any refusal");
+});
+
+test("ensureDir fails closed with the unconfigured refusal when no workspace root exists", async () => {
+	const auditor = seamAuditor();
+	const workspace = new WorkspaceService({ root: null, quotas: null, now: () => "t0", audit: auditor });
+	await assert.rejects(
+		() => workspace.ensureDir(MEMBER, { path: "Snek", via: "project-seed" }),
+		(error) => error.code === "E_WORKSPACE_UNCONFIGURED",
+		"the unconfigured refusal is the honest absence",
+	);
+	assert.equal(auditor.rows.length, 0, "nothing lands where nothing stores");
+});

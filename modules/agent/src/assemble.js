@@ -727,6 +727,12 @@ export function assembleAgentModule(store, options = {}) {
     // conversation channels (the additive envelope family — no new
     // transport, the panel re-reads on arrival).
     emit: options.conversationEmit ?? null,
+    // PORCH-247: the workspace storage seam rides creation — every
+    // project creation (member panel or agent registry tool) seeds the
+    // project's workspace directory through the jailed ensureDir seam
+    // (machinery-attributed, idempotent, never a mover); the retroactive
+    // pass composes over the same seam at boot.
+    workspace,
   });
 
   // PORCH-190: the member workspace vertical — intake, the project

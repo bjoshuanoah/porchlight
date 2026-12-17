@@ -301,6 +301,11 @@ test("the card routes ride the member vertical: signed session resolves, unsigne
 
 test("the turn composition carries the folder-organization guidance beside the capability law — guidance only, no enforced taxonomy", () => {
 	assert.match(WORKSPACE_ORGANIZATION_LAW, /folder structures/i, "the line instructs real folder structures");
+	// PORCH-247: the guidance carries the project-anchoring line — a
+	// project conversation's deliverables file under the project's own
+	// seeded directory. Guidance-level only, never an enforced taxonomy.
+	assert.match(WORKSPACE_ORGANIZATION_LAW, /file that project's deliverables under the project's own workspace directory/i, "the project-anchoring guidance carries");
+	assert.doesNotMatch(WORKSPACE_ORGANIZATION_LAW, /must file|enforced taxonomy is required/i, "the anchoring stays guidance");
 	assert.match(WORKSPACE_ORGANIZATION_LAW, /guidance/i, "the line stays guidance — never an enforced taxonomy");
 	assert.doesNotMatch(WORKSPACE_ORGANIZATION_LAW, /did:/i, "the composition line carries no DIDs");
 });

@@ -8,7 +8,10 @@
  * Storage shape of record ([Assumed, confirm at build — mockup call]):
  * one MongoDB collection family owned by the agent module
  * (member_projects), one document per project: { memberId, agentId, name,
- * conversationIds[], createdAt, updatedAt }. Conversation membership rides
+ * conversationIds[], workspaceDir?, createdAt, updatedAt }. The
+ * workspaceDir (PORCH-247) is the project's seeded workspace directory
+ * (the slug-normalized name it was ensured under) — the context anchor's
+ * stable source; absent before the machinery has seeded. Conversation membership rides
  * the sessions model by id (the runtime's real session identities, never
  * invented ids); the panel projection joins the conversation list's own
  * projections and never re-invents a row (a stale id renders absent, the
@@ -29,6 +32,25 @@ import { fail } from "./errors.js";
 
 const PROJECT_NAME_MAX = 80;
 
+/**
+ * PORCH-247: the seeded directory name of record — a slug-normalized form
+ * of the project's name of record: every run of characters outside
+ * [A-Za-z0-9_-] collapses to a single dash, edge dashes strip, and the
+ * readable name carries with its own letter case (the directory is named
+ * FOR the project — same name, no guessing). An over-long name clips at
+ * the project-name bound; a name with nothing slug-safe left falls back
+ * to "project" rather than an unnamed directory.
+ */
+export function projectDirName(name) {
+	const slug = String(name ?? "")
+		.trim()
+		.replace(/[^A-Za-z0-9_-]+/g, "-")
+		.replace(/-{2,}/g, "-")
+		.replace(/^-+|-+$/g, "")
+		.slice(0, PROJECT_NAME_MAX);
+	return slug.length > 0 ? slug : "project";
+}
+
 /** The panel projection of record: the member's fields only — the stale
  * conversation ids stay stored but render absent (never invented). */
 export function projectProjection(row, conversationRows = []) {
@@ -38,6 +60,10 @@ export function projectProjection(row, conversationRows = []) {
   return {
     id: row._id,
     name: row.name,
+    // PORCH-247: the project's seeded workspace directory (the slug-
+    // normalized name it was ensured under). null before the machinery
+    // has seeded (an unconfigured workspace seeds nothing).
+    workspaceDir: row.workspaceDir ?? null,
     createdAt: row.createdAt ?? null,
     updatedAt: row.updatedAt ?? null,
     // PORCH-213: the raw membership rides the projection — the mirror
@@ -66,9 +92,15 @@ export class MemberProjectsService {
    *     move reports one envelope to the member's conversation channels
    *     (the projects panel re-reads the hub's one projection on arrival).
    *     Unreachable fan-out never errors the settled move.
+   *   workspace?: import("./workspace.service.js").WorkspaceService | null,
+   *     PORCH-247: the workspace storage seam — project creation ensures
+   *     the member's workspace holds the project's directory (the
+   *     seeding of record: idempotent, machinery-attributed, never a
+   *     mover). Absent (an unconfigured hub) → creation settles with no
+   *     seeded directory and the retroactive pass composes nothing.
    * }} deps
    */
-  constructor({ projects, conversations, agents, audit, now = defaultNow, emit = null }) {
+  constructor({ projects, conversations, agents, audit, now = defaultNow, emit = null, workspace = null }) {
     if (!projects || typeof projects.insertOne !== "function") {
       throw new TypeError("MemberProjectsService: the member_projects collection is required");
     }
@@ -84,6 +116,8 @@ export class MemberProjectsService {
     this.audit = audit;
     this.now = now;
     this.emit = typeof emit === "function" ? emit : null;
+    this.workspace =
+      workspace && typeof workspace.ensureDir === "function" ? workspace : null;
   }
 
   /** Every record carries the agentId of the member agent of record. */
@@ -202,7 +236,43 @@ export class MemberProjectsService {
       detail: { agentId: agent._id, ...(await this.#attribution(memberId, agent)), projectId: record._id, name: clean },
       outcome: "recorded",
     });
-    return projectProjection(record);
+    // PORCH-247: the seeding of record rides the END of creation — the
+    // member's workspace gains the project's directory (slug-normalized
+    // name) whether creation ran through the member's panel or the
+    // agent's registry tool (both funnel through THIS method). The
+    // settled creation never fails on the seeding: an unconfigured or
+    // refusing workspace leaves the project without a directory claim
+    // and the retroactive pass retries at the next boot (machinery,
+    // exactly the same seam).
+    return projectProjection(await this.#seedWorkspaceDir(memberId, record));
+  }
+
+  /**
+   * PORCH-247: one project's workspace-directory seeding. Idempotent: a
+   * directory already present at the project's slug name no-ops (the
+   * repeat or re-run lands no second row); the workspace already holds a
+   * FILE at the name → a plain skip (never an overwrite, never a mover);
+   * an unconfigured workspace seeds nothing (honest absence, never an
+   * error on the settled creation). A landed seeding records the
+   * project's workspaceDir on the record of record — the context
+   * anchor's stable source.
+   * @returns {Promise<object>} the record of record (workspaceDir set when seeded)
+   */
+  async #seedWorkspaceDir(memberId, record) {
+    if (!this.workspace) return record;
+    const dir = projectDirName(record.name);
+    try {
+      await this.workspace.ensureDir(memberId, { path: dir, via: "project-seed", project: record._id, session: null });
+    } catch {
+      // An unconfigured workspace (the hub has no store yet), a file
+      // already squatting at the name, or any unexpected failure: the
+      // settled creation never fails on the seeding, the record carries
+      // no directory claim it cannot back, and the retroactive pass
+      // retries at the next boot through the exact same seam.
+      return record;
+    }
+    await this.projects.updateOne({ _id: record._id }, { $set: { workspaceDir: dir } });
+    return { ...record, workspaceDir: dir };
   }
 
   /**
@@ -335,7 +405,45 @@ export class MemberProjectsService {
     const rows = (await this.projects.find({ memberId, agentId: agent._id }) ?? []);
     const conversation = String(conversationId ?? "").trim();
     const hit = rows.find((row) => (row.conversationIds ?? []).includes(conversation));
-    return hit ? { id: hit._id, name: hit.name, conversationIds: [...(hit.conversationIds ?? [])] } : null;
+    return hit
+      ? { id: hit._id, name: hit.name, conversationIds: [...(hit.conversationIds ?? [])], workspaceDir: hit.workspaceDir ?? null }
+      : null;
+  }
+
+  /**
+   * PORCH-247: the retroactive machinery pass of record — projects that
+   * predate the seeding machinery gain their directories through the
+   * SAME jailed seam, idempotently and exactly once: a directory already
+   * at the project's slug name no-ops (no second row, no second write);
+   * a record already carrying its workspaceDir composes nothing new.
+   * Creates ONLY — no existing file ever moves (a file squatting at the
+   * name is a plain skip, never an overwrite); an unconfigured workspace
+   * seeds nothing. Every actual creation lands its machinery audit row
+   * through the workspace seam (actorIdentityRef null — "the hub"); a
+   * no-op row lands nothing (the boot-ensure law). The record gains its
+   * workspaceDir claim only when the directory actually stands.
+   * @returns {Promise<{ seeded: string[], present: string[] }>}
+   */
+  async ensureWorkspaceDirs() {
+    if (!this.workspace) return { seeded: [], present: [] };
+    const rows = (await this.projects.find({}) ?? []);
+    const summary = { seeded: [], present: [] };
+    for (const row of rows) {
+      if (!row?._id || !row?.memberId || !row?.name) continue;
+      const dir = projectDirName(row.name);
+      try {
+        const result = await this.workspace.ensureDir(row.memberId, { path: dir, via: "project-seed", project: row._id, session: null });
+        if (row.workspaceDir !== dir) {
+          await this.projects.updateOne({ _id: row._id }, { $set: { workspaceDir: dir } });
+        }
+        (result.created ? summary.seeded : summary.present).push(row._id);
+      } catch {
+        // Unconfigured workspace, a file at the name, an unexpected
+        // failure: the pass never errors the boot — the honest skip,
+        // retried by the next boot's pass (machinery, never a mover).
+      }
+    }
+    return summary;
   }
 
   /**

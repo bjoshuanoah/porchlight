@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { sign, generateKeyPairSync, randomUUID } from "node:crypto";
+import { sign, generateKeyPairSync, randomUUID, createHash } from "node:crypto";
 import type { KeyObject } from "node:crypto";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { DEFAULT_CONFIG, createMemoryStore, normalizeConfig } from "@porchlight/shared";
 import { BootstrapService } from "../src/services/bootstrap.service.js";
 import { createServer } from "../src/router.js";
@@ -40,7 +42,7 @@ function testHub() {
 		const port = typeof address === "object" && address ? address.port : 0;
 		resolve(port);
 	});
-	return { db, port: promise, close: () => { listener.closeIdleConnections(); listener.close(); } };
+	return { db, configDir: bootstrap.configDir, port: promise, close: () => { listener.closeIdleConnections(); listener.close(); } };
 }
 
 /** An in-memory KeyValueBackend injected through the SAME public option the boot wires over Mongo (memberKvBackend(deps.db)). */
@@ -96,6 +98,8 @@ async function homeSession(hub: { port: Promise<number> | number }, device: Devi
 
 interface World {
 	port: number
+	configDir: string
+	did: string
 	call: (path: string, method?: string, payload?: Json) => Promise<{ status: number; body: Json }>
 }
 
@@ -114,7 +118,12 @@ async function setupWorld(t: { after(fn: () => unknown): unknown }): Promise<Wor
 		const body = (text ? JSON.parse(text) : {}) as Json;
 		return { status: res.status, body };
 	};
-	return { port, call };
+	return { port, configDir: hub.configDir, did: owner.did, call };
+}
+
+/** The member's on-disk workspace key of record (the sha256-slice layout the storage seam carries). */
+function memberKey(memberId: string): string {
+	return createHash("sha256").update(String(memberId), "utf8").digest("hex").slice(0, 24);
 }
 
 test("the projects vertical rides the hub: the perimeter, the member law, and the full route family never 404", async (t) => {
@@ -141,6 +150,18 @@ test("the projects vertical rides the hub: the perimeter, the member law, and th
 	assert.equal(project.name, "House");
 	assert.ok(typeof project.id === "string" && (project.id as string).startsWith("memberproject_"), JSON.stringify(project));
 	assert.deepEqual(project.conversationIds, []);
+	// PORCH-247: creation seeded the project's workspace directory — the
+	// projection carries the claim and the DIRECTORY stands on disk under
+	// the hub's own workspace root (the running hub's default: configDir/
+	// workspace), reachable as a plain real folder through the browser's
+	// tree read.
+	assert.equal(project.workspaceDir, "House", "the projection carries the seeded directory claim");
+	const seededDir = join(world.configDir, "workspace", memberKey(world.did), "House");
+	assert.equal(existsSync(seededDir), true, "the project's directory stands in the member's workspace on the running hub");
+	const tree = await world.call("/api/agent/me/workspace/tree");
+	assert.equal(tree.status, 200, JSON.stringify(tree.body));
+	const treeRows = ((tree.body.entries ?? []) as Json[]).filter((entry) => entry.path === "House");
+	assert.deepEqual(treeRows.map((entry) => ({ path: entry.path, kind: entry.kind, name: entry.name })), [{ path: "House", kind: "dir", name: "House" }], "the seeded directory renders as a plain real folder — no project grouping, no special casing");
 
 	// The list carries the project; a duplicate name refuses plainly (400, never a second project of one name).
 	const list = await world.call("/api/agent/me/projects");

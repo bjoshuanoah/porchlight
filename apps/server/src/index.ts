@@ -84,6 +84,13 @@ export async function bootServer(): Promise<BootResult> {
   // serializes the ensure with the owner Install button and setup reruns).
   // The starter never rejects; the fire-and-forget void is safe.
   void app.bootTooldepsEnsure?.();
+  // PORCH-247: the boot-time project workspace-directory seeding — the
+  // retroactive idempotent pass over the member_projects records (the
+  // SAME jailed seam creation rides), run asynchronously off this boot
+  // path: it creates only, never moves, and never blocks boot or traffic
+  // readiness. The starter never rejects; the fire-and-forget void is
+  // safe.
+  void app.bootProjectWorkspaceSeed?.();
   const httpPort = config.hub.httpPort;
   // Operator bind address (hub.host; PORCH-025). "0.0.0.0" adds LAN
   // reachability beside the tunnel; one app pipeline serves every interface,

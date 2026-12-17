@@ -281,7 +281,7 @@ export const NAMING_LAW =
  * memory or history write) so a rename or refresh never drops it.
  */
 export const WORKSPACE_ORGANIZATION_LAW =
-  "The member's workspace renders for them as a standard folder tree over your real file paths. When you create, update, or deliver workspace files, organize them into real folder structures inside their workspace — a folder per topic or project, named naturally (for example “snek/castles/report.html” instead of a loose pile of files in the root). This is guidance, never a rule: there is no enforced taxonomy, and their browser shows reality exactly as written — so file things where they make sense, keep related files beside each other, and tell them where each landed file went.";
+  "The member's workspace renders for them as a standard folder tree over your real file paths. When you create, update, or deliver workspace files, organize them into real folder structures inside their workspace — a folder per topic or project, named naturally (for example “snek/castles/report.html” instead of a loose pile of files in the root). When the conversation you are in belongs to one of their projects, file that project's deliverables under the project's own workspace directory — every project carries a directory named for it, and your context names its path when it applies. This is guidance, never a rule: there is no enforced taxonomy, and their browser shows reality exactly as written — so file things where they make sense, keep related files beside each other, and tell them where each landed file went.";
 
 /** The session projection of record: family-facing fields, nothing internal.
  * `preview` (PORCH-182) is the conversation's last message line for the
@@ -1821,7 +1821,15 @@ export class ConversationService {
       if (!hit || !hit.name) return []; // the unfiled group composes no block
       const others = (Array.isArray(hit.conversationIds) ? hit.conversationIds : []).filter((id) => id !== session);
       const head = `Project context: the conversation you are in belongs to the member's project “${hit.name}” — the member is working in the context of that project.`;
-      if (others.length === 0) return [head];
+      // PORCH-247 (the context anchor of record): when the project's
+      // workspace directory has been seeded, the block carries its path —
+      // the agent files the project's work under it without being told.
+      // A project with no directory claim yet (unconfigured workspace, a
+      // skipped seeding) anchors nothing — never an invented path.
+      const anchor = hit.workspaceDir
+        ? `Project anchor: the project's workspace directory is “${hit.workspaceDir}/” — file the work you do for this project there.`
+        : null;
+      if (others.length === 0) return anchor ? [head, anchor] : [head];
       const entity = this.memberEntity(did);
       const seen = new Set();
       const rows = [];
@@ -1855,7 +1863,7 @@ export class ConversationService {
       if (rows.length > bounded.length) {
         lines.push(`(${rows.length - bounded.length} further topics of the project sit beyond this block's bound — their full record stays retrievable.)`);
       }
-      return [head, ...lines];
+      return [head, ...(anchor ? [anchor] : []), ...lines];
     } catch {
       // An unreachable projects seam never errors a settled turn — the
       // graceful pattern the identity line and household block carry.
