@@ -351,10 +351,11 @@ const ADMIN = "did:porch:admin";
 /** The projects hub: the assembled module with the loop's inference
  * replaced by a scripted stub — tool calls forced by the script, exactly
  * the real loop (the backone.test.js harness pattern). */
-function makeProjectsHub() {
+function makeProjectsHub({ memberNames = null, workspaceRoot = null } = {}) {
   const memory = createMemoryStore();
   const script = [];
   const calls = [];
+  const events = []; // { did, envelope } — the live fan-out collector
   const provider = {
     name: "stub-local",
     providerClass: "local-server",
@@ -369,10 +370,12 @@ function makeProjectsHub() {
     adminFacts: { isAdmin: async () => false },
     familyFacts: { familiesForMember: async () => [], familiesForActor: async () => [] },
     memberBackend: new MapBackend(),
-    conversationEmit: () => {},
+    conversationEmit: (did, envelope) => events.push({ did, envelope }),
     inferenceProviders: { "local-server": provider },
+    ...(memberNames ? { memberNames } : {}),
+    ...(workspaceRoot ? { workspaceRoot } : {}),
   });
-  return { mod, store: memory, calls, script };
+  return { mod, store: memory, calls, script, events };
 }
 
 async function projectsReady(hub) {
@@ -464,6 +467,115 @@ test("project_move_conversation with no project unfiles to General; the agent-cr
   const rows = (await hub.mod.memberProjectsService.list(MEMBER)).projects;
   assert.deepEqual(rows[0].conversations, [], "the unfile move cleared the membership");
   assert.equal(await hub.mod.memberProjectsService.projectForConversation(MEMBER, conversationId), null);
+});
+
+// ═════════════════ PORCH-238: the agent moves its own conversation ═════════════════
+
+test("the agent files its own working conversation — the acting session is one of the member's own, and the live field report's decorated reference resolves to the real id", async () => {
+  const workspaceRoot = join(tmpdir(), `porch-238-${process.pid}-${Date.now()}`);
+  mkdirSync(workspaceRoot, { recursive: true });
+  const hub = makeProjectsHub({ memberNames: async (dids) => dids.map((did) => ({ did, displayName: "Brian" })), workspaceRoot });
+  await projectsReady(hub);
+  await hub.mod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
+  // A settled prior turn: the first-exchange naming machinery (the hub's
+  // own turn law) fires on THIS conversation's opening exchange, so the
+  // containment asserts below read an already-named conversation.
+  hub.script.push({ text: "Good morning, sir.", toolCalls: [] });
+  await hub.mod.conversationService.send({ did: MEMBER, text: "good morning" });
+  const before = (await hub.mod.conversationService.conversations(MEMBER)).conversations;
+  const acting = before[0].id;
+
+  // The workspace material riding the acting conversation: it must
+  // re-project under the new project on the next mirror read (ac-4).
+  await hub.mod.memberWorkspaceService.intake(MEMBER, {
+    fileName: "castle-notes.md", mime: "text/markdown", bytes: Buffer.from("# castle visitors"), session: acting,
+  });
+  const intakeMirror = await hub.mod.memberWorkspaceService.mirror(MEMBER);
+  assert.ok(intakeMirror.unfiled.some((file) => file.path === "castle-notes.md"),
+    "the conversation's material rides unfiled until the membership moves");
+
+  hub.script.push(
+    { text: "", toolCalls: [{ name: "project_create", args: { name: "Snek" } }] },
+    // THE field report's exact shape (live store, e000001031, Dec 17
+    // 04:02): the decorated "session <id>" reference the model carried —
+    // refused then, resolved now against the member's real ids of record.
+    { text: "", toolCalls: [{ name: "project_move_conversation", args: { conversation: `session ${acting}`, project: "Snek" } }] },
+    { text: "Filed, sir.", toolCalls: [] },
+  );
+  const settled = await hub.mod.conversationService.send({ did: MEMBER, text: "file this chat under snek" });
+  const outcomes = toolEntriesOf(settled);
+  assert.equal(outcomes.length, 2, "the create and the move both executed through the registry");
+  assert.ok(outcomes.every((entry) => entry.ok), `every tool call succeeded: ${JSON.stringify(outcomes)}`);
+  assert.ok(outcomes[1].result.includes(`“${acting}”`), "the move's own reply names the resolved real id, never the decorated reference");
+
+  const rows = (await hub.mod.memberProjectsService.list(MEMBER)).projects;
+  assert.deepEqual(rows.map((row) => row.name), ["Snek"]);
+  assert.deepEqual(rows[0].conversations.map((row) => row.id), [acting],
+    "the conversation the agent worked in carries the membership");
+
+  // The audited attribution of record (ac-3): resolved display names
+  // beside the acting agent's id, on every mutated family.
+  const audit = (await hub.mod.auditService.list({ limit: 50 })).rows.filter((row) => row.type.startsWith("member-project"));
+  const moveRow = audit.find((row) => row.type === "member-project.conversation.move");
+  const createRow = audit.find((row) => row.type === "member-project.create");
+  assert.ok(moveRow && createRow, "both mutations audited");
+  assert.equal(moveRow.detail.agentName, "Jarvis", "the agent's attribution resolves its display name");
+  assert.equal(moveRow.detail.memberName, "Brian", "the owning member's attribution resolves the display name");
+  assert.equal(createRow.detail.agentName, "Jarvis", "every mutation carries the same resolved names");
+  assert.deepEqual(moveRow.detail.fromProjectIds, [], "one real move audited with its real from-state");
+
+  // The live fan-out (ac-4): ONE envelope per real move on the member's
+  // own channels; the create lands none.
+  const projectsEvents = hub.events.filter((row) => row.envelope.type === "projects.change");
+  assert.equal(projectsEvents.length, 1);
+  assert.equal(projectsEvents[0].did, MEMBER, "the envelope is member-keyed");
+  assert.deepEqual(projectsEvents[0].envelope.conversationId, acting, "the envelope names the moved conversation");
+  assert.deepEqual(projectsEvents[0].envelope.projectId, rows[0].id, "the envelope names its project");
+
+  // The containment laws (ac-3): nothing minted, nothing titled, exactly
+  // one project carries the membership.
+  const after = (await hub.mod.conversationService.conversations(MEMBER)).conversations;
+  assert.equal(after.length, before.length, "the move never mints a conversation");
+  assert.deepEqual(after.find((row) => row.id === acting).label, before.find((row) => row.id === acting).label,
+    "the move never titles a conversation");
+
+  // The idempotent move lands nothing: no write, no audit row, no
+  // envelope.
+  const again = await hub.mod.memberProjectsService.moveConversation({ memberId: MEMBER, conversationId: acting, projectId: rows[0].id });
+  assert.deepEqual(again, { moved: false, conversationId: acting, projectId: rows[0].id });
+  const auditAfter = (await hub.mod.auditService.list({ limit: 50 })).rows.filter((row) => row.type === "member-project.conversation.move");
+  assert.equal(auditAfter.length, 1, "the no-op move landed no extra audit row");
+  assert.equal(hub.events.filter((row) => row.envelope.type === "projects.change").length, 1, "the no-op move fanned out nothing");
+
+  // The pair-2 mirror law (ac-4): the conversation's workspace material
+  // re-projects under its new project at the next read.
+  const mirror = await hub.mod.memberWorkspaceService.mirror(MEMBER);
+  const snek = mirror.projects.find((group) => group.name === "Snek");
+  assert.ok(snek, "the project group renders");
+  assert.ok(snek.files.some((file) => file.path === "castle-notes.md"),
+    "the acting conversation's material re-projected under the new project");
+  assert.ok(!mirror.unfiled.some((file) => file.path === "castle-notes.md"), "the unfiled bucket released it");
+});
+
+test("the scope perimeter holds: an undecorated foreign reference, a decorated foreign one, a partial id, an ambiguous reference, and an empty one all refuse plainly", async () => {
+  const hub = makeProjectsHub();
+  await projectsReady(hub);
+  await hub.mod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
+  const standing = (await hub.mod.conversationService.conversations(MEMBER)).conversations[0].id;
+  const { conversation: second } = await hub.mod.conversationService.createConversation(MEMBER);
+  const projects = hub.mod.memberProjectsService;
+  const created = await projects.create({ memberId: MEMBER, name: "Scope" });
+
+  await assertDenied(await projects.moveConversation({ memberId: MEMBER, conversationId: "someone-elses-session", projectId: created.id }).catch((e) => e), "E_VALIDATION", /not one of yours/);
+  await assertDenied(await projects.moveConversation({ memberId: MEMBER, conversationId: "session someone-elses-session", projectId: created.id }).catch((e) => e), "E_VALIDATION", /not one of yours/);
+  await assertDenied(await projects.moveConversation({ memberId: MEMBER, conversationId: "the porch camera notes", projectId: created.id }).catch((e) => e), "E_VALIDATION", /not one of yours/);
+  await assertDenied(await projects.moveConversation({ memberId: MEMBER, conversationId: `${standing}-clone`, projectId: created.id }).catch((e) => e), "E_VALIDATION", /not one of yours/);
+  await assertDenied(await projects.moveConversation({ memberId: MEMBER, conversationId: `${standing} or ${second.id}`, projectId: created.id }).catch((e) => e), "E_VALIDATION", /matches several/);
+  await assertDenied(await projects.moveConversation({ memberId: MEMBER, conversationId: "   ", projectId: created.id }).catch((e) => e), "E_VALIDATION", /Name the conversation/);
+
+  const rows = (await projects.list(MEMBER)).projects;
+  assert.deepEqual(rows[0].conversations, [], "no refused reference ever filed anything");
+  assert.equal(hub.events.some((row) => row.envelope.type === "projects.change"), false, "no live envelope rode a refusal");
 });
 
 // ═════════════════ the project-context memory block (PORCH-222) ═════════════════

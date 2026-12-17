@@ -344,3 +344,18 @@ test("ac-7: the projects panel is the default active panel on entry (the promote
   const machinery = ["task-pill", "initiative", "board-card"];
   for (const marker of machinery) assert.ok(!html.includes(marker), `no platform machinery render (${marker})`);
 });
+
+/* ---- PORCH-238: the membership move's live fan-out ------------------------- */
+
+test("PORCH-238: a membership move (the agent's self-management or the member's own panel) fans out live — the conversation stream's projects.change arrival re-reads the projects of record; every other envelope type rides past", async () => {
+  // The one arrival handler of record: the projects.change envelope's
+  // reload — the additive envelope family (no new event family, no new
+  // transport), the surface re-reading the hub's one projection.
+  assert.match(agentSource, /envelope\?\.type === "projects\.change"\) \{[\s\S]{0,120}void reloadProjects\(\);[\s\S]{0,40}return;\s*\}/, "the projects.change envelope re-reads the projects of record");
+  // The envelope rides past the conversation state machine (it names no
+  // content): the projects.change branch returns before the state apply.
+  assert.ok(
+    agentSource.indexOf('envelope?.type === "projects.change"') < agentSource.indexOf("setConversation((state) => applyConversationEvent"),
+    "the live envelope handler precedes the conversation state machine",
+  );
+});

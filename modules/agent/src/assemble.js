@@ -720,6 +720,10 @@ export function assembleAgentModule(store, options = {}) {
     agents,
     audit,
     now,
+    // PORCH-238: membership moves fan out live on the member's own
+    // conversation channels (the additive envelope family — no new
+    // transport, the panel re-reads on arrival).
+    emit: options.conversationEmit ?? null,
   });
 
   // PORCH-190: the member workspace vertical — intake, the project

@@ -1466,6 +1466,15 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
           void refreshTopics();
           return;
         }
+        // PORCH-238: a membership move (the agent's self-management or the
+        // member's own panel, on this or another surface) reports live —
+        // the panel re-reads the hub's one projection of record on
+        // arrival; the envelope names no content, so it rides past the
+        // conversation state machine untouched.
+        if (envelope?.type === "projects.change") {
+          void reloadProjects();
+          return;
+        }
         setConversation((state) => applyConversationEvent(state, envelope));
         // The steering seam's arrival confirmation: a queued context row
         // clears the moment its words LAND (the steered entry riding the
