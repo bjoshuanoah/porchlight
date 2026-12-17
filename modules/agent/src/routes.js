@@ -123,6 +123,10 @@ export function createAgentRouter({ governance, member }) {
   // browser opens in a new tab.
   router.post("/me/workspace/html-link", member.workspaceHtmlLink);
   router.get("/workspace-governance", governance.workspaceGovernance);
+  // PORCH-252: the owner's per-member local-network grant/revoke write —
+  // the flip writes the member-keyed grant document, lands its audited
+  // owner row, and applies live (no restart).
+  router.put("/workspace-governance/:memberId/local-network", governance.setLocalNetworkGrant);
   router.put("/workspace-governance/:memberId/quota", governance.setWorkspaceQuota);
 
   // PORCH-194: the member's jobs tab REST vertical (GET/PUT/DELETE /me/jobs)

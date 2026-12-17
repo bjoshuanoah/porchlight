@@ -20,10 +20,14 @@ export class GovernanceController {
    *     per-member quotas and usage, set and read from the AI settings
    *     family. Governance is settings-side: the owner sees numbers, never
    *     member file contents.
+   *   networkGrants?: import("../services/network-grants.service.js").NetworkGrantsService | null,
+   *     PORCH-252: the per-member local-network grants of record — the
+   *     owner surface's grant/revoke writes (owner-attributed audited
+   *     flips) and the governance read's grant rows.
    *   verifySession: (token: string | null) => Promise<{ did: string, deviceId?: string } | null>,
    * }} deps
    */
-  constructor({ profiles, assignments, provenance, migration, discovery, agents, roster, toolGates, toolProvision, workspace, verifySession }) {
+  constructor({ profiles, assignments, provenance, migration, discovery, agents, roster, toolGates, toolProvision, workspace, networkGrants, verifySession }) {
     this.profiles = profiles;
     this.assignments = assignments;
     this.provenance = provenance;
@@ -37,6 +41,9 @@ export class GovernanceController {
     this.toolProvision = toolProvision ?? null;
     // PORCH-190: the owner-side workspace governance seam (quotas + usage).
     this.workspace = workspace ?? null;
+    // PORCH-252: the per-member local-network grants of record (the owner
+    // surface's grant/revoke writes + the governance read's grant rows).
+    this.networkGrants = networkGrants ?? null;
     this.verifySession = verifySession;
   }
 
@@ -418,7 +425,7 @@ export class GovernanceController {
 
   // ─────────────── PORCH-190: the owner's workspace governance ───────────────
 
-  /** GET /workspace-governance — the per-member workspace numbers of record: each member's quota of record and usage against it (usage from the member's own jailed store; the owner never browses member file contents here). Admin-gated. */
+  /** GET /workspace-governance — the per-member workspace numbers of record: each member's quota of record and usage against it (usage from the member's own jailed store; the owner never browses member file contents here), with PORCH-252's per-member local-network access state beside it (the grant class of record, default off). Admin-gated. */
   workspaceGovernance = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#actor(req);
@@ -427,7 +434,46 @@ export class GovernanceController {
       const names = new Map((rows?.rows ?? []).map((row) => [row.memberId, row.memberName ?? null]));
       const members = (rows?.rows ?? []).map((row) => row.memberId).filter((id) => typeof id === "string" && id);
       const usage = this.workspace ? await this.workspace.usageForMany(members) : [];
-      return { members: usage.map((row) => ({ ...row, memberName: names.get(row.memberId) ?? null })) };
+      // PORCH-252: the local-network grant rows ride the same read — the
+      // grant document of record per member (default off), attribution
+      // already resolved to display names at the service seam (never a DID).
+      const grants = this.networkGrants ? await this.networkGrants.rowsFor(members) : [];
+      const grantByMember = new Map(grants.map((row) => [row.memberId, row]));
+      return {
+        members: usage.map((row) => ({
+          ...row,
+          memberName: names.get(row.memberId) ?? null,
+          localNetwork: grantByMember.get(row.memberId)
+            ? {
+              granted: grantByMember.get(row.memberId).granted,
+              updatedAt: grantByMember.get(row.memberId).updatedAt,
+              updatedByName: grantByMember.get(row.memberId).updatedByName,
+            }
+            : { granted: false, updatedAt: null, updatedByName: null },
+        })),
+      };
+    });
+  };
+
+  /** PUT /workspace-governance/:memberId/local-network {granted} — PORCH-252: the owner grants (or revokes) one member's local network access; the flip writes the member-keyed grant document, lands an owner-attributed audit row (resolved display names, never a DID), and applies live from the member's next agent call with no restart. Admin-gated, audited. */
+  setLocalNetworkGrant = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#actor(req);
+      if (!this.networkGrants) {
+        const error = new Error("Local network access governance is not wired on this hub yet.");
+        error.code = "E_GRANT_UNCONFIGURED";
+        throw error;
+      }
+      if (!(await this.assignments.resolvesAdmin(did))) {
+        const error = new Error("Only the hub's owner manages member local network access.");
+        error.code = "E_NOT_PERMITTED";
+        throw error;
+      }
+      return this.networkGrants.set({
+        actorDid: did,
+        memberId: req.params?.memberId,
+        granted: this.#body(req).granted,
+      });
     });
   };
 

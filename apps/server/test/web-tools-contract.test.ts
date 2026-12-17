@@ -386,3 +386,60 @@ test("PORCH-191 ac-5 + engine pin: the reader with a missing engine refuses plai
 	// row for it; the reader's own refusal carries the setup word above.)
 	assert.equal(reader.toolKey, "reader");
 });
+
+test("PORCH-252 ac-6: the Lux request-shape verification runs INSIDE the agent loop against the local model host — the ungranted turn refuses naming the owner, the grant flips live, then the same shape executes and feeds the answer", async (t) => {
+	const root = stateRoot();
+	const seen: string[] = [];
+	const MODEL_HOST = "http://127.0.0.1:11434/api/generate";
+	const MODEL_REPLY = JSON.stringify({ model: "qwen4", image: "data:image/png;base64,LUX", done: true });
+	const world = await setupWorld(t, {
+		toolDepsRoot: root,
+		egressFetch: (async (url: string) => {
+			seen.push(String(url));
+			return new Response(MODEL_REPLY, { status: 200, headers: { "content-type": "application/json" } });
+		}) as never,
+	});
+	const provider = chainProvider([
+		{ text: "", toolCalls: [{ name: "web_fetch", args: { url: MODEL_HOST, method: "post", body: "{\"model\":\"qwen4\",\"prompt\":\"verify the image-routing shape\"}" } }] },
+		{ text: "I cannot reach the local model host — the owner has not granted local network access yet." },
+		{ text: "", toolCalls: [{ name: "web_fetch", args: { url: MODEL_HOST, method: "post", body: "{\"model\":\"qwen4\",\"prompt\":\"verify the image-routing shape\"}" } }] },
+		{ text: "The local model host answered qwen4 — the verification ran through the managed path." },
+	]);
+	const { conversation } = await drivingConversation(world, provider);
+
+	// The default posture: the member's agent reproducing the Lux
+	// verification is the registered-but-never-executed defect class — the
+	// loop's call refuses with the owner fix path and lands its audit row.
+	const refusedTurn = await conversation.send({ did: world.owner.did, text: "verify the image routing against the local model host" });
+	const refusedEntry = JSON.parse(String((refusedTurn.toolEntries[0] as Json).text)) as Json;
+	assert.equal(refusedEntry.ok, false);
+	assert.match(String(refusedEntry.error), /owner/);
+	assert.match(String(refusedEntry.error), /local network access/);
+	assert.deepEqual(seen, [], "the refused call never touched any transport");
+
+	// The owner flips the member's grant over the governance surface —
+	// live, no restart, own process.
+	const flip = await world.call(`/api/agent/workspace-governance/${encodeURIComponent(world.owner.did)}/local-network`, "PUT", { granted: true });
+	assert.equal(flip.status, 200);
+
+	// The same request shape now runs end to end inside the loop: the
+	// executes call rides the managed path, its result feeds the composed
+	// answer, and the turn's evidence carries the audit row.
+	const grantedTurn = await conversation.send({ did: world.owner.did, text: "verify the image routing against the local model host again" });
+	assert.deepEqual(grantedTurn.toolsUsed, ["web_fetch"], "executed-call evidence: the call executed through the registry");
+	assert.equal(seen.length, 1);
+	assert.equal(seen[0], MODEL_HOST, "the loop's call rode the managed transport to the local model host");
+	const grantedEntry = JSON.parse(String((grantedTurn.toolEntries[0] as Json).text)) as Json;
+	assert.equal(grantedEntry.ok, true);
+	assert.match(String((grantedEntry.result as Json).body), /qwen4/, "the local model host's answer fed the turn's context");
+	const feedRows = provider.sawToolResult.filter((row) => String(((row.result as Json) ?? (row as Json)).body ?? (row.result as Json) ?? "").includes("qwen4"));
+	assert.ok(feedRows.length >= 1, "the verification's outcome rode the answer turn's window");
+
+	const rows = await egressRows(world);
+	const admitted = rows.find((r: Json) => (r.detail as Json).outcome !== "refused") as Json;
+	assert.ok(admitted, "the admitted call landed its audit row");
+	assert.equal((admitted.detail as Json).hostClass, "loopback", "the audit row carries the local-target class");
+	assert.equal((admitted.detail as Json).targetHost, "127.0.0.1");
+	const refused = rows.find((r: Json) => (r.detail as Json).outcome === "refused") as Json;
+	assert.ok(refused, "the standing refusal's row landed beside the admission");
+});

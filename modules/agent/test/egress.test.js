@@ -22,6 +22,7 @@ function hub(fetchImpl, resolveImpl = null, overrides = {}) {
     selfOrigins: overrides.selfOrigins ?? ["https://porch.example"],
     fetch: fetchImpl,
     resolve: resolveImpl,
+    ...(overrides.grants != null ? { grants: overrides.grants } : {}),
     ...(overrides.timeoutMs != null ? { timeoutMs: overrides.timeoutMs } : {}),
     ...(overrides.maxBytes != null ? { maxBytes: overrides.maxBytes } : {}),
     now: () => "2026-12-14T00:00:00Z",
@@ -178,4 +179,129 @@ test("classifyInternal: the range table of record", () => {
   assert.equal(classifyInternal("fd12::1"), "internal");
   assert.equal(classifyInternal("example.org"), null);
   assert.equal(classifyInternal("8.8.8.8"), null);
+});
+
+// ───────── PORCH-252: the per-member local-network grant admission ─────────
+
+const MODEL_HOST_URL = "http://127.0.0.1:11434/api/generate";
+
+test("PORCH-252 ac-1: an ungranted member's local target refuses with plain language naming the owner as the fix path, and the standing audit row lands", async () => {
+  const { egress, rows } = hub(async () => { throw new Error("the transport must never run"); });
+  await assert.rejects(
+    () => egress.request({ tool: "web_fetch", memberId: "m", url: MODEL_HOST_URL }),
+    (cause) => cause.code === "E_EGRESS_REFUSED",
+  );
+  const row = rows.find((r) => r.type === "tool-egress");
+  assert.ok(row, "the standing internal-range refusal row lands");
+  assert.equal((row.detail ?? {}).hostClass, "loopback");
+  assert.match(String((row.detail ?? {}).reason), /owner/);
+  assert.match(String((row.detail ?? {}).reason), /local network access/);
+  assert.ok((row.detail ?? {}).reason.includes("127.0.0.1"));
+});
+
+test("PORCH-252 ac-1: an ungranted member's hub-origin and private-range refusals carry the same owner fix-path copy", async () => {
+  for (const [url, cls] of [["https://porch.example/api/health", "hub-origin"], ["http://192.168.1.4/x", "internal"]]) {
+    const { egress, rows } = hub(async () => { throw new Error("the transport must never run"); });
+    await assert.rejects(
+      () => egress.request({ tool: "web_fetch", memberId: "m", url, }),
+      (cause) => cause.code === "E_EGRESS_REFUSED",
+      `expected a refusal for ${url}`,
+    );
+    const row = rows.find((r) => r.type === "tool-egress");
+    assert.equal((row.detail ?? {}).hostClass, cls, url);
+    assert.match(String((row.detail ?? {}).reason), /owner grants the member local network access/, url);
+  }
+});
+
+test("PORCH-252 ac-2: a granted member's loopback call (the local model host) admits through the SAME managed path and the audit row carries the local-target class", async () => {
+  const seen = [];
+  const { egress, rows } = hub(
+    async (url) => { seen.push(url); return response({ body: "{\"model\":\"qwen4\"}", contentType: "application/json" }); },
+    null,
+    { grants: async (memberId) => memberId === "granted" },
+  );
+  const outcome = await egress.request({ tool: "web_fetch", memberId: "granted", url: MODEL_HOST_URL });
+  assert.equal(outcome.ok, true);
+  assert.equal(outcome.body, "{\"model\":\"qwen4\"}");
+  assert.deepEqual(seen, [MODEL_HOST_URL], "one managed path — the transport ran through the service");
+  const row = rows.find((r) => r.type === "tool-egress");
+  assert.ok(row);
+  assert.equal((row.detail ?? {}).hostClass, "loopback", "the audit row carries the local-target class");
+  assert.equal((row.detail ?? {}).targetHost, "127.0.0.1");
+});
+
+test("PORCH-252 ac-2: a granted member's private-range, localhost-hostname, .local-hostname, and hub-origin targets all admit; no hub-origin refusal exists for them", async () => {
+  for (const url of ["http://192.168.1.10/nas", "http://localhost:8080/api", "http://nas.fam.local/x", "https://porch.example/api/health"]) {
+    const seen = [];
+    const { egress } = hub(
+      async (u) => { seen.push(u); return response({ body: "ok" }); },
+      null,
+      { selfOrigins: ["https://porch.example"], grants: async () => true },
+    );
+    const outcome = await egress.request({ tool: "web_fetch", memberId: "m", url });
+    assert.equal(outcome.ok, true, url);
+    assert.deepEqual(seen, [url], `${url} rode the managed transport`);
+  }
+  // The hub-origin class admits granted — its audit row carries the class.
+  const { egress, rows } = hub(async () => response({ body: "ok" }), null, { selfOrigins: ["https://porch.example"], grants: async () => true });
+  await egress.request({ tool: "web_fetch", memberId: "m", url: "https://porch.example/api/health" });
+  assert.equal((rows[0].detail ?? {}).hostClass, "hub-origin");
+});
+
+test("PORCH-252 ac-2: a granted member's private-range class carries 'local' in the audit row", async () => {
+  const { egress, rows } = hub(async () => response({ body: "ok" }), null, { grants: async () => true });
+  await egress.request({ tool: "web_fetch", memberId: "m", url: "http://192.168.1.10/nas" });
+  assert.equal((rows[0].detail ?? {}).hostClass, "local");
+});
+
+test("PORCH-252 ac-2: a granted member's DNS-resolved LAN hostname admits and its refusal copy never appears; an ungranted one refuses with the resolved-address evidence", async () => {
+  const resolve = async (_host) => [{ address: "192.168.1.50", family: 4 }];
+  const granted = hub(async () => response({ body: "ok" }), resolve, { grants: async () => true });
+  const ok = await granted.egress.request({ tool: "web_fetch", memberId: "m", url: "https://nas.home.example/x" });
+  assert.equal(ok.ok, true);
+  assert.equal((granted.rows[0].detail ?? {}).hostClass, "local");
+  const ungranted = hub(async () => { throw new Error("the transport must never run"); }, resolve);
+  await assert.rejects(() => ungranted.egress.request({ tool: "web_fetch", memberId: "m", url: "https://nas.home.example/x" }), (cause) => cause.code === "E_EGRESS_REFUSED");
+  assert.match(String((ungranted.rows[0].detail ?? {}).reason), /resolved to the internal address 192\.168\.1\.50/);
+  assert.match(String((ungranted.rows[0].detail ?? {}).reason), /owner grants the member local network access/);
+});
+
+test("PORCH-252 ac-2: link-local refuses even for a granted member (the build call of record)", async () => {
+  const seen = [];
+  const { egress, rows } = hub(async () => { seen.push(1); return response(); }, null, { grants: async () => true });
+  await assert.rejects(
+    () => egress.request({ tool: "web_fetch", memberId: "m", url: "http://169.254.169.254/latest" }),
+    (cause) => cause.code === "E_EGRESS_REFUSED",
+  );
+  assert.deepEqual(seen, []);
+  assert.equal((rows[0].detail ?? {}).hostClass, "link-local");
+});
+
+test("PORCH-252 ac-2/ac-3: the flip applies live — the same service instance refuses before the grant and admits after it, with no restart", async () => {
+  let grantedState = false;
+  const seen = [];
+  const { egress, rows } = hub(
+    async (u) => { seen.push(u); return response({ body: "ok" }); },
+    null,
+    { grants: async () => grantedState },
+  );
+  await assert.rejects(
+    () => egress.request({ tool: "web_fetch", memberId: "m", url: MODEL_HOST_URL }),
+    (cause) => cause.code === "E_EGRESS_REFUSED",
+  );
+  assert.deepEqual(seen, [], "the pre-grant call never reached the transport");
+  grantedState = true; // the owner's flip landed its grant document; nothing restarted
+  const admitted = await egress.request({ tool: "web_fetch", memberId: "m", url: MODEL_HOST_URL });
+  assert.equal(admitted.ok, true, "the post-grant call admits live");
+  assert.deepEqual(seen, [MODEL_HOST_URL]);
+  assert.equal((rows[rows.length - 1].detail ?? {}).hostClass, "loopback");
+  assert.equal((rows[0].detail ?? {}).outcome, "refused", "the refusal row stands beside the admission row");
+});
+
+test("PORCH-252 ac-2: a failing grant read refuses fail-closed (never an admission the seam could not support)", async () => {
+  const { egress } = hub(async () => response({ body: "ok" }), null, { grants: async () => { throw new Error("the grant store hiccuped"); } });
+  await assert.rejects(
+    () => egress.request({ tool: "web_fetch", memberId: "m", url: MODEL_HOST_URL }),
+    (cause) => cause.code === "E_EGRESS_REFUSED",
+  );
 });

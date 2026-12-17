@@ -19,6 +19,7 @@ import { HouseholdContextService } from "./services/household.service.js";
 import { MemberMemoryService } from "./services/memory.service.js";
 import { MemberPersonalityService } from "./services/personality.service.js";
 import { ToolGateService } from "./services/tool-gates.service.js";
+import { NetworkGrantsService } from "./services/network-grants.service.js";
 import { ToolProvisionService } from "./services/tool-provision.service.js";
 import { ManagedEgressService } from "./services/egress.service.js";
 import { ToolDelegationService } from "./tools/delegation.service.js";
@@ -224,6 +225,15 @@ export function assembleAgentModule(store, options = {}) {
     // identity-plane resolver every other identity read rides.
     names: typeof options.memberNames === "function" ? options.memberNames : null,
   }, now);
+  // PORCH-252 (PORCH-I-013 PRD 1 + TS 1): the per-member local-network
+  // grants of record — one member-keyed document in the owner-governance
+  // family, read LIVE by the egress guard and the code family's confinement
+  // at call time (a flip applies with no restart), every flip landed as an
+  // owner-attributed audit row with resolved display names.
+  const networkGrants = new NetworkGrantsService(collection("agent_network_grants"), audit, {
+    isAdmin: options.adminFacts?.isAdmin ?? null,
+    names: typeof options.memberNames === "function" ? options.memberNames : null,
+  }, now);
   // PORCH-200: the owner Tools surface's provisioning trigger — the ONE
   // wiring surface over the hub's own runtime-setup provisioning functions
   // (single-flight, audited). No seam wired → the trigger refuses with the
@@ -240,6 +250,10 @@ export function assembleAgentModule(store, options = {}) {
   const egress = new ManagedEgressService({
     audit,
     selfOrigins: Array.isArray(options.egressSelfOrigins) ? options.egressSelfOrigins : [],
+    // PORCH-252: the internal-range guard consults the acting member's
+    // local-network grant (read live, no restart) before admitting or
+    // refusing a private-range target.
+    grants: (memberId) => networkGrants.grantedFor(memberId),
     ...(options.egressTimeoutMs != null ? { timeoutMs: options.egressTimeoutMs } : {}),
     ...(options.egressMaxBytes != null ? { maxBytes: options.egressMaxBytes } : {}),
     ...(options.egressFetch ? { fetch: options.egressFetch } : {}),
@@ -361,6 +375,9 @@ export function assembleAgentModule(store, options = {}) {
     audit,
     agents,
     toolDepsRoot: typeof options.toolDepsRoot === "string" && options.toolDepsRoot.length > 0 ? options.toolDepsRoot : null,
+    // PORCH-252: the outbound confinement composes with the same grant
+    // document the egress guard rides (read live per run; pip unaffected).
+    localNetworkGrant: (memberId) => networkGrants.grantedFor(memberId),
     now,
     ...(options.log ? { log: options.log } : {}),
   });
@@ -791,7 +808,7 @@ export function assembleAgentModule(store, options = {}) {
   }
 
   const controllers = {
-    governance: new GovernanceController({ profiles, assignments, provenance, migration, discovery, agents, roster, toolGates, toolProvision, workspace, verifySession: options.verifySession }),
+    governance: new GovernanceController({ profiles, assignments, provenance, migration, discovery, agents, roster, toolGates, toolProvision, workspace, networkGrants, verifySession: options.verifySession }),
     member: new MemberController({ profiles, assignments, resolution, provenance, agents, conversations: conversationService, memory: memberMemory, personality: memberPersonality, workspace: memberWorkspace, projects: projectsService, verifySession: options.verifySession }),
   };
 
@@ -856,6 +873,8 @@ export function assembleAgentModule(store, options = {}) {
     toolProvisionService: toolProvision,
     /** PORCH-190: the workspace storage seam of record (jail, quota, audit provenance, mirror projection). */
     workspaceService: workspace,
+    /** PORCH-252: the per-member local-network grants of record (owner-managed, read live by the guard + the code family's confinement). */
+    networkGrantService: networkGrants,
     /** PORCH-189: the single managed egress path (guards, ceilings, hub-local audit). */
     egressService: egress,
     /** PORCH-189: the gated-tool registration seam the generic families ride (contract descriptor + gate composition). */

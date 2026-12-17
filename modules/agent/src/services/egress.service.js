@@ -8,13 +8,30 @@
  *
  * Guards at the service, before any byte leaves the hub: loopback,
  * link-local, private/internal-range, and hub-origin targets refuse with
- * plain language (DNS resolved before the call, so a hostname that resolves
- * internal refuses exactly as the literal address does). Ceilings: a
- * request timeout and a response-size bound (an over-bound body truncates
- * at the bound and says so — a ceiling binds, it does not fail the
- * transport). Zero telemetry is untouched: every call lands a HUB-LOCAL
- * audit row (the agent audit family: tool, member, target host, host
- * class, outcome) and nothing about the call ever leaves the hub.
+ * plain language — and, PORCH-252 (Brian's Dec 17, 2026 ruling with the
+ * loopback correction), the internal-range guard gains the member grant
+ * admission step: the guard consults the acting member's local-network
+ * grant (read LIVE at call time, no restart). Without a grant (every
+ * member's default) a private-range target refuses exactly as the standing
+ * internal-range refusal does, with plain language naming the owner as the
+ * fix path. With a member-keyed grant, private/LAN targets INCLUDING
+ * loopback and the hub's own origins admit — the engine's local model host
+ * (127.0.0.1 Ollama-class) is the named motivating target, and no separate
+ * hub-origin refusal is invented (the internal-range guard never doubles
+ * as the hub-surface boundary; the delegation law and the member's own
+ * scopes bound hub-surface reach). Link-local targets refuse for every
+ * member, granted or not — the build call of record: link-local is a
+ * segment-scoped address class (the SSRF dodge class), not the LAN the
+ * ruling admits, and a stricter link-local posture is free to a later
+ * ruling. Admitted calls ride the SAME single managed path unchanged: one
+ * path, ceilings, guards, and the hub-local audit row, which carries the
+ * local-target class. Zero telemetry is untouched: nothing about the call
+ * ever leaves the hub.
+ *
+ * Ceilings: a request timeout and a response-size bound (an over-bound body
+ * truncates at the bound and says so — a ceiling binds, it does not fail
+ * the transport). Every call lands a HUB-LOCAL audit row (the agent audit
+ * family: tool, member, target host, host class, outcome).
  */
 export class ManagedEgressService {
 	/**
@@ -30,12 +47,20 @@ export class ManagedEgressService {
 	 *     The DNS seam (defaults to node:dns/promises lookup all, in the hub
 	 *     wiring — never imported here, the service keeps no direct socket
 	 *     machinery of its own).
+	 *   grants?: (memberId: string) => Promise<boolean>,
+	 *     The per-member local-network grant seam of record (PORCH-252, the
+	 *     owner-governance grant class): consulted at call time for every
+	 *     internal-range verdict — absent seam = no member is granted (the
+	 *     ungranted default of every member), never the admission.
 	 *   now?: () => string,
 	 * }}
 	 */
-	constructor({ audit, selfOrigins = null, timeoutMs = DEFAULT_TIMEOUT_MS, maxBytes = DEFAULT_MAX_BYTES, fetch = null, resolve = null, now = defaultNow } = {}) {
+	constructor({ audit, selfOrigins = null, timeoutMs = DEFAULT_TIMEOUT_MS, maxBytes = DEFAULT_MAX_BYTES, fetch = null, resolve = null, grants = null, now = defaultNow } = {}) {
 		if (!audit || typeof audit.record !== "function") {
 			throw new TypeError("ManagedEgressService: the agent audit service is required (egress is audited, hub-local, never silent)");
+		}
+		if (grants != null && typeof grants !== "function") {
+			throw new TypeError("ManagedEgressService: grants must be a (memberId) => Promise<boolean> seam (the per-member local-network grant, read live at call time)");
 		}
 		this.audit = audit;
 		this.selfOrigins = Array.isArray(selfOrigins) ? selfOrigins.filter(Boolean).map(String) : [];
@@ -43,6 +68,7 @@ export class ManagedEgressService {
 		this.maxBytes = maxBytes;
 		this.requestImpl = fetch ?? globalThis.fetch;
 		this.resolveImpl = resolve ?? null;
+		this.grantsImpl = grants;
 		this.now = now;
 	}
 
@@ -60,10 +86,10 @@ export class ManagedEgressService {
 	async request(input) {
 		const started = Date.now();
 		const { tool, memberId } = input ?? {};
-		const urlRefusal = await this.#guard(input?.url);
-		if (urlRefusal) {
-			await this.#auditDenied(tool, memberId, input?.url, urlRefusal.hostClass, urlRefusal.reason, started);
-			throw egressError("E_EGRESS_REFUSED", urlRefusal.reason);
+		const verdict = await this.#guard(input?.url, memberId);
+		if (verdict.refused) {
+			await this.#auditDenied(tool, memberId, input?.url, verdict.refused.hostClass, verdict.refused.reason, started);
+			throw egressError("E_EGRESS_REFUSED", verdict.refused.reason);
 		}
 		const url = new URL(input.url);
 		const host = url.hostname;
@@ -92,7 +118,7 @@ export class ManagedEgressService {
 					tool: tool ?? null,
 					method: input.method ?? "GET",
 					targetHost: host,
-					hostClass: "external",
+					hostClass: verdict.hostClass,
 					status: response.status,
 					bytes: read.bytes,
 					truncated: read.truncated,
@@ -109,7 +135,7 @@ export class ManagedEgressService {
 			await this.audit.record({
 				type: "tool-egress",
 				actorIdentityRef: memberId ?? null,
-				detail: { tool: tool ?? null, method: input.method ?? "GET", targetHost: host, hostClass: "external", outcome: "failed", reason, durationMs: Date.now() - started },
+				detail: { tool: tool ?? null, method: input.method ?? "GET", targetHost: host, hostClass: verdict.hostClass === "local" ? "local" : "external", outcome: "failed", reason, durationMs: Date.now() - started },
 				outcome: "recorded",
 			});
 			throw egressError("E_EGRESS_FAILED", reason);
@@ -135,49 +161,91 @@ export class ManagedEgressService {
 	async sanction(input) {
 		const started = Date.now();
 		const { tool, memberId } = input ?? {};
-		const urlRefusal = await this.#guard(input?.url);
-		if (urlRefusal) {
-			await this.#auditDenied(tool, memberId, input?.url, urlRefusal.hostClass, urlRefusal.reason, started);
-			throw egressError("E_EGRESS_REFUSED", urlRefusal.reason);
+		const verdict = await this.#guard(input?.url, memberId);
+		if (verdict.refused) {
+			await this.#auditDenied(tool, memberId, input?.url, verdict.refused.hostClass, verdict.refused.reason, started);
+			throw egressError("E_EGRESS_REFUSED", verdict.refused.reason);
 		}
 		const host = new URL(input.url).hostname;
 		await this.audit.record({
 			type: "tool-egress",
 			actorIdentityRef: memberId ?? null,
-			detail: { tool: tool ?? null, method: "RENDER", targetHost: host, hostClass: "external", outcome: "sanctioned", durationMs: Date.now() - started },
+			detail: { tool: tool ?? null, method: "RENDER", targetHost: host, hostClass: verdict.hostClass, outcome: "sanctioned", durationMs: Date.now() - started },
 			outcome: "recorded",
 		});
 		return { host };
 	}
 
-	/** The guard set: scheme, hostname, and every resolved address, against the internal ranges and the hub's own origins. */
-	async #guard(rawUrl) {
+	/**
+	 * The guard set: scheme, hostname, and every resolved address, against
+	 * the internal ranges and the hub's own origins — composed with the
+	 * per-member local-network grant (PORCH-252): a granted member's
+	 * private/loopback/hub-origin targets admit through this same path and
+	 * the verdict carries their local-target class for the audit row.
+	 *
+	 * @returns {Promise<{ refused: { hostClass: string, reason: string } | null, hostClass: string }>}
+	 */
+	async #guard(rawUrl, memberId) {
 		if (typeof rawUrl !== "string" || rawUrl.length === 0) {
-			return { hostClass: "invalid", reason: "The tool needs the full http(s) address to reach — nothing was given to route." };
+			return { refused: { hostClass: "invalid", reason: "The tool needs the full http(s) address to reach — nothing was given to route." }, hostClass: "invalid" };
 		}
 		let url;
 		try {
 			url = new URL(rawUrl);
 		} catch {
-			return { hostClass: "invalid", reason: "That is not a well-formed http(s) address — give the full URL including its scheme." };
+			return { refused: { hostClass: "invalid", reason: "That is not a well-formed http(s) address — give the full URL including its scheme." }, hostClass: "invalid" };
 		}
 		if (url.protocol !== "http:" && url.protocol !== "https:") {
-			return { hostClass: "invalid", reason: `Only http and https reach the internet through the managed path — ${url.protocol} does not.` };
+			return { refused: { hostClass: "invalid", reason: `Only http and https reach the internet through the managed path — ${url.protocol} does not.` }, hostClass: "invalid" };
 		}
 		if (/\.local$/i.test(url.hostname) || /^localhost$/i.test(url.hostname)) {
-			return { hostClass: "loopback", reason: loopbackReason(url.hostname) };
+			return await this.#internalVerdict(memberId, "loopback", url.hostname);
 		}
 		if (this.selfOrigins.some((origin) => origin.replace(/\/$/, "") === `${url.protocol}//${url.host}`)) {
-			return { hostClass: "hub-origin", reason: hubOriginReason(url.host) };
+			return await this.#internalVerdict(memberId, "hub-origin", url.host);
 		}
 		const addresses = await this.#resolvedAddresses(url.hostname);
 		for (const address of addresses) {
 			const internal = classifyInternal(address);
 			if (internal) {
-				return { hostClass: internal, reason: address.startsWith(":") ? `${internalReason(internal, url.hostname)} The host name resolved to the internal address ${address}.` : `${internalReason(internal, url.hostname)} The host name resolved to the internal address ${address}.` };
+				return await this.#internalVerdict(memberId, internal, url.hostname, address);
 			}
 		}
-		return null;
+		return { refused: null, hostClass: "external" };
+	}
+
+	/**
+	 * One internal-range verdict composed with the acting member's grant
+	 * (read LIVE at call time — a flip applies from the member's next call
+	 * with no restart): the grant admits private/LAN ranges INCLUDING
+	 * loopback and the hub's own origins (no separate hub-origin refusal is
+	 * invented); link-local refuses for every member (the build call of
+	 * record); an ungranted member refuses exactly as the standing
+	 * internal-range refusal does, with the plain language naming the owner
+	 * as the fix path.
+	 */
+	async #internalVerdict(memberId, hostClass, host, resolvedAddress = null) {
+		const granted = await this.#memberGranted(memberId);
+		if (granted && hostClass !== "link-local") {
+			return { refused: null, hostClass: hostClass === "internal" ? "local" : hostClass };
+		}
+		const base = internalReason(hostClass, host);
+		const reason = resolvedAddress
+			? `${base} The host name resolved to the internal address ${resolvedAddress}.`
+			: base;
+		return { refused: { hostClass, reason }, hostClass };
+	}
+
+	/** The grant read: an absent seam means no member is granted (the ungranted default), never the admission. */
+	async #memberGranted(memberId) {
+		if (typeof this.grantsImpl !== "function") return false;
+		try {
+			return (await this.grantsImpl(String(memberId ?? ""))) === true;
+		} catch {
+			// A failed grant read refuses fail-closed: the standing refusal of
+			// record — never an admission the seam could not support.
+			return false;
+		}
 	}
 
 	async #resolvedAddresses(host) {
@@ -227,15 +295,25 @@ function sanitizeHeaders(headers) {
 	return Object.keys(clean).length > 0 ? clean : undefined;
 }
 
-function loopbackReason(host) {
-	return `The agent's web tools reach the internet, not this hub's own machine — ${host} is the loopback and refuses, always.`;
-}
-function hubOriginReason(host) {
-	return `${host} is the hub's own origin — the managed egress path refuses the hub, never the member's agent reaching in.`;
-}
+/**
+ * The ungranted-members' internal-range refusal copy of record (PORCH-252,
+ * the ruling's fix-path law — the [Assumed] refusal copy confirmed at
+ * build): plain language that names the owner as the fix path. A granted
+ * member never sees this copy — loopback, private/LAN, and the hub's own
+ * origins admit for them; link-local refuses for every member.
+ */
 function internalReason(hostClass, host) {
-	if (hostClass === "link-local") return `${host} is a link-local address on the local network segment — outside the managed path.`;
-	return `${host} sits on an internal, non-routed range — the managed egress path carries internet traffic only.`;
+	const subject = hostClass === "loopback"
+		? "a loopback / local-machine address"
+		: hostClass === "hub-origin"
+			? "the hub's own origin"
+			: hostClass === "link-local"
+				? "a link-local address on the local network segment"
+				: "an internal, non-routed local address";
+	if (hostClass === "link-local") {
+		return `${host} is ${subject} — link-local targets refuse along the managed path for every member, grant or not.`;
+	}
+	return `${host} is ${subject} — local addresses stay out of the managed egress path unless the hub's owner grants the member local network access (per member, in the owner settings). Ask the owner to turn it on, and then this target becomes reachable.`;
 }
 
 /** The internal-range classification of record: loopback, link-local, and every private/non-routed range refuse (IPv4 + IPv6). */

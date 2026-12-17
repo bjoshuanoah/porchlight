@@ -212,6 +212,11 @@ export function createAgentActions({ active } = {}) {
     setWorkspaceQuota: (memberId, quotaBytes) => request(connection(), `agent/workspace-governance/${enc(memberId)}/quota`, {
       method: "PUT", body: JSON.stringify({ quotaBytes }),
     }),
+    // PORCH-252: the owner's per-member local-network grant/revoke write —
+    // the flip the governance row's Grant/Revoke controls call.
+    setLocalNetworkGrant: (memberId, granted) => request(connection(), `agent/workspace-governance/${enc(memberId)}/local-network`, {
+      method: "PUT", body: JSON.stringify({ granted }),
+    }),
 
     // PORCH-201: the member's jobs tab — cut over to the ONE jobs engine's
     // own vertical (the list read at /jobs and the three management writes
