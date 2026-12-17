@@ -39,6 +39,7 @@ import {
 	statSync,
 	unlinkSync,
 	writeFileSync,
+	renameSync,
 } from "node:fs";
 import { isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 
@@ -464,7 +465,7 @@ export class WorkspaceService {
 	 * One jailed delete. Audited and irreversible in V1 — the store keeps
 	 * the workspace as the agent left it; no trash, no versioning.
 	 */
-	async delete(memberId, { path }) {
+	async delete(memberId, { path, via = null }) {
 		const jailed = this.#jail(memberId, path, { mustExist: true });
 		if (!statSync(jailed.resolved).isFile()) {
 			throw failWorkspace("E_WORKSPACE_FILE_NOT_FOUND", `“${describePath(jailed.path)}” is not a file in this workspace — directories delete file by file only.`);
@@ -474,11 +475,122 @@ export class WorkspaceService {
 		await this.#audit.record({
 			type: "workspace-delete",
 			actorIdentityRef: memberId,
-			detail: { path: jailed.path, bytes: size, session: null },
+			detail: { path: jailed.path, bytes: size, session: null, via: via ?? null },
 			outcome: "recorded",
 		});
-		this.#change(memberId, { action: "removed", path: jailed.path, name: jailed.path.split("/").pop(), bytes: size, session: null, via: "delete" });
+		this.#change(memberId, { action: "removed", path: jailed.path, name: jailed.path.split("/").pop(), bytes: size, session: null, via: via ?? "delete" });
 		return { deleted: true, path: jailed.path, size };
+	}
+
+	/**
+	 * One jailed rename (PORCH-239): the member's card action and any
+	 * future mover both resolve through HERE — the path jail holds on BOTH
+	 * endpoints (source must-exist; target fail-closed), a collision
+	 * refuses in plain language and nothing moves, and the accounting is
+	 * byte-neutral (incoming == replaced, so the usage projection never
+	 * moves for a rename that does not). Parent directories inside the
+	 * member root are created for a rename that lands in a new folder.
+	 * Audited with the acting attribution; one change envelope rides the
+	 * closed vocabulary's renamed action.
+	 * @returns {Promise<{ renamed: boolean, from: string, to: string, name: string, size: number }>}
+	 */
+	async rename(memberId, { path, to, via = null, session = null }) {
+		const source = this.#jail(memberId, path, { mustExist: true });
+		if (!statSync(source.resolved).isFile()) {
+			throw failWorkspace("E_WORKSPACE_FILE_NOT_FOUND", `“${describePath(source.path)}” is not a file in this workspace — files rename one at a time.`);
+		}
+		const target = this.#jail(memberId, to);
+		if (existsSync(target.resolved)) {
+			throw failWorkspace(
+				"E_WORKSPACE_NAME_COLLISION",
+				`Your workspace already holds something at “${target.path}” — the rename refused and nothing moved. Choose another name.`,
+			);
+		}
+		const size = statSync(source.resolved).size;
+		await this.#checkQuota(memberId, size, size);
+		mkdirSync(resolve(target.resolved, ".."), { recursive: true });
+		renameSync(source.resolved, target.resolved);
+		await this.#audit.record({
+			type: "workspace-rename",
+			actorIdentityRef: memberId,
+			detail: { from: source.path, to: target.path, bytes: size, via: via ?? "unknown", session: session ?? null },
+			outcome: "recorded",
+		});
+		this.#change(memberId, {
+			action: "renamed",
+			path: source.path,
+			to: target.path,
+			name: target.path.split("/").pop(),
+			bytes: size,
+			session: session ?? null,
+			via: via ?? "rename",
+		});
+		return { renamed: true, from: source.path, to: target.path, name: target.path.split("/").pop(), size };
+	}
+
+	/**
+	 * The standard browser's tree read (PORCH-239): the member's REAL
+	 * workspace structure — the directories the agent's writes actually
+	 * created and every live file inside them, rooted at the member root.
+	 * The enumeration rides the jail (the store stays the jail's: a
+	 * symlink never expands, it lists nowhere), entries carry the file
+	 * meta the hover card renders (size, modified time, mime), folders
+	 * carry nothing but their name. THIS METHOD WRITES NOTHING — the tree
+	 * IS the agent's real paths; no second hierarchy is invented anywhere.
+	 *
+	 * @param {{ path?: string }} [options]
+	 *   An optional jailed subpath (a subpath that escapes refuses exactly
+	 *   like a write).
+	 * @returns {{ entries: Array<{ path: string, kind: "dir"|"file", name: string, size?: number, at?: string|null, mime?: string }> }}
+	 */
+	tree(memberId, { path: subpath = "" } = {}) {
+		const root = this.memberRoot(memberId);
+		const jailed = subpath ? this.#jail(memberId, subpath) : null;
+		const base = jailed ? jailed.resolved : root;
+		const prefix = jailed ? jailed.path : "";
+		if (!existsSync(base)) {
+			// A member whose jail has never written anything yet holds an
+			// empty workspace — an honest empty tree, never an error. A named
+			// subpath that resolves nowhere is the named not-found.
+			if (!jailed) return { entries: [] };
+			throw failWorkspace("E_WORKSPACE_FILE_NOT_FOUND", `“${describePath(subpath)}” is not in this workspace.`);
+		}
+		const entries = [];
+		const walk = (dir, pathPrefix) => {
+			let dirEntries;
+			try {
+				dirEntries = readdirSync(dir, { withFileTypes: true });
+			} catch {
+				return;
+			}
+			for (const entry of dirEntries) {
+				const full = join(dir, entry.name);
+				let stat = null;
+				try {
+					stat = lstatSync(full);
+				} catch {
+					continue;
+				}
+				if (stat.isSymbolicLink()) continue;
+				const path = pathPrefix ? `${pathPrefix}/${entry.name}` : entry.name;
+				if (stat.isDirectory()) {
+					entries.push({ path, kind: "dir", name: entry.name });
+					walk(full, path);
+				} else if (stat.isFile()) {
+					entries.push({
+						path,
+						kind: "file",
+						name: entry.name,
+						size: stat.size,
+						at: stat.mtimeMs ? new Date(stat.mtimeMs).toISOString() : null,
+						mime: mimeOfPath(path),
+					});
+				}
+			}
+		};
+		walk(base, prefix);
+		entries.sort((a, b) => (a.path.toLowerCase() < b.path.toLowerCase() ? -1 : a.path.toLowerCase() > b.path.toLowerCase() ? 1 : 0));
+		return { entries };
 	}
 
 	// ─────────────────── delivery + the project mirror ───────────────────
@@ -502,6 +614,52 @@ export class WorkspaceService {
 			outcome: "recorded",
 		});
 		return { delivered: true, ...row, note: note ?? null };
+	}
+
+	// ─────────────────── attribution + the standard browser ───────────────────
+
+	/**
+	 * The attribution composition of record (the provenance substrate the
+	 * mirror's grouping AND the standard browser's hover card both read):
+	 * the newest workspace-touch audit row per LIVE file path. A delete
+	 * row clears the path's attribution; every other workspace-* row re-
+	 * keys it, carrying the acting turn's session context, the explicit
+	 * project filing key, the operation's via, and the row's time. The
+	 * composition is read-time over the jail's enumeration and the audit
+	 * rows — the store itself never reorganizes. THIS METHOD WRITES
+	 * NOTHING.
+	 *
+	 * @param {Array<{ path: string, at?: string|null }>} files
+	 *   The workspace's real files (the jailed enumeration).
+	 * @param {Array<{ type: string, detail: object, at: string }>} provenance
+	 *   The member's workspace audit rows (the workspace-* family).
+	 * @returns {Map<string, { session: string|null, project: string|null, via: string|null, at: string|null }>}
+	 */
+	attributionOf(files, provenance) {
+		const live = new Map((files ?? []).map((file) => [file.path, file]));
+		const attributed = new Map(); // path → { session, project, via, at }
+		for (const row of [...(provenance ?? [])].sort((a, b) => String(a.at).localeCompare(String(b.at)))) {
+			// A rename touches the NEW path only: the old path's attribution
+			// clears (nothing lives there) and the new path carries the
+			// rename's own context forward.
+			if (row.type === "workspace-rename") {
+				const from = row?.detail?.from;
+				const to = row?.detail?.to;
+				if (typeof from === "string" && from) attributed.delete(from);
+				if (typeof to === "string" && to && live.has(to)) {
+					attributed.set(to, { session: row.detail.session ?? null, project: row.detail.project ?? null, via: row.detail.via ?? null, at: row.at });
+				}
+				continue;
+			}
+			const path = row?.detail?.path;
+			if (typeof path !== "string" || path.length === 0 || !live.has(path)) continue;
+			if (row.type === "workspace-delete") {
+				attributed.delete(path);
+				continue;
+			}
+			attributed.set(path, { session: row.detail.session ?? null, project: row.detail.project ?? null, via: row.detail.via ?? null, at: row.at });
+		}
+		return attributed;
 	}
 
 	/**
@@ -543,17 +701,7 @@ export class WorkspaceService {
 		// provenance of record is the acting turn's session context. The
 		// mirror lists only files THAT EXIST now (the enumeration is the
 		// store; a deleted path holds no row).
-		const live = new Map((files ?? []).map((file) => [file.path, file]));
-		const attributed = new Map(); // path → { session, project, at }
-		for (const row of [...(provenance ?? [])].sort((a, b) => String(a.at).localeCompare(String(b.at)))) {
-			const path = row?.detail?.path;
-			if (typeof path !== "string" || path.length === 0 || !live.has(path)) continue;
-			if (row.type === "workspace-delete") {
-				attributed.delete(path);
-				continue;
-			}
-			attributed.set(path, { session: row.detail.session ?? null, project: row.detail.project ?? null, at: row.at });
-		}
+		const attributed = this.attributionOf(files, provenance);
 		// PORCH-213: the projects of record with their conversation
 		// memberships. One project per conversation at a time resolves at
 		// build as: the member's newest-updated project holding the
@@ -580,6 +728,7 @@ export class WorkspaceService {
 			(sessionRows ?? []).filter((s) => s && typeof s.id === "string").map((s) => [s.id, s.label ?? null]),
 		);
 		const unfiled = [];
+		const live = new Map((files ?? []).map((file) => [file.path, file]));
 		for (const [path, info] of [...attributed.entries()].sort((a, b) => String(a[1].at).localeCompare(String(b[1].at)))) {
 			const row = live.get(path) ?? { path };
 			const sessionLabel = info.session != null ? sessionLabels.get(info.session) ?? null : null;

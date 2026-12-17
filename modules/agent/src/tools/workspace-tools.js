@@ -1,5 +1,6 @@
 import { WORKSPACE_TOOL_CONTRACT } from "@porchlight/agent-runtime";
 import { parseWorkspaceFile } from "../services/workspace-parse.js";
+import { imageOf } from "../services/image-bytes.js";
 
 /**
  * The workspace family's hub implementations (PORCH-190, the code-home
@@ -66,6 +67,35 @@ export function createWorkspaceTools({ workspace, projects = null }) {
 					const { bytes, row } = workspace.read(memberId, input.path);
 					if (isTextual(bytes)) {
 						return { ...row, content: bytes.subarray(0, 256 * 1024).toString("utf8"), truncated: bytes.byteLength > 256 * 1024 };
+					}
+					// PORCH-209 tool-sight: an image file's pixels ride the
+					// result as a media row (the same { mime?, imageBase64 }
+					// shape the turn's media payload carries) — the loop
+					// promotes them into the turn's inference rounds, so an
+					// opened image is seen, never a metadata-only receipt.
+					// The magic-byte sniff of record (image-bytes.js) names
+					// what the bytes actually are; a non-image binary keeps
+					// the parse/deliver note below. Pixel payloads never
+					// store: the loop strips media rows from the stream of
+					// record before the entry lands.
+					// The note of record stays honest under the declaration
+					// gate (PORCH-209 round 4): the loop's gate strips the
+					// promoted pixels for a non-vision profile and carries
+					// NON_VISION_MEDIA_DIRECTIVE — so the note never claims
+					// pixels are attached unconditionally (the live Dec 17
+					// contradiction: note claimed attachment, gate delivered
+					// none). The claim is conditional on exactly the fact the
+					// gate decides, and the fallback line matches the
+					// directive's plain family-facing language.
+					const sniffed = imageOf(bytes);
+					const imageMime = sniffed.mime ?? (typeof row.mime === "string" && row.mime.startsWith("image/") ? row.mime : null);
+					if (imageMime) {
+						return {
+							...row,
+							content: null,
+							note: "This file is an image. Its pixels ride this turn only when your model accepts images — describe only what you can actually see, never invent, never guess at what you cannot see. If your model cannot receive images, say plainly that you cannot take a look and ask the member to describe it.",
+							media: [{ mime: imageMime, imageBase64: bytes.toString("base64") }],
+						};
 					}
 					return {
 						...row,

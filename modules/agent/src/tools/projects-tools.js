@@ -44,7 +44,7 @@ const PROJECT_MOVE_TOOL = Object.freeze({
   description:
     "File or re-file one of the member's conversations between projects on their behalf — the same audited membership move their own panel uses (one project per conversation at a time: " +
     "the conversation leaves every other project it was in). With a project named, the conversation files under that project; with none, it unfiles to the member's General group " +
-    "(belonging to no project). Use it when organizing for the member clearly wants it — never to create a conversation (you cannot; members own conversation creation).",
+    "(belonging to no project). The conversation you are working in right now IS one of the member's own conversations — you may file it, and a reference like \"session s000014-ab12cd34\" resolves to the conversation it names. Use it when organizing for the member clearly wants it — never to create a conversation (you cannot; members own conversation creation).",
   uiRoute: "POST /me/projects/:projectId/conversations",
   parameters: {
     type: "object",
@@ -101,9 +101,10 @@ export function createProjectsTools({ projects }) {
           projectId = found.id;
         }
         const moved = await service.moveConversation({ memberId: authority.memberId, conversationId: conversation, projectId });
+        const filed = moved.conversationId;
         return moved.moved
-          ? `Moved: “${conversation}” now belongs to ${wanted ? `the project “${wanted}”` : "the member's General group (no project)"}.`
-          : `Nothing moved: “${conversation}” already belongs exactly there (${wanted ? `the project “${wanted}”` : "no project"}).`;
+          ? `Moved: “${filed}” now belongs to ${wanted ? `the project “${wanted}”` : "the member's General group (no project)"}.`
+          : `Nothing moved: “${filed}” already belongs exactly there (${wanted ? `the project “${wanted}”` : "no project"}).`;
       },
     },
   ];

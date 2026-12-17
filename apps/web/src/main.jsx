@@ -12,7 +12,7 @@ import { themeFor, tokenStyles, lightTokens, darkTokens } from "./theme.js";
 import { identityOf } from "./feed-filter.js";
 import { readStoredMode, writeStoredMode, resolveMode } from "./mode.js";
 // PORCH-055: the signed-out marker and boot routing for the device front state.
-import { bootRoute, readSignedOut, markSignedOut, clearSignedOut } from "./front-state.js";
+import { bootRoute, readSignedOut, markSignedOut, clearSignedOut, routePathOf } from "./front-state.js";
 import { fullName } from "./setup-state.js";
 import { request, loadFeeds, setUnauthorizedHandler, connectionForPostOrigin, markUnreachable } from "./api.js";
 import { cachedTimeline, hiddenPosts, hidePost, connectionsStorageKey, readConnections, readLocal, saveConnections, saveTimeline, unhidePost, writeLocal } from "./store.js";
@@ -88,6 +88,7 @@ import { InstallCta } from "./install.jsx";
 // shell; the push subscription flow (explicit Enable tap → VAPID-scoped
 // subscribe → hub-side registration) rides the pure module's injected flow.
 import { enablePush, deepLinkedSession } from "./notifications.js";
+import { agentDeepLinkOf } from "./agent-deeplink.js";
 // PORCH-109: the installed-context turn-on-notifications banner rides the
 // shell's content surface; its tap is the same walked enable flow.
 import { NotificationsBanner } from "./notifications.jsx";
@@ -199,6 +200,12 @@ function App() {
   // against the open identity's conversations of record and clears it once
   // consumed — a foreign or stale id falls through to the entry law.
   const [agentSessionOpen, setAgentSessionOpen] = useState(() => deepLinkedSession(window.location.search));
+  // PORCH-235: the deep link's topic pointer — the second shape of the
+  // same entry law. Scoped to its session; a topic that resolves rides
+  // the scoped entries read (the session's current state anchored at the
+  // topic of record), a contradicting or foreign one falls through with
+  // the session (never a blank pane, never an error state).
+  const [agentTopicOpen, setAgentTopicOpen] = useState(() => agentDeepLinkOf(window.location.search).topic);
   // PORCH-042: mode is a device-level display setting held in this origin's
   // browser-local storage (never a server write); System follows the device's
   // prefers-color-scheme live, so the resolved mode re-renders in place —
@@ -475,9 +482,16 @@ function App() {
       return;
     }
     if (window.location.pathname !== next) scrollMemoryRef.current.note(window.location.pathname, window.scrollY);
+    // PORCH-234: the address carries the full tracked href (the query is
+    // the surface's own deep-link vocabulary — the reading position —
+    // written here and by the surface's replaceState tracker), but the
+    // route state stays pathname-shaped, exactly what bootRoute produced
+    // at boot and popstate re-derives: the dispatch's path matching never
+    // sees the query and never falls through to the timeline page.
+    const routeHref = routePathOf(next);
     window.history.pushState({}, "", next);
-    setRoute(next);
-    restoreScroll(next);
+    setRoute(routeHref);
+    restoreScroll(routeHref);
   }, [restoreScroll]);
   // PORCH-095: readiness ends the boot. PORCH-117 amends WHEN the app
   // announces it: boots that run a connect/session-open/first-fetch
@@ -2133,7 +2147,7 @@ function App() {
     // the ONE app-scope stream. The REST message-send route carries no
     // member sends: this is the send transport of record.
     conversationSend: (message = {}) => conversationStreamRef.current?.sendConversation(message) ?? Promise.resolve(null),
-    conversationStop: () => conversationStreamRef.current?.stopTurn() ?? Promise.resolve(null),
+    conversationStop: (message = {}) => conversationStreamRef.current?.stopTurn(message) ?? Promise.resolve(null),
     // The member-chosen name is the nav label of record (the pane's write
     // path reports it; the standing read below covers the app boot).
     onAgentNamed: (agentName) => setAgentNavName(String(agentName ?? "").trim() || null),
@@ -2367,7 +2381,7 @@ function App() {
   // entry, the same route family (the URL is the tab's state of record;
   // the exit affordance still exits to the main app).
   else if (route === "/agent" || route.startsWith("/agent/workspace") || route.startsWith("/agent/jobs") || route.startsWith("/agent/projects")) {
-    page = <MemberAgentEntry actions={actions} navigate={navigate} workspaceActive={route.startsWith("/agent/workspace")} jobsActive={route.startsWith("/agent/jobs")} projectsActive={route.startsWith("/agent/projects")} onSurfaceMode={setAgentChatActive} onDraftHandoff={openDraftHandoffCompose} openSession={agentSessionOpen} onOpenSessionConsumed={() => setAgentSessionOpen(null)} />;
+    page = <MemberAgentEntry actions={actions} navigate={navigate} workspaceActive={route.startsWith("/agent/workspace")} jobsActive={route.startsWith("/agent/jobs")} projectsActive={route.startsWith("/agent/projects")} onSurfaceMode={setAgentChatActive} onDraftHandoff={openDraftHandoffCompose} openSession={agentSessionOpen} onOpenSessionConsumed={() => setAgentSessionOpen(null)} openTopic={agentTopicOpen} onTopicConsumed={() => setAgentTopicOpen(null)} scopeKey={activeIdentityId ?? ""} />;
   }
   else if (!connections.length) page = <Join {...props} />;
   else page = <Timeline {...props} />;

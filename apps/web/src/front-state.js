@@ -58,6 +58,22 @@ export function selfGrantArrival(search) {
   return new URLSearchParams(search ?? '').get('reauth') === '1';
 }
 
+// PORCH-234: the route state of record is pathname-shaped. The in-app
+// navigate may carry the surface's own query vocabulary (the PORCH-235
+// deep links — ?session=&topic= riding the tracked address), but the
+// route state itself dispatches panels and pages by PATH ONLY, exactly
+// the shape bootRoute produces and the popstate listener re-derives. The
+// reported defect: the conversations tab's navigate carried its tracked
+// query straight into setRoute, and the dispatch's exact `route ===
+// "/agent"` match missed it — the member agent surface never mounted and
+// the timeline fall-through rendered (the URL string read unchanged, the
+// page jumped to the timeline).
+export function routePathOf(href) {
+  const text = typeof href === "string" ? href : "";
+  const cut = text.indexOf("?");
+  return cut === -1 ? text : text.slice(0, cut);
+}
+
 export function bootRoute({ pathname, search, connections, signedOut = false, pinned = false, standalone = false }) {
   if (pathname && pathname !== "/") return pathname;
   if (!connections.length) {

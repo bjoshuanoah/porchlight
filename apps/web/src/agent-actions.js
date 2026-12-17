@@ -106,8 +106,15 @@ export function createAgentActions({ active } = {}) {
     // conversation organization of record); the topics of record read the
     // runtime topic model through the one store.
     loadConversations: () => request(connection(), "agent/me/conversations"),
-    loadConversationEntries: (conversationId, { before } = {}) =>
-      request(connection(), `agent/me/conversations/${enc(conversationId)}/entries${before ? `?before=${enc(before)}` : ""}`),
+    loadConversationEntries: (conversationId, { before, topic } = {}) => {
+      const params = new URLSearchParams();
+      if (before) params.set("before", enc(before));
+      // PORCH-235: the deep link's topic pointer of record rides the same
+      // read (the member-scoped entries route).
+      if (topic) params.set("topic", enc(topic));
+      const qs = params.toString();
+      return request(connection(), `agent/me/conversations/${enc(conversationId)}/entries${qs ? `?${qs}` : ""}`);
+    },
     startConversation: (label = null) => request(connection(), "agent/me/conversations", {
       method: "POST", body: JSON.stringify({ label: label ?? null }),
     }),
@@ -134,13 +141,20 @@ export function createAgentActions({ active } = {}) {
     // conversationStop seam the app-scope stream exposes), never an HTTP
     // response body.
 
-    // PORCH-190/213: the workspace — the project mirror (the browser of
-    // record), the intake (a file handed over in conversation: its answer
-    // carries the landed file's path the NEXT send composes as
-    // attachment), the authorized serving route (view + download ride the
-    // identity bearer — never an anchor href), and the OWNER's governance
-    // read (per-member usage against quota, numbers only).
-    loadWorkspaceMirror: () => request(connection(), "agent/me/workspace/mirror"),
+    // PORCH-190, amended PORCH-239: the workspace — the standard file
+    // browser's tree read (the member's real paths, the browsing surface
+    // of record), the intake (a file handed over in conversation: its
+    // answer carries the landed file's path the NEXT send composes as
+    // attachment), the member's card rename and delete (through the hub's
+    // jailed storage seam), and the authorized serving route (view +
+    // download ride the blob lane — never an anchor href, per PORCH-225).
+    loadWorkspaceTree: () => request(connection(), "agent/me/workspace/tree"),
+    renameWorkspaceFile: (path, name) => request(connection(), "agent/me/workspace/file", {
+      method: "PUT", body: JSON.stringify({ path, name }),
+    }),
+    deleteWorkspaceFile: (path) => request(connection(), `agent/me/workspace/file?path=${enc(path)}`, {
+      method: "DELETE",
+    }),
     intakeWorkspaceFile: async (file, sessionId = null) => {
       if (!file || typeof file.arrayBuffer !== "function") throw new Error("Choose a file to hand to your agent.");
       // PORCH-218: the intake is the binary lane of record — raw file bytes

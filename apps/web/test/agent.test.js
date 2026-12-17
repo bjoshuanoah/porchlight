@@ -720,8 +720,10 @@ test("PORCH-207 ac-5: the agent surface resolves the deep-linked conversation me
   const agent = await src("src/agent.jsx");
   // The surface takes the seeded session and clears it once consumed
   // (a once-per-open resolution — later navigation is the member's own).
-  assert.match(agent, /openSession = null, onOpenSessionConsumed = null/);
-  assert.match(agent, /if \(!openSession \|\| conversations === null\) return;/);
+  assert.match(agent, /openSession = null, onOpenSessionConsumed = null, openTopic = null, onTopicConsumed = null/);
+  assert.match(agent, /if \(conversations === null\) return undefined;/);
+  assert.match(agent, /if \(openSession === null && openTopic === null\) return undefined;/,
+    "the pointer consumption is the seeded ids' once-per-open resolution (later navigation is the member's own)");
   assert.match(agent, /\.find\(\(item\) => item\?\.id === openSession\)/,
     "the seeded id resolves against the OPEN identity's own conversations of record");
   assert.match(agent, /setSelectedId\(openSession\)/, "a resolved id selects the holding conversation");

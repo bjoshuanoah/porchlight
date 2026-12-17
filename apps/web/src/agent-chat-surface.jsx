@@ -134,11 +134,14 @@ function PanelTabs({ active, onPanelSelect, vertical = false }) {
 function PanelContent({ active, conversationsProps, workspace, jobs, projects }) {
   if (active === "workspace") {
     return <WorkspaceBrowser
-      mirror={workspace?.mirror ?? null}
+      entries={workspace?.entries ?? null}
       loading={Boolean(workspace?.loading)}
       error={workspace?.error ?? ""}
       onReload={workspace?.onReload}
       onFileAction={workspace?.onFileAction}
+      onRename={workspace?.onRename}
+      onDelete={workspace?.onDelete}
+      persistScope={workspace?.persistScope ?? ""}
     />;
   }
   if (active === "jobs") {
@@ -160,7 +163,6 @@ function PanelContent({ active, conversationsProps, workspace, jobs, projects })
     return <ProjectsPanel
       projects={projects?.rows ?? null}
       conversations={projects?.conversations ?? []}
-      mirror={projects?.mirror ?? null}
       loading={Boolean(projects?.loading)}
       error={projects?.error ?? ""}
       busy={projects?.busy ?? null}
@@ -169,7 +171,6 @@ function PanelContent({ active, conversationsProps, workspace, jobs, projects })
       onOpenConversation={projects?.onOpenConversation}
       onStartConversation={projects?.onStartConversation}
       onReload={projects?.onReload}
-      onFileAction={projects?.onFileAction}
       activeId={projects?.activeId ?? null}
     />;
   }
@@ -241,7 +242,7 @@ function SurfaceHeader({ agent, topicRows, busy, contextProject = null, onPickTo
  * bottom edge. The whole height is the real viewport (dvh): the composer
  * is never scrolled out of view.
  */
-export function AgentChatSurface({ agent, conversation, conversations, topics = [], streamState, degraded = null, paneError = "", profilesCount = null, sendBusy = false, pendingSteers = [], unreadIds = null, respondingIds = null, curateBusy = false, contextProject = null, projectByConversation = null, workspace = null, jobs = null, projects = null, panel = "projects", onPanelSelect = null, onDraftAction = null, onSelect, onStart, onRename, onSend, onStop, onLoadEarlier, onManageTopic, onExit }) {
+export function AgentChatSurface({ agent, conversation, conversations, topics = [], streamState, degraded = null, paneError = "", profilesCount = null, sendBusy = false, pendingSteers = [], unreadIds = null, respondingIds = null, curateBusy = false, contextProject = null, projectByConversation = null, workspace = null, jobs = null, projects = null, panel = "projects", onPanelSelect = null, onDraftAction = null, onSelect, onStart, onRename, onSend, onStop, onLoadEarlier, onManageTopic, onExit, topicFocus = null, onTopicFocus = null }) {
   const mobile = useMediaQuery("(max-width:768px)");
   const [replyTo, setReplyTo] = useState(null);
   const [scrollToTopicId, setScrollToTopicId] = useState(null);
@@ -294,7 +295,25 @@ export function AgentChatSurface({ agent, conversation, conversations, topics = 
     : null;
 
   const topicRows = topicRowsFor(conversation?.entries ?? [], topics);
-  const pickTopic = (topicId) => setScrollToTopicId(topicId);
+  // PORCH-235: the member's topic jump tracks the address bar beside its
+  // anchor (the same affordance the deep link lands through); the picked
+  // row's id of record rides via the entry layer's hook — a topic with no
+  // store record yet carries no id of record and the tracker omits it.
+  const pickTopic = (topicId) => {
+    setScrollToTopicId(topicId);
+    onTopicFocus?.(topicId);
+  };
+
+  // The deep-linked topic landing (PORCH-235): the scoped view anchors at
+  // the topic of record exactly like the topics selector's own jump —
+  // applied once the landed view actually renders the topic's group.
+  useEffect(() => {
+    if (!topicFocus?.name) return undefined;
+    const entries = Array.isArray(conversation?.entries) ? conversation.entries : [];
+    if (!entries.some((row) => row?.entry?.topic === topicFocus.name)) return undefined;
+    setScrollToTopicId(topicFocus.name);
+    return undefined;
+  }, [topicFocus?.name, conversation?.entries?.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The reply affordance rides a row's double-tap: the quote chip shows
   // the snippet; the sent row carries the quote (its association is

@@ -271,6 +271,18 @@ export const CONVERSATION_PAGE_MAX = 200;
 export const NAMING_LAW =
   "When asked to name a conversation, reply with a short plain-language name (two to six everyday words) that captures its opening exchange. Reply with the name only — no quotes, no punctuation around it, no explanation.";
 
+/**
+ * PORCH-239 (pair 2, Brian Dec 17, the flat-structure correction): the
+ * workspace browser renders the member's REAL paths as a standard folder
+ * tree, so the agent's file composition organizes into real folder
+ * structures within the member root. Guidance only — no enforced taxonomy
+ * is invented anywhere, and the browser always shows reality as written.
+ * The line composes fresh every turn at the standing-note seam (never a
+ * memory or history write) so a rename or refresh never drops it.
+ */
+export const WORKSPACE_ORGANIZATION_LAW =
+  "The member's workspace renders for them as a standard folder tree over your real file paths. When you create, update, or deliver workspace files, organize them into real folder structures inside their workspace — a folder per topic or project, named naturally (for example “snek/castles/report.html” instead of a loose pile of files in the root). This is guidance, never a rule: there is no enforced taxonomy, and their browser shows reality exactly as written — so file things where they make sense, keep related files beside each other, and tell them where each landed file went.";
+
 /** The session projection of record: family-facing fields, nothing internal.
  * `preview` (PORCH-182) is the conversation's last message line for the
  * sidebar's row — the caller's projection over the one store, never a
@@ -432,12 +444,15 @@ export class ConversationService {
     // step — one member-scoped read per referenced post, nothing without a
     // reference. Absent → the honest unwired note rides instead.
     this.#vision = vision ?? null;
-    // The user-entry emission rides the first inference call of the turn —
-    // the runtime appends the member's input itself (the loop of record),
-    // and by the time the seam opens, the honest entry (its own id, time,
-    // topic) sits at the tail of the stream. The wrapper is permanent and
-    // member-keyed, so concurrent turns of different members never interleave.
+    // The user's own entry rides the runtime loop's observational seam
+    // (runTurn's `onUserEntry`, PORCH-236): the entry surfaces exactly as
+    // the loop appends it — by value, per its turn — so the emission never
+    // guesses whose first inference appended it (per-conversation
+    // connections run a member's turns in parallel now).
     this.#inference = inference;
+    // PORCH-236: the in-flight turn map keyed PER CONVERSATION (did:session)
+    // — conversations run in parallel on their own connections; a turn's
+    // live state never reaches across conversations.
     this.#active = new Map();
     // PORCH-181 ac-4: the tool-call cap of record is configurable per
     // member — the option may be a number or a (memberId) resolver; null
@@ -456,17 +471,7 @@ export class ConversationService {
           : inference.providerClass
             ? { providerClass: inference.providerClass }
             : {}),
-        complete: async (request) => {
-          const turn = this.#active.get(request?.memberId);
-          if (turn && !turn.userEntryEmitted) {
-            turn.userEntryEmitted = true;
-            const entity = this.#runtime.agentFor(request.memberId);
-            const rows = await entity.memory.all();
-            const entry = rows[rows.length - 1];
-            if (entry?.role === "user") turn.sink({ type: "conversation.entry", did: request.memberId, entry });
-          }
-          return this.#inference.complete(request);
-        },
+        complete: (request) => this.#inference.complete(request),
       },
       ...(tools ? { tools: this.#instrumentedTools(tools) } : {}),
       ...(authority ? { authority } : {}),
@@ -497,6 +502,9 @@ export class ConversationService {
   #inference;
   #active;
   #runtime;
+  // PORCH-236: the per-conversation settle chains (did:session keys) —
+  // each conversation's turns queue behind their own conversation only;
+  // conversation B's turn never waits behind conversation A's.
   #pending = new Map();
   #curate;
   // PORCH-184 (pair 3): the identity line's member-name resolver.
@@ -595,12 +603,16 @@ export class ConversationService {
   }
 
   /**
-   * The member's one-send seam, steer-aware (PORCH-181). When a turn is
-   * already live for the member, the message joins the pending-steer
-   * queue (ac-9: drained at the loop's next iteration boundary, entering
-   * the turn's context) and the ack names it steered; otherwise the turn
-   * opens (send). The socket plane's send rides this — send-during-turn
-   * is a steer, never a lost message, never a parallel turn.
+   * The member's one-send seam, steer-aware (PORCH-181) and per-conversation
+   * (PORCH-236). When the TARGET conversation already carries a live turn,
+   * the message joins that conversation's pending-steer queue (ac-9:
+   * drained at the loop's next iteration boundary, entering the turn's
+   * context) and the ack names it steered; otherwise the turn opens (send).
+   * Each conversation keys its own connection (Brian, Dec 16, 2026: "each
+   * chat MUST be its own unique connection"): a send aimed at conversation
+   * B while conversation A's turn runs opens B's own turn — conversations
+   * run in parallel, never queued behind one another, and A's in-flight
+   * state never reaches across conversations.
    * @returns {Promise<{steered?: boolean, turnId?: string, session?: string} | {turnId: string, user: object, answer: object, provenance: object, toolsUsed: string[], toolEntries: object[], session: string} | {code: string, message: string}>}
    */
   async converse({ did, text, session, guided = false, attachment = null, onEvent = null, timezone = null } = {}) {
@@ -610,28 +622,49 @@ export class ConversationService {
     if (typeof text !== "string" || text.trim().length === 0) {
       return fail("E_VALIDATION", "Type a message before sending — an empty turn is not a conversation.");
     }
-    const active = this.#active.get(did);
+    const sid = await this.#resolveSession(did, session);
+    const active = this.#active.get(this.#turnKey(did, sid));
     if (active) {
-      const steerKey = `${did}:${active.session}`;
+      const steerKey = `${did}:${sid}`;
       const queue = this.#steering.get(steerKey) ?? [];
       queue.push(text.trim());
       this.#steering.set(steerKey, queue);
-      return { steered: true, turnId: active.turnId, session: active.session };
+      return { steered: true, turnId: active.turnId, session: sid };
     }
     return this.send({ did, text, session, guided, attachment, onEvent, timezone });
   }
 
   /**
-   * The member's stop (PORCH-181 ac-7): aborts the member's active turn
-   * through the abort seam — the loop preserves the partial content,
-   * settles the turn honestly (never an error), and relays the stop live
-   * (the turn_end event names it). True when a turn was running.
+   * The member's stop (PORCH-181 ac-7; PORCH-236): aborts the named
+   * conversation's active turn through the abort seam — the loop preserves
+   * the partial content, settles the turn honestly (never an error), and
+   * relays the stop live (the turn_end event names it). `session` names the
+   * conversation of record when the caller carries it; without one the
+   * member's one live turn is addressed (the plane's own fallback). True
+   * when a turn was running.
    */
-  stopTurn(did) {
-    const turn = this.#active.get(did);
-    if (!turn) return { stopped: false };
-    turn.controller.abort(new Error("The member stopped this turn."));
-    return { stopped: true, turnId: turn.turnId, session: turn.session };
+  stopTurn(did, session = null) {
+    if (typeof session === "string" && session.trim().length > 0) {
+      const named = this.#active.get(this.#turnKey(did, session));
+      if (!named) return { stopped: false };
+      named.controller.abort(new Error("The member stopped this turn."));
+      return { stopped: true, turnId: named.turnId, session: named.session };
+    }
+    // The member-level fallback: exactly the turn the plane's stop reaches
+    // when the caller names no conversation — the one live turn of the
+    // member (any conversation; at most one is found, the live map's own
+    // truth).
+    for (const [key, turn] of this.#active) {
+      if (!key.startsWith(`${did}:`)) continue;
+      turn.controller.abort(new Error("The member stopped this turn."));
+      return { stopped: true, turnId: turn.turnId, session: turn.session };
+    }
+    return { stopped: false };
+  }
+
+  /** PORCH-236: the per-conversation map key (did:session) — the active-turn and settle-chain keys. */
+  #turnKey(did, session) {
+    return `${did}:${session}`;
   }
 
   /**
@@ -690,8 +723,11 @@ export class ConversationService {
     // conversation opening). A populated profile or a migrated member
     // never fires the offer (the predicate pin).
     const firstChatRide = await this.#firstChatPredicate(did, agent);
-    // One turn at a time per member: the turn's emissions stay in order,
-    // and the memory stream never races itself.
+    // PORCH-236: one turn at a time PER CONVERSATION — the turn's emissions
+    // stay in order, and the memory stream never races itself (the stream's
+    // own append chain carries the parallel guarantee). Conversation B's
+    // turn never queues behind conversation A's; each conversation waits
+    // only its own chain here.
     // PORCH-174: the member's personality ask rides the guided law — the
     // tapped entry's explicit flag or the plain-language ask detected right
     // here (one detection point, one conversation pattern, no separate
@@ -731,9 +767,9 @@ export class ConversationService {
       attachmentNotes.push(...notes);
       if (handoff && typeof handoff === "object" && Array.isArray(handoff.media)) attachmentMedia = handoff.media;
     }
-    const pending = (this.#pending.get(did) ?? Promise.resolve()).catch(() => {});
+    const pending = (this.#pending.get(key) ?? Promise.resolve()).catch(() => {});
     const result = pending.then(() => this.#runTurn({ did, text, session: sid, onEvent, guided: guidedLawRides, guidedKey: key, attachmentNotes, attachmentMedia, timezone, firstChat: firstChatRide, directiveNotes }));
-    this.#pending.set(did, result.catch(() => {}));
+    this.#pending.set(key, result.catch(() => {}));
     return result;
   }
 
@@ -777,9 +813,10 @@ export class ConversationService {
    * transcript, and the agent's reply lands as its own run-time message in
    * the conversation the job was scheduled from (ac-7: a job created in
    * conversation A while the member stands in B replies in A; B receives
-   * nothing). The turn queues behind the member's own turn pipeline (the
-   * ONE turn-at-a-time machine — a fire during a live member turn waits
-   * its beat, never steers, never races).
+   * nothing). The turn queues behind ITS conversation's own turn pipeline
+   * (PORCH-236: the per-conversation settle chain — a fire during that
+   * conversation's live turn waits its beat, never steers, never races;
+   * other conversations' turns are unaffected).
    * A scheduled fire of a job whose originating conversation no longer
    * exists refuses closed (E_CONVERSATION_NOT_FOUND) — nothing invented,
    * the hold lands the scheduler's own audited failure row. PORCH-215
@@ -833,20 +870,25 @@ export class ConversationService {
       ...(schedule != null && typeof schedule === "object" && !Array.isArray(schedule) ? { schedule } : {}),
       ...(action != null && typeof action === "object" && !Array.isArray(action) ? { action } : {}),
     };
-    const pending = (this.#pending.get(did) ?? Promise.resolve()).catch(() => {});
+    const pendingKey = this.#turnKey(did, sid);
+    const pending = (this.#pending.get(pendingKey) ?? Promise.resolve()).catch(() => {});
     const result = pending.then(() => this.#runTurn({ did, session: sid, onEvent: null, trigger }));
-    this.#pending.set(did, result.catch(() => {}));
+    this.#pending.set(pendingKey, result.catch(() => {}));
     return result;
   }
 
   /**
    * The live-loop rule's read (PORCH-206): true while the member has a
    * turn running — a heartbeat wake never fires mid-turn (the scheduler
-   * defers the due beat; the next interval takes it).
+   * defers the due beat; the next interval takes it). PORCH-236: any
+   * conversation's live turn holds the wake (the member is busy).
    * @returns {boolean}
    */
   isMidTurn(did) {
-    return this.#active.has(did);
+    for (const key of this.#active.keys()) {
+      if (key.startsWith(`${did}:`)) return true;
+    }
+    return false;
   }
 
   /**
@@ -863,9 +905,11 @@ export class ConversationService {
    * hub-initiated turn and never mints a conversation — a member with no
    * live conversation to ride falls quiet (nothing renders, nothing
    * delivers, no session stores), waiting for the member's first
-   * conversation rather than fabricating one. The turn queues behind the
-   * member's own turn pipeline (the ONE turn-at-a-time machine — a wake
-   * during a live member turn waits its beat, never steers, never races).
+   * conversation rather than fabricating one. The turn queues behind ITS
+   * conversation's own turn pipeline (PORCH-236: the per-conversation
+   * settle chain — a wake during that conversation's live turn waits its
+   * beat, never steers, never races; other conversations' turns are
+   * unaffected).
    *
    * The verdict of record classifies what the loop actually did:
    *   - act: grounded registry tool calls were made;
@@ -909,7 +953,8 @@ export class ConversationService {
       instruction: instruction.trim(),
       ...(typeof firedAt === "string" && firedAt.trim() ? { firedAt: firedAt.trim() } : {}),
     };
-    const pending = (this.#pending.get(did) ?? Promise.resolve()).catch(() => {});
+    const wakeKey = this.#turnKey(did, sid);
+    const pending = (this.#pending.get(wakeKey) ?? Promise.resolve()).catch(() => {});
     const settled = await pending.then(() => this.#runTurn({ did, session: sid, onEvent: null, trigger }));
     const toolsUsed = Array.isArray(settled.toolsUsed) ? settled.toolsUsed : [];
     const verdict = toolsUsed.length > 0 ? "act" : settled.answer ? "report" : "quiet";
@@ -929,9 +974,25 @@ export class ConversationService {
    * memory entry id) pages back through the stream; the served window is
    * the newest `limit` entries not newer than it. `hasMore` names whether
    * an older page exists.
-   * @returns {Promise<{session: object, entries: object[], hasMore: boolean}>}
+   *
+   * PORCH-235: deep-link resolution. `topic` (when carried) is the
+   * runtime topic's real id of record. The pointer is member-scoped —
+   * ids confer nothing: the read rides the acting member's own store and
+   * a foreign session already refuses above. The topic id resolves
+   * against the member's topic records; a topic that does not exist, or
+   * one whose entries never appear in this session (a topic contradicting
+   * its session), fails closed with E_CONVERSATION_NOT_FOUND — the
+   * surface's fall-through signal (the entry law of record, never a
+   * blank pane). A resolving topic scopes the served window at the
+   * topic's own last entry — the topic's messages rendered from the one
+   * store at its current state, ending exactly at that topic's reading
+   * position — and names itself in the response's `topic` field (the
+   * resolved topic identity the surface anchors against). The view is a
+   * pointer, never a snapshot: every read renders the store's current
+   * state, connection-independent.
+   * @returns {Promise<{session: object, entries: object[], hasMore: boolean, topic?: string}>}
    */
-  async conversationEntries(did, sessionId, { before = null, limit } = {}) {
+  async conversationEntries(did, sessionId, { before = null, limit, topic = null } = {}) {
     this.#requireStore();
     const agent = await this.agents.forMember(did);
     if (!agent) {
@@ -943,7 +1004,30 @@ export class ConversationService {
     await this.#resolveSession(did, sessionId);
     const record = await this.#runtime.agentFor(did).sessions.get(sessionId);
     const entity = this.#runtime.agentFor(did);
-    const entries = await entity.memory.bySession(sessionId);
+    let entries = await entity.memory.bySession(sessionId);
+    // PORCH-235: the topic pointer's resolution and session-consistency
+    // check, resolved fresh against the one store on every read.
+    let scopedTopicName = null;
+    if (topic !== null && topic !== undefined && topic !== "") {
+      if (typeof topic !== "string" || !topic.trim()) {
+        return fail("E_CONVERSATION_NOT_FOUND", "That conversation pointer does not resolve on your stream.");
+      }
+      const topicRow = (await entity.topics.list()).find((row) => row?.id === topic) ?? null;
+      if (!topicRow) {
+        return fail("E_CONVERSATION_NOT_FOUND", "That conversation pointer does not resolve on your stream.");
+      }
+      let lastTopicIndex = -1;
+      entries.forEach((entry, index) => {
+        if (entry?.topic === topicRow.name) lastTopicIndex = index;
+      });
+      if (lastTopicIndex < 0) {
+        return fail("E_CONVERSATION_NOT_FOUND", "That topic is not part of this conversation.");
+      }
+      scopedTopicName = topicRow.name;
+      // The window of record ends at the topic's own last entry: the
+      // landed view opens at the topic's reading position.
+      entries = entries.slice(0, lastTopicIndex + 1);
+    }
     const cap = pageLimit(limit);
     const cursor = typeof before === "string" && before ? before : null;
     const eligible = cursor ? entries.filter((e) => String(e.id).localeCompare(cursor) < 0) : entries;
@@ -953,6 +1037,7 @@ export class ConversationService {
       session: sessionProjection(record),
       entries: window,
       hasMore: windowStart > 0,
+      ...(scopedTopicName ? { topic: scopedTopicName } : {}),
     };
   }
 
@@ -1035,9 +1120,10 @@ export class ConversationService {
     const sink = (event) => this.#emit(did, session, event, onEvent);
     // PORCH-181 ac-7: the turn's abort seam — the stop control aborts the
     // controller; the loop preserves the partial and settles honestly.
+    const turnKey = this.#turnKey(did, session);
     const controller = new AbortController();
-    const turn = { turnId, sink, userEntryEmitted: false, session, controller };
-    this.#active.set(did, turn);
+    const turn = { turnId, sink, session, controller };
+    this.#active.set(turnKey, turn);
     // PORCH-205 (pair 10): the turn's note array is the backbone same-turn
     // invalidation seam's carrier — the block composes once now and any
     // backbone registry mutation during the loop swaps its element in
@@ -1175,6 +1261,11 @@ export class ConversationService {
         // answer emission below rides for the send-session contract and
         // dedupes by entry id.
         onAgentEntry: (entry) => sink({ type: "conversation.entry", did, session, entry }),
+        // PORCH-236: the member's own entry surfaces at the loop's append
+        // itself (the observational seam) — the emission rides its turn's
+        // conversation by construction, never a member-keyed guess at the
+        // inference seam (parallel turns of one member need no guess).
+        onUserEntry: (entry) => sink({ type: "conversation.entry", did, session, entry }),
         onEvent: liveEvent,
         onSteer: drainSteer,
         onSteered: (entry) => sink({ type: "conversation.entry", did, session, entry, steered: true }),
@@ -1206,7 +1297,7 @@ export class ConversationService {
       sink({ type: "conversation.turn_end", did, session, turnId, reason: "settled", empty: true });
       throw failure;
     } finally {
-      this.#active.delete(did);
+      this.#active.delete(turnKey);
     }
     const fresh = (await entity.memory.bySession(session)).slice(before);
     const answer = [...fresh].reverse().find((entry) => entry.role === "agent") ?? null;
@@ -1434,7 +1525,7 @@ export class ConversationService {
    * the runtime's, never a member-side copy.
    */
   async #turnNotes() {
-    return [CAPABILITY_LAW];
+    return [CAPABILITY_LAW, WORKSPACE_ORGANIZATION_LAW];
   }
 
   /**
@@ -1486,7 +1577,10 @@ export class ConversationService {
       execute: async (name, args, authority) => {
         const result = await tools.execute(name, args, authority);
         if (BACKBONE_TOOL_NAMES.includes(name)) {
-          await this.#refreshBackboneBlock(authority?.memberId);
+          // PORCH-236: the mutation's own turn is addressed per conversation
+          // (the authority carries the acting turn's session) — a parallel
+          // turn of another conversation is never touched.
+          await this.#refreshBackboneBlock(authority?.memberId, authority?.sessionId ?? null);
         }
         return result;
       },
@@ -1502,8 +1596,21 @@ export class ConversationService {
    * failure keeps the previous block (never errors a landed mutation).
    * @returns {Promise<void>}
    */
-  async #refreshBackboneBlock(did) {
-    const turn = this.#active.get(did);
+  async #refreshBackboneBlock(did, sessionId = null) {
+    // PORCH-236: the refresh addresses the acting turn by its conversation
+    // (did:session). A sessionless authority falls back to the member's one
+    // live turn (any conversation) — the same fallback the stop plane uses.
+    let turn = null;
+    if (typeof sessionId === "string" && sessionId.trim().length > 0) {
+      turn = this.#active.get(this.#turnKey(did, sessionId)) ?? null;
+    } else {
+      for (const [key, candidate] of this.#active) {
+        if (key.startsWith(`${did}:`)) {
+          turn = candidate;
+          break;
+        }
+      }
+    }
     if (!turn || turn.backboneIndex == null || !Array.isArray(turn.notes)) return;
     try {
       const block = await this.#backboneNote(did, turn.session);

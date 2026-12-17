@@ -468,3 +468,78 @@ test("the vision declaration flip refuses a non-boolean and a missing profile", 
     /That profile does not exist/,
   );
 });
+
+/* ---- PORCH-209 tool-sight: the workspace file read rides the pixel hop -- */
+
+/** A stub whose first round emits a workspace_read for the args set later, later rounds compose. */
+function toolStub(answer = "the picture shows a dock at sunset") {
+  const stub = { calls: [], args: null, provider: null };
+  let round = 0;
+  stub.provider = {
+    name: "stub-local",
+    providerClass: "local-server",
+    complete: async (call) => {
+      stub.calls.push(call);
+      round += 1;
+      if (round === 1) return { text: "", toolCalls: [{ name: "workspace_read", args: stub.args ?? {} }] };
+      return { text: answer };
+    },
+  };
+  return stub;
+}
+
+test("tool-sight: the agent's own workspace image read rides the turn's inference as base64 rows — pixels enter only because the read executed", async (t) => {
+  t.after(() => rmSync(attachmentRoot(), { recursive: true, force: true }));
+  const surface = visionSurface();
+  const stub = toolStub();
+  const { mod } = await hubWith({ providers: stub.provider, surface, visionInput: true, workspaceRoot: attachmentRoot() });
+  const intake = await mod.memberWorkspaceService.intake(MEMBER, {
+    fileName: "sunset.png",
+    mime: "image/png",
+    bytes: TINY_PNG,
+    session: "default",
+  });
+  stub.calls.length = 0;
+  stub.args = { path: intake.file.path };
+  const result = await mod.conversationService.send({ did: MEMBER, text: `open ${intake.file.path} and tell me what it shows`, session: "default" });
+  assert.equal(result.answer.text, "the picture shows a dock at sunset");
+  const turns = turnCalls(stub.calls);
+  assert.equal(turns.length, 2, "round one called the read, round two composed the answer");
+  assert.equal("media" in turns[0], false, "no pixels before the read executed");
+  assert.deepEqual(turns[1].media, [{ mime: "image/png", imageBase64: TINY_PNG.toString("base64") }], "the read's own pixels ride the post-tool round");
+  // The store and the composed window carry text only — the pixels never
+  // re-enter as stored tool-row text (the store law).
+  assert.ok(!JSON.stringify(turns[1].messages).includes(TINY_PNG.toString("base64")), "the composed prompt never carries the pixels as text");
+});
+
+test("tool-sight: a non-vision profile's workspace image read hands no pixels and the turn carries the can't-view direction", async (t) => {
+  t.after(() => rmSync(attachmentRoot(), { recursive: true, force: true }));
+  const surface = visionSurface();
+  const stub = toolStub();
+  const { mod } = await hubWith({ providers: stub.provider, surface, visionInput: false, workspaceRoot: attachmentRoot() });
+  const intake = await mod.memberWorkspaceService.intake(MEMBER, {
+    fileName: "sunset.png",
+    mime: "image/png",
+    bytes: TINY_PNG,
+    session: "default",
+  });
+  stub.calls.length = 0;
+  stub.args = { path: intake.file.path };
+  await mod.conversationService.send({ did: MEMBER, text: `open ${intake.file.path} and tell me what it shows`, session: "default" });
+  const turns = turnCalls(stub.calls);
+  assert.equal(turns.length, 2);
+  assert.equal(turns[1].media ?? null, null, "the declaration gate strips the read's pixels for a non-vision profile");
+  const system = turns[1].messages.map((row) => row.content).join("\n");
+  assert.match(system, /cannot take a look|cannot receive images|Non-vision/i, "the plain can't-view direction rides the composition");
+  assert.ok(!JSON.stringify(turns[1].messages).includes(TINY_PNG.toString("base64")), "the pixels reach neither the provider nor the composed prompt");
+
+  // PORCH-209 round 4: the read's own note never contradicts the gate. The
+  // note re-enters context as the tool row, so an unconditional "pixels are
+  // attached" claim (the live Dec 17 contradiction) would sit beside the
+  // can't-view direction and push the answer into reporting machinery lies.
+  const toolRow = turns[1].messages.find((row) => row.role === "tool");
+  assert.ok(toolRow, "the read's outcome re-enters the composition as the tool row");
+  assert.doesNotMatch(toolRow.content, /pixels are attached/, "the read's note never claims attached pixels the gate strips");
+  assert.match(toolRow.content, /only when your model accepts images/, "the note's conditional claim is exactly the fact the gate decides");
+  assert.match(toolRow.content, /cannot receive images|cannot take a look/, "the note's fallback line matches the directive's plain family-facing language");
+});

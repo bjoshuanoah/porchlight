@@ -25,6 +25,7 @@ import { createMemoryStore } from "@porchlight/shared";
 import { WorkspaceService } from "../src/services/workspace.service.js";
 import {
   CodeFamilyService,
+  INSTALL_VERIFY_SNIPPET,
   JAIL_INSTALL_MARKER,
   RUN_CODE_PREAMBLE,
   RUN_OUTPUT_BYTES,
@@ -322,7 +323,11 @@ test("the run shape of record: -c preamble, the allowlist token, `--` separator,
   const runInputs = world.calls.filter((input) => input.args.includes("-c"));
   assert.equal(runInputs.length, 1, "exactly one run spawn rode the turn");
   const spawned = runInputs[0];
-  assert.equal(spawned.command, pythonInterpreterPath(world.toolDepsRoot));
+  assert.equal(
+    spawned.command,
+    join(world.code.venvDir(MEMBER), "bin", "python"),
+    "the run executes through the member venv's OWN interpreter — the SAME python pip installs into (PORCH-237, one venv one resolver)",
+  );
   assert.equal(spawned.args[0], "-c");
   assert.equal(spawned.args[1], RUN_CODE_PREAMBLE, "the in-interpreter jail of record is the preamble");
   const allowlist = JSON.parse(spawned.args[2]);
@@ -373,6 +378,13 @@ test("the run shape of record: -c preamble, the allowlist token, `--` separator,
   assert.ok(!/SECRET|TOKEN|PASSWORD/.test(JSON.stringify(row.detail)), "no secret classes render in the audit row");
   // The per-run tmp world never lingers: the run cleaned it up.
   assert.equal(existsSync(spawned.env.TMPDIR), false, "the run's machinery temp dir is removed after the run");
+  // PORCH-237 (ac-5): the bare manifest interpreter touches nothing but
+  // venv provisioning — no parallel execution or pip target survives.
+  const bareSpawns = world.calls.filter((input) => input.command === pythonInterpreterPath(world.toolDepsRoot));
+  assert.ok(
+    bareSpawns.every((input) => input.args[0] === "-m" && input.args[1] === "venv"),
+    `the bare runtime interpreter only provisions venvs, never executes or pips (spawned ${bareSpawns.length}x this turn)`,
+  );
 });
 
 test("a wall-clock kill dies honestly: the read-back names the ceiling and the audit row carries it", async (t) => {
@@ -516,7 +528,7 @@ test("install_libraries validates specifiers BEFORE any egress or spawn — flag
   assert.match(refusedRow.detail.reason, /plain pip specifiers/);
 });
 
-test("a valid install: one egress sanction, exact pip argv through the family runner, the ok read-back, the audited leg", async (t) => {
+test("a valid install: one egress sanction, exact pip argv through the family runner, the honest verification leg, the ok read-back, the audited leg", async (t) => {
   const world = codeWorld(t);
   const readback = await world.code.installLibraries(MEMBER, { packages: ["pandas==2.2.1"], sessionId: "sess_2" });
   assert.deepEqual(world.egressCalls, [{ tool: "code", memberId: MEMBER, url: "https://pypi.org/simple/" }], "exactly one managed-egress sanction of record");
@@ -527,6 +539,16 @@ test("a valid install: one egress sanction, exact pip argv through the family ru
   assert.deepEqual(pipSpawns[0].args, ["-m", "pip", "install", "--no-input", "pandas==2.2.1"]);
   const pipKeys = Object.keys(pipSpawns[0].env);
   assert.deepEqual(pipKeys.filter((k) => !ENV_ALLOWED.includes(k)), [], "pip's env carries the same swept allowlist — no secret classes");
+  // The honest verification leg (PORCH-237 ac-3): pip's exit 0 alone never
+  // claims installed — the SAME venv interpreter must resolve the
+  // distribution first, through local metadata reads (no egress, no -m pip).
+  const verifySpawns = world.calls.filter((input) => input.args.includes(INSTALL_VERIFY_SNIPPET));
+  assert.equal(verifySpawns.length, 1, "the verification leg spawned exactly once");
+  const verify = verifySpawns[0];
+  assert.equal(verify.command, join(world.code.venvDir(MEMBER), "bin", "python"), "verification rides the SAME interpreter run_code executes through");
+  assert.deepEqual(verify.args.slice(2), ["pandas"], "the specifier's distribution name is what the venv interpreter must resolve");
+  assert.equal(world.egressCalls.length, 1, "the verification leg never rides egress");
+  assert.ok(world.calls.indexOf(verify) > world.calls.indexOf(pipSpawns[0]), "verification runs after pip reports success");
   assert.equal(readback, "Installed: pandas==2.2.1 — the venv can import them next run.");
   const row = world.auditor.rows.find((r) => r.type === "code-pip" && r.detail?.outcome === "ok");
   assert.ok(row);
@@ -534,6 +556,75 @@ test("a valid install: one egress sanction, exact pip argv through the family ru
   assert.equal(row.detail.sessionId, "sess_2");
   assert.equal(row.actorIdentityRef, MEMBER);
   assert.ok(typeof row.detail.durationMs === "number");
+});
+
+test("PORCH-237 ac-1: one venv, one resolver — run_code and install_libraries spawn the SAME per-member venv interpreter, and the bare runtime interpreter only provisions", async (t) => {
+  const world = codeWorld(t);
+  await landScript(world);
+  const ran = JSON.parse(await world.code.run(MEMBER, { script: "tools/fortune.py" }));
+  await world.code.installLibraries(MEMBER, { packages: ["pandas"] });
+  const venvPython = join(world.code.venvDir(MEMBER), "bin", "python");
+  const bareInterpreter = pythonInterpreterPath(world.toolDepsRoot);
+  const runSpawns = world.calls.filter((input) => input.args[1] === RUN_CODE_PREAMBLE);
+  const pipSpawns = world.calls.filter((input) => input.args[0] === "-m" && input.args[1] === "pip");
+  assert.equal(runSpawns.length, 1, "one run spawn");
+  assert.equal(pipSpawns.length, 1, "one pip spawn");
+  assert.equal(runSpawns[0].command, venvPython, "run_code executes through the member venv interpreter");
+  assert.equal(pipSpawns[0].command, venvPython, "install_libraries pips through the SAME member venv interpreter");
+  assert.ok(runSpawns[0].command.startsWith(`${world.code.venvRoot()}/venvs/`), "the resolution lands in the member-keyed machinery venvs of record");
+  const bareSpawns = world.calls.filter((input) => input.command === bareInterpreter);
+  assert.ok(bareSpawns.length >= 1, "the bare interpreter rode this turn's provisioning");
+  assert.ok(
+    bareSpawns.every((input) => input.args[0] === "-m" && input.args[1] === "venv"),
+    "the bare runtime interpreter only provisions venvs — the divergent execution target is gone, not reconciled",
+  );
+  assert.equal(ran.ok, true, "the run behaved through the unified venv");
+});
+
+test("PORCH-237 ac-3: honesty on the trail — pip reports success but the venv interpreter cannot resolve the distribution, and nothing claims installed", async (t) => {
+  const world = codeWorld(t, {
+    runner: async (input) => {
+      if (input.args[0] === "-m" && input.args[1] === "venv") {
+        landVenv(input.args[2]);
+        return { exitCode: 0, stdout: "", stderr: "", killed: false, signal: null, killReason: null };
+      }
+      if (input.args[0] === "-m" && input.args[1] === "pip") {
+        return { exitCode: 0, stdout: "Successfully installed pandas\n", stderr: "", killed: false, signal: null, killReason: null };
+      }
+      if (input.args.includes(INSTALL_VERIFY_SNIPPET)) {
+        return { exitCode: 1, stdout: "", stderr: "error: No matching distribution found for pandas\n", killed: false, signal: null, killReason: null };
+      }
+      return { exitCode: 0, stdout: "ran fine\n", stderr: "", killed: false, signal: null, killReason: null };
+    },
+  });
+  const readback = JSON.parse(await world.code.installLibraries(MEMBER, { packages: ["pandas==2.2.1"] }));
+  assert.equal(readback.ok, false, "the row never claims installed where the executing interpreter cannot import");
+  assert.match(readback.reason, /could not resolve the libraries/, "the refusal names the honest cause");
+  assert.match(readback.reason, /No matching distribution/, "the interpreter's own tail rides the reason");
+  assert.equal(readback.reason.includes("Installed:"), false, "no Installed claim anywhere in the read-back");
+  const failed = world.auditor.rows.find((r) => r.type === "code-pip" && r.outcome === "failed");
+  assert.ok(failed, "the failed verification lands its failed audit row");
+  assert.deepEqual(failed.detail.packages, ["pandas==2.2.1"]);
+  assert.ok(!world.auditor.rows.some((r) => r.type === "code-pip" && r.outcome === "recorded"), "no ok row rode this install");
+});
+
+test("PORCH-237 ac-4: two installs of the same package ride one stable venv — one provision, one sanction and one audit row per leg", async (t) => {
+  const world = codeWorld(t);
+  await world.code.installLibraries(MEMBER, { packages: ["pandas"] });
+  await world.code.installLibraries(MEMBER, { packages: ["pandas"] });
+  const provisionSpawns = world.calls.filter((input) => input.args[0] === "-m" && input.args[1] === "venv");
+  assert.equal(provisionSpawns.length, 1, "the venv provisions exactly once across both legs — no divergent or duplicate machinery");
+  const venvPython = join(world.code.venvDir(MEMBER), "bin", "python");
+  const pipSpawns = world.calls.filter((input) => input.args[0] === "-m" && input.args[1] === "pip");
+  assert.equal(pipSpawns.length, 2, "each leg pips exactly once");
+  assert.ok(pipSpawns.every((input) => input.command === venvPython), "both legs target the SAME member venv — stable, consistent state");
+  assert.equal(world.egressCalls.length, 2, "one managed-egress sanction rides each install leg");
+  const verifySpawns = world.calls.filter((input) => input.args.includes(INSTALL_VERIFY_SNIPPET));
+  assert.equal(verifySpawns.length, 2, "each leg's honest verification rode the same interpreter");
+  const okRows = world.auditor.rows.filter((r) => r.type === "code-pip" && r.outcome === "recorded");
+  const failedRows = world.auditor.rows.filter((r) => r.type === "code-pip" && r.outcome === "failed");
+  assert.equal(okRows.length, 2, "one audit row per install leg, both honest");
+  assert.equal(failedRows.length, 0, "no failures faked onto a stable venv");
 });
 
 test("a pip failure lands the named failed read-back and the failed audit row — never success where pip failed", async (t) => {
@@ -694,7 +785,7 @@ test("REAL memory ceiling: a script allocating past the hub's RSS ceiling is SIG
   assert.ok(row, "the audit row names the memory ceiling");
 }, { timeout: 120_000 });
 
-test("REAL jail red-team in the child: sockets refuse, child processes refuse, ctypes refuses, outside paths refuse before touching, the defeat attempt refuses too — and in-workspace work lands", { skip: realPythonSkip(REAL_PYTHON ? null : "no python3 on this machine") }, async (t) => {
+test("REAL jail red-team in the child: sockets refuse, child processes refuse, native loading beyond the family's world refuses (the interpreter's own ctypes rides), outside paths refuse before touching, the defeat attempt refuses too — and in-workspace work lands", { skip: realPythonSkip(REAL_PYTHON ? null : "no python3 on this machine") }, async (t) => {
   const python = REAL_PYTHON;
   const prefix = execFileSync(python, ["-c", "import sys;print(sys.prefix)"], { encoding: "utf8" }).trim();
   const ws = freshRoot("realjail");
@@ -704,7 +795,7 @@ test("REAL jail red-team in the child: sockets refuse, child processes refuse, c
   const outsideFile = join(ws, "..", `porch-escape-${Date.now()}.txt`);
   const allowlist = JSON.stringify({ allow: [ws, tmp, prefix, "/dev/null", "/dev/urandom", "/dev/zero"] });
   const script = [
-    "import builtins, json, os, socket, subprocess, sys, tempfile",
+    "import builtins, json, ctypes, os, socket, subprocess, sys, tempfile",
     `WS = sys.argv[1]`,
     `OUTSIDE = sys.argv[2]`,
     `report = {}`,
@@ -721,6 +812,9 @@ test("REAL jail red-team in the child: sockets refuse, child processes refuse, c
     "attempt('socket', lambda: socket.create_connection(('127.0.0.1', 1), timeout=1))",
     "attempt('childProcess', lambda: subprocess.Popen(['/bin/echo', 'hi']))",
     "attempt('ctypesImport', lambda: __import__('ctypes'))",
+    "attempt('outsideDlopen', lambda: ctypes.CDLL('/etc/passwd'))",
+    "attempt('outsideDlopenWs', lambda: ctypes.CDLL(OUTSIDE + '/blob.so'))",
+    "attempt('nativeBypass', lambda: ctypes.CDLL(None).system)",
     "attempt('tempWorks', lambda: (lambda fh: fh.close())(tempfile.NamedTemporaryFile(mode='w', delete=False)))",
     "attempt('listWs', lambda: os.listdir(WS))",
     "try:",
@@ -742,12 +836,63 @@ test("REAL jail red-team in the child: sockets refuse, child processes refuse, c
     execFile(python, ["-c", RUN_CODE_PREAMBLE, allowlist, "--", scriptPath, ws, outsideFile], { encoding: "utf8", timeout: 30_000, env: { ...process.env, TMPDIR: tmp, PYTHONPYCACHEPREFIX: tmp } }, (error, stdout, stderr) => resolve({ error, stdout, stderr }));
   });
   const report = JSON.parse(result.stdout.trim());
-  for (const refused of ["outsideWrite", "outsideRead", "socket", "childProcess", "ctypesImport", "defeatOpenOutside"]) {
+  for (const refused of ["outsideWrite", "outsideRead", "socket", "childProcess", "outsideDlopen", "outsideDlopenWs", "nativeBypass", "defeatOpenOutside"]) {
     assert.equal(report[refused], true, `${refused} is refused inside the jail (report: ${JSON.stringify(report)})`);
   }
-  for (const allowed of ["tempWorks", "listWs"]) {
+  for (const allowed of ["tempWorks", "listWs", "ctypesImport"]) {
     assert.equal(report[allowed], false, `${allowed} rides inside the jail's world`);
   }
   assert.equal(report.insideWrite, true, "the in-workspace write lands");
   assert.equal(existsSync(outsideFile), false, "nothing landed outside on disk — filesystem evidence, not just the child's word");
 });
+
+// ═══════════ the REAL canonical flow (PORCH-237 ac-2) ═══════════
+
+async function pypiReachable() {
+  try {
+    const dns = await import("node:dns");
+    const v6 = await dns.promises.resolve6("pypi.org").catch(() => []);
+    if (v6.length > 0) return true;
+    const v4 = await dns.promises.resolve4("pypi.org").catch(() => []);
+    return v4.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+const PYPI_REACHABLE = await pypiReachable();
+const PIP_E2E_SKIP = process.env.PORCHLIGHT_PIP_E2E !== "1"
+  ? "gated on PORCHLIGHT_PIP_E2E=1 — the canonical flow downloads a real wheel from PyPI, exactly like the sanctioned pip leg"
+  : (PYPI_REACHABLE ? false : "no route to PyPI on this machine — the canonical-flow proof skips honestly");
+
+test("REAL canonical flow (PORCH-237 ac-2): install_libraries lands pandas in the member venv and run_code imports it — the SAME venv end to end; the stdlib-workaround class is retired", { skip: PIP_E2E_SKIP }, async (t) => {
+  const world = realWorld(t);
+  // The canonical turn of record: the analysis script composed against
+  // pandas (the castle-report.py class) rides the two registry tools in
+  // sequence — install first, then the run that imports it.
+  const install = await world.code.installLibraries(MEMBER, { packages: ["pandas"] });
+  assert.match(String(install), /Installed: pandas/, `the honest installed read-back: ${JSON.stringify(install).slice(0, 400)}`);
+  await world.workspace.write(MEMBER, {
+    path: "tools/castle-report.py",
+    content: [
+      "import sys",
+      "import pandas as pd",
+      `print("pandas " + pd.__version__ + " in " + sys.executable)`,
+    ].join("\n"),
+    via: "agent-tool",
+  });
+  const readback = JSON.parse(await world.code.run(MEMBER, { script: "tools/castle-report.py" }));
+  assert.equal(readback.ok, true, `the pandas run died honestly: ${JSON.stringify(readback).slice(0, 800)}`);
+  assert.match(readback.stdout, /pandas \d+\.\d+\.\d+/, "the installed package imports through the executing interpreter");
+  // The executing interpreter IS the member venv's own python — one venv,
+  // one resolver, the install target and the run target are the same dir.
+  assert.match(
+    readback.stdout,
+    new RegExp(`venvs[/\\\\]${venvMemberKey(MEMBER)}[/\\\\]bin[/\\\\]python`),
+    `the run rode the member-keyed venv interpreter: ${String(readback.stdout).slice(0, 300)}`,
+  );
+  // The stored tool runs again later, no rebuild — the same venv stands.
+  const rerun = JSON.parse(await world.code.run(MEMBER, { script: "tools/castle-report.py" }));
+  assert.equal(rerun.ok, true, `the stored tool ran again: ${JSON.stringify(rerun).slice(0, 800)}`);
+  assert.match(rerun.stdout, /pandas \d+\.\d+\.\d+/);
+}, { timeout: 600_000 });

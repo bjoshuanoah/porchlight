@@ -972,7 +972,7 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
     // PORCH-181: the send/stop seams reference the conversation service the
     // assemble below builds — a late-bound holder (the gateway options are
     // built before the module's services exist).
-    const conversationSeam: { converse?: (input: { did: string; text: string; session?: string | null; guided?: boolean; attachment?: { path: string } | null; timezone?: string | null }) => Promise<object>; stopTurn?: (did: string) => object } = {};
+    const conversationSeam: { converse?: (input: { did: string; text: string; session?: string | null; guided?: boolean; attachment?: { path: string } | null; timezone?: string | null }) => Promise<object>; stopTurn?: (did: string, session?: string | null) => object } = {};
     agentChat = {
       subscribe: async (token: string | null) => {
         const session = await identityAuth!.verifyAccessTokenWithDevice(token ?? "");
@@ -1001,10 +1001,12 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
         }
         return { ok: true };
       },
-      // The member's stop through the conversation abort seam (PORCH-181).
-      stop: (did: string) => {
+      // The member's stop through the conversation abort seam (PORCH-181);
+      // PORCH-236: the conversation of record rides the stop so parallel
+      // conversations address their own turns.
+      stop: (did: string, session?: string | null) => {
         if (typeof conversationSeam.stopTurn !== "function") return { stopped: false };
-        return conversationSeam.stopTurn(did);
+        return conversationSeam.stopTurn(did, session ?? null);
       },
     };
     // PORCH-189: the tool-dependency state provider of record — runtime
@@ -1178,7 +1180,7 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
     // gateway's send/stop seams (built above, before this assemble ran).
     conversationSeam.converse = (input: { did: string; text: string; session?: string | null; guided?: boolean; attachment?: { path: string } | null; timezone?: string | null }) =>
       agentModule.conversationService.converse(input);
-    conversationSeam.stopTurn = (did: string) => agentModule.conversationService.stopTurn(did);
+    conversationSeam.stopTurn = (did: string, session?: string | null) => agentModule.conversationService.stopTurn(did, session ?? null);
     // PORCH-201: the late-bound owner-gates reference is live (the engine's
     // gate thunk resolved the agent module's tool gates on first check).
     agentModuleRef = agentModule;

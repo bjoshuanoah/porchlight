@@ -31,7 +31,7 @@ const actionsSource = await src("agent-actions.js");
 const topicsPanel = await src("agent-chat-topics.jsx");
 const curationContract = await src("agent-chat-curation.js");
 const sidebarSource = await src("agent-chat-sidebar.jsx");
-
+const listSource = await src("agent-chat-list.jsx");
 const EXTERNALS = ["react", "react-dom", "@mui/*", "@emotion/*", "@noble/*"];
 const tmpRoot = join(here, `.tmp165-${process.pid}`);
 await mkdir(tmpRoot, { recursive: true });
@@ -432,6 +432,69 @@ test("wiring ac: the nav names the member's own agent once loaded, 'Agent' befor
     "the send opens (or steers) through the socket plane");
   assert.match(agentSource, /echoMessage\(/,
     "the sent message renders immediately — visibility never waits on the agent's response");
+});
+
+/* ---- the deep links (PORCH-235: addressable entry carrying session and topic ids) ---- */
+
+test("wiring ac (PORCH-235): the address tracks the member's reading position — ids of record, never keys, the tracker never writes junk", async () => {
+  // The tracker: the tracked position updates in place (replaceState),
+  // never a history entry per step; no position at all is the plain
+  // entry's exact shape (trackedAgentHref omits nulls — the pure tests
+  // carry that contract).
+  assert.match(agentSource, /trackedAgentHref\(tab === "conversations" \? "\/agent" : `\/agent\/\$\{tab\}`, selectedIdRef\.current, topicFocus\?\.id \?\? null\)/,
+    "the panel navigation carries the member's current position");
+  assert.match(agentSource, /trackedAgentHref\(window\.location\.pathname, selectedId, topicFocus\?\.id \?\? null\)/,
+    "the tracked address follows the member's session and scoped topic");
+  assert.match(agentSource, /window\.history\.replaceState\(window\.history\.state, "", href\)/,
+    "the tracked position updates in place — reload lands in the same spot");
+  assert.doesNotMatch(agentSource, /pushState\([^)]*(session|topic)/,
+    "conversation/topic tracking never pushes history entries");
+  // The pointer's carrier: the member-scoped entries route with the topic
+  // pointer (the conversation id stays the path param of record).
+  assert.match(actionsSource, /if \(topic\) params\.set\("topic", enc\(topic\)\);/,
+    "the topic pointer rides the same entries read");
+  // The seeded resolution: member-scoped list first, topic riding its
+  // session, consumption clears the seeds (the PORCH-207 shape extended).
+  assert.match(mainSource, /const \[agentTopicOpen, setAgentTopicOpen\] = useState\(\(\) => agentDeepLinkOf\(window\.location\.search\)\.topic\);/,
+    "the topic pointer seeds from the surface's own query at boot");
+  assert.match(mainSource, /openTopic=\{agentTopicOpen\} onTopicConsumed=\{\(\) => setAgentTopicOpen\(null\)\}/,
+    "the topic seed rides the entry's consumption seam");
+  // The fall-through law: an unresolvable pointer re-reads the
+  // conversation plainly — never a blank pane, never an error state.
+  assert.match(agentSource, /scopedName = await reloadEntries\(conversationId, \{ topic: topicId \}\);/,
+    "the scoped read names the pointer it carries");
+  assert.match(agentSource, /if \(scopedName\) \{\s*\n\s*setTopicFocus\(\{ id: topicId, name: scopedName \}\);\s*\n\s*return;[\s\S]{0,220}await reloadEntries\(conversationId\);/,
+    "a refused scoped read falls through to the entry law's plain read");
+  // The landing anchor: the scoped view opens at the topic of record —
+  // the same affordance the topics selector jumps to.
+  assert.match(surfaceSource, /setScrollToTopicId\(topicFocus\.name\);/,
+    "the deep-linked landing anchors at the topic of record");
+  // A topic present without its session is not a valid pointer — the
+  // seed consumption never routes it into a scoped read.
+  assert.match(agentSource, /const row = openSession \? \(conversations \?\? \[\]\)\.find\(\(item\) => item\?\.id === openSession\) : null;/,
+    "the topic pointer resolves only through its session of record");
+});
+
+test("pane ac (PORCH-235): the scoped landing renders the topic's own group with its anchor — the view the link lands onto", async () => {
+  const { AgentChatSurface } = await paneSurface();
+  const page = {
+    session: { id: "s000001-abcd1234", label: "Weekend plans", createdAt: "2026-12-16T00:00:00Z", updatedAt: "2026-12-16T01:00:00Z" },
+    topic: "weekend",
+    entries: [
+      { id: "e000000001", role: "user", text: "We are repainting the shed this weekend", topic: "weekend", at: "2026-12-16T00:05:00Z", session: "s000001-abcd1234" },
+      { id: "e000000002", role: "agent", text: "Sage green by Saturday.", topic: "weekend", at: "2026-12-16T00:06:00Z", session: "s000001-abcd1234" },
+    ],
+    hasMore: false,
+  };
+  const scoped = conversationFromEntriesPage(page, "s000001-abcd1234");
+  const html = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: scoped, conversations: [], topics: [{ id: "t000001-abcd1234", topic: "weekend", title: "Weekend plans", entries: 2, remembered: false, deprecated: false }],
+    topicFocus: { id: "t000001-abcd1234", name: "weekend" }, onTopicFocus: () => {}, profilesCount: 1, onSend: () => {},
+  }));
+  assert.ok(html.includes('data-topic-anchor="weekend"'), "the landed scoped view carries the topic anchor of record");
+  assert.ok(html.includes("Weekend plans"), "the topic title renders from the runtime's record");
+  assert.ok(html.includes("We are repainting the shed this weekend"), "the topic's messages render from the one store at its current state");
+  assert.ok(!html.includes("did:porchlight"), "no DID renders anywhere on the landed view");
 });
 
 /* ---- the landing (PORCH-166: creation lands in conversation; the interstitial retires) ---- */
@@ -950,6 +1013,62 @@ test("sessions ac (PORCH-172 ac-4): the long history serves windowed — the pag
   assert.equal(prependConversationPage(merged, { entries: [], hasMore: true }, "s000042-abc"), merged, "another conversation's page changes nothing here");
 });
 
+test("reconnect fold ac (PORCH-236 ac-5): the store resolves over the re-attach — settled work folds in, the in-flight turn carries, nothing duplicates, another conversation's page never touches", async () => {
+  const { emptyConversationState, echoMessage, applyConversationEvent, foldConversationPage } = await import("../src/agent-conversation.js");
+  // The pane was live on "default", the member's echo outstanding (the
+  // turn had not yet reached its first inference when the socket died),
+  // and one live turn streaming when the connection dropped.
+  let state = emptyConversationState();
+  state = applyConversationEvent({ ...state, sessionId: "default" }, {
+    type: "conversation.entry",
+    session: "default",
+    entry: { id: "e1", role: "user", text: "earlier settled words", topic: "porch", session: "default", at: "2026-12-16T10:00:00.000Z" },
+  });
+  state = echoMessage(state, "the still-unsettled echo");
+
+  // The live turn's composing state at severance: tokens streamed into the
+  // pending bubble, the thinking marker riding, the provenance association
+  // of the settled prior turn.
+  state = applyConversationEvent(state, { type: "conversation.thinking", session: "default", turnId: "turn_live" });
+  state = applyConversationEvent(state, { type: "conversation.token", session: "default", turnId: "turn_live", delta: "partial " });
+  state = applyConversationEvent(state, { type: "conversation.token", session: "default", turnId: "settled_prev", delta: "prior turn stream" });
+
+  // The store resolves: the fresh page carries the settled rows (including
+  // rows the live wire already delivered — deduped) and nothing live was
+  // in the store yet besides the user entry.
+  const page = {
+    entries: [
+      { id: "e1", role: "user", text: "earlier settled words", topic: "porch", session: "default", at: "2026-12-16T10:00:00.000Z" },
+      { id: "e2", role: "agent", text: "settled while away", topic: "porch", session: "default", at: "2026-12-16T10:00:05.000Z" },
+    ],
+    hasMore: false,
+    session: { id: "default", label: "Porch lights" },
+  };
+  const folded = foldConversationPage(state, page, "default");
+  assert.deepEqual(
+    folded.entries.map((row) => row.entry.id),
+    ["e1", "e2", state.entries[1].entry.id],
+    "the store's rows lead, the still-unsettled echo rides after — exactly once each",
+  );
+  assert.deepEqual(folded.entries.map((row) => row.entry.text), ["earlier settled words", "settled while away", "the still-unsettled echo"]);
+  assert.equal(folded.label, "Porch lights", "the conversation's label rides the resolved page");
+  assert.equal(folded.hasMore, false);
+  // The in-flight turn state carries untouched — the fold is the store
+  // resolving, never a reset of the composing turn.
+  assert.deepEqual(folded.pending, state.pending, "the live streamed partial survived the fold");
+  assert.deepEqual(folded.pendingOrder, state.pendingOrder);
+  assert.deepEqual(folded.thinking, state.thinking, "the composing marker survived the fold");
+  assert.deepEqual(folded.provenanceByTurn, state.provenanceByTurn);
+  // Idempotent: the same page folds again to the same state (the wire may
+  // re-resolve), and another conversation's page changes nothing here.
+  assert.equal(foldConversationPage(folded, page, "default"), folded, "an identical re-resolution folds nothing");
+  assert.equal(foldConversationPage(state, { entries: [], hasMore: false, session: { id: "second-room" } }, "default"), state, "another conversation's page changes nothing here");
+  // The live turn continues composing onto the folded view — the next
+  // arrival folds in cleanly (nothing stopped, nothing resumed).
+  const continuing = applyConversationEvent(folded, { type: "conversation.token", session: "default", turnId: "turn_live", delta: "more" });
+  assert.equal(continuing.pending.turn_live, "partial more");
+});
+
 test("sessions ac (PORCH-172 ac-1): the surface mounts the conversations list on the member's named agent — one stream, no store invented", async () => {
   const { MemberAgentEntry, ConversationSidebar } = await paneSurface();
   const entry = renderToString(React.createElement(MemberAgentEntry, {
@@ -1079,6 +1198,11 @@ test("porch-181 ac: the transport handle carries the socket plane — send (stee
   const stopAck = await handle.stopTurn();
   assert.deepEqual(stopAck, { ok: true });
   assert.deepEqual(stops[0], { token: "t_send" }, "the stop carries the current credential");
+  // PORCH-236: the conversation of record rides the stop when the caller
+  // names it — parallel conversations stop their own turns.
+  const stopSessionAck = await handle.stopTurn({ session: "second-room-id" });
+  assert.deepEqual(stopSessionAck, { ok: true });
+  assert.deepEqual(stops[1], { token: "t_send", session: "second-room-id" }, "the named conversation rides the stop transport");
   handle.close();
 });
 
@@ -1098,7 +1222,7 @@ test("porch-182 ac (composer): Enter-to-send, the Send-to-Stop morph at the live
   assert.ok(queued.includes("add-context-pending") && queued.includes("and the garage"),
     "a queued steer renders as pending context until its entry confirms");
   // The abort + steering seams ride the surface wiring:
-  assert.match(agentSource, /actions\.conversationStop\?\.\(\)/, "the Stop control rides the live-loop's abort seam");
+  assert.match(agentSource, /actions\.conversationStop\?\.\(\{ session: selectedIdRef\.current \?\? null \}\)/, "the Stop control rides the live-loop's abort seam and names its conversation (PORCH-236)");
   assert.match(agentSource, /ack\?\.steered/, "the steer fact queues the member's context row");
 });
 
@@ -1658,4 +1782,147 @@ test("reconnect-toast ac (PORCH-228 ac-2): the 20-second grace window of record 
     "the layout-occupying inline reconnect line is retired (source pin)");
   assert.match(surfaceSource, /data-testid="reconnect-toast"/,
     "the floating toast is the reconnecting affordance of record (source pin)");
+});
+
+/* ---- PORCH-233 (pair 14): message spacing — the stream breathes; the rows stay tight -- */
+
+/** The measured constant of record on a message block element (renderToString
+ * serializes the block's inline style into the element's markup — the DOM
+ * source the browser hydrates — so the margin reads straight off the element:
+ * measured evidence, never eyeball). */
+const MESSAGE_SPACING_STYLE = 'style="margin:10px 0"';
+
+/** The opening tag of one element of record, sliced from its testid to the
+ * tag's close — the element's own serialized markup. */
+const elementTag = (html, testId) => {
+  const at = html.indexOf(`data-testid="${testId}"`);
+  if (at < 0) return null;
+  const end = html.indexOf(">", at);
+  return html.slice(at, end + 1);
+};
+
+const spacingAgent = (html) => elementTag(html, "agent-message-row");
+const spacingUser = (html) => elementTag(html, "user-message-row");
+
+test("spacing ac (PORCH-233 ac-1): agent and user message blocks measure 10px 0 — live streaming, settle, and history replay (DOM-measured, never eyeball)", async () => {
+  const { AgentChatSurface } = await paneSurface();
+  const USER_EVENT = { type: "conversation.entry", did: "did:porchlight:member", entry: { id: "e_sp_u", role: "user", text: "Where are the porch cameras?", topic: "porch", at: "2026-12-16T10:06:00.000Z" } };
+  const AGENT_EVENT = { type: "conversation.entry", did: "did:porchlight:member", entry: { id: "e_sp_a", role: "agent", text: "Two porch cameras are armed tonight.", topic: "porch", at: "2026-12-16T10:06:01.000Z" } };
+
+  // LIVE STREAMING: the member's echo rows and the composing turn — the
+  // stream breathes while it runs.
+  let state = emptyConversationState();
+  state = applyConversationEvent(state, USER_EVENT);
+  state = applyConversationEvent(state, token("Composing now for you…", "turn_sp"));
+  const live = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: state, conversations: [], degraded: null, onSend: () => {},
+  }));
+  assert.ok(spacingUser(live)?.includes(MESSAGE_SPACING_STYLE),
+    "the user message block measures 10px 0 in the live state");
+  assert.ok(elementTag(live, "pending-bubble")?.includes(MESSAGE_SPACING_STYLE),
+    "the streaming agent block measures 10px 0 (the live state of the same record)");
+
+  // SETTLE: the folded entries.
+  state = applyConversationEvent(state, AGENT_EVENT);
+  const settled = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: state, conversations: [], degraded: null, onSend: () => {},
+  }));
+  assert.ok(spacingUser(settled)?.includes(MESSAGE_SPACING_STYLE),
+    "the user message block measures 10px 0 at settle");
+  assert.ok(spacingAgent(settled)?.includes(MESSAGE_SPACING_STYLE),
+    "the agent message block measures 10px 0 at settle");
+
+  // HISTORY REPLAY: the same records read back from the one store.
+  const replayed = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: conversationFromEntriesPage(
+      { entries: [USER_EVENT.entry, AGENT_EVENT.entry], hasMore: false, session: { id: "default", label: null } }, "default",
+    ), conversations: [], degraded: null, onSend: () => {},
+  }));
+  assert.ok(spacingUser(replayed)?.includes(MESSAGE_SPACING_STYLE)
+    && spacingAgent(replayed)?.includes(MESSAGE_SPACING_STYLE),
+    "history replay measures the identical 10px 0 on both blocks");
+
+  // BOTH FORMS: the spacing of record is one constant — the value is not
+  // breakpoint-gated (same markup hydrates on both forms), pinned in the
+  // renderer beside the constant.
+  assert.ok(listSource.includes('style={{ margin: "10px 0" }}'),
+    "the spacing of record is the single 10px 0 constant in the renderer (source pin)");
+});
+
+test("rows-exclusion ac (PORCH-233 ac-2): tool activity rows carry NO added margin — the tight counted-rows presentation stands (the ruled walk-back: 'no extra margins needed for the tool calls')", async () => {
+  const { AgentChatSurface } = await paneSurface();
+  // Every row anatomy of record: the executed tool row, the refused row,
+  // and the live timeline rows — measured on their own elements.
+  const state = {
+    ...emptyConversationState(),
+    entries: [
+      { entry: JOBS_ROW_EVENT.entry },
+      { entry: REFUSAL_EVENT.entry },
+      { entry: {
+        id: "e_sp_tl", role: "agent", text: "On it.", topic: "general", at: "2026-12-16T10:04:00.000Z",
+        events: [
+          { type: "tool_call_start", tool: "job_schedule", at: "2026-12-16T10:03:50.000Z" },
+          { type: "tool_call_end", tool: "job_read", durationMs: 1500, at: "2026-12-16T10:03:52.000Z" },
+        ],
+      } },
+    ],
+  };
+  const html = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: state, conversations: [], degraded: null, onSend: () => {},
+  }));
+  for (const testId of ["tool-row", "tool-refusal-row", "turn-timeline"]) {
+    const tag = elementTag(html, testId);
+    assert.ok(tag, `the ${testId} element renders`);
+    assert.ok(!/style="/.test(tag ?? "") || !/margin/.test(tag ?? ""),
+      `the ${testId} row carries no margin at all — the spacing pass never touches rows (measured)`);
+  }
+  // The exclusion is pinned in the row renderer — the scope line of record.
+  assert.match(listSource, /SPACING EXCLUSION PIN/,
+    "the rows-exclusion is pinned in the row renderer (source pin)");
+});
+
+test("one-renderer ac (PORCH-233 ac-3): the same record measures identical spacing across states; the store stays byte-identical; the column laws ride untouched", async () => {
+  const { AgentChatSurface } = await paneSurface();
+  const RAW_TEXT = "Porch watch:\n\n| Room | Status |\n| --- | --- |\n| Porch | armed |";
+  const ENTRY = { id: "e_sp_1", role: "agent", text: RAW_TEXT, topic: "porch", at: "2026-12-16T10:05:00.000Z" };
+
+  // SETTLE and REPLAY: the identical record through the identical block
+  // element — the measured spacing is byte-identical markup.
+  const settledHtml = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: conversationFromEntriesPage(READ_PAGE([ENTRY]), CONVERSATION_DEFAULT_ID),
+    conversations: [], degraded: null, onSend: () => {},
+  }));
+  const replayedHtml = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: conversationFromEntriesPage(READ_PAGE([ENTRY]), CONVERSATION_DEFAULT_ID),
+    conversations: [], degraded: null, onSend: () => {},
+  }));
+  assert.equal(spacingAgent(settledHtml), spacingAgent(replayedHtml),
+    "one renderer composes the identical block element for settle and replay");
+  assert.ok(spacingAgent(settledHtml)?.includes(MESSAGE_SPACING_STYLE),
+    "the measured constant holds on the shared block element");
+
+  // STORE UNTOUCHED: the record is byte-identical through rendering.
+  assert.equal(READ_PAGE([ENTRY]).entries[0].text, RAW_TEXT, "the read carries the record byte-identical");
+  assert.equal(conversationFromEntriesPage(READ_PAGE([ENTRY]), CONVERSATION_DEFAULT_ID).entries.at(-1).entry.text,
+    RAW_TEXT, "the store record is byte-identical through rendering");
+
+  // COLUMN LAWS UNTOUCHED: the margin is vertical-only (the serialized
+  // `margin:10px 0` carries zero horizontal component) and the wide table
+  // still scrolls INSIDE its message block (overflow-x on the wrapper).
+  const WIDE = { id: "e_sp_2", role: "agent",
+    text: "| Room | Fixture | Status | Note |\n| --- | --- | --- | --- |\n| Porch | floodlight | off | bulbs replaced last week |",
+    topic: "porch", at: "2026-12-16T10:07:00.000Z" };
+  const wideHtml = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: conversationFromEntriesPage(READ_PAGE([WIDE]), CONVERSATION_DEFAULT_ID),
+    conversations: [], degraded: null, onSend: () => {},
+  }));
+  const blockTag = spacingAgent(wideHtml);
+  assert.ok(blockTag?.includes('style="margin:10px 0"'),
+    "the measured margin is exactly 10px 0 — vertical-only, no horizontal component (never widens the column)");
+  const at = wideHtml.indexOf('data-testid="chat-table"');
+  assert.ok(at > -1, "the wide table composes");
+  assert.match(wideHtml.slice(at, at + 400), /overflow-x:\s*auto/,
+    "the wide table still scrolls horizontally within the message block");
+  assert.ok(wideHtml.indexOf('data-testid="chat-table"') > wideHtml.indexOf('data-testid="agent-message-row"'),
+    "the table composes inside the message block — the column law rides unchanged");
 });

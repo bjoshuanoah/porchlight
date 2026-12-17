@@ -43,6 +43,7 @@ function pageLimit(limit) {
  */
 function topicProjection(topicRow, record) {
   return {
+    id: topicRow.id, // PORCH-235: the topic's id of record — the deep-link addressability identity (the same id the entries route validates)
     topic: topicRow.name,
     title: topicRow.title ?? topicRow.name,
     summary: topicRow.summary ?? null,
