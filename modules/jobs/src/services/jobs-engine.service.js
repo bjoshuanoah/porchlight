@@ -605,15 +605,17 @@ export class JobEngineService {
 	 * One scheduler tick (the in-process machine's whole beat — also the
 	 * test seam: time rides in as data through `now`, the interval never
 	 * runs in any test). Every due job within the fire grace fires its
-	 * agent turn; every older occurrence rides the missed-run policy
-	 * (skip forward — a recurring job advances, a one-shot is consumed as
-	 * missed — and ZERO catch-up fires exist). A disabled family gate holds
-	 * the whole beat: nothing fires, nothing advances.
+	 * agent turn; every older occurrence with nothing to show for it rides
+	 * the missed-run policy (skip forward — a recurring job advances, a
+	 * one-shot is consumed as missed — and ZERO catch-up fires exist);
+	 * an older occurrence whose run is still settling is handled evidence,
+	 * not a miss (PORCH-241: the in-flight grace). A disabled family gate
+	 * holds the whole beat: nothing fires, nothing advances.
 	 */
 	async tick(nowInput = null) {
 		const nowMs = nowInput != null ? new Date(nowInput).getTime() : new Date(this.now()).getTime();
 		if (!(await this.#gateEnabled())) {
-			return { fired: 0, skipped: 0, held: "gate-off" };
+			return { fired: 0, skipped: 0, deferred: 0, held: "gate-off" };
 		}
 		const rows = await this.jobs.find({});
 		const due = rows
@@ -624,9 +626,20 @@ export class JobEngineService {
 			.sort((a, b) => (a.nextRunAt < b.nextRunAt ? -1 : 1));
 		let fired = 0;
 		let skipped = 0;
+		let deferred = 0;
 		for (const row of due) {
 			const overdue = nowMs - new Date(row.nextRunAt).getTime();
 			if (overdue > FIRE_GRACE_MS) {
+				// PORCH-241: an open run covering the due moment is the
+				// pending evidence of record — the occurrence fired and its
+				// turn is still settling (the post-fire truth has not
+				// advanced the stamp yet). The moment is handled: no
+				// skipped-forward second run, no miss. The first run's
+				// eventual settlement is the verdict of record.
+				if (await this.#openRunOfOccurrence(row)) {
+					deferred += 1;
+					continue;
+				}
 				skipped += 1;
 				await this.#skipMissed(row, nowMs);
 				continue;
@@ -634,7 +647,30 @@ export class JobEngineService {
 			const claimed = await this.#fireRow(row, nowMs, `${row._id}|${row.nextRunAt}`);
 			if (claimed) fired += 1;
 		}
-		return { fired, skipped, held: null };
+		return { fired, skipped, deferred, held: null };
+	}
+
+	/**
+	 * The in-flight run of one due occurrence (PORCH-241): while a fired
+	 * turn settles, the post-fire truth has not advanced the stamp —
+	 * nextRunAt still names the fired moment, and the claim that fired it
+	 * rides the same nextRunAt. A run of record whose verdict has not
+	 * settled and whose firedAt sits inside the due moment's fire grace is
+	 * that occurrence's pending evidence: the verification pass reads the
+	 * moment as handled, never as passed while the hub could not fire.
+	 * An older open run (a turn lost across a crash — its firedAt outside
+	 * the window) is NOT this occurrence's evidence, so a genuinely
+	 * unfired moment still rides the missed-run policy.
+	 */
+	async #openRunOfOccurrence(row) {
+		const dueMs = new Date(row.nextRunAt).getTime();
+		const windowStartMs = dueMs - FIRE_GRACE_MS;
+		const windowEndMs = dueMs + FIRE_GRACE_MS;
+		const open = await this.runs.find({ jobId: row._id, outcome: null });
+		return open.find((run) => {
+			const firedMs = new Date(run.firedAt).getTime();
+			return Number.isFinite(firedMs) && firedMs >= windowStartMs && firedMs <= windowEndMs;
+		}) ?? null;
 	}
 
 	/** The skip-forward write of record (missed occurrence, no fire). */
@@ -973,18 +1009,62 @@ export class JobEngineService {
 	}
 
 	/**
-	 * The in-process machine of record: starts the interval, ticks
-	 * immediately on boot (a hub resuming across downtime re-derives
-	 * nextRunAt from the recurrence spec on its first beat — the
-	 * restart-recovery law, never a double fire), and never lets one async
-	 * tick error the machine.
+	 * The in-process machine of record: settles the crash-orphaned open
+	 * runs first (a hub resuming across downtime re-derives nextRunAt from
+	 * the recurrence spec on its first beat — the restart-recovery law,
+	 * never a double fire), starts the interval, then ticks the first
+	 * beat. One async tick error never kills the machine.
 	 */
 	start() {
 		if (this.#timer) return;
+		void this.settleCrashOrphans().then(() => {
+			void this.tick().catch(() => {});
+		});
 		this.#timer = setInterval(() => {
 			this.tick().catch(() => {});
 		}, TICK_MS);
-		void this.tick().catch(() => {});
+	}
+
+	/**
+	 * The restart-recovery write of record (PORCH-241): a fired turn that
+	 * was in flight when a hub process died never settles — its open run
+	 * is the crash's evidence, not a pending promise, and the boot's
+	 * subsequent beats would read that open run as in-flight evidence
+	 * forever (the deferral without a verdict). The boot settles every
+	 * orphaned open run honestly — the run's non-outcome, the fired turn's
+	 * interrupted fact — then re-derives the schedule from the FIRED truth
+	 * (#postFireTruth: a one-shot is consumed, a recurring occurrence is
+	 * consumed by its verdict and the next occurrence computes across the
+	 * downtime). A moment that fired is never a miss: no skipped-forward
+	 * run, no missedAt stamp from the recovery. Called by start() before
+	 * the first beat; idempotent (an already-settled run matches nothing),
+	 * and this process's own fires never qualify (only runs created before
+	 * this boot ride the crash line).
+	 */
+	async settleCrashOrphans(nowInput = null) {
+		const bootMs = nowInput != null ? new Date(nowInput).getTime() : Date.now();
+		const open = await this.runs.find({ outcome: null });
+		const orphans = open.filter((run) => {
+			const createdAtMs = new Date(run.createdAt).getTime();
+			return Number.isFinite(createdAtMs) && createdAtMs < bootMs;
+		});
+		for (const run of orphans) {
+			await this.#settleRun(run._id, {
+				outcome: "non-outcome",
+				log: "The hub restarted before this fired turn settled — the run's non-outcome is the record of record.",
+			});
+			const row = await this.jobs.findOne({ _id: run.jobId });
+			if (row && row.kind === "scheduled") {
+				await this.#postFireTruth(row, run._id, "non-outcome", bootMs);
+			}
+			await this.audit.record({
+				type: "job-restart-recovered",
+				actorIdentityRef: run.ownerId,
+				detail: { jobId: run.jobId, runId: run._id, outcome: "non-outcome" },
+				outcome: "recorded",
+			});
+		}
+		return { recovered: orphans.length };
 	}
 
 	stop() {

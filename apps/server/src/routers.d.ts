@@ -869,9 +869,13 @@ declare module "@porchlight/jobs" {
     listJobs(actorDid: string): Promise<Array<Record<string, unknown>>>;
     listRuns(input: { actorDid: string; jobId: string; limit?: number | string; offset?: number | string; day?: string | null }): Promise<{ runs: Array<Record<string, unknown>>; total: number; limit: number; offset: number }>;
     recordCompletion(input: { memberId: string; jobId: string; outcome: "success" | "failure"; log?: string | null; actorAgentRef?: string | null }): Promise<{ run: Record<string, unknown> }>;
-    tick(nowInput?: string | number | null): Promise<{ fired: number; skipped: number; held: string | null }>;
+    tick(nowInput?: string | number | null): Promise<{ fired: number; skipped: number; deferred: number; held: string | null }>;
     start(): void;
     stop(): void;
+    /** The restart-recovery write of record (PORCH-241): the boot settles
+     * every crash-orphaned open run as its non-outcome and re-derives the
+     * schedule from the fired truth — start() runs it before the first beat. */
+    settleCrashOrphans(nowInput?: string | number | null): Promise<{ recovered: number }>;
     bindFire(fire: (job: Record<string, unknown>) => Promise<object>): void;
     /** PORCH-204: the bound delivery layer of record (the resolver runs after every run verdict). */
     readonly delivery: unknown;

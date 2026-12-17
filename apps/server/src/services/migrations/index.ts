@@ -1,6 +1,7 @@
 import type { MigrationStep } from "../migration.service.js";
 import { POST_TEXT_CONSOLIDATION_V1 } from "./caption-consolidation.migration.js";
 import { JOBS_ENGINE_CUTOVER_V2 } from "./jobs-engine-cutover.migration.js";
+import { JOBS_PHANTOM_REMEDIATION_V4 } from "./jobs-phantom-remediation.migration.js";
 import { JOBS_STRUCTURED_SCHEDULE_V3 } from "./jobs-structured-schedule.migration.js";
 
 /**
@@ -25,5 +26,11 @@ import { JOBS_STRUCTURED_SCHEDULE_V3 } from "./jobs-structured-schedule.migratio
  *       in place to the structured recurrence spec of record (field-by-
  *       field classes; wall-clock one-times; one-weekday weeklies), never
  *       a second collection.
+ * - v4  jobs-phantom-remediation — the in-flight verification-pass bugs'
+ *       data passenger (PORCH-241): every skipped-forward run carrying
+ *       the phantom signature (its firedAt inside a settled sibling's
+ *       fire-to-settle window) retires, the job's false missedAt clears,
+ *       and the consumed one-shot's stale past nextRunAt normalizes —
+ *       the genuinely-unfired misses the old law stamped honestly stay.
  */
-export const HUB_MIGRATIONS: MigrationStep[] = [POST_TEXT_CONSOLIDATION_V1, JOBS_ENGINE_CUTOVER_V2, JOBS_STRUCTURED_SCHEDULE_V3];
+export const HUB_MIGRATIONS: MigrationStep[] = [POST_TEXT_CONSOLIDATION_V1, JOBS_ENGINE_CUTOVER_V2, JOBS_STRUCTURED_SCHEDULE_V3, JOBS_PHANTOM_REMEDIATION_V4];
