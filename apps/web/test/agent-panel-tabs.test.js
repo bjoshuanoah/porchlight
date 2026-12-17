@@ -16,10 +16,13 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { panelTabOfProps, propsKeyOf, propsKeyOfTab } from "../src/agent-panel-tabs.js";
+import { routePathOf } from "../src/front-state.js";
 
 const webRoot = fileURLToPath(new URL("../", import.meta.url));
 const agentSource = await readFile(join(webRoot, "src/agent.jsx"), "utf8");
 const tabsSource = await readFile(join(webRoot, "src/agent-panel-tabs.js"), "utf8");
+const mainSource = await readFile(join(webRoot, "src/main.jsx"), "utf8");
+const frontStateSource = await readFile(join(webRoot, "src/front-state.js"), "utf8");
 
 test("porch-234 ac-1: the member's own tab selection survives the deep-link echo — the first click navigates (the reported projects-tab repro)", () => {
 	// The reported repro, expressed on the production decision code: the
@@ -77,4 +80,50 @@ test("porch-234 ac-3: the yield choreography is wired in the surface — the cli
 	// The helper is itself the truth of the derivation (no parallel copy).
 	assert.match(tabsSource, /if \(workspaceActive\) return "workspace";\s*if \(jobsActive\) return "jobs";\s*return "projects";/,
 		"the production derivation carries the deep-link seeds and the projects default");
+});
+
+/* ---- PORCH-234, Brian's Dec 17 follow-up (the query-dispatch defect): clicking the ---- */
+/* ---- conversations tab landed the timeline page with the URL string unchanged.       ---- */
+/* ---- PORCH-235 made the panel navigations carry the tracked reading position ---- */
+/* ---- (?session=&topic=) into the shared navigate, and navigate pushed that href ---- */
+/* ---- straight into setRoute — while bootRoute and popstate only ever feed the ---- */
+/* ---- route state pathname shapes. The dispatch's exact `route === "/agent"` ---- */
+/* ---- equality missed the query-ful state, nothing mounted the surface, and the ---- */
+/* ---- fall-through rendered the timeline page (the address string read the same). ---- */
+
+test("porch-234 follow-up: the routed state stays pathname-shaped — the conversations click's tracked query never reaches the dispatch", () => {
+	// The production helper: the tracked href keeps its query for the
+	// address bar, the routed state strip it.
+	const href = "/agent?session=conv-1&topic=top-9";
+	assert.equal(routePathOf(href), "/agent", "the route state of a tracked conversations landing is the bare /agent path");
+	assert.equal(href, "/agent?session=conv-1&topic=top-9", "the address href itself is untouched by the routing strip");
+	// The reported repro, expressed on the production decision code: with
+	// the query-ful href riding the navigate, the dispatch's exact
+	// `route === "/agent"` surface branch matches ONLY when the route
+	// state is pathname-shaped.
+	const dispatchedRoute = routePathOf(href);
+	assert.equal(dispatchedRoute === "/agent", true, "the surface's dispatch branch fires on the conversations landing (the timeline fall-through never runs)");
+	// Every panel tab's landing strips to its own dispatch path.
+	assert.equal(routePathOf("/agent/workspace?session=conv-1"), "/agent/workspace", "the workspace deep link dispatches on its path segment");
+	assert.equal(routePathOf("/agent/jobs?session=conv-1"), "/agent/jobs", "the jobs deep link dispatches on its path segment");
+	assert.equal(routePathOf("/agent/projects?session=conv-1"), "/agent/projects", "the projects deep link dispatches on its path segment");
+	assert.equal(routePathOf("/agent"), "/agent", "the plain path carries through unchanged");
+	assert.equal(routePathOf("/timeline"), "/timeline", "the timeline's own path carries through unchanged");
+	// Junk never writes: a non-string never becomes a router truth.
+	assert.equal(routePathOf(undefined), "", "junk input strips to no route (never a bogus dispatch)");
+});
+
+test("porch-234 follow-up: the shared navigate derives the route state through the ONE pathname-strip helper — the boot and popstate invariants hold", () => {
+	// navigate pushes the FULL tracked href (the address keeps the member's
+	// reading position) and derives the routed state + scroll key through
+	// the strip helper — route matching can never see the query again.
+	assert.match(mainSource, /const routeHref = routePathOf\(next\);\s*window\.history\.pushState\(\{\}, "", next\);\s*setRoute\(routeHref\);\s*restoreScroll\(routeHref\);/,
+		"the shared navigate keeps the address's tracked href but routes on the pathname shape");
+	// Every route-state writer stays pathname-shaped: boot derives through
+	// bootRoute (pathname in, pathname out — the pure tests carry it) and
+	// popstate re-derives through routeOf — the navigated state and the
+	// restored state can never disagree in shape.
+	assert.match(mainSource, /const pop = \(\) => \{\s*const next = routeOf\(\);\s*setRoute\(next\);/,
+		"popstate re-derives the routed state through routeOf (the pathname shape's other writer)");
+	assert.match(frontStateSource, /export function routePathOf\(href\) \{/, "the strip helper is the ONE production form (no duplicated ternary can drift)");
 });

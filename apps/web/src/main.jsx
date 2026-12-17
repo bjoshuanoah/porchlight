@@ -12,7 +12,7 @@ import { themeFor, tokenStyles, lightTokens, darkTokens } from "./theme.js";
 import { identityOf } from "./feed-filter.js";
 import { readStoredMode, writeStoredMode, resolveMode } from "./mode.js";
 // PORCH-055: the signed-out marker and boot routing for the device front state.
-import { bootRoute, readSignedOut, markSignedOut, clearSignedOut } from "./front-state.js";
+import { bootRoute, readSignedOut, markSignedOut, clearSignedOut, routePathOf } from "./front-state.js";
 import { fullName } from "./setup-state.js";
 import { request, loadFeeds, setUnauthorizedHandler, connectionForPostOrigin, markUnreachable } from "./api.js";
 import { cachedTimeline, hiddenPosts, hidePost, connectionsStorageKey, readConnections, readLocal, saveConnections, saveTimeline, unhidePost, writeLocal } from "./store.js";
@@ -482,9 +482,16 @@ function App() {
       return;
     }
     if (window.location.pathname !== next) scrollMemoryRef.current.note(window.location.pathname, window.scrollY);
+    // PORCH-234: the address carries the full tracked href (the query is
+    // the surface's own deep-link vocabulary — the reading position —
+    // written here and by the surface's replaceState tracker), but the
+    // route state stays pathname-shaped, exactly what bootRoute produced
+    // at boot and popstate re-derives: the dispatch's path matching never
+    // sees the query and never falls through to the timeline page.
+    const routeHref = routePathOf(next);
     window.history.pushState({}, "", next);
-    setRoute(next);
-    restoreScroll(next);
+    setRoute(routeHref);
+    restoreScroll(routeHref);
   }, [restoreScroll]);
   // PORCH-095: readiness ends the boot. PORCH-117 amends WHEN the app
   // announces it: boots that run a connect/session-open/first-fetch
