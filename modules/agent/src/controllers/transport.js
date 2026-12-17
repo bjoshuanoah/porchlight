@@ -86,6 +86,11 @@ const STATUS_BY_CODE = {
   E_TOOL_DEPENDENCY_UNKNOWN: 400,
   E_PROVISION_IN_FLIGHT: 409,
   E_PROVISION_UNAVAILABLE: 503,
+  // PORCH-252: the per-member local-network grant vocabulary — a malformed
+  // flip body is a 400 in plain language, and the seam being unwired is
+  // the 503 named state.
+  E_GRANT_BODY: 400,
+  E_GRANT_UNCONFIGURED: 503,
 };
 
 export function memberError(res, error) {

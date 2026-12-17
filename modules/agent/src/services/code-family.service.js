@@ -89,6 +89,21 @@ const RUN_FSIZE_LIMIT_BYTES = 512 * 1024 * 1024;
 export const JAIL_INSTALL_MARKER = "the code family's jail could not be installed on this run";
 
 /**
+ * The child-side refusal copy of record for the outbound confinement
+ * (PORCH-252): without the member's grant, executed code reaches NO
+ * network — the message names the owner as the fix path (the ac-1/family
+ * fix-path law, child-side twin of the egress guard's copy). With the
+ * grant, the child reaches the member's LOCAL network only: loopback and
+ * private/LAN ranges admit (the engine's local model host at 127.0.0.1 is
+ * the named motivating target), link-local and every public target refuse,
+ * and internet targets ride the hub's tools, never the child.
+ */
+export const PY_NET_REFUSAL_NO_GRANT =
+	"local network access is owner-managed — the hub's owner turns it on per member in the owner settings. Until then the jail refuses network access for this member by default (no grant held).";
+export const PY_NET_REFUSAL_LOCAL_ONLY =
+	"the code family's jail admits the member's local network only — loopback and private/LAN ranges (link-local refuses everywhere), while internet targets ride the hub's tools, never the jail's child";
+
+/**
  * The pip specifier's distribution name of record: the name part of a
  * plain specifier ("pandas==2.2.1" → "pandas"). Plain specifiers only —
  * the tool's validation already refused extras, flags, and paths.
@@ -135,6 +150,8 @@ export const RUN_CODE_PREAMBLE = [
 	"import json, os, resource, runpy, sys, sysconfig",
 	"",
 	`_JAIL = ${JSON.stringify(JAIL_INSTALL_MARKER)}`,
+	`_NET_REFUSAL_NO_GRANT = ${JSON.stringify(PY_NET_REFUSAL_NO_GRANT)}`,
+	`_NET_REFUSAL = ${JSON.stringify(PY_NET_REFUSAL_LOCAL_ONLY)}`,
 	"try:",
 	"    _config = json.loads(sys.argv[1])",
 	"    _args = sys.argv[sys.argv.index(\"--\") + 1:]",
@@ -172,7 +189,62 @@ export const RUN_CODE_PREAMBLE = [
 	"        return False",
 	"",
 	"    def _refuse(event, target):",
-	"        raise RuntimeError(\"That operation is refused inside the code family's jail — it would reach outside the family's world: the member's workspace, the agent's own venv, and nothing else. No network, no child processes, no native-code bypass, and no path beyond the jail. (\" + event + \": \" + str(target)[:200] + \")\")",
+	"        raise RuntimeError(\"That operation is refused inside the code family's jail — it would reach outside the family's world: the member's workspace, the agent's own venv, and nothing else. No child processes, no native-code bypass, and no path beyond the jail. (\" + event + \": \" + str(target)[:200] + \")\")",
+	"",
+	"    # PORCH-252: the outbound confinement composes with the per-member",
+	"    # local-network grant (the grant flag rides the allowlist argv token —",
+	"    # paths and a boolean, never a credential). No grant: executed code",
+	"    # reaches NO network, exactly as the standing jail law — the message",
+	"    # names the owner as the fix path. Grant: the child reaches the",
+	"    # member's LOCAL network only — loopback and private/LAN ranges admit",
+	"    # (the engine's local model host at 127.0.0.1 is the named motivating",
+	"    # target), link-local and every public target refuse, and internet",
+	"    # targets ride the hub's tools, never the child's own sockets.",
+	"    def _net_strings(obj, depth=0):",
+	"        if depth > 4:",
+	"            return",
+	"        if isinstance(obj, str):",
+	"            yield obj",
+	"        elif isinstance(obj, (bytes, bytearray)):",
+	"            try:",
+	"                yield bytes(obj).decode(\"ascii\")",
+	"            except Exception:",
+	"                pass",
+	"        elif isinstance(obj, (tuple, list)):",
+	"            for _item in obj:",
+	"                yield from _net_strings(_item, depth + 1)",
+	"",
+	"    def _admitted_ip(host):",
+	"        try:",
+	"            import ipaddress as _ipa",
+	"            _ip = _ipa.ip_address(host)",
+	"        except Exception:",
+	"            return None  # not an IP literal — a hostname or other string",
+	"        return bool(_ip.is_loopback or (_ip.is_private and not _ip.is_link_local))",
+	"",
+	"    def _refuse_net(event, target):",
+	"        raise RuntimeError(\"The code family's executed code cannot make that network call — \" + str(target)[:160] + \". \" + _NET_REFUSAL + \" (\" + event + \")\")",
+	"",
+	"    def _net_verdict(event, args):",
+	"        global _inside",
+	"        _strings = list(_net_strings(args))",
+	"        _ips = [(_s, _admitted_ip(_s)) for _s in _strings]",
+	"        for _s, _admitted in _ips:",
+	"            if _admitted is False:",
+	"                _refuse_net(event, \"a non-local target (\" + _s[:120] + \")\")",
+	"        for _host in [_s for _s, _admitted in _ips if _admitted is None]:",
+	"            _inside = True",
+	"            try:",
+	"                import socket as _sock",
+	"                _infos = _sock.getaddrinfo(_host, None)",
+	"            except Exception:",
+	"                _inside = False",
+	"                _refuse_net(event, \"the target did not resolve inside the member's local network (\" + _host[:120] + \")\")",
+	"            _inside = False",
+	"            for _info in _infos:",
+	"                if not _admitted_ip(_info[4][0]):",
+	"                    _refuse_net(event, \"the target resolved to a non-local address (\" + _host[:120] + \")\")",
+	"        return",
 	"",
 	"    def _hook(event, args):",
 	"        global _inside",
@@ -193,7 +265,10 @@ export const RUN_CODE_PREAMBLE = [
 	"                    _refuse(event, arg)",
 	"            return",
 	"        if event.startswith(\"socket.\"):",
-	"            _refuse(event, \"a network call\")",
+	"            if _config.get(\"localNetwork\"):",
+	"                _net_verdict(event, args)",
+	"                return",
+	"            _refuse(event, _NET_REFUSAL_NO_GRANT + \" (\" + event + \")\")",
 	"        if event in (\"os.system\", \"os.fork\", \"os.forkpty\", \"subprocess.Popen\") or event.startswith(\"os.exec\") or event.startswith(\"os.spawn\") or event.startswith(\"os.posix_spawn\"):",
 	"            _refuse(event, \"a child process\")",
 	"        if event == \"ctypes.dlopen\":",
@@ -287,6 +362,7 @@ export class CodeFamilyService {
 	#audit;
 	#agents;
 	#toolDepsRoot;
+	#localNetworkGrant;
 	#now;
 	#log;
 	#seams;
@@ -300,6 +376,7 @@ export class CodeFamilyService {
 	 *   audit: import("./audit.service.js").AgentAuditService,
 	 *   agents: import("./agents.service.js").MemberAgentService,
 	 *   toolDepsRoot: string | null,   // the hub home root: the tooldeps manifest + the Python runtime + the venv MACHINERY root; null while the hub home is unconfigured — the family refuses at use time (the reader/pdf/transcription convention)
+	 *   localNetworkGrant?: ((memberId: string) => Promise<boolean>) | null,   // PORCH-252: the per-member local-network grant read LIVE per run (the owner-governance grant class); absent seam = no member is granted (the ungranted default), never the admission
 	 *   now?: () => string,
 	 *   log?: (message: string) => void | null,
 	 *   seams?: {
@@ -307,7 +384,7 @@ export class CodeFamilyService {
 	 *   },
 	 * }} deps
 	 */
-	constructor({ workspace, egress, audit, agents, toolDepsRoot, now = () => new Date().toISOString(), log = null, seams = {} }) {
+	constructor({ workspace, egress, audit, agents, toolDepsRoot, localNetworkGrant = null, now = () => new Date().toISOString(), log = null, seams = {} } = {}) {
 		if (!workspace || typeof workspace.resolveJailed !== "function" || typeof workspace.memberRoot !== "function") {
 			throw new TypeError("CodeFamilyService: the workspace storage seam (the pair-2 jail) is required — run_code's scripts resolve only through it, nowhere else");
 		}
@@ -326,6 +403,9 @@ export class CodeFamilyService {
 			// constructor and the family refuses at use time, fail-closed.
 			throw new TypeError("CodeFamilyService: toolDepsRoot must be the hub home root (string) or null while unconfigured — never a blank or non-string root");
 		}
+		if (localNetworkGrant != null && typeof localNetworkGrant !== "function") {
+			throw new TypeError("CodeFamilyService: localNetworkGrant must be a (memberId) => Promise<boolean> seam (the per-member local-network grant, read live per run)");
+		}
 		if (typeof now !== "function") {
 			throw new TypeError("CodeFamilyService: a now() clock is required — every audit row carries its moment");
 		}
@@ -340,6 +420,7 @@ export class CodeFamilyService {
 		this.#audit = audit;
 		this.#agents = agents;
 		this.#toolDepsRoot = toolDepsRoot ?? null;
+		this.#localNetworkGrant = localNetworkGrant;
 		this.#now = now;
 		this.#log = log;
 		this.#seams = seams ?? {};
@@ -375,16 +456,34 @@ export class CodeFamilyService {
 	/**
 	 * The confinement allowlist of record for one run — the paths the
 	 * in-interpreter jail permits, handed to the preamble as one JSON argv
-	 * token (paths, not credentials).
+	 * token (paths, not credentials; PORCH-252 rides the same token: the
+	 * member's local-network grant state as a plain boolean, never a
+	 * credential, never an environment variable).
 	 */
-	runJailAllowlist({ workspaceRoot, venvDir, tmpDir }) {
+	runJailAllowlist({ workspaceRoot, venvDir, tmpDir, localNetwork = false }) {
 		return JSON.stringify({
 			// The system timezone data rides the read-only world of record (the
 			// interpreter's own locale/time facts — dateutil and zoneinfo
 			// resolve through them, PORCH-237); the paths are root-owned on
 			// the host, and the child holds no privileges to write there.
 			allow: [workspaceRoot, venvDir, pythonRuntimeDir(this.#toolDepsRoot), "/dev/null", "/dev/urandom", "/dev/zero", "/usr/share/zoneinfo", "/etc/localtime", tmpDir],
+			localNetwork: localNetwork === true,
 		});
+	}
+
+	/**
+	 * The per-member local-network grant, read LIVE per run (a flip applies
+	 * from the member's next run with no restart). An absent or failed seam
+	 * read refuses fail-closed: no grant is the ungranted default of every
+	 * member, never an admission the seam could not support.
+	 */
+	async #memberLocalNetwork(memberId) {
+		if (typeof this.#localNetworkGrant !== "function") return false;
+		try {
+			return (await this.#localNetworkGrant(String(memberId ?? ""))) === true;
+		} catch {
+			return false;
+		}
 	}
 
 	// ───────────────────── interpreter + venv provision ─────────────────────
@@ -523,7 +622,8 @@ export class CodeFamilyService {
 		const tmpDir = this.#runTmpDir(memberId);
 
 		const env = sweptEnvironment({ venvDir, workspaceRoot, toolDepsRoot: this.#toolDepsRoot, tmpDir });
-		const allowlist = this.runJailAllowlist({ workspaceRoot, venvDir, tmpDir });
+		const localNetwork = await this.#memberLocalNetwork(memberId);
+		const allowlist = this.runJailAllowlist({ workspaceRoot, venvDir, tmpDir, localNetwork });
 
 		let spawned;
 		try {
@@ -590,6 +690,12 @@ export class CodeFamilyService {
 				outcome,
 				exitCode: spawned.exitCode ?? null,
 				durationMs,
+				// PORCH-252: the per-execution row carries the local-target
+				// outcome — the confinement composition the run rode (the
+				// grant state resolved live at run time; "local-only" admits
+				// loopback + private/LAN, "none" is the standing no-network
+				// posture), never a claim the child's own traffic asserted.
+				localNetwork: { grant: localNetwork, posture: localNetwork ? "local-only" : "none" },
 				...(truncated ? { truncated } : {}),
 				...(ceiling ? { ceiling } : {}),
 				sessionId,

@@ -839,3 +839,33 @@ test("wire ac (PORCH-248): the drop rides the member-acting move route over the 
   assert.match(actionsSource, /moveWorkspaceFile: \(path, destination\) => request\(connection\(\), "agent\/me\/workspace\/move"/, "the drop's route is the member-acting move");
   assert.match(actionsSource, /"agent\/me\/workspace\/move"[\s\S]{0,80}method: "PUT"/, "the move rides PUT — the mutation verb the family's write routes carry");
 });
+
+/* ---- the PORCH-252 local-network control beside the workspace governance -- */
+
+test("pane ac (PORCH-252): the governance rows carry the per-member local-network control — default-off state line, the grant/revoke write, resolved attribution, never a DID", async () => {
+  const { AgentWorkspaceGovernance } = await workspaceSurface();
+  const html = renderToString(React.createElement(AgentWorkspaceGovernance, {
+    rows: [
+      { memberId: "m1", memberName: "Ada", usedBytes: 2048, quotaBytes: 10240, localNetwork: { granted: false, updatedAt: null, updatedByName: null } },
+      { memberId: "m2", memberName: "Grace", usedBytes: 0, quotaBytes: null, localNetwork: { granted: true, updatedAt: "2026-12-17T12:00:00.000Z", updatedByName: "Brian H." } },
+    ],
+  }));
+  assert.match(html, /data-testid="local-network-state"/, "each member's local-network state renders on its row");
+  // The ungranted member: the default-off state names the owner as the fix
+  // path; the granted member's row swaps to the revoke control (the two
+  // rows render one panel: Ada carries the Grant control, Grace Revoke).
+  assert.match(html, /data-testid="local-network-state">Off/);
+  assert.match(html, /the owner grants access/);
+  assert.match(html, /data-testid="local-network-grant"/);
+  assert.match(html, /data-testid="local-network-revoke"/);
+  // The granted member: the attribution renders resolved names and a
+  // timestamp (never a DID), and the Revoke control replaces the Grant one.
+  assert.ok(html.includes("Granted") && html.includes("Brian H."), "the grant state carries the owner's resolved name");
+  assert.match(html, /data-testid="local-network-revoke"/);
+});
+
+test("pure ac (PORCH-252): the local-network state line — plain default-off copy, grant attribution with timestamp, no DID fallbacks", async () => {
+	// The row renders names, never raw DIDs or DID-bearing fields.
+	assert.match(governanceSource, /localNetworkStateLine/);
+	assert.doesNotMatch(governanceSource, /row\.updatedBy(?!Name)|did:porch/);
+});

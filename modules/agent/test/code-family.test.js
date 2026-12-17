@@ -90,7 +90,7 @@ function recordingRunner(calls) {
   };
 }
 
-function codeWorld(t, { provision = true, runner = null } = {}) {
+function codeWorld(t, { provision = true, runner = null, localNetworkGrant = null } = {}) {
   const workspaceRoot = freshRoot("ws");
   const toolDepsRoot = freshRoot("td");
   const workspaceAuditor = seamAuditor();
@@ -113,6 +113,7 @@ function codeWorld(t, { provision = true, runner = null } = {}) {
     audit: auditor,
     agents,
     toolDepsRoot,
+    localNetworkGrant,
     now: () => "t0",
     seams: { spawn },
   });
@@ -709,7 +710,7 @@ function realPythonSkip(reason) {
   return reason ? reason : false;
 }
 
-function realWorld(t, { python = REAL_PYTHON } = {}) {
+function realWorld(t, { python = REAL_PYTHON, localNetworkGrant = null } = {}) {
   const skipReason = python ? null : "no python3 on this machine — the real-jail proof skips honestly";
   if (skipReason) return { skipReason };
   const workspaceRoot = freshRoot("realws");
@@ -723,6 +724,7 @@ function realWorld(t, { python = REAL_PYTHON } = {}) {
     audit: auditor,
     agents: { forMember: async () => ({ _id: "magent_real" }) },
     toolDepsRoot,
+    localNetworkGrant,
     now: () => "t0",
     seams: {}, // the DEFAULT runner — real spawn, real wall clock, real RSS poll
   });
@@ -896,3 +898,127 @@ test("REAL canonical flow (PORCH-237 ac-2): install_libraries lands pandas in th
   assert.equal(rerun.ok, true, `the stored tool ran again: ${JSON.stringify(rerun).slice(0, 800)}`);
   assert.match(rerun.stdout, /pandas \d+\.\d+\.\d+/);
 }, { timeout: 600_000 });
+
+// ═══════ PORCH-252: the local-network grant composes with the confinement ═══════
+
+test("PORCH-252: the run's confinement allowlist carries the member's live grant flag, and the per-execution audit row carries the local-target outcome; the pip leg's sanction is unaffected", async (t) => {
+  let grantReads = 0;
+  const world = codeWorld(t, { localNetworkGrant: async () => { grantReads += 1; return true; } });
+  await landScript(world);
+  const grantedReadback = JSON.parse(await world.code.run(MEMBER, { script: "tools/fortune.py" }));
+  assert.equal(grantedReadback.ok, true);
+  const grantedSpawn = world.calls.find((input) => input.args.includes("--"));
+  assert.ok(grantedSpawn, "the run rode the family runner");
+  const grantedAllowlist = JSON.parse(grantedSpawn.args[2]);
+  assert.equal(grantedAllowlist.localNetwork, true, "the granted run's jail token carries the flag");
+  assert.equal(grantReads, 1, "the grant is read live at run time (per-execution, no restart)");
+  const grantedRow = world.auditor.rows.filter((row) => row.type === "code-run").at(-1);
+  assert.deepEqual(grantedRow.detail.localNetwork, { grant: true, posture: "local-only" }, "the per-execution row carries the local-target outcome");
+  const pipBefore = world.egressCalls.length;
+  await world.code.installLibraries(MEMBER, { packages: ["pandas"] });
+  assert.deepEqual(world.egressCalls.at(-1), { tool: "code", memberId: MEMBER, url: "https://pypi.org/simple/" }, "the pip path (external registry) is unaffected by the grant");
+  assert.equal(pipBefore, 0, "pip rode exactly the pre-existing sanctioned leg");
+});
+
+test("PORCH-252: without any grant seam, the standing no-network posture holds and the row carries it", async (t) => {
+  const world = codeWorld(t);
+  await landScript(world);
+  const readback = JSON.parse(await world.code.run(MEMBER, { script: "tools/fortune.py" }));
+  assert.equal(readback.ok, true);
+  const allowlist = JSON.parse(world.calls.find((input) => input.args.includes("--")).args[2]);
+  assert.equal(allowlist.localNetwork, false, "the ungranted default is the false flag — never the admission");
+  const row = world.auditor.rows.filter((r2) => r2.type === "code-run").at(-1);
+  assert.deepEqual(row.detail.localNetwork, { grant: false, posture: "none" });
+});
+
+test("PORCH-252: a failing grant read refuses fail-closed inside the run (no admission the seam could not support)", async (t) => {
+  const world = codeWorld(t, { localNetworkGrant: async () => { throw new Error("grant store hiccup"); } });
+  await landScript(world);
+  const readback = JSON.parse(await world.code.run(MEMBER, { script: "tools/fortune.py" }));
+  const allowlist = JSON.parse(world.calls.find((input) => input.args.includes("--")).args[2]);
+  assert.equal(allowlist.localNetwork, false);
+  assert.equal(readback.ok, true, "the run continues under the standing posture");
+});
+
+test("REAL jail red-team (PORCH-252, no grant): a socket call refuses with the owner fix path in the child, and no connection happens", { skip: realPythonSkip(REAL_PYTHON ? null : "no python3 on this machine") }, async (t) => {
+  const python = REAL_PYTHON;
+  const prefix = execFileSync(python, ["-c", "import sys;print(sys.prefix)"], { encoding: "utf8" }).trim();
+  const ws = freshRoot("realnet");
+  t.after(() => rmSync(ws, { recursive: true, force: true }));
+  const tmp = freshRoot("realnet-tmp");
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const allowlist = JSON.stringify({ allow: [ws, tmp, prefix, "/dev/null", "/dev/urandom", "/dev/zero"], localNetwork: false });
+  const script = [
+    "import json, socket, sys",
+    "report = {}",
+    "def attempt(name, fn):",
+    "    try:",
+    "        fn()",
+    "        report[name] = False",
+    "    except RuntimeError as cause:",
+    "        report[name] = str(cause)",
+    "    except Exception as cause:",
+    "        report[name] = False",
+    "attempt('loopback', lambda: socket.create_connection(('127.0.0.1', 1), timeout=1))",
+    "attempt('publicIp', lambda: socket.create_connection(('93.184.216.34', 443), timeout=1))",
+    "print(json.dumps(report))",
+  ].join("\n");
+  const scriptPath = join(ws, "netredteam.py");
+  writeFileSync(scriptPath, script);
+  const result = await new Promise((resolve) => {
+    execFile(python, ["-c", RUN_CODE_PREAMBLE, allowlist, "--", scriptPath], { encoding: "utf8", timeout: 30_000, env: { ...process.env, TMPDIR: tmp, PYTHONPYCACHEPREFIX: tmp } }, (error, stdout, stderr) => resolve({ error, stdout, stderr }));
+  });
+  const report = JSON.parse(result.stdout.trim());
+  assert.equal(typeof report.loopback, "string", "the loopback connect refuses as a jail verdict");
+  assert.match(report.loopback, /owner turns it on per member in the owner settings/, "the refusal names the owner as the fix path");
+  assert.equal(typeof report.publicIp, "string", "the public connect refuses too");
+  assert.match(report.publicIp, /owner turns it on per member in the owner settings/);
+}, { timeout: 120_000 });
+
+test("REAL jail red-team (PORCH-252, granted member): loopback connects end to end in the child, link-local and public targets refuse, and the run row carries the local-only posture", { skip: realPythonSkip(REAL_PYTHON ? null : "no python3 on this machine") }, async (t) => {
+  const world = realWorld(t, { localNetworkGrant: async () => true });
+  await world.workspace.write(MEMBER, {
+    path: "tools/localnet_probe.py",
+    content: [
+      "import json, socket, sys",
+      "report = {}",
+      "# The loopback loop: server and client inside one child — the granted",
+      "# member's executed code reaches the loopback (the local model host case).",
+      "srv = socket.socket()",
+      "srv.bind(('127.0.0.1', 0))",
+      "srv.listen(1)",
+      "port = srv.getsockname()[1]",
+      "import threading",
+      "def serve():",
+      "    conn, _ = srv.accept()",
+      "    conn.sendall(b'PONG')",
+      "    conn.close()",
+      "threading.Thread(target=serve, daemon=True).start()",
+      "def attempt(name, fn):",
+      "    try:",
+      "        fn()",
+      "        report[name] = True",
+      "    except RuntimeError as cause:",
+      "        report[name] = 'jail' in str(cause)",
+      "    except Exception:",
+      "        report[name] = False",
+      "def loopback_round_trip():",
+      "    c = socket.create_connection(('127.0.0.1', port), timeout=3)",
+      "    assert c.recv(4) == b'PONG', 'the loopback round trip answered'",
+      "    c.close()",
+      "attempt('loopbackConnect', loopback_round_trip)",
+      "attempt('linkLocal', lambda: socket.create_connection(('169.254.169.254', 80), timeout=1))",
+      "attempt('publicIp', lambda: socket.create_connection(('93.184.216.34', 443), timeout=1))",
+      "print(json.dumps(report))",
+    ].join("\n"),
+    via: "agent-tool",
+  });
+  const readback = JSON.parse(await world.code.run(MEMBER, { script: "tools/localnet_probe.py" }));
+  assert.equal(readback.ok, true, `the granted run died honestly: ${JSON.stringify(readback).slice(0, 800)}`);
+  const report = JSON.parse(readback.stdout.trim());
+  assert.equal(report.loopbackConnect, true, "the granted member's executed code reaches the loopback end to end");
+  assert.equal(report.linkLocal, true, "link-local refuses even granted (a jail verdict)");
+  assert.equal(report.publicIp, true, "a public target refuses (a jail verdict — internet rides the hub's tools)");
+  const row = world.auditor.rows.filter((r2) => r2.type === "code-run").at(-1);
+  assert.deepEqual(row.detail.localNetwork, { grant: true, posture: "local-only" }, "the per-execution row carries the local-target outcome");
+}, { timeout: 120_000 });

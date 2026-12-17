@@ -2705,6 +2705,24 @@ export function Agent({ data = null, actions, scope = "all" }) {
     }
   };
 
+  // PORCH-252: the owner's per-member local-network flip — the grant or
+  // revoke rides the one governance write, the state of record re-reads
+  // live (the row's attribution line names the acting owner), and the
+  // refusal copy of the member's agent follows from the member's next call.
+  const setMemberLocalNetwork = async (row, granted) => {
+    setAdminBusy(true);
+    setWorkspaceGovernanceError("");
+    try {
+      await actions.setLocalNetworkGrant(row.memberId, granted);
+      await reloadWorkspaceGovernance();
+    } catch (failure) {
+      setWorkspaceGovernanceError(messageOf(failure));
+      await reloadWorkspaceGovernance();
+    } finally {
+      setAdminBusy(false);
+    }
+  };
+
   useEffect(() => {
     let stale = false;
     void (async () => {
@@ -3047,6 +3065,7 @@ export function Agent({ data = null, actions, scope = "all" }) {
             busy={adminBusy}
             onRefresh={reloadWorkspaceGovernance}
             onSetQuota={(row, quotaBytes) => void setMemberWorkspaceQuota(row, quotaBytes)}
+            onSetLocalNetwork={(row, granted) => void setMemberLocalNetwork(row, granted)}
           />
           <MyAgentCard
             agentName={model?.agent?.name ?? null}
