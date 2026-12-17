@@ -7,6 +7,7 @@
  * that rides the ONE assignment path.
  */
 import { delegate, memberError } from "./transport.js";
+import { WORKSPACE_SERVING_COOKIE } from "../services/workspace-member.service.js";
 
 
 export class MemberController {
@@ -360,6 +361,87 @@ export class MemberController {
     res.setHeader("Content-Disposition", `${view ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(name ?? "file")}`);
     res.setHeader("Cache-Control", "no-store");
     res.send(bytes);
+  };
+
+  /** POST /me/workspace/html-link {path} — the html view-click of record (PORCH-240): the bearer session resolves the member, the page resolves through the SAME jailed serving seam, the html family alone composes a link, and ONE member-bound serving grant mints. The reply carries the member-scoped URL the member's own browser opens in a new tab plus the HttpOnly serving-scope cookie (the ambient credential the session-authenticated same-origin family rides). The grant binds the verified member only — no caller-supplied identity, no audience field, no share-grant surface exists (the V1 law). */
+  workspaceHtmlLink = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#memberDid(req);
+      const body = typeof req.body === "object" && req.body !== null ? req.body : {};
+      if (!this.workspace || typeof this.workspace.htmlLink !== "function") {
+        const error = new Error("The workspace surface is not wired on this hub.");
+        error.code = "E_STORE_NOT_CONFIGURED";
+        throw error;
+      }
+      const link = this.workspace.htmlLink(did, body.path);
+      res.setHeader(
+        "Set-Cookie",
+        `${link.cookie.name}=${link.cookie.value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${link.cookie.maxAgeSeconds}`,
+      );
+      return { url: link.url };
+    });
+  };
+
+  /**
+   * GET * — the virtual-directory serving family (PORCH-240, origin-root
+   * mount, module-owned router): the served page rides its workspace path
+   * under the member-scoped serving family, so the browser resolves the
+   * page's sibling, parent-directory, child-directory, and from-root
+   * references natively against the document's URL base — the browser's own
+   * resolution, no resolver built. The grant cookie is the family's session
+   * credential: no grant, unknown, or expired is the anonymous refusal
+   * (401, never a serve); the grant resolves to ONE member and the path
+   * re-resolves through the jail against THAT member's own root every
+   * fetch (a second member's grant reaches only their own workspace — the
+   * forged cross-member reference resolves nothing). An escape refuses at
+   * the jail (400), a missing reference answers the family's not-found
+   * (404). Claim rules ride the router transport: the hub-reserved
+   * prefixes and extension-less paths are never claimed (the SPA's surface
+   * lives there).
+   */
+  workspaceVirtualFile = async (req, res) => {
+    const cookieHeader = typeof req.headers?.cookie === "string" ? req.headers.cookie : "";
+    const tokenPair = cookieHeader.split(";").map((part) => part.trim()).find((part) => part.startsWith(`${WORKSPACE_SERVING_COOKIE}=`));
+    let grantToken = null;
+    if (tokenPair) {
+      const raw = tokenPair.slice(WORKSPACE_SERVING_COOKIE.length + 1);
+      try {
+        grantToken = decodeURIComponent(raw);
+      } catch {
+        grantToken = raw;
+      }
+    }
+    const grant = this.workspace?.resolveServingGrant?.(grantToken);
+    if (!grant) {
+      const error = new Error("Your workspace pages open only for you — sign in and open the page from your workspace.");
+      error.code = "E_MUST_SIGN_IN";
+      return memberError(res, error);
+    }
+    try {
+      // req.path rides percent-encoded; the browser's own resolution decoded
+      // each reference against the document's URL base. One segment decode
+      // recovers the workspace path — anything still carrying encoded
+      // dot-segment material refuses exactly as the raw shape would (the
+      // jail re-checks both variants).
+      const path = req.path.split("/").map((segment) => {
+        try {
+          return decodeURIComponent(segment);
+        } catch {
+          return segment;
+        }
+      }).join("/").replace(/^\/+/, "");
+      const served = this.workspace.fileForServing(grant, path);
+      const mime = served.mime || "application/octet-stream";
+      const name = (served.row?.path ?? "").split("/").pop() ?? "file";
+      res.status(200);
+      res.setHeader("Content-Type", mime.startsWith("text/") ? `${mime}; charset=utf-8` : mime);
+      res.setHeader("Content-Length", String(served.bytes.byteLength));
+      res.setHeader("Content-Disposition", `inline; filename*=UTF-8''${encodeURIComponent(name)}`);
+      res.setHeader("Cache-Control", "no-store");
+      return res.send(served.bytes);
+    } catch (error) {
+      return memberError(res, error);
+    }
   };
 
   // ─────────────────────── PORCH-212: the member projects ───────────────────────

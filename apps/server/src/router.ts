@@ -236,11 +236,14 @@ export interface OgTagSet {
  * module routers so bootstrap progress is recorded without any module
  * depending on the system layer.
  */
-export function createServerRouter(options: ServerOptions): { api: Router; wellKnown: Router | null; realtime: unknown; ogTags: ((path: string) => Promise<OgTagSet | null>) | null; agentChat: AgentChatGatewayOptions | null; jobsChat: JobsChatGatewayOptions | null; workspaceChat: WorkspaceChatGatewayOptions | null; jobsScheduler: { start: () => void; stop: () => void } | null; heartbeatScheduler: { start: () => void; stop: () => void } | null; agentToolProvisionService: ExpressWithRealtime["agentToolProvisionService"]; bootTooldepsEnsure: ExpressWithRealtime["bootTooldepsEnsure"] } {
+export function createServerRouter(options: ServerOptions): { api: Router; wellKnown: Router | null; realtime: unknown; ogTags: ((path: string) => Promise<OgTagSet | null>) | null; agentChat: AgentChatGatewayOptions | null; jobsChat: JobsChatGatewayOptions | null; workspaceChat: WorkspaceChatGatewayOptions | null; workspaceServing: Router | null; jobsScheduler: { start: () => void; stop: () => void } | null; heartbeatScheduler: { start: () => void; stop: () => void } | null; agentToolProvisionService: ExpressWithRealtime["agentToolProvisionService"]; bootTooldepsEnsure: ExpressWithRealtime["bootTooldepsEnsure"] } {
   const router: Router = Router();
   // PORCH-170: the assembled home module reference the front door's
   // machine-local engine connect route reads (null when home serving is off).
   let assembledHomeRef: HomeModule | null = null;
+  // PORCH-240: the workspace virtual directory's origin-root serving family —
+  // assigned where the agent module assembles (null when no module assembles).
+  let workspaceServing: Router | null = null;
   // Auth-scoped JSON is never cacheable: a browser-conditional revalidation
   // (304) carries no body, and a member's cached read would otherwise
   // silently degrade to empty on every revisit.
@@ -1210,6 +1213,11 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
     // scheduler over the agent entities — never a jobs component).
     heartbeatScheduler = agentModule.heartbeatScheduler;
     router.use("/agent", agentModule.api);
+    // PORCH-240: the workspace virtual directory's origin-root serving
+    // family — the member-scoped html serving the app factory mounts last
+    // (after every hub surface and the SPA's own mounts, so nothing of the
+    // hub's own namespace is ever claimed).
+    workspaceServing = agentModule.workspaceServingRouter ?? null;
     // PORCH-140: the overwatch REST plane mounts under the hub's JSON /api
     // prefix riding the SAME identity+home perimeter — the bearer token
     // resolves a did through the assembled identity plane, and the homeId
@@ -1381,6 +1389,10 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
     // family and the workspace channel registry) — the boot hands it to
     // the gateway beside the conversation/jobs seams.
     workspaceChat,
+    // PORCH-240: the workspace virtual directory's origin-root serving
+    // family (the member-scoped html + reference serving) — mounted last
+    // by the app factory.
+    workspaceServing,
     // PORCH-201: the jobs machine of record (the ONE engine — the boot
     // starts it after wiring, the graceful shutdown stops it).
     jobsScheduler,
@@ -1583,6 +1595,16 @@ export function createServer(options: ServerOptions) {
       return next(error as Error);
     }
   });
+  // PORCH-240: the workspace virtual directory mounts LAST — the member's
+  // agent-made pages render live at their workspace path (session-scoped by
+  // the serving grant), so the browser resolves a page's references
+  // natively through the member-scoped family. The mount comes after every
+  // hub surface and the SPA's own handlers, so the hub's namespace is never
+  // claimed; the router itself never claims reserved prefixes or
+  // extension-less paths.
+  if (routers.workspaceServing) {
+    app.use("/", routers.workspaceServing);
+  }
   return app;
 }
 

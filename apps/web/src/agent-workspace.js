@@ -83,6 +83,16 @@ export function fileIconKindOf(entry) {
   return "file";
 }
 
+/** The html family of record (PORCH-240): the served-live family — a page
+ * the member's own browser renders in a new tab at its member-scoped URL
+ * with its references resolving natively (never a blob source dump). */
+export function isHtmlFamilyOf(entry) {
+  const mime = typeof entry?.mime === "string" ? entry.mime : "";
+  if (mime === "text/html") return true;
+  const name = typeof entry?.rawName === "string" ? entry.rawName : (typeof entry?.path === "string" ? entry.path.split("/").at(-1) ?? "" : "");
+  return /\.(html|htm)$/i.test(name);
+}
+
 /** One entry normalized from the tree read (GET /agent/me/workspace/tree):
  * the server's own projection fields only — nothing invented; rows
  * without a renderable path are dropped, never guessed into shape. */

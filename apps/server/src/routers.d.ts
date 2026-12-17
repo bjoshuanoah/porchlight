@@ -1015,6 +1015,8 @@ declare module "@porchlight/agent" {
   /** The assembled agent module's services of record (the named contract the consumers import). */
   export interface AgentModuleServices {
     api: import("express").Router;
+    /** PORCH-240: the workspace virtual directory's origin-root serving family (the member-scoped html + reference serving). */
+    workspaceServingRouter: import("express").Router;
     controllers: unknown;
     profileService: unknown;
     assignmentService: {

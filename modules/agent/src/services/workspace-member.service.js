@@ -27,6 +27,7 @@
 import { formatOf, parseWorkspaceFile, WorkspaceParseError, WORKSPACE_FILE_LIMIT_BYTES } from "../services/workspace-parse.js";
 import { fail } from "./errors.js";
 import { mimeOfPath } from "./workspace.service.js";
+import { randomBytes } from "node:crypto";
 
 /** The plain-language guidance per media kind the hand-off and the intake
  * turn note both read (one source beside the kind of record). */
@@ -37,7 +38,26 @@ export function mediaKindGuidance(kind) {
   return "The file lives in the member's workspace.";
 }
 
+/**
+ * The member-scoped html-serving grant machinery (PORCH-240): the ambient
+ * session credential the served page's browser rides. The member's click
+ * (a bearer-authenticated call) mints ONE grant bound to the verified
+ * member; the serving family resolves every request's grant to a member
+ * and serves only that member's own root (the member scoping is the
+ * grant→did resolve, never URL state, never a path segment).
+ */
+export const WORKSPACE_SERVING_COOKIE = "porchlight_workspace_view";
+/** The grant's lifetime — renewed on every html click. */
+export const WORKSPACE_SERVING_TTL_MS = 24 * 60 * 60 * 1000;
+
+/** The html family of record (the served-live family): text/html by mime. */
+export function htmlFamilyOf(mime = "") {
+	return mime === "text/html";
+}
+
 export class MemberWorkspaceService {
+  #grants = new Map();
+
   /**
    * @param {{
    *   workspace: import("./workspace.service.js").WorkspaceService,
@@ -365,5 +385,56 @@ export class MemberWorkspaceService {
   fileForServing(did, path) {
     const { bytes, row } = this.workspace.read(did, path);
     return { bytes, mime: row.mime ?? mimeOfPath(row.path), row };
+  }
+
+  /**
+   * The html view-link of record (PORCH-240, the member's click): the file
+   * resolves through the JAILED serving seam first (an escape refuses, a
+   * missing file answers the family's not-found), the html family alone
+   * composes the link, and ONE serving grant mints — bound to the verified
+   * member the bearer session resolved, never to a caller-supplied
+   * identity (a member grants nobody: the no-share-grant law carries).
+   *
+   * @returns {{ url: string, cookie: { name: string, value: string, maxAgeSeconds: number } }}
+   */
+  htmlLink(did, path) {
+    if (typeof path !== "string" || path.trim().length === 0) {
+      return fail("E_VALIDATION", "Name the workspace page to open.");
+    }
+    const served = this.fileForServing(did, path);
+    if (!htmlFamilyOf(served.mime)) {
+      return fail("E_VALIDATION", `“${served.row.path}” is not an html page — only the html family renders live in a new tab.`);
+    }
+    const token = randomBytes(24).toString("hex");
+    this.#pruneGrants();
+    this.#grants.set(token, { did, expiresAt: Date.now() + WORKSPACE_SERVING_TTL_MS });
+    return {
+      url: `/${served.row.path.split("/").map(encodeURIComponent).join("/")}`,
+      cookie: { name: WORKSPACE_SERVING_COOKIE, value: token, maxAgeSeconds: Math.round(WORKSPACE_SERVING_TTL_MS / 1000) },
+    };
+  }
+
+  /**
+   * The serving grant's member resolve: the token a served page's browser
+   * carries resolves to the ONE member it was minted for — unknown, expired,
+   * or absent grants resolve nothing (the family's anonymous refusal class,
+   * never an unauthenticated serve).
+   */
+  resolveServingGrant(token) {
+    if (typeof token !== "string" || token.length === 0) return null;
+    const grant = this.#grants.get(token);
+    if (!grant) return null;
+    if (Date.now() > grant.expiresAt) {
+      this.#grants.delete(token);
+      return null;
+    }
+    return grant.did;
+  }
+
+  #pruneGrants() {
+    const now = Date.now();
+    for (const [token, grant] of this.#grants) {
+      if (now > grant.expiresAt) this.#grants.delete(token);
+    }
   }
 }

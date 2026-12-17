@@ -177,6 +177,14 @@ export function createAgentActions({ active } = {}) {
       connection(),
       `agent/me/workspace/file?path=${enc(path)}&mode=${mode === "download" ? "download" : "view"}`,
     ),
+    // PORCH-240: the html view-click of record — the bearer session mints
+    // the member-bound serving grant (the reply's cookie carries it) and
+    // returns the member-scoped URL the member's browser opens in a new
+    // tab; the page and its references ride the same origin-root serving
+    // family, member-scoped.
+    workspaceHtmlLink: (path) => request(connection(), "agent/me/workspace/html-link", {
+      method: "POST", body: JSON.stringify({ path }),
+    }),
 
     // The owner workspace governance: the per-member numbers of record and
     // the ONE quota write (positive bytes or a clear with null).
