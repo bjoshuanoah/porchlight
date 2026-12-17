@@ -8,6 +8,10 @@
 // pill under the conversations rows' titles; machine parity asserts ride
 // the mockup of record. The pure surfaces bundle with esbuild and render
 // with react-dom/server (the agent-chrome.test.js pattern).
+// PORCH-231: the panel amendment of record (the Dec 16 live-use round) —
+// General (the unfiled group) expands by default on every entry; project
+// sections keep the shipped minimize-by-default law with the active
+// conversation's section opening alongside.
 
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
@@ -95,7 +99,7 @@ test("ac-1: each project renders as a section with its ... menu, compact clickab
     loading: false, error: "", busy: null,
     onCreate: () => {}, onMoveConversation: () => {}, onOpenConversation: () => {},
     onStartConversation: () => {}, onReload: () => {}, onFileAction: () => {},
-    // Sections minimize by default now; the anatomy asserts ride the
+    // Project sections minimize by default; the anatomy asserts ride the
     // controlled expansion (both sections open for this render).
     expandedIds: ["memberproject_1", "general"],
   }));
@@ -215,7 +219,7 @@ test("ac-4: the member drags conversations to projects (and to General); every r
 
 /* ---- the Dec 16 live-use follow-ups (Brian's four asks) -------------------- */
 
-test("follow-ups: sections minimize by default; the active conversation's section opens with its row highlighted; collapsed sections carry no body", async () => {
+test("PORCH-231: General expands by default on every entry — rows, browser, and the + conversation CTA visible without a toggle; project sections keep the shipped minimize-by-default law with the active conversation's section opening alongside", async () => {
   const { ProjectsPanel } = await projectsSurface();
   const props = {
     projects: [{ id: "memberproject_1", name: "Lakeside reno", conversations: [{ id: "s1", label: "Deck quote" }, { id: "s2", label: null }] }],
@@ -224,27 +228,68 @@ test("follow-ups: sections minimize by default; the active conversation's sectio
     onCreate: () => {}, onMoveConversation: () => {}, onOpenConversation: () => {},
     onStartConversation: () => {}, onReload: () => {}, onFileAction: () => {},
   };
-  // Minimized by default: nothing open — no rows, no browsers, no CTAs —
-  // but the collapse toggles (the headers) all render.
+  // Fresh entry, nothing active: General ships OPEN — its row, its
+  // browser, and its top "+ conversation" CTA render without any toggle —
+  // while Lakeside keeps the shipped minimize-by-default law ("Projects
+  // should be minimized by default", the PORCH-222 follow-up intact).
   const closed = renderToString(React.createElement(ProjectsPanel, props));
-  assert.ok(!closed.includes('data-testid="projects-conversation-row"'), "sections minimize by default — no conversation rows render closed");
-  assert.ok(!closed.includes('data-testid="projects-folder-row"'), "the browsers ride inside their sections (nothing renders closed)");
-  assert.ok(!closed.includes("projects-add-cta"), "the + conversation CTAs live in their sections' bodies");
-  assert.match(closed, /data-testid="projects-project-toggle"/, "the project header renders (the collapse toggle)");
+  const projectSlice = closed.slice(closed.indexOf('project-id="memberproject_1"'), closed.indexOf('project-id="general"'));
+  assert.ok(!projectSlice.includes("data-conversation-id="), "the project section minimizes by default — no rows render closed");
+  assert.ok(!projectSlice.includes('data-testid="projects-project-add-cta"'), "the project's + conversation CTA stays inside its body");
+  assert.ok(!projectSlice.includes('data-testid="projects-project-browser"'), "the project's browser stays inside its body");
+  assert.ok(closed.includes('data-conversation-id="s3"'), "General expands by default — the unfiled rows render without a toggle");
+  assert.ok(closed.includes('data-testid="projects-unfiled-add-cta"'), "General's + conversation CTA is visible without a toggle");
+  assert.ok(closed.includes('data-testid="projects-unfiled-browser"'), "General's browser renders open beneath its rows");
+  assert.ok(closed.includes("library.png"), "the unfiled mirror bucket rides the open General browser");
+  assert.match(closed, /data-testid="projects-project-toggle"/, "the project header still renders (the collapse toggle)");
   assert.match(closed, /data-testid="projects-unfiled-toggle"/, "the General header renders (the same collapse anatomy)");
-  // The active conversation opens with the member: its section expanded,
-  // its row carrying the highlight of record, the others still minimized.
-  const active = renderToString(React.createElement(ProjectsPanel, { ...props, activeId: "s3" }));
-  const rowAt = active.indexOf('data-conversation-id="s3"');
+  // The active conversation's section opens ALONGSIDE General (worked in
+  // Lakeside: both sections open; the row highlight rides the active id).
+  const filed = renderToString(React.createElement(ProjectsPanel, { ...props, activeId: "s1" }));
+  assert.ok(filed.includes('data-conversation-id="s1"'), "the active conversation's project section opens with it");
+  assert.ok(filed.includes('data-conversation-id="s3"'), "General stays open alongside the active project section");
+  const at = filed.indexOf('data-conversation-id="s1"');
+  assert.match(filed.slice(at - 400, at + 200), /data-active="true"/, "the active row carries the highlight of record");
+  // The active conversation lives in General: General IS the open section
+  // (Lakeside stays minimized; the highlight rides the active row).
+  const unfiledActive = renderToString(React.createElement(ProjectsPanel, { ...props, activeId: "s3" }));
+  const unfiledSlice = unfiledActive.slice(unfiledActive.indexOf('project-id="memberproject_1"'), unfiledActive.indexOf('project-id="general"'));
+  assert.ok(!unfiledSlice.includes("data-conversation-id="), "working in General stays the one open section — Lakeside remains minimized");
+  const rowAt = unfiledActive.indexOf('data-conversation-id="s3"');
   assert.ok(rowAt > -1, "the active conversation's section opens with it (General unfiled, so its row renders)");
-  const rowTag = active.slice(rowAt - 400, rowAt + 200);
+  const rowTag = unfiledActive.slice(rowAt - 400, rowAt + 200);
   assert.match(rowTag, /data-active="true"/, "the open conversation's row carries the highlight of record");
   assert.match(rowTag, /aria-current="true"/, "the highlight is the row's current affordance (aria-current), never a control");
-  assert.ok(!active.slice(0, rowAt).includes('data-conversation-id="s1"') && !active.slice(0, rowAt).includes('data-conversation-id="s2"'),
-    "no other section opened with it (Lakeside stays minimized)");
   // The highlight rides the surface's own open conversation — no invented id.
   assert.match(projectsSource, /active=\{row\.id === activeId\}/, "the highlight resolves from the panel's activeId prop");
   assert.match(agentSource, /activeId: conversation\?\.sessionId \?\? null/, "the surface wires the open conversation's real session id");
+  // The default is the helper's law — seeded, never a toggle-open trick.
+  assert.match(projectsSource, /function defaultExpanded\(activeSectionKey\)/, "the default expansion is one helper (General always, the active section alongside)");
+  // Surface-entry evidence (both forms ride this one panel content): a
+  // fresh open of the agent surface — the projects panel is the default
+  // active panel on entry (desktop slot; the mobile drawer opens the
+  // same content) — renders General expanded through the real surface
+  // wiring: its rows and CTA visible without any toggle, Lakeside closed.
+  const { AgentChatSurface } = await projectsSurface();
+  const entry = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: conversationWith(null), topics: [], streamState: STREAM,
+    projects: {
+      rows: [{ id: "memberproject_1", name: "Lakeside reno", conversations: [{ id: "s1", label: "Deck quote" }] }],
+      conversations: [{ id: "s1", label: "Deck quote" }, { id: "s3", label: "What can you actually do" }],
+      mirror: MIRROR, loading: false, error: "", busy: null,
+      onCreate: () => {}, onMoveConversation: () => {}, onOpenConversation: () => {},
+      onStartConversation: () => {}, onReload: () => {}, onFileAction: () => {},
+    },
+    conversations: [{ id: "s1", label: "Deck quote" }, { id: "s3", label: "What can you actually do" }],
+    onSend: () => {}, onExit: () => {}, onPanelSelect: () => {},
+  }));
+  const panelAt = entry.indexOf('data-testid="panel-content-projects"');
+  assert.ok(panelAt > -1, "the projects panel is the default active panel on entry");
+  const panelHtml = entry.slice(panelAt);
+  const entrySlice = panelHtml.slice(panelHtml.indexOf('project-id="memberproject_1"'), panelHtml.indexOf('project-id="general"'));
+  assert.ok(!entrySlice.includes("data-conversation-id="), "on entry through the surface, project sections stay minimized");
+  assert.ok(panelHtml.includes('data-conversation-id="s3"') && panelHtml.includes('data-testid="projects-unfiled-add-cta"'),
+    "on entry through the surface, General renders expanded — its rows and the + conversation CTA visible without a toggle");
 });
 
 test("follow-ups: + conversation rides the bottom of each project section and the top of General; both start a new conversation through the audited flow", async () => {

@@ -1653,7 +1653,10 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
     busy: projectsBusy,
     // PORCH-222 (Brian, Dec 16, live use): the open conversation's id —
     // the projects tab highlights its row wherever it lives in the panel,
-    // and its section is the one that opens while the others minimize.
+    // and its section opens alongside it (project sections minimize by
+    // default, the shipped law). PORCH-231 (the Dec 16 amendment, live
+    // use: "On the projects tab, 'General' should not be minimized by
+    // default"): the unfiled group opens unconditionally on every entry.
     activeId: conversation?.sessionId ?? null,
     onCreate: (name) => createProjectRow(name),
     onMoveConversation: (conversationId, projectId) => void moveProjectConversation(conversationId, projectId),
