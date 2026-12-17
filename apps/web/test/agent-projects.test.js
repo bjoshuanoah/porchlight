@@ -1,17 +1,24 @@
-// PORCH-222: the combined projects + workspace reshape (the Dec 16
-// amendment, pair 1) — the projects panel as the promoted MAIN tab: each
-// project a section carrying its name + "..." menu, compact clickable
-// conversation rows, and its workspace folder-tree browser; the unfiled
-// group (General) with the same anatomy; the membership re-file riding
-// ONE audited move (drag, kebab, picker, and the agent's self-management
-// alike); the current-context indicator in the chat header; the project
-// pill under the conversations rows' titles; machine parity asserts ride
-// the mockup of record. The pure surfaces bundle with esbuild and render
-// with react-dom/server (the agent-chrome.test.js pattern).
+// PORCH-222: the projects panel reshape (the Dec 16 amendment, pair 1) —
+// the projects panel as the promoted MAIN tab: each project a section
+// carrying its name + "..." menu and its compact clickable conversation
+// rows; the unfiled group (General) with the same anatomy; the membership
+// re-file riding ONE audited move (drag, kebab, picker, and the agent's
+// self-management alike); the current-context indicator in the chat
+// header; the project pill under the conversations rows' titles; machine
+// parity asserts ride the mockup of record.
 // PORCH-231: the panel amendment of record (the Dec 16 live-use round) —
 // General (the unfiled group) expands by default on every entry; project
 // sections keep the shipped minimize-by-default law with the active
 // conversation's section opening alongside.
+// PORCH-232: the panel reversal of record (Brian, Dec 16, live use:
+// "workspace items don't belong in the project view; they already have
+// their own section in workspace") — the per-project workspace browsers
+// (and the General browser) left the panel; the workspace tab is the
+// workspace browsing surface of record. The tests pin the exclusion both
+// ways: no workspace render anywhere in the panel (DOM sweep + source
+// pin), and the mirror wiring rides only the workspace tab's browser.
+// The pure surfaces bundle with esbuild and render with react-dom/server
+// (the agent-chrome.test.js pattern).
 
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
@@ -61,21 +68,6 @@ async function projectsSurface() {
 const AGENT = { agentId: "member-agent_1", name: "Pemberton" };
 const STREAM = { connected: true, established: true, attempts: 0 };
 
-/** The mirror shape of record (GET /agent/me/workspace/mirror): files
- * grouped under their projects with their real workspace paths, the ONE
- * unfiled bucket beneath. */
-const MIRROR = {
-  projects: [
-    { id: "memberproject_1", name: "Lakeside reno", files: [
-      { path: "notes/project-notes.md", name: "project-notes.md", size: 100, at: "2026-12-16T10:00:00.000Z", sessionLabel: "Deck quote" },
-      { path: "notes/images/circle-cross.png", name: "circle-cross.png", size: 240, at: "2026-12-16T10:05:00.000Z", sessionLabel: "Deck quote" },
-    ] },
-  ],
-  unfiled: [
-    { path: "library.png", name: "library.png", size: 40, at: "2026-12-16T09:00:00.000Z", sessionLabel: "What can you actually do" },
-  ],
-};
-
 function conversationWith(sessionId) {
   const state = emptyConversationState();
   return {
@@ -88,51 +80,59 @@ function conversationWith(sessionId) {
   };
 }
 
-/* ---- ac-1: the combined projects + workspace panel ------------------------ */
+/* ---- ac-1: the panel reversal — projects + conversations only ------------ */
 
-test("ac-1: each project renders as a section with its ... menu, compact clickable conversation rows, and its workspace folder-tree browser; the unfiled group (General) carries the same anatomy", async () => {
+test("ac-1: the projects panel carries no workspace browser, folder tree, or file row anywhere on either form; sections carry the project name with its per-project menu, the compact clickable conversation rows, and the + conversation affordances", async () => {
   const { ProjectsPanel } = await projectsSurface();
   const html = renderToString(React.createElement(ProjectsPanel, {
     projects: [{ id: "memberproject_1", name: "Lakeside reno", conversations: [{ id: "s1", label: "Deck quote" }, { id: "s2", label: null }] }],
     conversations: [{ id: "s1", label: "Deck quote" }, { id: "s2", label: null }, { id: "s3", label: "What can you actually do" }],
-    mirror: MIRROR,
     loading: false, error: "", busy: null,
     onCreate: () => {}, onMoveConversation: () => {}, onOpenConversation: () => {},
-    onStartConversation: () => {}, onReload: () => {}, onFileAction: () => {},
+    onStartConversation: () => {}, onReload: () => {},
     // Project sections minimize by default; the anatomy asserts ride the
     // controlled expansion (both sections open for this render).
     expandedIds: ["memberproject_1", "general"],
   }));
-  // The project section: name + kebab menu (the add affordance inside),
-  // its compact clickable conversation rows, and its workspace browser.
+  // The sections carry the projects-and-conversations anatomy of record.
   assert.match(html, /data-testid="projects-project-row"/, "the project renders as a titled section");
-  assert.match(html, /data-testid="projects-project-browser"/, "the project section carries its workspace browser");
-  assert.match(html, /data-testid="projects-folder-row"/, "the browser renders folder rows (the open/closed structure)");
-  assert.match(html, /data-testid="projects-file-row"/, "the browser renders file rows over the mirror's real paths");
-  // The tree composes from the file paths: notes > images > circle-cross.
-  const branch = html.match(/data-testid="projects-folder-row"/);
-  assert.ok(branch, "the folder branch renders");
-  assert.ok(html.includes("notes") && html.includes("images") && html.includes("circle-cross.png"),
-    "the nested folder structure composes from the files' real workspace paths");
-  // The private-eyes law: view + download ride EVERY workspace row.
-  assert.match(html, /data-testid="projects-file-view"/, "view rides the browser's file rows");
-  assert.match(html, /data-testid="projects-file-download"/, "download rides the browser's file rows");
-  const fileRow = html.slice(html.indexOf('data-testid="projects-file-row"'));
-  assert.ok(fileRow.includes("projects-file-view") && fileRow.includes("projects-file-download"),
-    "both affordances ride each file row (projects and General alike)");
-  // The compact conversation rows carry the open affordance (the deep-link
-  // family's entry) — clickable, smaller than the conversations-tab rows.
-  assert.match(projectsSource, /onOpen\?\.\(row\.id\)/, "the rows open the conversation (the surface wires the open entry)");
-  assert.match(projectsSource, /draggable={!disabled}/, "the rows carry the drag re-file affordance too");
+  assert.match(html, /data-testid="projects-project-menu"/, "the project carries its ... menu");
+  assert.match(html, /data-testid="projects-conversation-row"/, "the project's conversations render as the compact clickable rows");
+  assert.match(html, /data-testid="projects-project-add-cta"/, "the project carries its + conversation affordance");
   assert.match(html, /data-testid="projects-unfiled-row"/, "the unfiled group renders beneath the projects");
   assert.ok(html.includes("General"), "the unfiled group renders by its name of record (no placeholder label)");
-  assert.match(html, /data-testid="projects-unfiled-browser"/, "the unfiled group carries its own workspace browser");
-  assert.ok(html.includes("library.png"), "the mirror's unfiled bucket rides the General browser");
-  // The General section carries the same anatomy: name + "..." menu +
-  // compact rows + browser (asserted above) — its kebab's picker files a
-  // conversation into General (the move with no project).
-  assert.match(html, /data-testid="projects-unfiled-menu"/, "the unfiled group's ... menu renders (the same anatomy)");
-  assert.match(projectsSource, /"General"/, "the unfiled group's member-facing name of record is General");
+  assert.match(html, /data-testid="projects-unfiled-menu"/, "the unfiled group carries the same ... menu anatomy");
+  assert.ok(html.includes("Deck quote") && html.includes("What can you actually do"),
+    "the conversations render under their sections");
+  // The reversal of record: NO workspace browser, folder tree, or file
+  // row renders anywhere in the panel. Every workspace-render marker the
+  // combined panel used to carry must be gone.
+  const workspaceMarkers = [
+    "projects-project-browser", "projects-unfiled-browser", "projects-folder-branch",
+    "projects-folder-row", "projects-file-row", "projects-file-view", "projects-file-download",
+  ];
+  for (const marker of workspaceMarkers) {
+    assert.ok(!html.includes(`data-testid="${marker}"`), `no workspace render in the panel (${marker})`);
+  }
+  // The DOM sweep covers the workspace data of record too: no workspace
+  // path or filename (the mirror's shapes) renders anywhere in the HTML.
+  assert.ok(!html.includes("library.png") && !html.includes("project-notes.md") && !html.includes("circle-cross.png"),
+    "the workspace files render nowhere in the panel");
+  // Source pin: the retired render layers (the folder-tree composition,
+  // the folder branch, the file rows) are gone from the panel's source —
+  // not merely unrendered.
+  assert.doesNotMatch(projectsSource, /fileTreeOf|FolderBranch|projects-folder|projects-file-row|projects-file-view|projects-file-download/,
+    "the panel's source carries no workspace render layer");
+  assert.doesNotMatch(projectsSource, /onFileAction|mirrorBucket/, "the panel composes no file-action or mirror-bucket seam");
+  // The workspace tab is the browser of record: the surface wires the
+  // mirror read and the file actions to the workspace tab's browser —
+  // and the projects panel receives neither.
+  assert.match(surfaceSource, /active === "workspace"/, "the workspace tab swaps in its own panel content");
+  assert.match(surfaceSource, /<WorkspaceBrowser/, "the workspace tab renders the WorkspaceBrowser");
+  assert.match(surfaceSource, /mirror=\{workspace\?\.mirror \?\? null\}/, "the mirror rides the workspace tab's browser (the surface of record)");
+  assert.match(surfaceSource, /onFileAction=\{workspace\?\.onFileAction\}/, "the file actions ride the workspace tab's browser");
+  assert.doesNotMatch(surfaceSource, /mirror=\{projects\?\.mirror/, "the projects panel receives no mirror");
+  assert.doesNotMatch(surfaceSource, /onFileAction=\{projects\?\.onFileAction/, "the projects panel receives no file-action wiring");
 });
 
 /* ---- ac-2: the current-context indicator ---------------------------------- */
@@ -189,9 +189,9 @@ test("ac-4: the member drags conversations to projects (and to General); every r
   const html = renderToString(React.createElement(ProjectsPanel, {
     projects: [{ id: "memberproject_1", name: "Lakeside reno", conversations: [] }],
     conversations: [{ id: "s3", label: "What can you actually do" }],
-    mirror: MIRROR, loading: false, error: "", busy: null,
+    loading: false, error: "", busy: null,
     onCreate: () => {}, onMoveConversation: () => {}, onOpenConversation: () => {},
-    onStartConversation: () => {}, onReload: () => {}, onFileAction: () => {},
+    onStartConversation: () => {}, onReload: () => {},
     expandedIds: ["memberproject_1", "general"],
   }));
   // The rows are draggable; the sections are the drop targets; a drop
@@ -211,36 +211,33 @@ test("ac-4: the member drags conversations to projects (and to General); every r
   assert.match(agentSource, /actions\.addProjectConversation\?\.\(projectId, conversationId\)/, "the move handler rides the hub's move-into route");
   assert.match(agentSource, /actions\.removeProjectConversation\?\.\(current\.id, conversationId\)/, "the unfile move rides the hub's unfile route");
   // PORCH-223 (ac-3): the move re-reads the ONE mirror read of record —
-  // the per-project browsers re-project the re-filed files on the move's
-  // own read (the same read the workspace tab's browser renders from).
+  // the workspace tab's browser re-projects the re-filed files on the
+  // move's own read (the browsing surface of record, PORCH-232).
   assert.match(agentSource, /await reloadProjects\(\);\s*\/\/ PORCH-223[\s\S]*?await reloadWorkspaceMirror\(\);/,
-    "a re-file re-reads the mirror — the per-project browsers re-project on the move's own read");
+    "a re-file re-reads the mirror — the workspace tab's browser re-projects on the move's own read");
 });
 
 /* ---- the Dec 16 live-use follow-ups (Brian's four asks) -------------------- */
 
-test("PORCH-231: General expands by default on every entry — rows, browser, and the + conversation CTA visible without a toggle; project sections keep the shipped minimize-by-default law with the active conversation's section opening alongside", async () => {
+test("PORCH-231: General expands by default on every entry — rows and the + conversation CTA visible without a toggle; project sections keep the shipped minimize-by-default law with the active conversation's section opening alongside", async () => {
   const { ProjectsPanel } = await projectsSurface();
   const props = {
     projects: [{ id: "memberproject_1", name: "Lakeside reno", conversations: [{ id: "s1", label: "Deck quote" }, { id: "s2", label: null }] }],
     conversations: [{ id: "s1", label: "Deck quote" }, { id: "s2", label: null }, { id: "s3", label: "What can you actually do" }],
-    mirror: MIRROR, loading: false, error: "", busy: null,
+    loading: false, error: "", busy: null,
     onCreate: () => {}, onMoveConversation: () => {}, onOpenConversation: () => {},
-    onStartConversation: () => {}, onReload: () => {}, onFileAction: () => {},
+    onStartConversation: () => {}, onReload: () => {},
   };
-  // Fresh entry, nothing active: General ships OPEN — its row, its
-  // browser, and its top "+ conversation" CTA render without any toggle —
-  // while Lakeside keeps the shipped minimize-by-default law ("Projects
-  // should be minimized by default", the PORCH-222 follow-up intact).
+  // Fresh entry, nothing active: General ships OPEN — its row and its top
+  // "+ conversation" CTA render without any toggle — while Lakeside keeps
+  // the shipped minimize-by-default law ("Projects should be minimized by
+  // default", the PORCH-222 follow-up intact).
   const closed = renderToString(React.createElement(ProjectsPanel, props));
   const projectSlice = closed.slice(closed.indexOf('project-id="memberproject_1"'), closed.indexOf('project-id="general"'));
   assert.ok(!projectSlice.includes("data-conversation-id="), "the project section minimizes by default — no rows render closed");
   assert.ok(!projectSlice.includes('data-testid="projects-project-add-cta"'), "the project's + conversation CTA stays inside its body");
-  assert.ok(!projectSlice.includes('data-testid="projects-project-browser"'), "the project's browser stays inside its body");
   assert.ok(closed.includes('data-conversation-id="s3"'), "General expands by default — the unfiled rows render without a toggle");
   assert.ok(closed.includes('data-testid="projects-unfiled-add-cta"'), "General's + conversation CTA is visible without a toggle");
-  assert.ok(closed.includes('data-testid="projects-unfiled-browser"'), "General's browser renders open beneath its rows");
-  assert.ok(closed.includes("library.png"), "the unfiled mirror bucket rides the open General browser");
   assert.match(closed, /data-testid="projects-project-toggle"/, "the project header still renders (the collapse toggle)");
   assert.match(closed, /data-testid="projects-unfiled-toggle"/, "the General header renders (the same collapse anatomy)");
   // The active conversation's section opens ALONGSIDE General (worked in
@@ -276,9 +273,9 @@ test("PORCH-231: General expands by default on every entry — rows, browser, an
     projects: {
       rows: [{ id: "memberproject_1", name: "Lakeside reno", conversations: [{ id: "s1", label: "Deck quote" }] }],
       conversations: [{ id: "s1", label: "Deck quote" }, { id: "s3", label: "What can you actually do" }],
-      mirror: MIRROR, loading: false, error: "", busy: null,
+      loading: false, error: "", busy: null,
       onCreate: () => {}, onMoveConversation: () => {}, onOpenConversation: () => {},
-      onStartConversation: () => {}, onReload: () => {}, onFileAction: () => {},
+      onStartConversation: () => {}, onReload: () => {},
     },
     conversations: [{ id: "s1", label: "Deck quote" }, { id: "s3", label: "What can you actually do" }],
     onSend: () => {}, onExit: () => {}, onPanelSelect: () => {},
@@ -297,9 +294,9 @@ test("follow-ups: + conversation rides the bottom of each project section and th
   const html = renderToString(React.createElement(ProjectsPanel, {
     projects: [{ id: "memberproject_1", name: "Lakeside reno", conversations: [{ id: "s1", label: "Deck quote" }] }],
     conversations: [{ id: "s1", label: "Deck quote" }, { id: "s3", label: "What can you actually do" }],
-    mirror: MIRROR, loading: false, error: "", busy: null,
+    loading: false, error: "", busy: null,
     onCreate: () => {}, onMoveConversation: () => {}, onOpenConversation: () => {},
-    onStartConversation: () => {}, onReload: () => {}, onFileAction: () => {},
+    onStartConversation: () => {}, onReload: () => {},
     expandedIds: ["memberproject_1", "general"],
   }));
   const sectionAt = html.indexOf('project-id="memberproject_1"');
@@ -307,9 +304,9 @@ test("follow-ups: + conversation rides the bottom of each project section and th
   assert.ok(sectionAt > -1 && nextSectionAt > sectionAt, "both sections render");
   const projectBody = html.slice(sectionAt, nextSectionAt);
   assert.match(projectBody, /data-testid="projects-project-add-cta"/, "each project carries its + conversation affordance");
-  const browserAt = projectBody.indexOf('data-testid="projects-project-browser"');
   const ctaAt = projectBody.indexOf('data-testid="projects-project-add-cta"');
-  assert.ok(browserAt > -1 && ctaAt > browserAt, "the project's + conversation rides the BOTTOM of the section (beneath rows and browser)");
+  const lastRowAt = projectBody.lastIndexOf('data-conversation-id=');
+  assert.ok(ctaAt > lastRowAt, "the project's + conversation rides the BOTTOM of the section (beneath its conversation rows)");
   const ctas = [...projectBody.matchAll(/\+ conversation/g)];
   assert.equal(ctas.length, 1, "one + conversation affordance per project section");
   const generalBody = html.slice(nextSectionAt, html.indexOf('data-testid="projects-error"') > -1 ? html.indexOf('data-testid="projects-error"') : undefined);

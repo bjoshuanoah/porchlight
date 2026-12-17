@@ -1132,10 +1132,11 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
       }
       await reloadProjects();
       // PORCH-223 (ac-3): the move re-projects its files on the NEXT read —
-      // the move's own read. The per-project workspace browsers (and the
-      // workspace tab's) render from the ONE mirror read of record, so the
-      // move re-reads it: the re-filed files render under their new section
-      // immediately — nothing mints a file row, nothing moves in storage.
+      // the move's own read. The workspace tab (the browsing surface of
+      // record, PORCH-232 — the per-project browsers left the panel)
+      // renders from the ONE mirror read of record, so the move re-reads
+      // it: the re-filed files render under their new project immediately
+      // — nothing mints a file row, nothing moves in storage.
       await reloadWorkspaceMirror();
     } catch (failure) {
       setProjectsError(messageOf(failure));
@@ -1642,12 +1643,12 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
   // write of record is ONE audited membership move — the drag, the kebab
   // menus, and the add pickers all call moveProjectConversation (the same
   // write path the agent's self-management rides); conversation opens ride
-  // the deep-link family; the mirror rides the per-project workspace
-  // browsers (the combined panel).
+  // the deep-link family. PORCH-232 (the panel reversal of record): no
+  // workspace mirror rides the panel — the workspace tab is the browsing
+  // surface of record.
   const projects = {
     rows: projectsRows,
     conversations: conversations ?? [],
-    mirror: workspaceMirror,
     loading: projectsLoading,
     error: projectsError,
     busy: projectsBusy,
@@ -1663,7 +1664,6 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
     onOpenConversation: (conversationId) => selectConversation(conversationId),
     onStartConversation: (projectId) => void startConversationInto(projectId),
     onReload: () => void reloadProjects(),
-    onFileAction: (path, mode, name) => void workspaceFileAction(path, mode, name),
   };
 
   // PORCH-222: the current-context resolution — the open conversation's

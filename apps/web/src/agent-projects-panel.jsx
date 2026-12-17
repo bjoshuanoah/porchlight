@@ -1,22 +1,19 @@
-// PORCH-222: the combined projects + workspace panel of record — the
-// projects tab's reshaped content (Brian, Dec 16: "let's actually combine
-// projects and workspace", "project conversations need to be clickable.
-// also a lot smaller in the UI", "conversations automatically go into
-// general"). Each project renders as a section carrying: the project's
+// PORCH-232: the projects panel of record — the panel reversal of record
+// (Brian, Dec 16, live use: "workspace items don't belong in the project
+// view; they already have their own section in workspace"). The
+// per-project workspace browsers (and the unfiled group's browser) left
+// the panel: the workspace tab is the workspace browsing surface of
+// record (the same panel family, the browser over the member's workspace
+// mirror). Each project renders as a section carrying: the project's
 // name with its small hover-gated "..." menu (the shipped kebab posture,
 // PORCH-213 — the add-conversation affordance lives inside it); the
 // project's conversations as compact clickable rows (a lot smaller than
 // the conversations-tab rows — mockup-confirmed density) that open the
-// conversation directly through the member-scoped deep-link family; and
-// the project's workspace browser: the PORCH-I-013 pair-2 mirror's
-// read-time projection for that project as a folder structure of open and
-// closed folders (presentation only — the projection, path jail, serving,
-// and store laws carry unchanged; no store reorganization).
-//
-// The unfiled group ("General" — the proposed name of record carried
-// verbatim from the directive; no placeholder label ships) renders
-// beneath the projects with the same section anatomy: the member's
-// conversations belonging to no project plus the mirror's unfiled bucket.
+// conversation directly through the member-scoped deep-link family. No
+// workspace browser, folder tree, or file row renders anywhere in the
+// panel — surface placement only: the mirror machinery (attribution, the
+// read-time projection, path jail, serving, the store laws) carries
+// unchanged on the workspace tab.
 //
 // Membership: the member drags conversations to a project section or to
 // General; a drop re-files through the ONE audited membership move (the
@@ -24,18 +21,14 @@
 // moves — nothing mints or duplicates). Kebab menus carry the same moves
 // for keyboard use. One project per conversation at a time: the move
 // service unfiles the conversation from every other project.
-// View + download ride every workspace row (the private-eyes sweep law).
 
 import React, { useEffect, useState } from "react";
 import { Alert, Box, Button, CircularProgress, IconButton, Menu, MenuItem, Stack, TextField, Typography } from "@mui/material";
 import AddOutlined from "@mui/icons-material/AddOutlined";
 import MoreVert from "@mui/icons-material/MoreVert";
 import WorkspacesOutlined from "@mui/icons-material/WorkspacesOutlined";
-import DescriptionOutlined from "@mui/icons-material/DescriptionOutlined";
 import ExpandMoreOutlined from "@mui/icons-material/ExpandMoreOutlined";
 import ChevronRightOutlined from "@mui/icons-material/ChevronRightOutlined";
-import VisibilityOutlined from "@mui/icons-material/VisibilityOutlined";
-import DownloadOutlined from "@mui/icons-material/DownloadOutlined";
 import { isMachineryTitle } from "@porchlight/shared/title-hygiene";
 
 const PROJECT_NAME_MAX = 80;
@@ -57,86 +50,6 @@ const KEBAB_REVEAL = {
  * confirmed density — "a lot smaller in the UI"): tighter padding, a
  * smaller label than the conversations-tab rows. */
 const COMPACT_ROW = { py: "3px", minHeight: 0 };
-
-/* ─────── the workspace folder tree (the pair-2 mirror's projection) ────── */
-
-/** The file-to-tree composition of record: the mirror's per-project file
- * rows grouped by their real workspace paths into folder nodes. A file
- * at path "a/b/c.png" nests under a > b; the leaf carries the row's own
- * fields (path, name, size, at — the projection's shape, untouched).
- * Read-time presentation only: nothing reorganizes, nothing stores. */
-function fileTreeOf(files = []) {
-  const root = { name: "", folders: new Map(), files: [] };
-  for (const file of files ?? []) {
-    if (!file || typeof file.path !== "string" || !file.path) continue;
-    const segments = file.path.split("/").filter(Boolean);
-    if (segments.length <= 1) {
-      root.files.push(file);
-      continue;
-    }
-    let node = root;
-    for (const segment of segments.slice(0, -1)) {
-      let child = node.folders.get(segment);
-      if (!child) {
-        child = { name: segment, folders: new Map(), files: [] };
-        node.folders.set(segment, child);
-      }
-      node = child;
-    }
-    node.files.push(file);
-  }
-  return root;
-}
-
-/** One folder branch: open/closed (the ruled affordance), its nested
- * folders and files beneath it when open. Defaults open (the mockup's
- * open-folder presentation); toggling never re-files anything. */
-function FolderBranch({ node, depth = 0, openByDefault = true, onFileAction }) {
-  const [open, setOpen] = useState(openByDefault);
-  // Folder names sort before files; each level alphabetical.
-  const folders = [...node.folders.values()].sort((a, b) => a.name.localeCompare(b.name));
-  const files = [...node.files].sort((a, b) => String(a.path).localeCompare(String(b.path)));
-  return (
-    <Box sx={{ pl: depth === 0 ? 0 : 1.5 }} data-testid="projects-folder-branch">
-      {folders.length + files.length === 0 ? null : (
-        <Stack direction="row" alignItems="center" spacing={0.25}
-          data-testid="projects-folder-row"
-          onClick={() => setOpen((state) => !state)}
-          sx={{ ...COMPACT_ROW, cursor: "pointer", userSelect: "none", minWidth: 0 }}>
-          {open
-            ? <ExpandMoreOutlined sx={{ fontSize: "0.95rem", color: "text.secondary" }} />
-            : <ChevronRightOutlined sx={{ fontSize: "0.95rem", color: "text.secondary" }} />}
-          <Typography variant="body2" sx={{ fontSize: "0.78rem", fontWeight: 500, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-            {node.name}
-          </Typography>
-        </Stack>
-      )}
-      {open && (
-        <>
-          {folders.map((child) => (
-            <FolderBranch key={child.name} node={child} depth={depth + 1} openByDefault={openByDefault} onFileAction={onFileAction} />
-          ))}
-          {files.map((file) => (
-            <Stack key={file.path} direction="row" alignItems="center" spacing={0.25}
-              data-testid="projects-file-row" sx={{ ...COMPACT_ROW, pl: depth === 0 ? 2.5 : 2.9, minWidth: 0 }}>
-              <DescriptionOutlined sx={{ fontSize: "0.9rem", color: "text.secondary", flexShrink: 0 }} />
-              <Typography variant="body2" sx={{ fontSize: "0.78rem", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                {file.name ?? String(file.path).split("/").pop()}
-              </Typography>
-              <Box sx={{ flex: 1 }} />
-              <Button size="small" data-testid="projects-file-view" startIcon={<VisibilityOutlined sx={{ fontSize: "0.8rem" }} />}
-                disabled={!onFileAction} onClick={() => onFileAction?.(file.path, "view", file.name)}
-                sx={{ textTransform: "none", minWidth: 0, px: 0.5, py: 0, fontSize: "0.72rem" }}>View</Button>
-              <Button size="small" data-testid="projects-file-download" startIcon={<DownloadOutlined sx={{ fontSize: "0.8rem" }} />}
-                disabled={!onFileAction} onClick={() => onFileAction?.(file.path, "download", file.name)}
-                sx={{ textTransform: "none", minWidth: 0, px: 0.5, py: 0, fontSize: "0.72rem" }}>Save</Button>
-            </Stack>
-          ))}
-        </>
-      )}
-    </Box>
-  );
-}
 
 /* ─────────────────── the membership sections (projects) ─────────────────── */
 
@@ -254,23 +167,23 @@ function AddConversationPicker({ conversations, membersOf, busy, onPick }) {
 
 /**
  * One membership section — a project, or the unfiled group (the ruled
- * "General"). Carries the name with its hover "..." menu, the compact
- * clickable conversation rows, and the section's workspace browser. A
- * drop target: dragging a conversation here re-files it through the ONE
- * audited membership move (projectId null for General = the unfiled
- * group). Project sections minimize by default (Brian, Dec 16, live
- * use: "Projects should be minimized by default") while General — the
- * member's standing home for fresh conversations — expands by default
- * (Brian, Dec 16, live use: "On the projects tab, 'General' should not
- * be minimized by default"): the chevron-titled header
- * toggles the body — rows, "+ conversation" affordance, browser — open
- * or closed; the expansion is the panel's controlled state so the
- * section the member is working in opens with it. The "+ conversation"
- * affordance (Brian, Dec 16, live use) starts a NEW conversation filed
- * into this section through the audited move — bottom of each project;
- * the top of General (the "at the top of the general project" CTA).
+ * "General"). Carries the name with its hover "..." menu and the compact
+ * clickable conversation rows. A drop target: dragging a conversation
+ * here re-files it through the ONE audited membership move (projectId
+ * null for General = the unfiled group). Project sections minimize by
+ * default (Brian, Dec 16, live use: "Projects should be minimized by
+ * default") while General — the member's standing home for fresh
+ * conversations — expands by default (Brian, Dec 16, live use: "On the
+ * projects tab, 'General' should not be minimized by default"): the
+ * chevron-titled header toggles the body — rows and "+ conversation"
+ * affordance — open or closed; the expansion is the panel's controlled
+ * state so the section the member is working in opens with it. The
+ * "+ conversation" affordance (Brian, Dec 16, live use) starts a NEW
+ * conversation filed into this section through the audited move — bottom
+ * of each project; the top of General (the "at the top of the general
+ * project" CTA).
  */
-function ProjectSection({ project, conversations, mirrorBucket, busy, onPick, onMove, onOpen, onStart, onFileAction, open = false, onToggle = null, addCtaPosition = "bottom", activeId = null, testids }) {
+function ProjectSection({ project, conversations, busy, onPick, onMove, onOpen, onStart, open = false, onToggle = null, addCtaPosition = "bottom", activeId = null, testids }) {
   const [projectMenu, setProjectMenu] = useState(null);
   const [picking, setPicking] = useState(false);
   const [draggedOver, setDraggedOver] = useState(false);
@@ -376,11 +289,6 @@ function ProjectSection({ project, conversations, mirrorBucket, busy, onPick, on
                 onPick={(conversationId) => { setPicking(false); onPick?.(conversationId); }} />
             </Box>
           )}
-          {mirrorBucket.length > 0 && (
-            <Box sx={{ mt: 0.75, pl: 0.5 }} data-testid={testids.browser}>
-              <FolderBranch node={fileTreeOf(mirrorBucket)} onFileAction={onFileAction} />
-            </Box>
-          )}
           {addCtaPosition === "bottom" && addCta}
         </>
       )}
@@ -405,8 +313,8 @@ function activeSectionOf(activeId, rows, conversationRows) {
 /** The default expansion of record (the Dec 16 amendment, live use:
  * "On the projects tab, 'General' should not be minimized by default"):
  * the unfiled group (General) is open on every entry — it is the
- * member's standing home for fresh conversations, so its rows,
- * browser, and "+ conversation" CTA are visible without a toggle — and
+ * member's standing home for fresh conversations, so its rows and
+ * "+ conversation" CTA are visible without a toggle — and
  * the ACTIVE conversation's project section opens alongside it (a
  * "general" active section needs no companion entry; General is the
  * open section when the member works there). A project section with no
@@ -418,7 +326,7 @@ function defaultExpanded(activeSectionKey) {
 }
 
 /**
- * The combined projects + workspace panel of record. Refusals render
+ * The projects panel of record. Refusals render
  * verbatim in the panel's error row; every write rides the section
  * callbacks the surface wires (all of them the audited membership move
  * or the create vertical). Project sections minimize by default (Brian,
@@ -433,9 +341,10 @@ function defaultExpanded(activeSectionKey) {
  * active conversation changes; `expandedIds` overrides it (controlled,
  * for deep-link and render consumers). "+ conversation" starts a NEW
  * conversation filed into the section through the audited move — bottom
- * of each project, top of General.
+ * of each project, top of General. No workspace rendering rides the
+ * panel: the workspace tab is the browsing surface of record (PORCH-232).
  */
-export function ProjectsPanel({ projects = null, conversations = [], mirror = null, loading = false, error = "", busy = null, onCreate = null, onMoveConversation = null, onOpenConversation = null, onStartConversation = null, onReload = null, onFileAction = null, activeId = null, expandedIds = null }) {
+export function ProjectsPanel({ projects = null, conversations = [], loading = false, error = "", busy = null, onCreate = null, onMoveConversation = null, onOpenConversation = null, onStartConversation = null, onReload = null, activeId = null, expandedIds = null }) {
   const [creating, setCreating] = useState(false);
   const [draft, setDraft] = useState("");
   const rows = Array.isArray(projects) ? projects : [];
@@ -469,14 +378,6 @@ export function ProjectsPanel({ projects = null, conversations = [], mirror = nu
     .filter(Boolean)
     .map((row) => row.id)));
   const unfiled = conversationRows.filter((row) => row?.id && !filedIds.has(row.id));
-
-  const mirrorProjects = Array.isArray(mirror?.projects) ? mirror.projects : [];
-  const bucketFor = (projectId, name) => {
-    if (projectId) {
-      return (mirrorProjects.find((row) => row.id === projectId)?.files) ?? [];
-    }
-    return Array.isArray(mirror?.unfiled) ? mirror.unfiled : [];
-  };
 
   const commit = async () => {
     const name = draft.trim();
@@ -532,7 +433,7 @@ export function ProjectsPanel({ projects = null, conversations = [], mirror = nu
           )}
           {rows.length === 0 && unfiled.length === 0 ? (
             <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid="projects-empty">
-              No projects yet. Create one with the New project button — conversations file themselves under General until they're moved, and the agent keeps its filed workspace material under each project too.
+              No projects yet. Create one with the New project button — conversations file themselves under General until they're moved.
             </Typography>
           ) : (
             <>
@@ -550,13 +451,11 @@ export function ProjectsPanel({ projects = null, conversations = [], mirror = nu
                         .map((row) => ({ id: row.id, name: row.name })),
                     }}
                     conversations={conversationRows}
-                    mirrorBucket={bucketFor(project.id)}
                     busy={busy}
                     onPick={(conversationId) => onMoveConversation?.(conversationId, project.id)}
                     onMove={onMoveConversation}
                     onOpen={onOpenConversation}
                     onStart={onStartConversation}
-                    onFileAction={onFileAction}
                     open={expanded.has(String(project.id))}
                     onToggle={() => toggleSection(String(project.id))}
                     addCtaPosition="bottom"
@@ -568,7 +467,6 @@ export function ProjectsPanel({ projects = null, conversations = [], mirror = nu
                       add: "projects-add-conversation",
                       addPicker: "projects-add-picker",
                       empty: "projects-project-empty",
-                      browser: "projects-project-browser",
                       toggle: "projects-project-toggle",
                       addCta: "projects-project-add-cta",
                     }}
@@ -589,13 +487,11 @@ export function ProjectsPanel({ projects = null, conversations = [], mirror = nu
                     .map((row) => ({ id: row.id, name: row.name })),
                 }}
                 conversations={conversationRows}
-                mirrorBucket={bucketFor(null)}
                 busy={busy}
                 onPick={(conversationId) => onMoveConversation?.(conversationId, null)}
                 onMove={onMoveConversation}
                 onOpen={onOpenConversation}
                 onStart={onStartConversation}
-                onFileAction={onFileAction}
                 open={expanded.has("general")}
                 onToggle={() => toggleSection("general")}
                 addCtaPosition="top"
@@ -607,7 +503,6 @@ export function ProjectsPanel({ projects = null, conversations = [], mirror = nu
                   add: "projects-unfiled-add",
                   addPicker: "projects-unfiled-add-picker",
                   empty: "projects-unfiled-empty",
-                  browser: "projects-unfiled-browser",
                   toggle: "projects-unfiled-toggle",
                   addCta: "projects-unfiled-add-cta",
                 }}

@@ -160,7 +160,6 @@ function PanelContent({ active, conversationsProps, workspace, jobs, projects })
     return <ProjectsPanel
       projects={projects?.rows ?? null}
       conversations={projects?.conversations ?? []}
-      mirror={projects?.mirror ?? null}
       loading={Boolean(projects?.loading)}
       error={projects?.error ?? ""}
       busy={projects?.busy ?? null}
@@ -169,7 +168,6 @@ function PanelContent({ active, conversationsProps, workspace, jobs, projects })
       onOpenConversation={projects?.onOpenConversation}
       onStartConversation={projects?.onStartConversation}
       onReload={projects?.onReload}
-      onFileAction={projects?.onFileAction}
       activeId={projects?.activeId ?? null}
     />;
   }
