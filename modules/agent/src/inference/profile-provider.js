@@ -22,16 +22,21 @@ import { fail, typed } from "../services/errors.js";
 export const PROFILE_PROVIDER_NAME = "porchlight-profile-router";
 
 /**
- * PORCH-209: the loop-supplied direction a turn carries when the member
- * referenced post media but the resolved profile's model does not accept
- * image input. The resolution step skipped passing the media (it never
- * reaches the prompt); this direction rides the turn's context in its
- * place so the answer NEVER fails silently and NEVER invents content about
- * media it could not see — the plain family-facing "can't take a look"
- * class of record, supplied by the loop, never invented per-turn.
+ * PORCH-209: the loop-supplied direction a turn carries when the turn's
+ * media (a referenced post's, a composer attachment's, or a mid-turn tool
+ * result's promoted pixels) would reach the model but the resolved
+ * profile's model does not accept image input. The gate skips passing the
+ * media (it never reaches the prompt); this direction rides the turn's
+ * context in its place so the answer NEVER fails silently and NEVER
+ * invents content about media it could not see — the plain family-facing
+ * "can't take a look" class of record, supplied by the loop, never
+ * invented per-turn. Wording stays origin-neutral: the turn's media can
+ * come from the member's referenced post, their composer attachment, or
+ * the agent's own workspace read, and the direction never names a wrong
+ * origin.
  */
 export const NON_VISION_MEDIA_DIRECTIVE =
-  "The member referenced media from one or more posts, but your current model cannot receive images, so none were shown to you. Answer plainly that you cannot take a look at photos or videos right now, and ask them to describe it if they want help. Never invent, guess, or imply anything about what the media contains.";
+  "One or more images or videos are part of this turn, but your current model cannot receive images, so none were shown to you. Answer plainly that you cannot take a look at photos or videos right now, and ask them to describe it if they want help. Never invent, guess, or imply anything about what the media contains.";
 
 /** The one default agent type on the hub (Porchlight Agent TS 1: per member, a household-member agent). */
 export const AGENT_TYPE_HOUSEHOLD_MEMBER = "household-member";

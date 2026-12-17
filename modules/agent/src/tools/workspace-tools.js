@@ -78,13 +78,22 @@ export function createWorkspaceTools({ workspace, projects = null }) {
 					// the parse/deliver note below. Pixel payloads never
 					// store: the loop strips media rows from the stream of
 					// record before the entry lands.
+					// The note of record stays honest under the declaration
+					// gate (PORCH-209 round 4): the loop's gate strips the
+					// promoted pixels for a non-vision profile and carries
+					// NON_VISION_MEDIA_DIRECTIVE — so the note never claims
+					// pixels are attached unconditionally (the live Dec 17
+					// contradiction: note claimed attachment, gate delivered
+					// none). The claim is conditional on exactly the fact the
+					// gate decides, and the fallback line matches the
+					// directive's plain family-facing language.
 					const sniffed = imageOf(bytes);
 					const imageMime = sniffed.mime ?? (typeof row.mime === "string" && row.mime.startsWith("image/") ? row.mime : null);
 					if (imageMime) {
 						return {
 							...row,
 							content: null,
-							note: "This file is an image; its pixels are attached to this turn as image content. Describe only what you can actually see — never invent, never guess at what you cannot see.",
+							note: "This file is an image. Its pixels ride this turn only when your model accepts images — describe only what you can actually see, never invent, never guess at what you cannot see. If your model cannot receive images, say plainly that you cannot take a look and ask the member to describe it.",
 							media: [{ mime: imageMime, imageBase64: bytes.toString("base64") }],
 						};
 					}
