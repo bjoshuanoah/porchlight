@@ -311,7 +311,7 @@ test("ac-4: the move rides the live change channel inside the closed envelope vo
   await workspace.move(MEMBER, { path: "old/plan.md", destination: "new/plan.md" });
   const envelope = changes[changes.length - 1];
   assert.equal(envelope.did, MEMBER);
-  assert.deepEqual(envelope.event, { action: "renamed", path: "old/plan.md", to: "new/plan.md", name: "plan.md", bytes: 3, session: null, via: "move", type: "workspace.change", did: MEMBER, at: "t-1" });
+  assert.deepEqual(envelope.event, { action: "renamed", path: "old/plan.md", to: "new/plan.md", name: "plan.md", directory: false, bytes: 3, session: null, via: "move", type: "workspace.change", did: MEMBER, at: "t-1" });
   // The attribution composition carries through the move: the destination
   // renders the move row's context, the old path clears.
   const files = workspace.list(MEMBER).files;

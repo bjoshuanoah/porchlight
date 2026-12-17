@@ -292,6 +292,15 @@ export class MemberController {
     });
   };
 
+  /** PUT /me/workspace/move — the member-acting move route of record (PORCH-248, the drag-and-drop trigger): the drop composes {path, destination} (a folder path moves the row into it; the root composes "") and the ONE jailed storage-seam move the agent's workspace_move tool rides executes it — the path jail on both endpoints (normalization, traversal and symlink refusal, member scoping), the collision refusal in plain language before any touch, quota neutrality, whole-directory carries, and the member's attribution on the audit row and the closed change envelope. The member-acting consumer beside the agent-facing tool: one operation, never two mechanisms. */
+  workspaceMove = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#memberDid(req);
+      const body = typeof req.body === "object" && req.body !== null ? req.body : {};
+      return this.workspace.moveFile(did, { path: body.path, destination: body.destination });
+    });
+  };
+
   /** DELETE /me/workspace/file?path= — the member's delete (PORCH-239, the card action): a member-acting operation through the SAME jailed storage seam (path jail, member scoping), audited with the member's attribution and irreversible in V1 (no trash is invented); a forged or out-of-root reference refuses at the jail. */
   workspaceDelete = async (req, res) => {
     return delegate(res, async () => {

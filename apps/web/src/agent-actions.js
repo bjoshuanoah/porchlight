@@ -166,6 +166,12 @@ export function createAgentActions({ active } = {}) {
     renameWorkspaceFile: (path, name) => request(connection(), "agent/me/workspace/file", {
       method: "PUT", body: JSON.stringify({ path, name }),
     }),
+    // PORCH-248: the member-acting move route — the drag's drop composes the
+    // destination (folder + name, or the bare name at the root) and the ONE
+    // jailed seam move the agent's workspace_move tool uses executes.
+    moveWorkspaceFile: (path, destination) => request(connection(), "agent/me/workspace/move", {
+      method: "PUT", body: JSON.stringify({ path, destination }),
+    }),
     deleteWorkspaceFile: (path) => request(connection(), `agent/me/workspace/file?path=${enc(path)}`, {
       method: "DELETE",
     }),

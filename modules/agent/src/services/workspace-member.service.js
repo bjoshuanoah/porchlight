@@ -327,6 +327,13 @@ export class MemberWorkspaceService {
    * attribution. The card renames in place: the target folder is the
    * file's own; the new name is one plain name (no directories, no
    * escapes). Refusals ride the family's plain language.
+   *
+   * PORCH-248 (the directory-rename ruling, Brian, Dec 17, 2026: "A user
+   * should be able to rename a directory though"): a DIRECTORY re-homes
+   * through the same seam's move — the whole subtree lands under the new
+   * name (every child path moves with it), jailed on both resolved paths
+   * before any filesystem touch, collision-refusing, quota-neutral,
+   * member-attributed. One operation, two shapes; never two mechanisms.
    */
   async renameFile(did, { path, name }) {
     if (typeof name !== "string" || name.trim().length === 0) {
@@ -342,6 +349,10 @@ export class MemberWorkspaceService {
     }
     const folder = from.includes("/") ? from.slice(0, from.lastIndexOf("/")) : "";
     const to = folder ? `${folder}/${trimmed}` : trimmed;
+    const row = this.workspace.stat(did, from);
+    if (row.kind === "dir") {
+      return this.workspace.move(did, { path: from, destination: to, via: "member" });
+    }
     return this.workspace.rename(did, { path: from, to, via: "member" });
   }
 
@@ -351,9 +362,47 @@ export class MemberWorkspaceService {
    * member scoping, and the audited, irreversible-in-V1 shape (no trash,
    * no versioning is invented). The confirm rides the card's own dialog;
    * here the act lands.
+   *
+   * PORCH-248 (the directory-delete carry): a FOLDER's confirmed delete
+   * carries its subtree through the seam's jailed deleteTree — every file
+   * beneath goes with the folder under the same irreversibility, one
+   * audit row, the member's attribution.
    */
   async deleteFile(did, { path }) {
-    return this.workspace.delete(did, { path, via: "member" });
+    const from = typeof path === "string" ? path.trim() : "";
+    const row = this.workspace.stat(did, from);
+    if (row.kind === "dir") {
+      return this.workspace.deleteTree(did, { path: from, via: "member" });
+    }
+    return this.workspace.delete(did, { path: from, via: "member" });
+  }
+
+  /**
+   * The member's move of record (PORCH-248, the drag-and-drop carrier):
+   * the member-acting consumer of the ONE jailed storage-seam move the
+   * agent's workspace_move tool rides (the drag is the member-facing
+   * trigger; the agent tool is the agent-facing one; one operation, two
+   * consumers, never two mechanisms). The drop composes the destination —
+   * a folder path plus the row's own name (the row moves into it) or the
+   * bare name at the root (the row moves up a level) — and the seam keeps
+   * every law: the jail on both resolved paths (normalization, traversal
+   * and symlink refusal, member scoping), the collision refusal in plain
+   * language before any touch, quota-neutral intra-member accounting, audit
+   * rows with the member's attribution, and whole-directory carries.
+   */
+  async moveFile(did, { path, destination }) {
+    const from = typeof path === "string" ? path.trim() : "";
+    if (from.length === 0) {
+      return fail("E_VALIDATION", "Name the workspace file or folder to move — the drag moved nothing.");
+    }
+    if (typeof destination !== "string" || destination.trim().length === 0) {
+      return fail("E_VALIDATION", "Name the destination path — a move lands somewhere, or it is not a move.");
+    }
+    return this.workspace.move(did, {
+      path: from,
+      destination: destination.trim(),
+      via: "member",
+    });
   }
 
   /**

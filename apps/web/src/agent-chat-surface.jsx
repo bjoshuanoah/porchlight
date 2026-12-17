@@ -140,8 +140,10 @@ function PanelContent({ active, conversationsProps, workspace, jobs, projects })
       onReload={workspace?.onReload}
       onFileAction={workspace?.onFileAction}
       onRename={workspace?.onRename}
+      onMove={workspace?.onMove}
       onDelete={workspace?.onDelete}
       persistScope={workspace?.persistScope ?? ""}
+      pulse={workspace?.pulse ?? null}
     />;
   }
   if (active === "jobs") {

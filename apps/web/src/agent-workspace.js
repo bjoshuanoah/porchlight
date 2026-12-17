@@ -116,6 +116,9 @@ function treeEntryOf(entry) {
     at: typeof entry.at === "string" ? entry.at : null,
     mime: kind === "file" && typeof entry.mime === "string" ? entry.mime : null,
     provenance,
+    // PORCH-248: the fading presentation of a row that just left — a
+    // render-only mark the panel's ghost rows ride (never real data).
+    ...(entry.ghost === true ? { ghost: true } : {}),
   };
 }
 
@@ -182,6 +185,131 @@ export function treeFileNodes(nodes) {
  * structure of empty folders is not a workspace of files. */
 export function treeIsEmpty(nodes) {
   return treeFileNodes(nodes).length === 0;
+}
+
+/* ─────────────── the live in-place tree update (PORCH-248) ─────────────− */
+
+/**
+ * One workspace.change envelope applied to the tree read's entries IN
+ * PLACE (the animated-tree law, Brian, Dec 17, 2026: the tree updates at
+ * the affected node on the event — never a poll, never a full refetch).
+ * Pure: the input array is never mutated; the next entries array returns
+ * with the animation targets the row render reads.
+ *
+ * - added: the envelope's own kind of record decides (the write and the
+ *   dir-seed envelopes carry kind). An envelope without a kind lands
+ *   nothing — the store's real tree read stays the truth, never a guess.
+ * - edited: the row at the path takes the envelope's size/mime/time meta,
+ *   its provenance carrying through (read-time attribution follows the
+ *   next full read).
+ * - removed: the row at the path drops (its subtree prefix as guard — a
+ *   removal is a file; a folder never removes by envelope).
+ * - renamed: the row at `from` re-derives at `to` (name and render name
+ *   follow the new path; the file's own meta carries — bytes never ride
+ *   the event). A directory rename re-homes EVERY descendant path with
+ *   the prefix rewrite — the subtree lands under the new name on the one
+ *   event, exactly as the seam's move carried it on disk.
+ *
+ * @returns {{ entries: Array<object>, arrived: Array<string>, left: Array<string>, changed: boolean }}
+ */
+export function entriesAfterEnvelope(entries, envelope) {
+  const current = (Array.isArray(entries) ? entries : []).filter(
+    (entry) => entry && typeof entry === "object" && typeof entry.path === "string" && entry.path,
+  );
+  const action = typeof envelope?.action === "string" ? envelope.action : "";
+  const path = typeof envelope?.path === "string" ? envelope.path : "";
+  const arrived = [];
+  const left = [];
+  const entryRowOf = (newPath, kind) => {
+    const rawName = newPath.split("/").filter(Boolean).at(-1) ?? "";
+    return kind === "dir"
+      ? { path: newPath, kind: "dir", rawName, name: rawName }
+      : {
+          path: newPath,
+          kind: "file",
+          rawName,
+          name: renderNameOf(rawName),
+          size: Number.isFinite(envelope?.bytes) ? envelope.bytes : null,
+          at: typeof envelope?.at === "string" && envelope.at ? envelope.at : null,
+          mime: typeof envelope?.mime === "string" && envelope.mime ? envelope.mime : null,
+          provenance: null,
+        };
+  };
+  const renamedRowOf = (entry, newPath) => {
+    const rawName = newPath.split("/").filter(Boolean).at(-1) ?? "";
+    if (entry.kind === "dir") return { ...entry, path: newPath, rawName, name: rawName };
+    return { ...entry, path: newPath, rawName, name: renderNameOf(rawName) };
+  };
+  const unchanged = { entries: current, arrived, left, changed: false };
+  if ((action === "added" || action === "edited") && !path) return unchanged;
+  if (action === "added" || action === "edited") {
+    const existing = current.filter((entry) => entry.path === path);
+    const kind = envelope?.kind === "dir" || envelope?.kind === "file"
+      ? envelope.kind
+      : (existing.length === 1 && existing[0].kind) || null;
+    if (!kind) return unchanged; // no kind of record: the never-guess law
+    const next = current.filter((entry) => entry.path !== path);
+    if (action === "edited" && existing.length === 1) {
+      const row = existing[0];
+      next.push({
+        ...row,
+        size: kind === "file" && Number.isFinite(envelope?.bytes) ? envelope.bytes : row.size,
+        at: typeof envelope?.at === "string" && envelope.at ? envelope.at : row.at,
+        mime: kind === "file" && typeof envelope?.mime === "string" && envelope.mime ? envelope.mime : row.mime,
+      });
+    } else {
+      next.push(entryRowOf(path, kind));
+    }
+    arrived.push(path);
+    return { entries: next, arrived, left, changed: true };
+  }
+  if (action === "removed" && path) {
+    const prefix = `${path}/`;
+    const next = current.filter((entry) => entry.path !== path && !entry.path.startsWith(prefix));
+    if (next.length === current.length) return unchanged; // nothing the tree holds went away
+    left.push(path);
+    return { entries: next, arrived, left, changed: true };
+  }
+  if (action === "renamed" && path && typeof envelope?.to === "string" && envelope.to) {
+    const to = envelope.to;
+    const directory = envelope.directory === true;
+    const prefix = `${path}/`;
+    const next = [];
+    for (const entry of current) {
+      if (entry.path === path) {
+        next.push(renamedRowOf(entry, to));
+        arrived.push(to);
+        left.push(path);
+      } else if (directory && entry.path.startsWith(prefix)) {
+        next.push({ ...entry, path: `${to}${entry.path.slice(path.length)}` });
+      } else {
+        next.push(entry);
+      }
+    }
+    if (arrived.length === 0) return unchanged; // the tree never held the row — no in-place fact
+    return { entries: next, arrived, left, changed: true };
+  }
+  return unchanged;
+}
+
+/**
+ * The row animation targets of one envelope, derived purely from the
+ * envelope (the pulse the panel renders): the affected node's paths that
+ * arrived and left. Presentation-layer only — the animation adds no data
+ * flow and never reorders beyond the real tree.
+ */
+export function envelopePulseOf(envelope) {
+  const path = typeof envelope?.path === "string" ? envelope.path : "";
+  if (envelope?.action === "renamed" && path && typeof envelope.to === "string" && envelope.to) {
+    return { arrived: [envelope.to], left: [path] };
+  }
+  if ((envelope?.action === "added" || envelope?.action === "edited") && path) {
+    return { arrived: [path], left: [] };
+  }
+  if (envelope?.action === "removed" && path) {
+    return { arrived: [], left: [path] };
+  }
+  return { arrived: [], left: [] };
 }
 
 /* ─────────────── the persisted folder expansion (PORCH-239) ────────────── */
