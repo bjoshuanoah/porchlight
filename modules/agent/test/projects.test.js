@@ -9,7 +9,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import express from "express";
-import { mkdirSync, rmSync, readFileSync } from "node:fs";
+import { mkdirSync, rmSync, readFileSync, existsSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID, createHash } from "node:crypto";
@@ -22,6 +22,7 @@ import { assembleAgentModule } from "../src/index.js";
 
 import { WorkspaceService } from "../src/services/workspace.service.js";
 import { createWorkspaceTools } from "../src/tools/workspace-tools.js";
+import { projectDirName } from "../src/services/projects.service.js";
 
 const MEMBER = "did:porch:alice";
 const MEMBER_B = "did:porch:mallory";
@@ -638,4 +639,240 @@ test("a turn in a project conversation carries the project-context block: the pr
   await hub.mod.conversationService.send({ did: MEMBER, text: "one more, after the move", session: deck.id });
   const movedSystem = systemOf(hub.calls.at(-1));
   assert.ok(!movedSystem.includes("Project context:"), "membership edits re-compose the block from the next turn (dynamic per turn)");
+});
+
+// ═════════════════ the project workspace-directory seeding (PORCH-247) ═════════════════
+
+function freshWorkspaceRoot(tag) {
+  const root = join(tmpdir(), `porch-247-${tag}-${process.pid}-${randomUUID()}`);
+  mkdirSync(root, { recursive: true });
+  return root;
+}
+
+function memberKey(memberId) {
+  return createHash("sha256").update(String(memberId), "utf8").digest("hex").slice(0, 24);
+}
+
+test("projectDirName: the slug-normalized name of record — readable case carries, unsafe runs collapse, edge dashes strip, nothing slug-safe falls back", async () => {
+  assert.equal(projectDirName("Snek Castles"), "Snek-Castles");
+  assert.equal(projectDirName("Taco Tuesday!!"), "Taco-Tuesday");
+  assert.equal(projectDirName("A/B: C?"), "A-B-C");
+  assert.equal(projectDirName("  spaced  out  "), "spaced-out");
+  assert.equal(projectDirName("--wrapped--"), "wrapped");
+  assert.equal(projectDirName("///***"), "project");
+  assert.equal(projectDirName("snek"), "snek");
+  assert.equal(projectDirName(null), "project");
+});
+
+test("a created project seeds its workspace directory — the member path and the agent's registry path both, idempotently, machinery-audited", async (t) => {
+  const root = freshWorkspaceRoot("seed");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const hub = makeProjectsHub({ workspaceRoot: root });
+  await projectsReady(hub);
+  await hub.mod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
+
+  // The member path: creation through the service (the member controller's
+  // exact funnel) seeds the directory immediately.
+  const memberCreated = await hub.mod.memberProjectsService.create({ memberId: MEMBER, name: "Snek Castles" });
+  assert.equal(memberCreated.workspaceDir, "Snek-Castles", "the projection carries the seeded directory claim");
+  assert.equal(existsSync(join(root, memberKey(MEMBER), "Snek-Castles")), true, "the directory stands in the member's workspace");
+  assert.equal(statSync(join(root, memberKey(MEMBER), "Snek-Castles")).isDirectory(), true, "it is a real directory, not a metadata tag");
+
+  // The agent's registry path: the project_create tool runs through the
+  // same funnel (the assembled loop executing the registry tool).
+  hub.script.push(
+    { text: "", toolCalls: [{ name: "project_create", args: { name: "Lakeside reno" } }] },
+    { text: "Project ready.", toolCalls: [] },
+  );
+  await hub.mod.conversationService.send({ did: MEMBER, text: "start a project for the lake house reno" });
+  const rows = (await hub.mod.memberProjectsService.list(MEMBER)).projects;
+  const lakeside = rows.find((row) => row.name === "Lakeside reno");
+  assert.ok(lakeside, "the agent-created project is an ordinary member project");
+  assert.equal(lakeside.workspaceDir, "Lakeside-reno", "the registry path seeds under the slug-normalized name too");
+  assert.equal(existsSync(join(root, memberKey(MEMBER), "Lakeside-reno")), true, "the agent path's directory stands");
+
+  // Machinery attribution: the seeding rows carry the hub's own act —
+  // actorIdentityRef null (renders "the hub", never a member or agent
+  // identity), the project's id riding the detail.
+  const audit = (await hub.mod.auditService.list({ limit: 50 })).rows.filter((row) => row.type === "workspace-dir-seed");
+  assert.equal(audit.length, 2, "each creation landed exactly one machinery seed row");
+  for (const row of audit) {
+    assert.equal(row.actorIdentityRef, null, "the seeding audit row carries machinery attribution, never a member or agent one");
+    assert.ok(row.detail.project, "the row names the project it seeded for");
+    assert.equal(row.detail.via, "project-seed");
+    assert.ok(row.detail.path, "the row carries the seeded path (resolved names law: paths, never DIDs in prose)");
+  }
+
+  // Idempotence: a re-run over existing projects no-ops — no second row,
+  // no directory write.
+  const rowsBefore = audit.length;
+  const summary = await hub.mod.memberProjectsService.ensureWorkspaceDirs();
+  assert.deepEqual(
+    { seeded: [...summary.seeded].sort(), present: [...summary.present].sort() },
+    { seeded: [], present: rows.map((row) => row.id).sort() },
+    "every directory already stands — the pass no-ops",
+  );
+  const auditAfter = (await hub.mod.auditService.list({ limit: 50 })).rows.filter((row) => row.type === "workspace-dir-seed");
+  assert.equal(auditAfter.length, rowsBefore, "a repeat run lands no audit row (no-op rows land nothing)");
+  assert.equal(existsSync(join(root, memberKey(MEMBER), "Lakeside-reno")), true, "the no-op left every directory standing");
+});
+
+test("seeding creates only — a pre-existing file never moves and a file squatting at the name is a plain skip, never an overwrite", async (t) => {
+  const root = freshWorkspaceRoot("nomove");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const hub = makeProjectsHub({ workspaceRoot: root });
+  await projectsReady(hub);
+  await hub.mod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
+
+  // The member's workspace already carries material: a loose file and —
+  // the pointed case — a FILE exactly where "Ghost Town"'s directory
+  // would go (the workspace's reality predates the project).
+  mkdirSync(join(root, memberKey(MEMBER)), { recursive: true });
+  writeFileSync(join(root, memberKey(MEMBER), "loose-notes.txt"), "keep me");
+  writeFileSync(join(root, memberKey(MEMBER), "Ghost-Town"), "a real file, not a directory");
+
+  const ghost = await hub.mod.memberProjectsService.create({ memberId: MEMBER, name: "Ghost Town" });
+  assert.equal(ghost.workspaceDir, null, "the skipped seeding carries no directory claim it cannot back");
+  const ghostContent = readFileSync(join(root, memberKey(MEMBER), "Ghost-Town"), "utf8");
+  assert.equal(ghostContent, "a real file, not a directory", "the file was never overwritten");
+  assert.equal(statSync(join(root, memberKey(MEMBER), "Ghost-Town")).isDirectory(), false, "nothing converted or moved the file");
+  assert.equal(readFileSync(join(root, memberKey(MEMBER), "loose-notes.txt"), "utf8"), "keep me", "existing material stands untouched");
+
+  const normal = await hub.mod.memberProjectsService.create({ memberId: MEMBER, name: "Snek" });
+  assert.equal(normal.workspaceDir, "Snek", "the unaffected project seeds normally beside the skip");
+  assert.equal(existsSync(join(root, memberKey(MEMBER), "Snek")), true);
+  const audit = (await hub.mod.auditService.list({ limit: 50 })).rows.filter((row) => row.type === "workspace-dir-seed");
+  assert.equal(audit.length, 1, "the skip landed no machinery row — only the real creation did");
+});
+
+test("the retroactive pass seeds projects predating the machinery — exactly once, machinery-attributed, nothing moved", async (t) => {
+  const root = freshWorkspaceRoot("retro");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const hub = makeProjectsHub({ workspaceRoot: root });
+  await projectsReady(hub);
+  await hub.mod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
+  await hub.mod.memberAgentService.create({ actorDid: MEMBER_B, name: "Perry" });
+
+  // Three pre-machinery project rows: two plain, one for the second
+  // member (the pass covers every member's projects), one whose slug name
+  // is squatted by a file (the skip case).
+  const projects = hub.store.collection("member_projects");
+  await projects.insertOne({ _id: "memberproject_old-a", memberId: MEMBER, agentId: "agent-a", name: "Old Deck", conversationIds: [], createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" });
+  await projects.insertOne({ _id: "memberproject_old-b", memberId: MEMBER, agentId: "agent-a", name: "Old Deck Files!!", conversationIds: [], createdAt: "2026-01-02T00:00:00Z", updatedAt: "2026-01-02T00:00:00Z" });
+  await projects.insertOne({ _id: "memberproject_other", memberId: MEMBER_B, agentId: "agent-b", name: "Mallory Notes", conversationIds: [], createdAt: "2026-01-03T00:00:00Z", updatedAt: "2026-01-03T00:00:00Z" });
+  mkdirSync(join(root, memberKey(MEMBER)), { recursive: true });
+  mkdirSync(join(root, memberKey(MEMBER_B)), { recursive: true });
+  writeFileSync(join(root, memberKey(MEMBER), "Old-Deck-Files"), "squatting file");
+  writeFileSync(join(root, memberKey(MEMBER), "precious.md"), "never moved");
+
+  const first = await hub.mod.memberProjectsService.ensureWorkspaceDirs();
+  assert.equal(first.seeded.length, 2, "two projects gained their directories (the squatted one skipped)");
+  assert.equal(existsSync(join(root, memberKey(MEMBER), "Old-Deck")), true, "the first predating project gained its directory");
+  assert.equal(existsSync(join(root, memberKey(MEMBER_B), "Mallory-Notes")), true, "every member's projects are covered — the second member's too");
+  assert.equal(readFileSync(join(root, memberKey(MEMBER), "Old-Deck-Files"), "utf8"), "squatting file", "the squatting file was never overwritten or moved");
+  assert.equal(readFileSync(join(root, memberKey(MEMBER), "precious.md"), "utf8"), "never moved", "no existing file ever moves on a seeding run");
+
+  const records = await projects.find({});
+  const oldDeck = records.find((row) => row._id === "memberproject_old-a");
+  const other = records.find((row) => row._id === "memberproject_other");
+  assert.equal(oldDeck.workspaceDir, "Old-Deck", "the record carries its workspaceDir claim");
+  assert.equal(other.workspaceDir, "Mallory-Notes", "the second member's record carries its claim");
+  const squatted = records.find((row) => row._id === "memberproject_old-b");
+  assert.equal(squatted.workspaceDir ?? null, null, "the skipped project carries no directory claim");
+
+  const audit = (await hub.mod.auditService.list({ limit: 50 })).rows.filter((row) => row.type === "workspace-dir-seed");
+  assert.equal(audit.length, 2, "exactly one machinery row per actual creation");
+  for (const row of audit) assert.equal(row.actorIdentityRef, null, "machinery attribution on every retroactive row");
+
+  // Exactly once: the second pass no-ops everything — no new rows, no
+  // second writes.
+  const second = await hub.mod.memberProjectsService.ensureWorkspaceDirs();
+  assert.equal(second.seeded.length, 0, "the second pass created nothing (exactly once)");
+  assert.deepEqual([...second.present].sort(), ["memberproject_old-a", "memberproject_other"], "the standing directories no-op");
+  const auditAfter = (await hub.mod.auditService.list({ limit: 50 })).rows.filter((row) => row.type === "workspace-dir-seed");
+  assert.equal(auditAfter.length, 2, "no-op rows land no audit rows");
+});
+
+test("the context anchor: a turn in a project conversation carries the project's workspace directory path; the unfiled group composes none; an unseeded project anchors nothing", async (t) => {
+  const root = freshWorkspaceRoot("anchor");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const hub = makeProjectsHub({ workspaceRoot: root });
+  await projectsReady(hub);
+  await hub.mod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
+  const standing = (await hub.mod.conversationService.conversations(MEMBER)).conversations[0].id;
+  const { conversation: deck } = await hub.mod.conversationService.createConversation(MEMBER);
+
+  const projects = hub.mod.memberProjectsService;
+  const project = await projects.create({ memberId: MEMBER, name: "Snek Castles" });
+  await projects.moveConversation({ memberId: MEMBER, conversationId: deck.id, projectId: project.id });
+
+  hub.script.push({ text: "Castle notes filed.", toolCalls: [] });
+  await hub.mod.conversationService.send({ did: MEMBER, text: "start on the castle report", session: deck.id });
+  // The turn's composed notes ride the main loop's call (a conversation-
+  // naming call may follow it) — search every composed system prompt.
+  const anchorOf = (needle) => hub.calls.map((call) => systemOf(call)).filter((sys) => sys.includes(needle)).length > 0;
+  assert.ok(
+    anchorOf("Project anchor: the project's workspace directory is “Snek-Castles/” — file the work you do for this project there."),
+    "the anchor line carries the project's workspace directory path (the agent files work under it without being told)",
+  );
+
+  // The unfiled group composes no project block at all — no anchor either.
+  const callsBefore = hub.calls.length;
+  hub.script.push({ text: "Sure.", toolCalls: [] });
+  await hub.mod.conversationService.send({ did: MEMBER, text: "and over here?" });
+  assert.ok(!hub.calls.slice(callsBefore).some((call) => systemOf(call).includes("Project anchor:")), "the unfiled conversation composes no anchor");
+
+  // A project with no directory claim yet (a pre-machinery record the
+  // retroactive pass has not reached) anchors nothing — never an invented
+  // path — while the block's head line still composes.
+  await hub.store.collection("member_projects").insertOne({
+    _id: "memberproject_pre-seed",
+    memberId: MEMBER,
+    agentId: (await hub.mod.memberAgentService.forMember(MEMBER))?._id ?? "agent-x",
+    name: "Snek Castles",
+    conversationIds: [],
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-01T00:00:00Z",
+  });
+  await projects.moveConversation({ memberId: MEMBER, conversationId: standing, projectId: "memberproject_pre-seed" });
+  hub.script.push({ text: "Working on it.", toolCalls: [] });
+  await hub.mod.conversationService.send({ did: MEMBER, text: "and now?", session: standing });
+  const unseededSystems = hub.calls.slice(callsBefore).map((call) => systemOf(call)).join("\n");
+  assert.ok(unseededSystems.includes("Project context: the conversation you are in belongs to the member's project “Snek Castles”"), "the head line composes regardless");
+  assert.ok(!unseededSystems.includes("Project anchor:"), "a project with no directory claim anchors nothing");
+});
+
+test("the seeded directory renders as a plain real folder and holds stable — membership moves never touch it, and no rename surface follows project names", async (t) => {
+  const root = freshWorkspaceRoot("stable");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const hub = makeProjectsHub({ workspaceRoot: root });
+  await projectsReady(hub);
+  await hub.mod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
+  const standing = (await hub.mod.conversationService.conversations(MEMBER)).conversations[0].id;
+  const { conversation: deck } = await hub.mod.conversationService.createConversation(MEMBER);
+
+  const projects = hub.mod.memberProjectsService;
+  const project = await projects.create({ memberId: MEMBER, name: "Snek Castles" });
+  await projects.moveConversation({ memberId: MEMBER, conversationId: deck.id, projectId: project.id });
+
+  // The browser's real tree renders the seeded directory as an ordinary
+  // folder row — kind "dir", nothing special-cased, no project grouping.
+  const entries = hub.mod.workspaceService.tree(MEMBER).entries;
+  const dirRow = entries.find((entry) => entry.path === "Snek-Castles");
+  assert.ok(dirRow, "the seeded directory renders in the real tree");
+  assert.deepEqual({ kind: dirRow.kind, name: dirRow.name }, { kind: "dir", name: "Snek-Castles" }, "a plain real folder the store already holds");
+
+  // Membership churn (the only project mutation surface) never relocates
+  // or renames the directory — the stable-path law carries.
+  await projects.moveConversation({ memberId: MEMBER, conversationId: deck.id, projectId: null });
+  await projects.moveConversation({ memberId: MEMBER, conversationId: standing, projectId: project.id });
+  assert.equal(existsSync(join(root, memberKey(MEMBER), "Snek-Castles")), true, "the directory stands at its original path");
+  assert.equal(existsSync(join(root, memberKey(MEMBER), "Snek-Castles.md")), false, "no renaming followed any membership edit");
+
+  // No project rename surface exists at all (the rename fork stays
+  // Brian's call): the route family carries create/list/membership only,
+  // and no seeding code re-keys on any name change.
+  const routes = readFileSync(join(import.meta.dirname, "../src/routes.js"), "utf8");
+  assert.ok(routes.includes('router.post("/me/projects"'), "the member project surfaces of record");
+  assert.ok(!routes.includes("/rename"), "no project rename route exists — a rename can never relocate the directory");
 });
