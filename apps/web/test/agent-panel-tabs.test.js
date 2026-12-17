@@ -62,8 +62,8 @@ test("porch-234 ac-3: the yield choreography is wired in the surface — the cli
 	assert.match(agentSource, /const landing = propsKeyOfTab\(tab\);/, "the armed tab carries the route-prop key it will itself produce");
 	assert.match(agentSource, /panelNavRef\.current = propsKeyOf\(workspaceActive, jobsActive, projectsActive\) !== landing \? \{ tab, landing \} : null;/,
 		"the click arms only when the navigate flips the route props (same-route selects arm nothing)");
-	assert.match(agentSource, /setPanel\(tab\);\s*\/\/ PORCH-234[\s\S]*?if \(typeof navigate === "function"\) navigate\(tab === "conversations" \? "\/agent" : `\/agent\/\$\{tab\}`\);/,
-		"the tab's URL of record is unchanged (one URL per tab, the conversations home base on /agent)");
+	assert.match(agentSource, /setPanel\(tab\);\s*\/\/ PORCH-234[\s\S]*?navigate\(trackedAgentHref\(tab === "conversations" \? "\/agent" : `\/agent\/\$\{tab\}`, selectedIdRef\.current, topicFocus\?\.id \?\? null\)\);/,
+		"the tab's URL of record stays its own route family — one URL per tab, the conversations home base on /agent (PORCH-235 composes the carried reading position into it)");
 	// The echo yields to the member's own landing and derives on genuine
 	// external prop changes (the deep links still seed their tab).
 	assert.match(agentSource, /const armed = panelNavRef\.current;\s*panelNavRef\.current = null;\s*if \(armed !== null && armed\.landing === propsKeyOf\(workspaceActive, jobsActive, projectsActive\)\) return;/,

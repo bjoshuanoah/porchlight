@@ -64,6 +64,7 @@ import { AgentWorkspaceGovernance } from "./agent-workspace-governance.jsx";
 // the ruled panel tabs (the left panel's chrome) ride the surface's own
 // module; the entry validates tab keys against their vocabulary.
 import { AgentChatSurface, PANEL_TABS } from "./agent-chat-surface.jsx";
+import { trackedAgentHref } from "./agent-deeplink.js";
 import { OwnerAgentRoster } from "./agent-roster.jsx";
 import { viewerRole } from "./member-directory.js";
 import {
@@ -875,7 +876,7 @@ export function AssignForm({ profiles, busy, error, onAssign, loadCandidates = n
  * copy never render for an agent that does not exist. `initial` seeds the
  * entity/model the surface renders at first paint (the mount read then
  * refreshes both). */
-export function MemberAgentEntry({ actions, navigate, initial = null, workspaceActive = false, jobsActive = false, projectsActive = false, onSurfaceMode = null, onDraftHandoff = null, openSession = null, onOpenSessionConsumed = null }) {
+export function MemberAgentEntry({ actions, navigate, initial = null, workspaceActive = false, jobsActive = false, projectsActive = false, onSurfaceMode = null, onDraftHandoff = null, openSession = null, onOpenSessionConsumed = null, openTopic = null, onTopicConsumed = null }) {
   const [agent, setAgent] = useState(initial ? initial.agent : undefined); // undefined = still reading; null = none exists yet
   const [model, setModel] = useState(initial ? initial.model : null);
   // ac-7's gate source: the member's selectable profiles (the availability
@@ -894,6 +895,13 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
   const [selectedId, setSelectedId] = useState(null);
   const selectedIdRef = useRef(null);
   selectedIdRef.current = selectedId;
+  // PORCH-235: the deep link's topic pointer pending its scoped read (set
+  // by the seed consumption; consumed exactly once by the entries read —
+  // later member navigations are the member's own). The landed topic of
+  // record ({ id, name }) is the tracked reading position and the surface's
+  // anchor target.
+  const deepLinkTopicRef = useRef(null);
+  const [topicFocus, setTopicFocus] = useState(null);
   const [streamState, setStreamState] = useState(null);
   const [degraded, setDegraded] = useState(null);
   const [sendBusy, setSendBusy] = useState(false);
@@ -1003,13 +1011,20 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
 
   // The tab select of record: one URL per tab (the URL is the tab's state
   // of record); the tab's content swaps inside the same panel — the header
-  // row never moves.
+  // row never moves. PORCH-235: the carried reading position (session and
+  // topic pointers) rides every panel navigation, so a refresh from any
+  // panel lands in the same conversation and topic.
   const selectPanel = (tab) => {
     if (!PANEL_TABS.some((row) => row.key === tab)) return;
     const landing = propsKeyOfTab(tab);
     panelNavRef.current = propsKeyOf(workspaceActive, jobsActive, projectsActive) !== landing ? { tab, landing } : null;
     setPanel(tab); // PORCH-234: the click's own fact — the echo yields to it below.
-    if (typeof navigate === "function") navigate(tab === "conversations" ? "/agent" : `/agent/${tab}`);
+    // PORCH-235: the carried reading position (session and topic pointers)
+    // rides every panel navigation, so a refresh from any panel lands in
+    // the same conversation and topic.
+    if (typeof navigate === "function") {
+      navigate(trackedAgentHref(tab === "conversations" ? "/agent" : `/agent/${tab}`, selectedIdRef.current, topicFocus?.id ?? null));
+    }
   };
 
   // ─────────────── PORCH-194: the member jobs ───────────────
@@ -1321,9 +1336,48 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
     setSelectedId((current) => current ?? rows[0]?.id ?? null);
     return rows;
   };
-  const reloadEntries = async (conversationId) => {
-    const page = await actions.loadConversationEntries(conversationId);
+  const reloadEntries = async (conversationId, { topic = null } = {}) => {
+    const page = await actions.loadConversationEntries(conversationId, topic ? { topic } : {});
     setConversation(conversationFromEntriesPage(page, conversationId));
+    // The resolved scope of record: the scoped read names its topic; a
+    // plain read carries none.
+    return page?.topic ?? null;
+  };
+
+  // PORCH-235: the scoped landing of record — the conversation's current
+  // state anchored at the deep-linked topic (the same anchor the topics
+  // selector jumps to: the landed view is the session's store state
+  // ending at that topic). A pointer that does not resolve (foreign,
+  // stale, or a topic contradicting its session — the scoped read refuses
+  // 404) falls through to the entry law: the conversation re-reads
+  // plainly. Never a blank pane, never an error state for a stale
+  // pointer. The URL tracks the landed position.
+  const scopeInto = (conversationId, topicId) => {
+    setTopicFocus(null);
+    setConversation(emptyConversationState());
+    setDegraded(null);
+    void (async () => {
+      let scopedName = null;
+      if (topicId) {
+        if (typeof onTopicConsumed === "function") onTopicConsumed();
+        try {
+          scopedName = await reloadEntries(conversationId, { topic: topicId });
+        } catch {
+          // The unresolvable pointer's fall-through — the plain read below
+          // is the entry law; nothing renders as an error state.
+          scopedName = null;
+        }
+      }
+      if (scopedName) {
+        setTopicFocus({ id: topicId, name: scopedName });
+        return;
+      }
+      try {
+        await reloadEntries(conversationId);
+      } catch (failure) {
+        setPaneError(messageOf(failure));
+      }
+    })();
   };
 
   useEffect(() => {
@@ -1334,31 +1388,60 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
     return undefined;
   }, [agent?.agentId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // PORCH-207: the agent-message deep link's member-scoped resolution —
-  // the seeded session id selects the conversation holding the message,
-  // ONLY when it is on this identity's own conversations of record (the
-  // ids confer nothing: the list read and the entries route ride the open
-  // identity). A foreign or stale id falls through to the entry law —
-  // the standing default conversation, never a leak, never a blank pane.
-  // Consumption clears the seed (once — later member navigations are the
-  // member's own).
+  // PORCH-207/235: the deep link's member-scoped resolution — the seeded
+  // session id selects the conversation holding the message, ONLY when it
+  // is on this identity's own conversations of record (the ids confer
+  // nothing: the list read and the entries route ride the open identity).
+  // A foreign or stale id falls through to the entry law — the standing
+  // default conversation, never a leak, never a blank pane. The topic
+  // pointer rides its session into the scoped read (the second depth of
+  // the same law); a topic present WITHOUT its session is not a valid
+  // pointer and is consumed as nothing. Consumption clears both seeds
+  // (once — later member navigations are the member's own).
   useEffect(() => {
-    if (!openSession || conversations === null) return;
-    const row = (conversations ?? []).find((item) => item?.id === openSession);
-    if (row) {
+    if (conversations === null) return undefined;
+    if (openSession === null && openTopic === null) return undefined;
+    const row = openSession ? (conversations ?? []).find((item) => item?.id === openSession) : null;
+    if (openSession && row) {
       setUnreadIds((set) => (set.has(openSession) ? new Set([...set].filter((id) => id !== openSession)) : set));
-      if (selectedIdRef.current !== openSession) setSelectedId(openSession);
+      if (selectedIdRef.current !== openSession) {
+        // The topic pointer rides this selection into the entries read.
+        deepLinkTopicRef.current = openTopic ?? deepLinkTopicRef.current;
+        setSelectedId(openSession);
+      } else {
+        // Already the landed conversation: the scoped read rides directly.
+        const scoped = openTopic ?? deepLinkTopicRef.current;
+        deepLinkTopicRef.current = null;
+        if (scoped && typeof actions?.loadConversationEntries === "function") scopeInto(openSession, scoped);
+      }
     }
     if (typeof onOpenSessionConsumed === "function") onOpenSessionConsumed();
-  }, [openSession, conversations, onOpenSessionConsumed]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (openTopic !== null && typeof onTopicConsumed === "function") onTopicConsumed();
+    return undefined;
+  }, [openSession, openTopic, conversations, onOpenSessionConsumed, onTopicConsumed]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!selectedId || typeof actions?.loadConversationEntries !== "function") return undefined;
-    setConversation(emptyConversationState());
-    setDegraded(null);
-    void reloadEntries(selectedId).catch((failure) => setPaneError(messageOf(failure)));
+    const scopedTopic = deepLinkTopicRef.current ?? null;
+    deepLinkTopicRef.current = null;
+    scopeInto(selectedId, scopedTopic);
     return undefined;
   }, [selectedId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // PORCH-235: the tracked address of record — the URL carries the
+  // member's current reading position (the session pointer, and the topic
+  // pointer of record when one is scoped). replaceState only: the tracked
+  // position updates in place, never a history entry per step. No
+  // position: the plain path (the no-parameter entry's exact shape). The
+  // carried values are the records' own ids — never a member key, never a
+  // DID — and junk never writes (trackedAgentHref omits nulls).
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.history?.replaceState !== "function") return undefined;
+    const href = trackedAgentHref(window.location.pathname, selectedId, topicFocus?.id ?? null);
+    const here = `${window.location.pathname}${window.location.search}`;
+    if (here !== href) window.history.replaceState(window.history.state, "", href);
+    return undefined;
+  }, [selectedId, topicFocus]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The app-scope conversation stream (main.jsx opens it once): the pane
   // subscribes here, it never opens a socket. The open conversation
@@ -1728,6 +1811,15 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
       onStop={stopConversation}
       onLoadEarlier={() => void loadEarlier()}
       onManageTopic={(row) => void manageTopic(row)}
+      onTopicFocus={(topicName) => {
+        // PORCH-235: the picked topic's id of record (the topics read
+        // carries it) becomes the tracked reading position; a topic with
+        // no store record carries no addressable id and the tracker omits
+        // it (never an invented identifier in the address bar).
+        const record = (Array.isArray(topics) ? topics : []).find((row) => row?.topic === topicName) ?? null;
+        setTopicFocus(record?.id ? { id: record.id, name: topicName } : null);
+      }}
+      topicFocus={topicFocus}
       onExit={() => navigate?.("/timeline")}
     />
   ) : (

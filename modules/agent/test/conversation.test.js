@@ -938,3 +938,126 @@ test("PORCH-207 ac-1: no notify dep wired → the hub sits honestly silent, neve
   const settled = await mod.conversationService.send({ did: MEMBER, text: "quiet hub" });
   assert.equal(settled.answer.role, "agent", "the turn settles normally with no seam");
 });
+
+// ─── PORCH-235: deep links — the entries route carries the addressable pointer ───
+
+async function seedEntries(backend, did, rows) {
+  const stores = createMemberStores({ memberId: did, backend, refuse: () => {} });
+  const memory = new MemoryStream({ store: stores.memory, topics: new TopicsStore({ store: stores.topics }) });
+  for (const [role, text, topic, session] of rows) await memory.append({ role, text, topic, session });
+}
+
+async function topicIdOf(backend, did, name) {
+  const stores = createMemberStores({ memberId: did, backend, refuse: () => {} });
+  const topics = new TopicsStore({ store: stores.topics });
+  return (await topics.list()).find((row) => row?.name === name)?.id ?? null;
+}
+
+test("PORCH-235 ac-1 ac-2: the deep link's pointers resolve from the one store — session scoped, window ending at the topic's reading position", async () => {
+  const { mod } = await setupHub();
+  const shed = (await mod.conversationService.createConversation(MEMBER)).conversation.id;
+  const boiler = (await mod.conversationService.createConversation(MEMBER)).conversation.id;
+  const backend = mod.conversationService.backend;
+  await seedEntries(backend, MEMBER, [
+    ["user", "We are repainting the shed this weekend", "weekend", shed],
+    ["agent", "Noted — sage green by Saturday.", "weekend", shed],
+    ["user", "the boiler is knocking", "boiler", boiler],
+    ["agent", "I will take a look at the boiler.", "boiler", boiler],
+    ["user", "and the shed door sticks", "weekend", shed],
+  ]);
+  const weekendTopic = await topicIdOf(backend, MEMBER, "weekend");
+  assert.ok(weekendTopic, "the runtime topic record minted with its id of record");
+
+  const scoped = await mod.conversationService.conversationEntries(MEMBER, shed, { limit: 50, topic: weekendTopic });
+  assert.equal(scoped.topic, "weekend", "the scoped read names its resolved topic");
+  assert.equal(scoped.session.id, shed, "the scoped read resolves the session of record");
+  const texts = scoped.entries.map((entry) => `${entry.topic}: ${entry.text}`);
+  assert.ok(texts.some((line) => line.includes("repainting the shed")), "the topic's first message renders");
+  assert.ok(texts.some((line) => line.includes("shed door sticks")), "the window ends at the topic's own last entry — the landed reading position");
+  assert.ok(!texts.some((line) => line.includes("boiler")), "the other conversation's content renders nowhere");
+
+  // The unscoped read of the same session stays the one law's base depth:
+  // the full current window, no topic naming, no topic narrowing.
+  const plain = await mod.conversationService.conversationEntries(MEMBER, shed, { limit: 50 });
+  assert.equal(plain.topic, undefined, "the plain read names no topic scope");
+  assert.equal(plain.entries.length, 3, "the plain read serves the session's full current window");
+});
+
+test("PORCH-235 ac-4: the pointer is a pointer — every read renders the store's current state, connection-independent", async () => {
+  const { mod } = await setupHub();
+  const shed = (await mod.conversationService.createConversation(MEMBER)).conversation.id;
+  const backend = mod.conversationService.backend;
+  await seedEntries(backend, MEMBER, [
+    ["user", "We are repainting the shed this weekend", "weekend", shed],
+    ["agent", "Sage green by Saturday.", "weekend", shed],
+  ]);
+  const weekendTopic = await topicIdOf(backend, MEMBER, "weekend");
+  // Resolution reads with no live connection anywhere (no socket, no
+  // fan-out registered — the severed-socket law at the read seam).
+  const first = await mod.conversationService.conversationEntries(MEMBER, shed, { limit: 50, topic: weekendTopic });
+  const firstAt = first.entries.length;
+  await seedEntries(backend, MEMBER, [
+    ["agent", "Paint arrives Thursday.", "weekend", shed],
+    ["user", "the boiler door sticks", "boiler", shed],
+  ]);
+  // Same pointer re-read renders the store's moved-on state — the window
+  // still ends at the topic's own last entry, never a frozen snapshot.
+  const second = await mod.conversationService.conversationEntries(MEMBER, shed, { limit: 50, topic: weekendTopic });
+  assert.equal(second.entries.at(-1).text, "Paint arrives Thursday.", "the landed view ends at the topic's refreshed reading position");
+  assert.equal(second.entries.length, firstAt + 1, "the topic's new entry rides the window");
+  assert.ok(!second.entries.some((entry) => entry.text === "the boiler door sticks"), "the window excludes everything after the topic's own reading position");
+});
+
+test("PORCH-235 ac-5: ids confer nothing — a foreign member's session and its topic ids resolve zero content through the perimeter", async () => {
+  const OTHER = "did:porch:carol";
+  const { mod } = await setupHub();
+  await mod.memberAgentService.create({ actorDid: OTHER, name: "Rook" });
+  const backend = mod.conversationService.backend;
+  const otherSession = (await mod.conversationService.createConversation(OTHER)).conversation.id;
+  await seedEntries(backend, OTHER, [
+    ["user", "carol's private weekend plans", "weekend", otherSession],
+  ]);
+  const otherTopic = await topicIdOf(backend, OTHER, "weekend");
+  // MEMBER reads with OTHER's session in hand: the identity perimeter
+  // refuses; none of M's content resolves (no leak, no blank pane
+  // server-side — the surface falls through to its own entry law).
+  await assertDenied(
+    await mod.conversationService.conversationEntries(MEMBER, otherSession, { limit: 50 }).catch((e) => e),
+    "E_CONVERSATION_NOT_FOUND",
+    "is not on your",
+  );
+  // A cross-member topic id against the member's own session refuses too.
+  const own = (await mod.conversationService.createConversation(MEMBER)).conversation.id;
+  await assertDenied(
+    await mod.conversationService.conversationEntries(MEMBER, own, { limit: 50, topic: otherTopic }).catch((e) => e),
+    "E_CONVERSATION_NOT_FOUND",
+    "pointer does not resolve",
+  );
+  // And the scoped read never carries the acting member's DID anywhere.
+  const scoped = await mod.conversationService.conversationEntries(MEMBER, own, { limit: 50 });
+  assert.equal(JSON.stringify(scoped).includes("did:porch"), false, "no DID rides the deep-link read's payload");
+});
+
+test("PORCH-235 ac-6: a topic contradicting its session refuses closed — the surface's fall-through signal, never a mis-landing", async () => {
+  const { mod } = await setupHub();
+  const shed = (await mod.conversationService.createConversation(MEMBER)).conversation.id;
+  const boiler = (await mod.conversationService.createConversation(MEMBER)).conversation.id;
+  const backend = mod.conversationService.backend;
+  await seedEntries(backend, MEMBER, [
+    ["user", "the boiler is knocking", "boiler", boiler],
+  ]);
+  const boilerTopic = await topicIdOf(backend, MEMBER, "boiler");
+  // The topic exists (one session's record) but never touches `shed` —
+  // a contradicting pointer fails closed with the fall-through code.
+  await assertDenied(
+    await mod.conversationService.conversationEntries(MEMBER, shed, { limit: 50, topic: boilerTopic }).catch((e) => e),
+    "E_CONVERSATION_NOT_FOUND",
+    "topic is not part of this conversation",
+  );
+  // An unknown topic id of record fails closed the same way.
+  await assertDenied(
+    await mod.conversationService.conversationEntries(MEMBER, shed, { limit: 50, topic: "t999999-ffffffff" }).catch((e) => e),
+    "E_CONVERSATION_NOT_FOUND",
+    "pointer does not resolve",
+  );
+});

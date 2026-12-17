@@ -194,9 +194,16 @@ export class MemberController {
   readConversationEntries = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
+      // PORCH-235: the deep link's topic pointer rides the entries route's
+      // own query (the conversation id stays the path param of record); a
+      // present-but-junk topic resolves as an unresolvable pointer.
+      const topicQuery = typeof req.query?.topic === "string" && req.query.topic.trim().length
+        ? req.query.topic
+        : null;
       return this.conversations.conversationEntries(did, req.params?.id, {
         before: req.query?.before ?? null,
         limit: req.query?.limit,
+        topic: topicQuery,
       });
     });
   };

@@ -11,6 +11,7 @@ import { createServer, type ExpressWithRealtime } from "../src/router.js";
 import { attachRealtimeGateway } from "../src/realtime-gateway.js";
 import type { Probe } from "../src/dependencies.js";
 import type { KeyValueBackend } from "@porchlight/agent-runtime";
+import { createMemberStores, MemoryStream, TopicsStore } from "@porchlight/agent-runtime";
 
 /**
  * PORCH-165 transport contract: the member conversation rides the running
@@ -936,4 +937,67 @@ test("PORCH-224 ac-5: a live hub member asks for the time in a fresh conversatio
   const lag = (sentMinutes - shownMinutes + 1440) % 1440;
   assert.ok(Math.min(forward, lag) <= 2, `the composed time equals the wall clock at the same moment within tolerance (sent ${sentMinutes}, shown ${shownMinutes})`);
   assert.ok(note.includes("read fresh from the hub clock"), "the freshness law rides the live hub's composition too");
+});
+
+test("the deep-link pointers ride the REST entries route (PORCH-235): session and topic ids resolve from the one store with no connection live, foreign or anonymous presents refuse, and no DID rides the payloads", async (t) => {
+  const backend = memoryKvBackend();
+  const hub = conversationHub({ memberKvBackend: backend });
+  t.after(hub.close);
+  const alex = await memberSession(hub, "deep-dev-a-235", "Alex");
+  const robin = await memberSession(hub, "deep-dev-b-235", "Robin");
+  await api(hub, "/agent/me/agent", { method: "POST", token: alex.token, body: { name: "Jarvis" } });
+  await api(hub, "/agent/me/agent", { method: "POST", token: robin.token, body: { name: "Rook" } });
+
+  // The conversation records' own ids are the addressable identities of
+  // record (no invented ids): a real session id off the conversations
+  // vertical, a real topic record off the one runtime store.
+  const created = await api(hub, "/agent/me/conversations", { method: "POST", token: alex.token, body: {} });
+  assert.equal(created.status, 200);
+  const shed = ((created.body.conversation ?? {}) as Json).id as string;
+  const stores = createMemberStores({ memberId: alex.did, backend, refuse: () => undefined });
+  const topicsStore = new TopicsStore({ store: stores.topics });
+  const weekendTopic = await topicsStore.ensure("weekend");
+  assert.ok(weekendTopic.id.startsWith("t"), "the topic of record carries the runtime's real id");
+  const memorySeam = new MemoryStream({ store: stores.memory, topics: topicsStore });
+  await memorySeam.append({ role: "user", text: "We are repainting the shed this weekend", topic: "weekend", session: shed });
+  await memorySeam.append({ role: "agent", text: "Sage green by Saturday.", topic: "weekend", session: shed });
+
+  // Resolution rides pure REST reads with NO socket client attached
+  // anywhere in this test — the severed-socket law: the view renders from
+  // the store whether or not any connection is live at resolve time.
+  const plain = await api(hub, `/agent/me/conversations/${shed}/entries`, { token: alex.token });
+  assert.equal(plain.status, 200);
+  assert.equal((plain.body.entries as Json[]).length, 2, "the plain read serves the session's current window");
+  assert.equal((plain.body as Json).topic, undefined, "the plain read names no topic scope");
+
+  const scoped = await api(hub, `/agent/me/conversations/${shed}/entries?topic=${weekendTopic.id}`, { token: alex.token });
+  assert.equal(scoped.status, 200);
+  assert.equal((scoped.body as Json).topic, "weekend", "the scoped pointer resolves and names its topic of record");
+  assert.equal(((scoped.body.entries as Json[]).at(-1) as Json).text, "Sage green by Saturday.", "the window ends at the topic's reading position");
+
+  // The identity perimeter: ids confer nothing. Another member presenting
+  // the same URL's pointers resolves nothing of Alex's conversation.
+  const foreign = await api(hub, `/agent/me/conversations/${shed}/entries`, { token: robin.token });
+  assert.equal(foreign.status, 404);
+  assert.equal(foreign.body.code, "E_CONVERSATION_NOT_FOUND");
+  const foreignTopic = await api(hub, `/agent/me/conversations/${shed}/entries?topic=${weekendTopic.id}`, { token: robin.token });
+  assert.equal(foreignTopic.status, 404);
+  // An unauthenticated present (the URL alone) refuses too.
+  const anonymous = await api(hub, `/agent/me/conversations/${shed}/entries?topic=${weekendTopic.id}`);
+  assert.equal(anonymous.status, 401);
+  assert.equal(anonymous.body.code, "E_MUST_SIGN_IN");
+
+  // Unresolvable pointers fail closed with the fall-through code: a topic
+  // unknown to the stream, and a topic contradicting its session.
+  const unknownTopic = await api(hub, `/agent/me/conversations/${shed}/entries?topic=t999999-ffffffff`, { token: alex.token });
+  assert.equal(unknownTopic.status, 404);
+  const boilerTopic = await topicsStore.ensure("boiler");
+  await memorySeam.append({ role: "user", text: "the boiler is knocking", topic: "boiler", session: "default" });
+  const contradicting = await api(hub, `/agent/me/conversations/${shed}/entries?topic=${boilerTopic.id}`, { token: alex.token });
+  assert.equal(contradicting.status, 404);
+  assert.equal(contradicting.body.code, "E_CONVERSATION_NOT_FOUND", "the surface's fall-through signal: never a mis-landing");
+
+  // The address bar's law, asserted at the boundary: the carried values
+  // are the records' own ids; no DID and no member key rides the read.
+  assert.equal(JSON.stringify(scoped.body).includes("did:porch"), false, "no DID rides the deep-link read's payload");
 });

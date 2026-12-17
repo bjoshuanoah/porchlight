@@ -525,7 +525,7 @@ test("pane ac: the jobs tab swaps the panel content while the header row never m
   // The one-at-a-time law is the tab model's own shape (PORCH-212): one
   // tab active, the URL per tab, the deep links keeping it consistent.
   assert.match(agentSource, /const \[panel, setPanel\] = useState\(/, "the panel rides ONE tab state (the one-at-a-time law by construction)");
-  assert.match(agentSource, /if \(typeof navigate === "function"\) navigate\(tab === "conversations" \? "\/agent" : `\/agent\/\$\{tab\}`\);/, "one URL per tab (the URL is the tab's state of record)");
+  assert.match(agentSource, /if \(typeof navigate === "function"\) \{\s*\n\s*navigate\(trackedAgentHref\(tab === "conversations" \? "\/agent" : `\/agent\/\$\{tab\}`, selectedIdRef\.current, topicFocus\?\.id \?\? null\)\);\s*\n\s*\}/, "one URL per tab (URL + the carried position, PORCH-235: the URL is the tab's state of record)");
   assert.match(agentSource, /setPanel\(panelTabOfProps\(workspaceActive, jobsActive, projectsActive\)\)/, "the deep links keep the family one-at-a-time on arrival through the ONE derivation (the entry default: projects, the Dec 16 reshape; the member's own echo yields, PORCH-234)");
 });
 
@@ -692,8 +692,8 @@ test("wire ac: the deep link of record — /agent/jobs seeds the jobs panel and 
   assert.match(mainSource, /projectsActive=\{route\.startsWith\("\/agent\/projects"\)\}/,
     "the projects deep link seeds the projects tab (the same route family, PORCH-212)");
   assert.match(agentSource, /setPanel\(panelTabOfProps\(workspaceActive, jobsActive, projectsActive\)\)/, "the deep links seed the ONE tab state on arrival through the ONE derivation (the reshaped default panel: projects)");
-  assert.match(agentSource, /navigate\(tab === "conversations" \? "\/agent" : `\/agent\/\$\{tab\}`\)/,
-    "the tab swaps ride the surface's own history");
+  assert.match(agentSource, /navigate\(trackedAgentHref\(tab === "conversations" \? "\/agent" : `\/agent\/\$\{tab\}`, selectedIdRef\.current, topicFocus\?\.id \?\? null\)\)/,
+    "the tab swaps ride the surface's own history (PORCH-235: the carried position composes)");
   // The browser timezone rides every send (the creation seam).
   assert.match(agentSource, /timezone: browserTimezone\(\)/,
     "the send carries the member's browser timezone — the hub interprets the job's schedule in this zone");

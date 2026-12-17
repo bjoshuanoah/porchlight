@@ -434,6 +434,69 @@ test("wiring ac: the nav names the member's own agent once loaded, 'Agent' befor
     "the sent message renders immediately — visibility never waits on the agent's response");
 });
 
+/* ---- the deep links (PORCH-235: addressable entry carrying session and topic ids) ---- */
+
+test("wiring ac (PORCH-235): the address tracks the member's reading position — ids of record, never keys, the tracker never writes junk", async () => {
+  // The tracker: the tracked position updates in place (replaceState),
+  // never a history entry per step; no position at all is the plain
+  // entry's exact shape (trackedAgentHref omits nulls — the pure tests
+  // carry that contract).
+  assert.match(agentSource, /trackedAgentHref\(tab === "conversations" \? "\/agent" : `\/agent\/\$\{tab\}`, selectedIdRef\.current, topicFocus\?\.id \?\? null\)/,
+    "the panel navigation carries the member's current position");
+  assert.match(agentSource, /trackedAgentHref\(window\.location\.pathname, selectedId, topicFocus\?\.id \?\? null\)/,
+    "the tracked address follows the member's session and scoped topic");
+  assert.match(agentSource, /window\.history\.replaceState\(window\.history\.state, "", href\)/,
+    "the tracked position updates in place — reload lands in the same spot");
+  assert.doesNotMatch(agentSource, /pushState\([^)]*(session|topic)/,
+    "conversation/topic tracking never pushes history entries");
+  // The pointer's carrier: the member-scoped entries route with the topic
+  // pointer (the conversation id stays the path param of record).
+  assert.match(actionsSource, /if \(topic\) params\.set\("topic", enc\(topic\)\);/,
+    "the topic pointer rides the same entries read");
+  // The seeded resolution: member-scoped list first, topic riding its
+  // session, consumption clears the seeds (the PORCH-207 shape extended).
+  assert.match(mainSource, /const \[agentTopicOpen, setAgentTopicOpen\] = useState\(\(\) => agentDeepLinkOf\(window\.location\.search\)\.topic\);/,
+    "the topic pointer seeds from the surface's own query at boot");
+  assert.match(mainSource, /openTopic=\{agentTopicOpen\} onTopicConsumed=\{\(\) => setAgentTopicOpen\(null\)\}/,
+    "the topic seed rides the entry's consumption seam");
+  // The fall-through law: an unresolvable pointer re-reads the
+  // conversation plainly — never a blank pane, never an error state.
+  assert.match(agentSource, /scopedName = await reloadEntries\(conversationId, \{ topic: topicId \}\);/,
+    "the scoped read names the pointer it carries");
+  assert.match(agentSource, /if \(scopedName\) \{\s*\n\s*setTopicFocus\(\{ id: topicId, name: scopedName \}\);\s*\n\s*return;[\s\S]{0,220}await reloadEntries\(conversationId\);/,
+    "a refused scoped read falls through to the entry law's plain read");
+  // The landing anchor: the scoped view opens at the topic of record —
+  // the same affordance the topics selector jumps to.
+  assert.match(surfaceSource, /setScrollToTopicId\(topicFocus\.name\);/,
+    "the deep-linked landing anchors at the topic of record");
+  // A topic present without its session is not a valid pointer — the
+  // seed consumption never routes it into a scoped read.
+  assert.match(agentSource, /const row = openSession \? \(conversations \?\? \[\]\)\.find\(\(item\) => item\?\.id === openSession\) : null;/,
+    "the topic pointer resolves only through its session of record");
+});
+
+test("pane ac (PORCH-235): the scoped landing renders the topic's own group with its anchor — the view the link lands onto", async () => {
+  const { AgentChatSurface } = await paneSurface();
+  const page = {
+    session: { id: "s000001-abcd1234", label: "Weekend plans", createdAt: "2026-12-16T00:00:00Z", updatedAt: "2026-12-16T01:00:00Z" },
+    topic: "weekend",
+    entries: [
+      { id: "e000000001", role: "user", text: "We are repainting the shed this weekend", topic: "weekend", at: "2026-12-16T00:05:00Z", session: "s000001-abcd1234" },
+      { id: "e000000002", role: "agent", text: "Sage green by Saturday.", topic: "weekend", at: "2026-12-16T00:06:00Z", session: "s000001-abcd1234" },
+    ],
+    hasMore: false,
+  };
+  const scoped = conversationFromEntriesPage(page, "s000001-abcd1234");
+  const html = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: scoped, conversations: [], topics: [{ id: "t000001-abcd1234", topic: "weekend", title: "Weekend plans", entries: 2, remembered: false, deprecated: false }],
+    topicFocus: { id: "t000001-abcd1234", name: "weekend" }, onTopicFocus: () => {}, profilesCount: 1, onSend: () => {},
+  }));
+  assert.ok(html.includes('data-topic-anchor="weekend"'), "the landed scoped view carries the topic anchor of record");
+  assert.ok(html.includes("Weekend plans"), "the topic title renders from the runtime's record");
+  assert.ok(html.includes("We are repainting the shed this weekend"), "the topic's messages render from the one store at its current state");
+  assert.ok(!html.includes("did:porchlight"), "no DID renders anywhere on the landed view");
+});
+
 /* ---- the landing (PORCH-166: creation lands in conversation; the interstitial retires) ---- */
 
 // Copy of record (Brian's paste, Nov 29, 2026), retired verbatim at ship —

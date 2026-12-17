@@ -88,6 +88,7 @@ import { InstallCta } from "./install.jsx";
 // shell; the push subscription flow (explicit Enable tap → VAPID-scoped
 // subscribe → hub-side registration) rides the pure module's injected flow.
 import { enablePush, deepLinkedSession } from "./notifications.js";
+import { agentDeepLinkOf } from "./agent-deeplink.js";
 // PORCH-109: the installed-context turn-on-notifications banner rides the
 // shell's content surface; its tap is the same walked enable flow.
 import { NotificationsBanner } from "./notifications.jsx";
@@ -199,6 +200,12 @@ function App() {
   // against the open identity's conversations of record and clears it once
   // consumed — a foreign or stale id falls through to the entry law.
   const [agentSessionOpen, setAgentSessionOpen] = useState(() => deepLinkedSession(window.location.search));
+  // PORCH-235: the deep link's topic pointer — the second shape of the
+  // same entry law. Scoped to its session; a topic that resolves rides
+  // the scoped entries read (the session's current state anchored at the
+  // topic of record), a contradicting or foreign one falls through with
+  // the session (never a blank pane, never an error state).
+  const [agentTopicOpen, setAgentTopicOpen] = useState(() => agentDeepLinkOf(window.location.search).topic);
   // PORCH-042: mode is a device-level display setting held in this origin's
   // browser-local storage (never a server write); System follows the device's
   // prefers-color-scheme live, so the resolved mode re-renders in place —
@@ -2367,7 +2374,7 @@ function App() {
   // entry, the same route family (the URL is the tab's state of record;
   // the exit affordance still exits to the main app).
   else if (route === "/agent" || route.startsWith("/agent/workspace") || route.startsWith("/agent/jobs") || route.startsWith("/agent/projects")) {
-    page = <MemberAgentEntry actions={actions} navigate={navigate} workspaceActive={route.startsWith("/agent/workspace")} jobsActive={route.startsWith("/agent/jobs")} projectsActive={route.startsWith("/agent/projects")} onSurfaceMode={setAgentChatActive} onDraftHandoff={openDraftHandoffCompose} openSession={agentSessionOpen} onOpenSessionConsumed={() => setAgentSessionOpen(null)} />;
+    page = <MemberAgentEntry actions={actions} navigate={navigate} workspaceActive={route.startsWith("/agent/workspace")} jobsActive={route.startsWith("/agent/jobs")} projectsActive={route.startsWith("/agent/projects")} onSurfaceMode={setAgentChatActive} onDraftHandoff={openDraftHandoffCompose} openSession={agentSessionOpen} onOpenSessionConsumed={() => setAgentSessionOpen(null)} openTopic={agentTopicOpen} onTopicConsumed={() => setAgentTopicOpen(null)} />;
   }
   else if (!connections.length) page = <Join {...props} />;
   else page = <Timeline {...props} />;

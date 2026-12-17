@@ -929,9 +929,25 @@ export class ConversationService {
    * memory entry id) pages back through the stream; the served window is
    * the newest `limit` entries not newer than it. `hasMore` names whether
    * an older page exists.
-   * @returns {Promise<{session: object, entries: object[], hasMore: boolean}>}
+   *
+   * PORCH-235: deep-link resolution. `topic` (when carried) is the
+   * runtime topic's real id of record. The pointer is member-scoped —
+   * ids confer nothing: the read rides the acting member's own store and
+   * a foreign session already refuses above. The topic id resolves
+   * against the member's topic records; a topic that does not exist, or
+   * one whose entries never appear in this session (a topic contradicting
+   * its session), fails closed with E_CONVERSATION_NOT_FOUND — the
+   * surface's fall-through signal (the entry law of record, never a
+   * blank pane). A resolving topic scopes the served window at the
+   * topic's own last entry — the topic's messages rendered from the one
+   * store at its current state, ending exactly at that topic's reading
+   * position — and names itself in the response's `topic` field (the
+   * resolved topic identity the surface anchors against). The view is a
+   * pointer, never a snapshot: every read renders the store's current
+   * state, connection-independent.
+   * @returns {Promise<{session: object, entries: object[], hasMore: boolean, topic?: string}>}
    */
-  async conversationEntries(did, sessionId, { before = null, limit } = {}) {
+  async conversationEntries(did, sessionId, { before = null, limit, topic = null } = {}) {
     this.#requireStore();
     const agent = await this.agents.forMember(did);
     if (!agent) {
@@ -943,7 +959,30 @@ export class ConversationService {
     await this.#resolveSession(did, sessionId);
     const record = await this.#runtime.agentFor(did).sessions.get(sessionId);
     const entity = this.#runtime.agentFor(did);
-    const entries = await entity.memory.bySession(sessionId);
+    let entries = await entity.memory.bySession(sessionId);
+    // PORCH-235: the topic pointer's resolution and session-consistency
+    // check, resolved fresh against the one store on every read.
+    let scopedTopicName = null;
+    if (topic !== null && topic !== undefined && topic !== "") {
+      if (typeof topic !== "string" || !topic.trim()) {
+        return fail("E_CONVERSATION_NOT_FOUND", "That conversation pointer does not resolve on your stream.");
+      }
+      const topicRow = (await entity.topics.list()).find((row) => row?.id === topic) ?? null;
+      if (!topicRow) {
+        return fail("E_CONVERSATION_NOT_FOUND", "That conversation pointer does not resolve on your stream.");
+      }
+      let lastTopicIndex = -1;
+      entries.forEach((entry, index) => {
+        if (entry?.topic === topicRow.name) lastTopicIndex = index;
+      });
+      if (lastTopicIndex < 0) {
+        return fail("E_CONVERSATION_NOT_FOUND", "That topic is not part of this conversation.");
+      }
+      scopedTopicName = topicRow.name;
+      // The window of record ends at the topic's own last entry: the
+      // landed view opens at the topic's reading position.
+      entries = entries.slice(0, lastTopicIndex + 1);
+    }
     const cap = pageLimit(limit);
     const cursor = typeof before === "string" && before ? before : null;
     const eligible = cursor ? entries.filter((e) => String(e.id).localeCompare(cursor) < 0) : entries;
@@ -953,6 +992,7 @@ export class ConversationService {
       session: sessionProjection(record),
       entries: window,
       hasMore: windowStart > 0,
+      ...(scopedTopicName ? { topic: scopedTopicName } : {}),
     };
   }
 
