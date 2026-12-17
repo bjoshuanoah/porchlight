@@ -55,6 +55,10 @@ const STATUS_BY_CODE = {
   E_WORKSPACE_FILE_NOT_FOUND: 404,
   E_WORKSPACE_QUOTA_EXCEEDED: 413,
   E_WORKSPACE_FILE_TOO_LARGE: 413,
+  // PORCH-239: the member's card rename/delete vocabulary — a rename onto
+  // an occupied path refuses in plain language and nothing moves (a 409,
+  // never an overwrite).
+  E_WORKSPACE_NAME_COLLISION: 409,
   E_PARSE_UNSUPPORTED: 400,
   E_PARSE_LIMIT: 413,
   // PORCH-194: the scheduled-jobs vocabulary — the member's job documents

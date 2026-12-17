@@ -2381,7 +2381,7 @@ function App() {
   // entry, the same route family (the URL is the tab's state of record;
   // the exit affordance still exits to the main app).
   else if (route === "/agent" || route.startsWith("/agent/workspace") || route.startsWith("/agent/jobs") || route.startsWith("/agent/projects")) {
-    page = <MemberAgentEntry actions={actions} navigate={navigate} workspaceActive={route.startsWith("/agent/workspace")} jobsActive={route.startsWith("/agent/jobs")} projectsActive={route.startsWith("/agent/projects")} onSurfaceMode={setAgentChatActive} onDraftHandoff={openDraftHandoffCompose} openSession={agentSessionOpen} onOpenSessionConsumed={() => setAgentSessionOpen(null)} openTopic={agentTopicOpen} onTopicConsumed={() => setAgentTopicOpen(null)} />;
+    page = <MemberAgentEntry actions={actions} navigate={navigate} workspaceActive={route.startsWith("/agent/workspace")} jobsActive={route.startsWith("/agent/jobs")} projectsActive={route.startsWith("/agent/projects")} onSurfaceMode={setAgentChatActive} onDraftHandoff={openDraftHandoffCompose} openSession={agentSessionOpen} onOpenSessionConsumed={() => setAgentSessionOpen(null)} openTopic={agentTopicOpen} onTopicConsumed={() => setAgentTopicOpen(null)} scopeKey={activeIdentityId ?? ""} />;
   }
   else if (!connections.length) page = <Join {...props} />;
   else page = <Timeline {...props} />;

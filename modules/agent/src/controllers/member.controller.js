@@ -272,7 +272,35 @@ export class MemberController {
 
   // ─────────────────────── PORCH-190: the workspace ───────────────────────
 
-  /** GET /me/workspace/mirror — the project mirror of record (PORCH-213): the member's files grouped under the member's projects, resolved at read time from the audit provenance's project keys and acting-session context composed with the conversation-membership records; the unresolvable renders in the ONE unfiled bucket, view and download riding every file. Read-time — never a storage change, never a second hierarchy. */
+  // ─────────────── PORCH-239: the standard file browser ───────────────
+
+  /** GET /me/workspace/tree — the standard browser's tree read of record (PORCH-239): the member's REAL workspace structure — the directories the agent's writes actually created and every live file inside them, rooted at the member root. Bare facts per entry (path, kind, the file meta the hover card renders); the originating-conversation provenance resolves through the audit attribution and ONE conversation list (resolved names, never DIDs; unresolvable renders the client's plain fallback). Read-time — the store never reorganizes, no second hierarchy is invented anywhere. */
+  workspaceTree = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#memberDid(req);
+      return this.workspace.tree(did);
+    });
+  };
+
+  /** PUT /me/workspace/file — the member's rename (PORCH-239, the card action): a member-acting operation through the SAME jailed storage seam the agent CRUD rides (the path jail on both endpoints, member scoping, quota accounting), landing its audit row with the member's attribution; a collision refuses in plain language and the renamed file re-renders at its new path on the next read. */
+  workspaceRename = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#memberDid(req);
+      const body = typeof req.body === "object" && req.body !== null ? req.body : {};
+      return this.workspace.renameFile(did, { path: body.path, name: body.name });
+    });
+  };
+
+  /** DELETE /me/workspace/file?path= — the member's delete (PORCH-239, the card action): a member-acting operation through the SAME jailed storage seam (path jail, member scoping), audited with the member's attribution and irreversible in V1 (no trash is invented); a forged or out-of-root reference refuses at the jail. */
+  workspaceDelete = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#memberDid(req);
+      const path = typeof req.query?.path === "string" ? req.query.path : null;
+      return this.workspace.deleteFile(did, { path });
+    });
+  };
+
+  /** GET /me/workspace/mirror — the project mirror of record (PORCH-213): the member's files grouped under the member's projects, resolved at read time from the audit provenance's project keys and acting-session context composed with the conversation-membership records; the unresolvable renders in the ONE unfiled bucket, view and download riding every file. Read-time — never a storage change, never a second hierarchy. Amended PORCH-239: superseded as the BROWSER's presentation (the standard file browser over real paths is the browsing surface of record); the read stays served for its other consumers and the attribution composition stays shared. */
   workspaceMirror = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
