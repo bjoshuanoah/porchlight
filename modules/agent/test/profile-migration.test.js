@@ -62,7 +62,7 @@ test("ingestion head: unattributable material does not land and blocks nothing",
   assert.equal(broken, null);
 });
 
-test("the migration seeds the member's starting profile keys; the offer never fires for them (predicate pin)", async () => {
+test("the migration maps the user-description material into the member's profile keys; the offer never fires for a migrated member (predicate pin)", async () => {
   const hub = makeAgentHub({ admins: [ADMIN], migrationBackend: new MapBackend(), conversationEmit: () => {} });
   const { mod } = hub;
   await mod.memberAgentService.create({ actorDid: MEMBER, name: "Luna" });
@@ -77,20 +77,23 @@ test("the migration seeds the member's starting profile keys; the offer never fi
   const shape = validateExport(artifact);
   assert.equal(shape.userDescription.text, DOCUMENT, "the schema of record carries the document");
 
+  // Prose that maps by no structure (and no assigned profile on this hub)
+  // lands the never-dropped fallback: the About me custom key, verbatim.
   const landed = await mod.migrationService.importOne({ actorDid: ADMIN, isAdmin: true, export: artifact });
   assert.equal(landed.state, "imported");
-  assert.equal(landed.counts.profileSeeded, 1, "the seed count rides the counts of record");
+  assert.equal(landed.counts.profileKeys, 1, "the mapped key count rides the counts of record");
 
   const agent = await mod.memberAgentService.forMember(MEMBER);
   const about = (agent.profileKeys ?? []).find((pair) => pair.key === "About me");
   assert.ok(about, "the material lands in the custom key of record");
   assert.equal(about.value, DOCUMENT, "nothing confirmed drops — the prose rides full-fidelity");
-  assert.equal(about.addedBy, "member", "the seeded prose is the member's own material");
-  assert.ok((agent.profileKeys ?? []).some((pair) => pair.key === "Interests" && pair.value === ""), "the default keys stand beside it");
+  assert.equal(about.addedBy, "member", "the landed prose carries the member's attribution");
+  assert.ok((agent.profileKeys ?? []).some((pair) => pair.key === "Interests" && pair.value === ""), "the unseeded default keys stand beside it (honest zero)");
   assert.ok(!(agent.profileKeys ?? []).some((pair) => pair.key.toLowerCase() === "name" || pair.key.toLowerCase() === "timezone"), "name and timezone never seed from the workspace");
-  const trail = (await mod.auditService.list({ limit: 100 })).rows.filter((r) => r.type === "agent-profile-seeded");
-  assert.equal(trail.length, 1, "the seed lands its audit row");
+  const trail = (await mod.auditService.list({ limit: 100 })).rows.filter((r) => r.type === "member-migration-composed");
+  assert.equal(trail.length, 1, "the conversion lands its migration-attributed audit row");
   assert.equal(trail[0].detail.origin, "migration");
+  assert.deepEqual(trail[0].detail.profileKeys, ["About me"]);
 
   // The first open renders what landed; the offer never fires — the
   // profile itself is populated (the first predicate arm) and the
@@ -99,19 +102,33 @@ test("the migration seeds the member's starting profile keys; the offer never fi
   assert.equal(view.profile.keys.find((pair) => pair.key === "About me").value, DOCUMENT);
 });
 
-test("the seed never overwrites a populated profile and an unattributable import seeds nothing", async () => {
-  const hub = makeAgentHub({ admins: [ADMIN], memberRoster: async () => [{ memberId: MEMBER, memberName: "Alice" }] });
+test("the landing never overwrites a populated profile and an unattributable import lands an honest zero", async () => {
+  const hub = makeAgentHub({ admins: [ADMIN], migrationBackend: new MapBackend() });
   const { mod } = hub;
   await mod.memberAgentService.create({ actorDid: MEMBER, name: "Luna" });
   await mod.memberAgentService.saveMyProfile({ actorDid: MEMBER, keys: [{ key: "Interests", value: "The member's own words." }] });
 
-  // The service seeding path: a populated profile wins, the seed is a no-op.
-  await mod.memberAgentService.seedProfileKeys({ memberId: MEMBER, userDescription: DOCUMENT });
+  // The landing's seed-into-empty law: the member's own words win. A
+  // mapped Interests row that would collide is never written.
+  const artifact = {
+    format: "porchlight-agent-migration/1", source: "nanobot-class", memberId: MEMBER,
+    exportId: "exp-desc-2", exportedAt: new Date().toISOString(),
+    memory: { entries: [] },
+    userDescription: { text: "Interests: the workspace's own list", origin: "nanobot/user.md" },
+  };
+  const landed = await mod.migrationService.importOne({ actorDid: ADMIN, isAdmin: true, export: artifact });
+  assert.equal(landed.state, "imported");
+  assert.equal(landed.counts.profileKeys, 0, "the member's own words win; nothing overwrites them");
   const row = await mod.memberAgentService.forMember(MEMBER);
   assert.equal((row.profileKeys ?? []).find((pair) => pair.key === "Interests")?.value, "The member's own words.", "the member's own words are never overwritten");
-  assert.ok(!(row.profileKeys ?? []).some((pair) => pair.key === "About me"), "no seed row lands over a populated profile");
+  assert.ok(!(row.profileKeys ?? []).some((pair) => pair.key === "About me"), "no landing row replaces the member's own profile");
 
-  // No agent entity → the material simply does not land, nothing blocks.
-  const orphan = await mod.memberAgentService.seedProfileKeys({ memberId: "did:porch:nobody", userDescription: DOCUMENT });
-  assert.equal(orphan.seeded, false);
+  // No persona material → the profile leaves its creation seeds (honest
+  // zero), the counts carry the zero, and nothing blocks.
+  const personaFree = await mod.migrationService.importOne({
+    actorDid: ADMIN, isAdmin: true,
+    export: { format: "porchlight-agent-migration/1", source: "nanobot-class", memberId: "did:porch:other", exportId: "exp-desc-3", exportedAt: new Date().toISOString(), memory: { entries: [] } },
+  });
+  assert.equal(personaFree.state, "imported");
+  assert.equal(personaFree.counts.profileKeys, 0, "the honest zero rides the counts");
 });

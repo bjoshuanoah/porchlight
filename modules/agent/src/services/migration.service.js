@@ -24,6 +24,13 @@
 import { fail } from "./errors.js";
 import { requireAdmin } from "./profiles.service.js";
 import { ingestWorkspaceZip } from "./workspace-ingestion.js";
+import {
+  composeAgentPersonaMapping,
+  composeUserProfileMapping,
+  draftUserProfilePrompt,
+  parseDraftedKeys,
+} from "./migration-composition.js";
+import { PROFILE_ABOUT_KEY } from "./agents.service.js";
 import { MemoryStream, TopicsStore, KeysetStore, SessionsStore, createMemberStores, normalizeSoul, SESSION_DEFAULT } from "@porchlight/agent-runtime";
 import { WORKSPACE_FILE_LIMIT_BYTES } from "./workspace-parse.js";
 
@@ -33,10 +40,14 @@ export const MIGRATION_FORMAT = "porchlight-agent-migration/1";
 /** Source runtimes accepted by the owner workspace ingestion head. */
 export const MIGRATION_SOURCES = ["nanobot-class", "nanobot", "hermes", "openclaw"];
 
-const ARTIFACT_KEYS = new Set(["format", "source", "sourceRuntime", "memberId", "exportId", "exportedAt", "config", "memory", "sessions", "topics", "files", "userDescription"]);
+const ARTIFACT_KEYS = new Set(["format", "source", "sourceRuntime", "memberId", "exportId", "exportedAt", "config", "memory", "sessions", "topics", "files", "userDescription", "skills", "skillFlags"]);
 const DESCRIPTION_KEYS = new Set(["text", "at", "origin"]);
 const USER_DESCRIPTION_MAX = 4000;
 const CONFIG_KEYS = new Set(["soul", "keyset"]);
+/** PORCH-249: the skill record keys + caps of record — the library's own caps, mirrored at the schema check. */
+const SKILL_KEYS = new Set(["name", "description", "whenToUse", "instructions"]);
+const SKILL_CAPS = { name: 80, description: 400, whenToUse: 400, instructions: 20000 };
+const SKILL_FLAG_KEYS = new Set(["file", "reason"]);
 const ENTRY_ROLES = new Set(["user", "agent", "tool"]);
 const MEMORY_KEYS = new Set(["entries"]);
 const ENTRY_KEYS = new Set(["role", "text", "topic", "at", "tool", "session"]);
@@ -238,6 +249,46 @@ export function validateExport(doc) {
     return fail("E_MIGRATION_REJECTED", "The export's file material exceeds 5000 files — split the migration or trim the workspace zip.");
   }
 
+  // PORCH-249 (the migration composition): the workspace's detected skill
+  // material — validated when present; every row must parse to the
+  // library record shape the storage seam accepts (the same caps), and
+  // the unparseable-skill flags ride as plain-language rows so the
+  // migration row can name them. Absent → an honest zero.
+  const skills = (doc.skills ?? []).map((skill, i) => {
+    if (!skill || typeof skill !== "object" || Array.isArray(skill)) {
+      return fail("E_MIGRATION_REJECTED", `skills[${i}] must be an object {name, description, whenToUse, instructions}.`);
+    }
+    const bad = Object.keys(skill).filter((k) => !SKILL_KEYS.has(k));
+    if (bad.length) return fail("E_MIGRATION_REJECTED", `Unknown field(s) in skills[${i}]: ${plainKeys(bad)}.`);
+    for (const field of ["name", "description", "whenToUse", "instructions"]) {
+      if (typeof skill[field] !== "string" || skill[field].trim().length === 0) {
+        return fail("E_MIGRATION_REJECTED", `skills[${i}].${field} must be non-empty plain-language skill material.`);
+      }
+      if (skill[field].trim().length > SKILL_CAPS[field]) {
+        return fail("E_MIGRATION_REJECTED", `skills[${i}].${field} runs over the library's ${SKILL_CAPS[field]}-character cap.`);
+      }
+    }
+    return { name: skill.name.trim(), description: skill.description.trim(), whenToUse: skill.whenToUse.trim(), instructions: skill.instructions.trim() };
+  });
+  if (skills.length > 500) {
+    return fail("E_MIGRATION_REJECTED", "The export's skill material exceeds 500 skills — trim the workspace before migrating.");
+  }
+  const skillNames = new Set(skills.map((skill) => skill.name.toLowerCase()));
+  if (skillNames.size !== skills.length) {
+    return fail("E_MIGRATION_REJECTED", "The export's skill material carries duplicate skill names — the library keeps names unique per member.");
+  }
+  const skillFlags = (doc.skillFlags ?? []).map((flag, i) => {
+    if (!flag || typeof flag !== "object" || Array.isArray(flag)) {
+      return fail("E_MIGRATION_REJECTED", `skillFlags[${i}] must be an object {file, reason}.`);
+    }
+    const bad = Object.keys(flag).filter((k) => !SKILL_FLAG_KEYS.has(k));
+    if (bad.length) return fail("E_MIGRATION_REJECTED", `Unknown field(s) in skillFlags[${i}]: ${plainKeys(bad)}.`);
+    if (typeof flag.file !== "string" || flag.file.trim().length === 0 || typeof flag.reason !== "string" || flag.reason.trim().length === 0) {
+      return fail("E_MIGRATION_REJECTED", `skillFlags[${i}] must name the file and the plain-language reason it did not convert.`);
+    }
+    return { file: flag.file.trim(), reason: flag.reason.trim() };
+  });
+
   // PORCH-199 (pair 9): the user-description material of record — optional;
   // validated when present (one plain-language document, the source
   // runtime's user.md material). Absent → nothing lands, nothing blocks.
@@ -264,7 +315,7 @@ export function validateExport(doc) {
     userDescription = { text: ud.text.trim(), ...(ud.at ? { at: ud.at } : {}), ...(ud.origin ? { origin: ud.origin } : {}) };
   }
 
-  return { memberId: doc.memberId, exportId: doc.exportId, source: doc.source, sourceRuntime: doc.sourceRuntime ?? null, exportedAt: doc.exportedAt, soul, keyset, entries, sessions, hasSessions: Array.isArray(doc.sessions), topics, files: doc.files ?? [], userDescription: userDescription ?? (doc.userDescription === undefined ? undefined : null) };
+  return { memberId: doc.memberId, exportId: doc.exportId, source: doc.source, sourceRuntime: doc.sourceRuntime ?? null, exportedAt: doc.exportedAt, soul, keyset, entries, sessions, hasSessions: Array.isArray(doc.sessions), topics, files: doc.files ?? [], skills, skillFlags, userDescription: userDescription ?? (doc.userDescription === undefined ? undefined : null) };
 }
 
 /**
@@ -308,15 +359,35 @@ export class MigrationService {
    *     entity service — the user-description material seeds the member's
    *     starting profile keys through it. Absent → the material does not
    *     land (nothing blocks).
+   *   skills?: import("./skills.service.js").SkillsService | null,
+   *     PORCH-249: the skill library storage seam the converted skill
+   *     material lands through (the ACTIVE conversion). Absent → skill
+   *     material flags on the migration row and does not convert.
+   *   personality?: () => import("./personality.service.js").MemberPersonalityService | null,
+   *     PORCH-249: the agent profile's ONE versioned-save seam (a lazy
+   *     wire — the conversation runtime and the personality service build
+   *     after this service in the assembly). Absent or unresolved → the
+   *     agent persona flags on the migration row and does not convert.
+   *   resolution?: (input: object) => Promise<{ state: string }> | null,
+   *     PORCH-249: the profile resolution read the analysis pass gates on
+   *     (the pass rides the member's assigned profile ONCE ASSIGNED).
+   *   inference?: () => { complete: (request) => Promise<object> } | null,
+   *     PORCH-249: the ONE profile-routed inference seam (a lazy wire to
+   *     the assembly's seam — zero new credentials: the pass rides the
+   *     member's assigned profile, never a provider key of its own).
    *   now?: () => string,
    * }} deps
    */
-  constructor({ backend, migrations, audit, workspace = null, agents = null, now = defaultNow }) {
+  constructor({ backend, migrations, audit, workspace = null, agents = null, skills = null, personality = null, resolution = null, inference = null, now = defaultNow }) {
     this.backend = backend ?? null;
     this.migrations = migrations;
     this.audit = audit;
     this.workspace = workspace;
     this.agents = agents ?? null;
+    this.skills = skills ?? null;
+    this.personality = typeof personality === "function" ? personality : null;
+    this.resolution = resolution ?? null;
+    this.inference = typeof inference === "function" ? inference : null;
     this.now = now;
   }
   async stateFor(memberId) {
@@ -326,6 +397,7 @@ export class MigrationService {
         state: "migrated",
         sourceRuntime: imported.sourceRuntime ?? imported.source ?? null,
         counts: imported.counts ?? null,
+        ...(Array.isArray(imported.flags) && imported.flags.length ? { flags: imported.flags } : {}),
         at: imported.at ?? null,
         retryable: false,
       };
@@ -457,6 +529,11 @@ export class MigrationService {
     const plan = [];
     /** The workspace file material landed in THIS import — the rollback plan's file half. */
     let workspaceLanded = [];
+    /** PORCH-249: the composition conversion's before-images and its landed record — the conversion halves' own rollback input. */
+    let compositionBefore = null;
+    /** PORCH-249: the conversion's landing state — the mid-failure rollback restores from it. */
+    let compositionState = null;
+    let composition = null;
     let stage = "writing the member's topics";
     try {
       // Session mapping is explicit: one source session becomes the member's
@@ -576,6 +653,22 @@ export class MigrationService {
       if (refuse.length) {
         throw new Error(`${refuse.length} isolation refusal(s) at the storage seam during the import`);
       }
+
+      // PORCH-249 (the migration composition): the persona→KVP mapping and
+      // the skills conversion ride the SAME landing write, compositing
+      // behind the landed history — after the member-store read-back and
+      // the isolation check, so any conversion failure rolls the whole
+      // import back (never half-landed, nothing duplicated). Structural
+      // mapping first; the analysis pass rides the member's assigned
+      // profile only where prose maps by no structure; honest zeros ride
+      // as absent counts and unparseable skill shapes flag on the row.
+      stage = "converting the workspace persona and skills";
+      compositionBefore = await this.#compositionBefore(shape.memberId, shape.skills ?? []);
+      // The conversion writes ITS OWN landing state object (owned here, so
+      // a mid-conversion failure still restores every half that landed).
+      compositionState = { ...this.#emptyComposition(shape.skillFlags) };
+      composition = await this.#convertComposition(shape, { actorDid, beforeImage: compositionBefore, state: compositionState });
+      await this.#compositionReadBack(shape.memberId, composition, shape.skills ?? []);
     } catch (error) {
       const rollback = await this.#rollbackTo(shape.memberId, baseline);
       // PORCH-190: the landing's file half rolls back through the SAME
@@ -591,6 +684,15 @@ export class MigrationService {
           // explicit failed state (retryable) — never swallowed silently.
         }
       }
+      // PORCH-249: the conversion halves undo their own writes — the
+      // entity's profile rows restore verbatim from the before-images,
+      // converted skills restore their prior record or soft-retire (the
+      // library's nothing-deletes law holds), so nothing half-lands and a
+      // retry updates in place rather than duplicating.
+      let compositionRolled = null;
+      if (compositionBefore && compositionState) {
+        compositionRolled = await this.#rollbackComposition(shape.memberId, compositionBefore, compositionState);
+      }
       const reason = String(error?.message ?? error);
       const at = this.now();
       // The explicit failed state of record (ac-3): the member's migration
@@ -604,7 +706,11 @@ export class MigrationService {
         sourceRuntime: shape.sourceRuntime,
         state: "failed",
         reason,
-        rollback: undidFiles.length ? { ...rollback, undidFiles } : rollback,
+        rollback: {
+          ...rollback,
+          ...(undidFiles.length ? { undidFiles } : {}),
+          ...(compositionRolled ? { composition: compositionRolled } : {}),
+        },
         at,
         actorIdentityRef: actorDid ?? null,
         retryable: true,
@@ -623,26 +729,13 @@ export class MigrationService {
       );
     }
 
-    // PORCH-211 (pair 9, the KVP conversion carrier): the migration seed —
-    // the artifact's user-description material (the source runtime's
-    // user.md document and its persona-of-the-user equivalents) lands as
-    // the member's starting PROFILE KEYS through MemberAgentService's
-    // seeding path: the unattributed prose rides the About me custom key
-    // so nothing confirmed drops, and name and timezone NEVER seed from
-    // the workspace (they stay settings-resolved). A seed failure never
-    // fails a landed migration (the import row is the migration of
-    // record, and the first-chat predicate keys on it); unattributable
-    // material blocks nothing and never lands.
-    let profileSeeded = 0;
-    if (this.agents && typeof this.agents.seedProfileKeys === "function" && shape.userDescription?.text) {
-      try {
-        const seed = await this.agents.seedProfileKeys({ memberId: shape.memberId, userDescription: shape.userDescription.text, at: this.now() });
-        profileSeeded = seed?.seeded ? 1 : 0;
-      } catch {
-        // The land is whole; the seed's miss rides the counts.
-        profileSeeded = 0;
-      }
-    }
+    // PORCH-249 (the migration composition, superseding the PORCH-211
+    // seeding block as the conversion of record): the persona and skills
+    // conversions already rode the SAME landing write above — their landed
+    // counts and any unparseable-skill flags ride the migration row (the
+    // flags render plainly; the audit row carried the resolved names).
+    // The converted state read back inside the composition; a conversion
+    // failure never reaches this block (it rolls the import back).
 
     // The imported-state read-back the admin surface renders (ac-2): the
     // member's own stores, read through the runtime's own views.
@@ -655,7 +748,11 @@ export class MigrationService {
       entries: landedEntries.length,
       soul: shape.soul ? 1 : 0,
       keys: shape.keyset ? Object.keys(shape.keyset).length : 0,
-      ...(shape.userDescription !== undefined ? { profileSeeded } : {}),
+      ...(composition ? {
+        personaKeys: composition.personaKeys.length,
+        profileKeys: composition.profileKeys.length,
+        skills: composition.skills.length,
+      } : {}),
     };
     const row = {
       _id: `agmig_${crypto.randomUUID()}`,
@@ -667,6 +764,7 @@ export class MigrationService {
       /** imported | failed — the explicit per-member states of record. */
       state: "imported",
       counts,
+      ...(composition?.flags.length ? { flags: composition.flags } : {}),
       at: this.now(),
       actorIdentityRef: actorDid ?? null,
       retryable: false,
@@ -702,6 +800,7 @@ export class MigrationService {
       keysetNames: shape.keyset ? Object.keys(shape.keyset).sort() : [],
       readBack: "verified",
       counts,
+      ...(composition?.flags.length ? { flags: composition.flags } : {}),
     };
   }
 
@@ -725,6 +824,7 @@ export class MigrationService {
         source: imported.source,
         sourceRuntime: imported.sourceRuntime ?? imported.source ?? null,
         counts: imported.counts,
+        ...(Array.isArray(imported.flags) && imported.flags.length ? { flags: imported.flags } : {}),
         at: imported.at,
         retryable: false,
       };
@@ -767,10 +867,359 @@ export class MigrationService {
     }
     return { undid: undid.length, failedKeys };
   }
+
+  /**
+   * PORCH-249: the composition conversion's before-image — the member
+   * agent entity's KVP arrays and each artifact skill name's prior library
+   * record, snapshot verbatim so a failed landing restores exactly what
+   * stood before (retry updates in place, never duplicates).
+   * @returns {Promise<{ agent: object | null, skills: Map<string, object | null> }>}
+   */
+  async #compositionBefore(memberId, skills) {
+    const before = { agent: null, skills: new Map() };
+    if (!this.agents) return before;
+    try {
+      const agent = await this.agents.forMember(memberId);
+      if (agent) {
+        before.agent = {
+          _id: agent._id,
+          name: agent.name,
+          personalityKeys: Array.isArray(agent.personalityKeys) ? agent.personalityKeys.map((row) => ({ ...row })) : (agent.personalityKeys ?? null),
+          profileKeys: Array.isArray(agent.profileKeys) ? agent.profileKeys.map((row) => ({ ...row })) : (agent.profileKeys ?? null),
+        };
+      }
+    } catch {
+      before.agent = null; // the conversion then flags the absent entity
+    }
+    if (this.skills && Array.isArray(this.skills.skills)) {
+      for (const skill of skills) {
+        try {
+          before.skills.set(skill.name, await this.skills.skills.findOne({ memberId, name: skill.name }));
+        } catch {
+          before.skills.set(skill.name, null);
+        }
+      }
+    }
+    return before;
+  }
+
+  /**
+   * PORCH-249 (ac-3): the skills conversion — every artifact skill row
+   * lands ACTIVE through the skills library storage seam (the idempotent
+   * create law: a same-name record updates in place, never duplicating).
+   * A conversion write that refuses throws — the landing rolls back whole.
+   */
+  async #convertSkills(shape, composed) {
+    if (!this.skills) {
+      if ((shape.skills ?? []).length) {
+        composed.flags.push({ file: "skills", reason: "the hub's skill library seam is not wired yet — the workspace's skill material did not convert; retry the migration once it is" });
+      }
+      return;
+    }
+    for (const skill of shape.skills ?? []) {
+      await this.skills.create({
+        memberId: shape.memberId,
+        sessionId: null,
+        name: skill.name,
+        description: skill.description,
+        whenToUse: skill.whenToUse,
+        instructions: skill.instructions,
+      });
+      composed.skills.push(skill.name);
+    }
+    if (composed.skills.length) composed.skillsDone = true;
+  }
+
+  /**
+   * PORCH-249 (ac-1, the agent profile half): the landed SOUL persona
+   * maps onto the agent profile's KVP set through the ONE versioned save
+   * seam — mapped persona values ride the seven default keys where
+   * mappable, the Persona notes custom key where not (never dropped);
+   * name and timezone never ride this path. The pair-8 Lux-seeding
+   * conversion never fires for a migrated agent: she arrives MAPPED.
+   */
+  async #convertAgentPersona(shape, composed) {
+    if (!shape.soul) return;
+    const personality = this.personality ? this.personality() : null;
+    if (!personality || typeof personality.save !== "function") {
+      composed.flags.push({ file: "agent", reason: "the agent profile's conversion seam is not wired yet — the workspace's persona material did not map onto the profile keys; retry the migration once it is" });
+      return;
+    }
+    const keys = composeAgentPersonaMapping(shape.soul);
+    if (!keys.length) return; // honest zero: nothing mappable, nothing invented
+    try {
+      await personality.save(shape.memberId, { keys, via: "migration" });
+    } catch (error) {
+      // PORCH-211's law carries: a conversion the hub cannot ride yet never
+      // fails a landed migration — the unwired profile store flags plainly
+      // on the migration row and a retry lands the mapping once wired. Any
+      // other write refusal is a real conversion failure: the landing
+      // rolls back whole (never half-landed).
+      if (error?.code !== "E_STORE_NOT_CONFIGURED") throw error;
+      composed.flags.push({ file: "agent", reason: "the agent profile store is not wired on this hub yet — the workspace's persona material did not map onto the profile keys; retry the migration once it is" });
+      return;
+    }
+    composed.personaRows = keys;
+    composed.personaKeys = keys.map((key) => key.key);
+    composed.personaDone = true;
+  }
+
+  /**
+   * PORCH-249 (ac-1/ac-2, the user profile half): the persona-of-the-user
+   * material seeds the member's user profile keys — labeled structure
+   * maps onto Interests-class keys and customs; where prose maps by no
+   * structure the migration-time analysis pass drafts the keys riding the
+   * member's ASSIGNED profile (zero new credentials — the ONE
+   * profile-routed seam, never a provider key of its own); where no
+   * profile resolves the prose lands verbatim in the About me custom key,
+   * never dropped. The member edits anything that landed: seeded keys
+   * only fill EMPTY keys — the member's own words always win.
+   * @returns {Promise<void>}
+   */
+  async #convertUserPersona(shape, composed) {
+    if (!shape.userDescription?.text || !this.agents) return;
+    const agent = await this.agents.forMember(shape.memberId);
+    if (!agent) return; // the conversion flags the absent entity below or in the caller
+    const existing = Array.isArray(agent.profileKeys) ? agent.profileKeys : [];
+    const mapped = composeUserProfileMapping(shape.userDescription.text);
+    let rows = mapped.keys;
+    if (!rows.length) {
+      const draft = await this.#draftPersonaKeys(shape.memberId, mapped.unmapped || shape.userDescription.text, composed);
+      if (draft.used) {
+        rows = draft.keys;
+        composed.inference = "assigned-profile analysis pass";
+      } else {
+        rows = [{ key: PROFILE_ABOUT_KEY, value: mapped.unmapped || shape.userDescription.text }];
+      }
+    }
+    // Seed-into-empty: a key the member already filled is never overwritten.
+    const updates = [];
+    const filled = [];
+    for (const row of rows) {
+      const existingRow = existing.find((pair) => String(pair?.key ?? "").trim().toLowerCase() === row.key.toLowerCase());
+      if (existingRow && String(existingRow?.value ?? "").trim()) continue;
+      updates.push(row);
+      filled.push(row.key);
+    }
+    if (!updates.length) return;
+    await this.agents.saveMyProfile({ actorDid: shape.memberId, keys: updates, via: "migration" });
+    composed.profileRows = updates;
+    composed.profileKeys = filled;
+    composed.profileDone = true;
+  }
+
+  /**
+   * PORCH-249 (ac-2): the migration-time analysis pass — where persona
+   * prose maps by no structure, the pass drafts the member's user-profile
+   * key values through the ONE profile-routed inference seam. It resolves
+   * the member's assigned profile first (unassigned → the pass does not
+   * run: the prose lands its never-dropped fallback instead) and never
+   * carries a credential: the seam rides the assigned profile's own
+   * endpoint secret refs, never a new one.
+   */
+  async #draftPersonaKeys(memberId, text, composed) {
+    const seam = this.inference ? this.inference() : null;
+    if (!seam || typeof seam.complete !== "function" || !this.resolution) return { used: false, keys: [] };
+    const resolve = typeof this.resolution === "function" ? this.resolution : this.resolution.resolve.bind(this.resolution);
+    if (typeof resolve !== "function") return { used: false, keys: [] };
+    let resolution = null;
+    try {
+      resolution = await resolve({ memberId, agentType: "household-member" });
+    } catch {
+      resolution = null;
+    }
+    if (!resolution || resolution.state !== "resolved") {
+      composed.flags.push({
+        file: "profile",
+        reason: `no model profile was assigned to this member (${resolution?.state ?? "unresolvable"}) — the persona-of-the-user prose landed unmodified in its custom key instead of drafted keys`,
+      });
+      return { used: false, keys: [] };
+    }
+    try {
+      const response = await seam.complete({
+        memberId,
+        sessionId: null,
+        messages: [{ role: "user", content: draftUserProfilePrompt(text) }],
+      });
+      const keys = parseDraftedKeys(response?.text);
+      if (keys.length) return { used: true, keys };
+      composed.flags.push({ file: "profile", reason: "the analysis pass returned no usable key drafts — the persona-of-the-user prose landed verbatim in its custom key instead" });
+      return { used: false, keys: [] };
+    } catch (error) {
+      composed.flags.push({
+        file: "profile",
+        reason: `the analysis pass could not ride the member's assigned profile (${String(error?.message ?? error)}) — the persona-of-the-user prose landed verbatim in its custom key instead`,
+      });
+      return { used: false, keys: [] };
+    }
+  }
+
+  /**
+   * PORCH-249 (ac-4): the conversion's migration-attributed audit row —
+   * resolved display names beside the ids (the identity plane's
+   * member-name seam; an unreachable seam carries nulls, never a raw DID
+   * rendered as a name).
+   */
+  async #resolveNames(memberId, agent) {
+    let memberName = null;
+    const resolver = this.agents?.identity?.memberNames;
+    if (typeof resolver === "function") {
+      try {
+        const rows = await resolver([memberId]);
+        const mine = Array.isArray(rows) ? rows.find((row) => row?.did === memberId) : null;
+        if (typeof mine?.displayName === "string" && mine.displayName.trim()) memberName = mine.displayName.trim();
+      } catch {
+        memberName = null;
+      }
+    }
+    return {
+      memberName,
+      agentName: typeof agent?.name === "string" && agent.name.trim() ? agent.name.trim() : null,
+    };
+  }
+
+  /** The empty composition landing state of record (the counts' shape). */
+  #emptyComposition(skillFlags = []) {
+    return {
+      personaDone: false,
+      profileDone: false,
+      skillsDone: false,
+      personaKeys: [],
+      personaRows: [],
+      profileKeys: [],
+      profileRows: [],
+      skills: [],
+      inference: "not used",
+      flags: [...(skillFlags ?? [])],
+    };
+  }
+
+  /**
+   * PORCH-249: the composition of the persona and skills conversions —
+   * both halves ride the SAME landing write; the never-a-lossy-guess and
+   * honest-zero laws ride as absent counts and plain flags. The state
+   * object is owned by the caller (importOne) so a mid-conversion
+   * failure still restores every half that landed.
+   */
+  async #convertComposition(shape, { actorDid, beforeImage, state }) {
+    const composed = state ?? this.#emptyComposition(shape.skillFlags);
+    const agent = beforeImage?.agent ?? null;
+    if (!agent) {
+      composed.flags.push({
+        file: "agent",
+        reason: "this member has no agent entity of record yet — the persona material and skills have nowhere to convert; create the member's agent and retry the migration",
+      });
+      return composed;
+    }
+    await this.#convertSkills(shape, composed);
+    await this.#convertAgentPersona(shape, composed);
+    await this.#convertUserPersona(shape, composed);
+    const names = await this.#resolveNames(shape.memberId, agent);
+    await this.audit.record({
+      type: "member-migration-composed",
+      actorIdentityRef: actorDid ?? null,
+      detail: {
+        memberId: shape.memberId,
+        agentId: agent._id,
+        ...(names.memberName ? { memberName: names.memberName } : {}),
+        ...(names.agentName ? { agentName: names.agentName } : {}),
+        sourceRuntime: shape.sourceRuntime ?? null,
+        origin: "migration",
+        ...(composed.personaKeys.length ? { personaKeys: composed.personaKeys } : {}),
+        ...(composed.profileKeys.length ? { profileKeys: composed.profileKeys } : {}),
+        ...(composed.skills.length ? { skills: composed.skills } : {}),
+        ...(composed.inference !== "not used" ? { inference: composed.inference } : {}),
+        ...(composed.flags.length ? { flags: composed.flags } : {}),
+      },
+      outcome: "recorded",
+    });
+    return composed;
+  }
+
+  /**
+   * PORCH-249: the conversion read-back of record — every converted key
+   * and library record re-read against the entity of record; a mismatch
+   * throws and the whole import rolls back (never half-landed).
+   */
+  async #compositionReadBack(memberId, composed, skills) {
+    if (this.agents && typeof this.agents.forMember === "function") {
+      const agent = await this.agents.forMember(memberId);
+      for (const row of composed.personaRows ?? []) {
+        const landed = (Array.isArray(agent?.personalityKeys) ? agent.personalityKeys : []).find((pair) => String(pair?.key ?? "").toLowerCase() === row.key.toLowerCase());
+        if (!landed || String(landed.value ?? "") !== row.value) {
+          throw new Error(`the agent profile key “${row.key}” did not read back as written`);
+        }
+      }
+      for (const row of composed.profileRows ?? []) {
+        const landed = (Array.isArray(agent?.profileKeys) ? agent.profileKeys : []).find((pair) => String(pair?.key ?? "").toLowerCase() === row.key.toLowerCase());
+        if (!landed || String(landed.value ?? "") !== row.value) {
+          throw new Error(`the user profile key “${row.key}” did not read back as written`);
+        }
+      }
+    }
+    if (this.skills) {
+      for (const skill of skills) {
+        const landed = await this.skills.load({ memberId, name: skill.name });
+        if (!landed || landed.status !== "active" || landed.description !== skill.description || landed.whenToUse !== skill.whenToUse || landed.instructions !== skill.instructions) {
+          throw new Error(`the converted skill “${skill.name}” did not read back as an active library record`);
+        }
+      }
+    }
+  }
+
+  /**
+   * PORCH-249: the conversion halves' rollback — the entity's KVP arrays
+   * restore verbatim from the before-images (the profile write path's own
+   * compensating restore), created skills soft-retire and updated skills
+   * restore their prior values (the library's nothing-deletes law: the
+   * record stays as the audit trail). A rollback half that fails names
+   * itself on the failure row, never silently.
+   */
+  async #rollbackComposition(memberId, before, composition) {
+    const rolled = { personalityKeys: false, profileKeys: false, skills: [] };
+    if (this.agents && typeof this.agents.restoreProfileSnapshot === "function" && before.agent) {
+      try {
+        if (composition?.personaDone || composition?.profileDone) {
+          await this.agents.restoreProfileSnapshot({
+            memberId,
+            ...(composition.personaDone ? { personalityKeys: before.agent.personalityKeys } : {}),
+            ...(composition.profileDone ? { profileKeys: before.agent.profileKeys } : {}),
+          });
+        }
+        if (composition?.personaDone) rolled.personalityKeys = true;
+        if (composition?.profileDone) rolled.profileKeys = true;
+      } catch (error) {
+        rolled.error = `the profile snapshot restore failed: ${String(error?.message ?? error)}`;
+      }
+    }
+    if (composition?.skills.length && this.skills) {
+      for (const name of composition.skills) {
+        try {
+          const prior = before.skills.get(name) ?? null;
+          if (prior) {
+            await this.skills.update({
+              memberId,
+              name,
+              description: prior.description,
+              whenToUse: prior.whenToUse,
+              instructions: prior.instructions,
+            });
+            if (prior.status === "retired") await this.skills.retire({ memberId, name });
+          } else {
+            await this.skills.retire({ memberId, name });
+          }
+          rolled.skills.push(name);
+        } catch (error) {
+          rolled.skills.push({ name, reason: `the skill rollback failed: ${String(error?.message ?? error)}` });
+        }
+      }
+    }
+    return rolled;
+  }
 }
 
 function publicRow(row) {
-  return { memberId: row.memberId, exportId: row.exportId, source: row.source, sourceRuntime: row.sourceRuntime ?? row.source ?? null, state: row.state, counts: row.counts, at: row.at };
+  return { memberId: row.memberId, exportId: row.exportId, source: row.source, sourceRuntime: row.sourceRuntime ?? row.source ?? null, state: row.state, counts: row.counts, ...(Array.isArray(row.flags) && row.flags.length ? { flags: row.flags } : {}), at: row.at };
 }
 
 function defaultNow() {

@@ -1,5 +1,7 @@
 import AdmZip from "adm-zip";
 
+import { composeSkillsFromWorkspace } from "./migration-composition.js";
+
 const RUNTIMES = ["nanobot", "hermes", "openclaw"];
 const ROLE_MAP = new Map([
   ["human", "user"],
@@ -291,6 +293,12 @@ export function ingestWorkspaceZip(input, { memberId } = {}) {
   });
   const runtime = detectRuntime(files, parsed, layoutRoot);
   const source = "nanobot-class";
+  // PORCH-249 (the migration composition): the workspace's skill material
+  // — skill-header and skill-module files in the source runtime's layout —
+  // parses structurally here; unparseable skill-shaped files flag with
+  // their plain reason and never guess into a skill (the never-a-lossy-
+  // guess law). The zip bytes themselves are never returned or stored.
+  const { skills, flags: skillFlags } = composeSkillsFromWorkspace(files);
   const sources = sourceSessions(parsed);
   if (!sources.length) throw new Error(`The ${runtime} workspace contains no recognizable conversation sessions; nothing was imported.`);
   const sessionRows = sources.map((session, index) => ({
@@ -326,6 +334,13 @@ export function ingestWorkspaceZip(input, { memberId } = {}) {
     // only — the landing writes them through the workspace seam and the
     // zip bytes themselves are never retained).
     files: fileMaterial,
+    // PORCH-249 (the migration composition): the detected skill material
+    // of record — each row a complete skill header the migration landing
+    // converts into the member's ACTIVE library records; unparseable
+    // skill-shaped files ride skillFlags (flags on the migration row,
+    // never guessed skills). A skill-free workspace rides neither.
+    ...(skills.length ? { skills } : {}),
+    ...(skillFlags.length ? { skillFlags } : {}),
     // PORCH-199 (pair 9): the user-description material of record — the
     // source runtime's user.md document (and its persona-of-the-user
     // equivalents) mapped into the member's starting description at the

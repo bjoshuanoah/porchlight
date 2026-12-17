@@ -382,11 +382,24 @@ export function assembleAgentModule(store, options = {}) {
     // jailed workspace path (quota-accounted, per-member isolated) —
     // the workspace is the landing home of record.
     workspace,
-    // PORCH-211 (pair 9, the KVP conversion carrier): the user-description
-    // material seeds the member's starting PROFILE KEYS (the prose lands
-    // in the About me custom key) through the member agent entity of
-    // record; name and timezone never seed from the workspace.
+    // PORCH-211 (pair 9) → PORCH-249 (the migration composition): the
+    // persona-of-the-user material lands as the member's PROFILE KEYS
+    // through the ONE member profile write path (labeled structure maps
+    // to Interests-class keys and customs; prose that maps by no
+    // structure lands the About me custom key, never dropped); name and
+    // timezone never seed from the workspace.
     agents,
+    // PORCH-249 (the migration composition): the skills conversion lands
+    // through the library storage seam (ACTIVE), the persona mapping rides
+    // the ONE versioned personality save seam (a lazy wire — the
+    // conversation runtime builds after this service), and the
+    // migration-time analysis pass rides the ONE profile-routed inference
+    // seam under the member's assigned profile (lazy wire, zero new
+    // credentials).
+    skills,
+    personality: () => memberPersonality,
+    resolution,
+    inference: () => profileInferenceSeam,
     now,
   });
   const roster = new RosterService({

@@ -6,7 +6,16 @@ const surface = { p: 2, mb: 1.5, borderRadius: 3, bgcolor: "var(--porch-surface)
 function migrationCopy(state) {
   if (state?.state === "migrated") {
     const counts = state.counts ?? {};
-    return `Migrated${state.sourceRuntime ? ` from ${state.sourceRuntime}` : ""} · ${counts.sessions ?? 0} sessions · ${counts.topics ?? 0} topics · ${counts.entries ?? 0} entries`;
+    // PORCH-249: what landed renders with what migrated — the composition
+    // counts (persona keys, profile keys, skills) and any unparseable
+    // skill flags render plainly on the row, never silently dropped.
+    const composition = [
+      ...(counts.personaKeys !== undefined ? [`${counts.personaKeys} persona keys`] : []),
+      ...(counts.profileKeys !== undefined ? [`${counts.profileKeys} profile keys`] : []),
+      ...(counts.skills !== undefined ? [`${counts.skills} skills`] : []),
+    ].join(", ");
+    const flags = (state.flags ?? []).map((flag) => flag.reason).join(" ");
+    return `Migrated${state.sourceRuntime ? ` from ${state.sourceRuntime}` : ""} · ${counts.sessions ?? 0} sessions · ${counts.topics ?? 0} topics · ${counts.entries ?? 0} entries${composition ? ` · ${composition}` : ""}${flags ? ` · ${flags}` : ""}`;
   }
   if (state?.state === "failed") return `Migration failed: ${state.reason} Retry with this member's workspace zip.`;
   return "Not migrated yet";
