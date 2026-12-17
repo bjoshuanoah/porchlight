@@ -58,6 +58,17 @@ const MIME_BY_EXT = new Map([
 	[".webp", "image/webp"],
 	[".bmp", "image/bmp"],
 	[".zip", "application/zip"],
+	// PORCH-240: the html family — the rendered-live serving family of
+	// record (the served page carries its own text/html; never a source
+	// dump, never an octet-stream fall-through). The page's references
+	// resolve as the browser applies them: a served stylesheet/script/image
+	// carries its own mime, never an octet-stream (the browser refuses an
+	// octet-stream stylesheet and the page loses its look).
+	[".html", "text/html"],
+	[".htm", "text/html"],
+	[".css", "text/css"],
+	[".js", "application/javascript"],
+	[".svg", "image/svg+xml"],
 	// PORCH-218: the member's media formats — landed files carry honest
 	// mimes (the serving lane's view class reads them).
 	[".mp4", "video/mp4"],

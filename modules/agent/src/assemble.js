@@ -10,7 +10,7 @@ import { MemberAgentService } from "./services/agents.service.js";
 import { AgentAuditService } from "./services/audit.service.js";
 import { GovernanceController } from "./controllers/governance.controller.js";
 import { MemberController } from "./controllers/member.controller.js";
-import { createAgentRouter } from "./routes.js";
+import { createAgentRouter, createWorkspaceServingRouter } from "./routes.js";
 import { createProfileInferenceProvider, AGENT_TYPE_HOUSEHOLD_MEMBER } from "./inference/profile-provider.js";
 import { createHubInferenceProviders } from "./inference/providers.js";
 import { ConversationService } from "./services/conversation.service.js";
@@ -778,6 +778,8 @@ export function assembleAgentModule(store, options = {}) {
 
   return {
     api: createAgentRouter(controllers),
+    /** PORCH-240: the workspace virtual directory's origin-root serving family (the member-scoped html + reference serving). */
+    workspaceServingRouter: createWorkspaceServingRouter(controllers),
     controllers,
     profileService: profiles,
     assignmentService: assignments,

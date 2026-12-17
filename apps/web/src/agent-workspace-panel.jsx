@@ -62,6 +62,7 @@ import {
   bytesCopy,
   expandedFoldersKeyOf,
   fileIconKindOf,
+  isHtmlFamilyOf,
   loadExpandedFolders,
   saveExpandedFolders,
   treeIsEmpty,
@@ -148,15 +149,21 @@ export function WorkspaceHoverCard({ file, onFileAction = null, onRename = null,
 
 /** One file row: bare of record — the type prefix icon and the file name
  * without its extension, and NOTHING else. Hovering renders the meta card
- * (the card holds every action); the row itself carries no buttons. */
+ * (the card holds every action); the row itself carries no buttons. The
+ * html family's row click (PORCH-240) IS the view action: the page opens
+ * live in a new browser tab at its member-scoped URL. */
 function WorkspaceFileRow({ file, depth = 0, hovered, onHover, onFileAction, onRename, onDelete }) {
   const kind = fileIconKindOf(file);
   const Icon = ICON_BY_KIND[kind] ?? ICON_BY_KIND.file;
   const show = hovered === file.path;
+  const click = () => {
+    onHover(file.path);
+    if (isHtmlFamilyOf(file)) onFileAction?.(file.path, "view", file.rawName);
+  };
   return (
     <Box position="relative" onMouseEnter={() => onHover(file.path)} onMouseLeave={() => onHover(null)}>
       <Stack data-testid="workspace-file" data-path={file.path} direction="row" spacing={0.75} alignItems="center"
-        onClick={() => onHover(file.path)}
+        onClick={click}
         sx={{ py: "5px", pr: 0.5, pl: `${8 + depth * 14}px`, borderBottom: "1px solid", borderColor: "divider", minWidth: 0 }}>
         {rowIconOf(Icon, "workspace-file-icon")}
         <Typography variant="body2" noWrap data-testid="workspace-file-name">{file.name}</Typography>

@@ -44,7 +44,7 @@ import {
 // PORCH-190: the workspace's pure half — the mirror projection, the
 // intake attachment of record, and the delivered-file rows' payload ride
 // this module; the surfaces render its projections.
-import { attachmentFromIntake, attachmentPayloadOf } from "./agent-workspace.js";
+import { attachmentFromIntake, attachmentPayloadOf, isHtmlFamilyOf } from "./agent-workspace.js";
 // PORCH-234: the left panel tab's own derivation — the deep-link echo and
 // the member's own selection choreography (the first click navigates).
 import { panelTabOfProps, propsKeyOf, propsKeyOfTab } from "./agent-panel-tabs.js";
@@ -1283,9 +1283,24 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
   // The view + download of record: both ride the authorized serving route
   // (the identity bearer — an anchor href cannot carry it), the bytes open
   // as a blob URL (view opens a tab; download triggers the browser's own
-  // save with the file's name).
+  // save with the file's name). PORCH-240: the html family is the
+  // exception the law names — its view opens the member-scoped URL (the
+  // html-link's grant rides the cookie lane) in a new browser tab, where
+  // the page renders live and its references resolve natively through the
+  // same member-scoped serving family; never a blob source dump.
   const workspaceFileAction = async (path, mode, name) => {
     if (!path) return;
+    if (mode !== "download" && isHtmlFamilyOf({ path })) {
+      try {
+        const link = await actions.workspaceHtmlLink(path);
+        const url = typeof link?.url === "string" && link.url.startsWith("/") ? link.url : null;
+        if (!url) throw new Error("The hub returned no page link.");
+        window.open(url, "_blank", "noopener");
+      } catch (failure) {
+        setPaneError(messageOf(failure));
+      }
+      return;
+    }
     try {
       const blob = await actions.workspaceFileBytes(path, mode === "download" ? "download" : "view");
       const url = URL.createObjectURL(blob);
