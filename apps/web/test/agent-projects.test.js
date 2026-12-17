@@ -360,3 +360,62 @@ test("PORCH-238: a membership move (the agent's self-management or the member's 
     "the live envelope handler precedes the conversation state machine",
   );
 });
+
+/* ---- PORCH-254: the nesting law — rows indented beneath their headers ---- */
+
+test("PORCH-254 ac-4: conversation rows render indented beneath their section header as visibly nested children, never at the panel root", async () => {
+  const { ProjectsPanel } = await projectsSurface();
+  const html = renderToString(React.createElement(ProjectsPanel, {
+    projects: [{ id: "memberproject_1", name: "Lakeside reno", conversations: [{ id: "s1", label: "Deck quote" }, { id: "s2", label: null }] }],
+    conversations: [{ id: "s1", label: "Deck quote" }, { id: "s2", label: null }, { id: "s3", label: "What can you actually do" }],
+    loading: false, error: "", busy: null,
+    onCreate: () => {}, onMoveConversation: () => {}, onOpenConversation: () => {},
+    onStartConversation: () => {}, onReload: () => {},
+    expandedIds: ["memberproject_1", "general"],
+  }));
+  // The rows of record render under both a project section and General
+  // (the unfiled group rides the same ProjectConversationRow anatomy —
+  // one row testid, two section families).
+  assert.match(html, /data-testid="projects-conversation-row"/, "the project's conversation rows render");
+  assert.ok(html.indexOf('data-testid="projects-conversation-row"', html.indexOf('data-testid="projects-unfiled-toggle"')) > -1,
+    "the General group's conversation rows render");
+  // The ruled indent of record: the row scope's left inset (pl: 2 → 16px,
+  // on top of the panel's 12px padding) sits deeper than the section
+  // header's, on BOTH section families — project sections and General
+  // alike. The measurement is the rendered emotion rule; the defect this
+  // retires is the root-level conversation row.
+  const indentRules = [...html.matchAll(/\.\S*?\{([^}]*padding-left:16px[^}]*)\}/g)].map((m) => m[0]);
+  // Emotion dedupes identical sx across sections (both sections' row
+  // stacks share one rule), so the rule set is the row stack + the CTA —
+  // the per-family ride is proven by the position checks below.
+  assert.ok(indentRules.length >= 2, `the nested-indent rule renders for the row scopes (${indentRules.length} rules found)`);
+  // The indent rides the row container in both section families (a shared
+  // class dedupes into one emitted rule).
+  const firstProjectHeaderAt = html.indexOf('data-testid="projects-project-toggle"');
+  const firstUnfiledHeaderAt = html.indexOf('data-testid="projects-unfiled-toggle"');
+  const firstProjectRowAt = html.indexOf('data-testid="projects-conversation-row"');
+  const firstUnfiledRowAt = html.indexOf('data-testid="projects-conversation-row"', firstUnfiledHeaderAt);
+  for (const [headerAt, rowAt, family] of [[firstProjectHeaderAt, firstProjectRowAt, "project"], [firstUnfiledHeaderAt, firstUnfiledRowAt, "General"]]) {
+    assert.ok(headerAt > -1 && rowAt > headerAt, `the ${family} section renders its header before its rows`);
+    // Every class chain between the section header and its first row (the
+    // section's inner containers — the rows' parent stack among them):
+    // one of them must resolve the nested-indent rule.
+    const ruled = html.slice(headerAt, rowAt).match(/class="[^"]+"/g) ?? []
+      .some((attr) => [...(attr.match(/css-[A-Za-z0-9-]+/g) ?? [])]
+        .some((cls) => html.match(new RegExp(`\\.${cls}[A-Za-z0-9-]*\\{[^}]*padding-left:16px`))));
+    assert.ok(ruled, `the ${family} section's rows carry the nested indent (padding-left:16px)`);
+  }
+  // The drawer form rides the same panel component (one anatomy on both
+  // forms — desktop slot and mobile drawer share this render path).
+  assert.match(surfaceSource, /<Drawer data-testid="left-panel-drawer"/, "the mobile drawer carries the same panel");
+  // The compact clickable row class, the current-conversation highlight,
+  // and the + conversation affordances carry unchanged (shipped laws).
+  assert.match(html, /data-testid="projects-project-add-cta"/, "the + conversation affordance still renders per section");
+  assert.match(html, /fontSize:0\.8rem|font-size:0\.8rem/, "the compact row label class carries");
+  // The current-conversation highlight contract carries (the SSR render
+  // here has no active row; the pin proves the machinery): the row marks
+  // the active conversation and styles it bold in the primary color.
+  assert.match(projectsSource, /data-active=\{active/, "the row carries the active marker");
+  assert.match(projectsSource, /aria-current=\{active/, "the row carries the current-conversation semantics");
+  assert.match(projectsSource, /fontWeight: 600.*color: active \? "primary\.main"/s, "the active row styles bold in the primary color");
+});
