@@ -45,6 +45,9 @@ import {
 // intake attachment of record, and the delivered-file rows' payload ride
 // this module; the surfaces render its projections.
 import { attachmentFromIntake, attachmentPayloadOf, workspaceMirrorFromRead } from "./agent-workspace.js";
+// PORCH-234: the left panel tab's own derivation — the deep-link echo and
+// the member's own selection choreography (the first click navigates).
+import { panelTabOfProps, propsKeyOf, propsKeyOfTab } from "./agent-panel-tabs.js";
 // PORCH-194: the jobs tab's pure half — the panel's rows and the browser
 // timezone of record (the scheduled-jobs family's creation seam: the
 // client sends its own Intl zone with every message). PORCH-202: the pure
@@ -934,7 +937,11 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
   // seed it (/agent/workspace, /agent/jobs, /agent/projects open the
   // surface with that tab active and every refresh keeps it; the URL is
   // the tab's state of record).
-  const [panel, setPanel] = useState(() => (workspaceActive ? "workspace" : jobsActive ? "jobs" : projectsActive ? "projects" : "projects"));
+  const [panel, setPanel] = useState(() => panelTabOfProps(workspaceActive, jobsActive, projectsActive));
+  // PORCH-234: the member's own tab selection in flight — { tab, landing }
+  // the moment its navigate flips the route props, and the deep-link echo
+  // below yields to it (the first click navigates; it never reverts).
+  const panelNavRef = useRef(null);
   // PORCH-194: the member jobs — the jobs list of record and the
   // management state (one action at a time; the row editor's busy fact).
   const [jobsRows, setJobsRows] = useState(null);
@@ -978,13 +985,20 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
 
   // The deep links of record: /agent/workspace, /agent/jobs, and
   // /agent/projects open the surface with that tab active and every
-  // refresh preserves it; leaving the deep link returns the projects tab
-  // (the default active panel of record — the Dec 16 reshape). The URL
-  // rides the surface's own history, and the tab model keeps the one-at-
-  // a-time law by construction — exactly one tab is active, the
-  // conversation stream is home base.
+  // refresh preserves it. The URL rides the surface's own history, and the
+  // tab model keeps the one-at-a-time law by construction — exactly one
+  // tab is active, the conversation stream is home base. PORCH-234: the
+  // echo derives from the landed route props, and YIELDS when that landed
+  // class is the landing of the member's own tab selection — the first
+  // click navigates and the echo never reverts it (the reported repro: the
+  // conversations click from the projects tab flashed and reverted, the
+  // all-false /agent landing re-derived as projects). A re-selection arms
+  // over the in-flight fact on every click, so nothing stale ever yields.
   useEffect(() => {
-    setPanel(workspaceActive ? "workspace" : jobsActive ? "jobs" : projectsActive ? "projects" : "projects");
+    const armed = panelNavRef.current;
+    panelNavRef.current = null;
+    if (armed !== null && armed.landing === propsKeyOf(workspaceActive, jobsActive, projectsActive)) return;
+    setPanel(panelTabOfProps(workspaceActive, jobsActive, projectsActive));
   }, [workspaceActive, jobsActive, projectsActive]);
 
   // The tab select of record: one URL per tab (the URL is the tab's state
@@ -992,7 +1006,9 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
   // row never moves.
   const selectPanel = (tab) => {
     if (!PANEL_TABS.some((row) => row.key === tab)) return;
-    setPanel(tab);
+    const landing = propsKeyOfTab(tab);
+    panelNavRef.current = propsKeyOf(workspaceActive, jobsActive, projectsActive) !== landing ? { tab, landing } : null;
+    setPanel(tab); // PORCH-234: the click's own fact — the echo yields to it below.
     if (typeof navigate === "function") navigate(tab === "conversations" ? "/agent" : `/agent/${tab}`);
   };
 
