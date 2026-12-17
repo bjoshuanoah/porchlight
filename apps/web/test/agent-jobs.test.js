@@ -20,7 +20,7 @@ import { renderToString } from "react-dom/server";
 import { jobsRowsFromRead, jobsIsEmpty, whenCopy, nextRunCopy, jobEditRefusal, parseScheduleCopy, scheduleSpecText, jobsRowsAfterEnvelope } from "../src/agent-jobs.js";
 import {
 	editorDraftOfSpec, specOfEditorDraft, editScheduleDraft, refusalFieldOf, previewCopy, zoneOptions,
-	deliveryDraftOfDelivery, deliveryDraftEmpty, RECURRENCE_CLASSES, WEEKDAY_OPTIONS, ORDINAL_OPTIONS,
+	deliveryDraftOfDelivery, deliveryDraftEmpty, RECURRENCE_CLASSES, WEEKDAY_OPTIONS, ORDINAL_OPTIONS, notifySwitchDraft,
 } from "../src/jobs-editor-model.js";
 import { deliveryBody } from "../src/automations-model.js";
 
@@ -33,6 +33,7 @@ const surfaceSource = await readFileOf("src/agent-chat-surface.jsx");
 const panelSource = await readFileOf("src/agent-jobs-panel.jsx");
 const actionsSource = await readFileOf("src/agent-actions.js");
 const jobsSource = await readFileOf("src/agent-jobs.js"); // eslint-disable-line @typescript-eslint/no-unused-vars
+const pickerSourceShared = await readFileOf("src/picker.jsx");
 
 const EXTERNALS = ["react", "react-dom", "@mui/*", "@emotion/*", "@noble/*"];
 const tmpRoot = join(here, `.tmp194-${process.pid}`);
@@ -46,6 +47,7 @@ async function jobsSurface() {
     stdin: {
       contents: [
         'export { JobsPanel, JobsRow, ScheduleEditor, DeliveryEditor } from "./src/agent-jobs-panel.jsx";',
+        'export { AddUserPicker, deliveryRouteNote } from "./src/picker.jsx";',
         'export { AgentChatSurface } from "./src/agent-chat-surface.jsx";',
         'export { ConversationSidebar } from "./src/agent-chat-sidebar.jsx";',
       ].join("\n"),
@@ -271,6 +273,30 @@ test("pure ac: the two delivery switches edit the config object only — the Aut
 	);
 });
 
+test("PORCH-243 ac-1: the notify switch's turn sensibly defaults the configuring member on — their own job can notify its own user", () => {
+	const selfRow = { did: "did:porchlight:brian", name: "Brian" };
+	// Flipping on over an empty set seeds the member's own row.
+	const seeded = notifySwitchDraft(deliveryDraftEmpty(), selfRow);
+	assert.equal(seeded.notifyEnabled, true);
+	assert.deepStrictEqual(seeded.notifyRecipients, [selfRow.did]);
+	assert.deepStrictEqual(seeded.notifyNames, ["Brian"]);
+	// The switch off never claims recipients; a named set survives a
+	// disable/resume cycle untouched.
+	const named = { notifyEnabled: true, notifyRecipients: [selfRow.did], notifyNames: ["Brian"], channelEnabled: false };
+	const off = notifySwitchDraft(named, selfRow);
+	assert.equal(off.notifyEnabled, false);
+	assert.deepStrictEqual(off.notifyRecipients, [selfRow.did], "a disable keeps the named set");
+	const resumed = notifySwitchDraft(off, selfRow);
+	assert.equal(resumed.notifyEnabled, true);
+	assert.deepStrictEqual(resumed.notifyRecipients, [selfRow.did], "a re-enable resumes the set instead of inventing names");
+	// A member whose own row never resolved (unwired or failed read): the
+	// switch still turns on with no claimed recipients — the picker still
+	// offers self; the save-time validation refuses an unnamed set.
+	const noSelf = notifySwitchDraft(deliveryDraftEmpty(), null);
+	assert.equal(noSelf.notifyEnabled, true);
+	assert.deepStrictEqual(noSelf.notifyRecipients, []);
+});
+
 /* ---- the jobs panel -------------------------------------------------------- */
 
 test("pane ac: the compact drawer rows — two lines per job, the overflow menu carrying pause/resume/edit/delete, row select expanding the details; creation is not the panel's affordance", async () => {
@@ -460,6 +486,29 @@ test("pane ac: the two delivery switches are independent — notify names its re
   assert.doesNotMatch(silent, /data-testid="jobs-editor-notify-summary"/, "an off switch never opens its recipients family");
   assert.doesNotMatch(silent, /data-testid="jobs-editor-notify-pick"/, "no recipients picker rides an off switch");
   assert.doesNotMatch(silent, /data-testid="jobs-editor-channel-destination"/, "the destination select only rides a channel switch that is on");
+});
+
+test("PORCH-243: the delivery pickers ride the recipient-option mode — self rides the candidates, the eligibility note derives from the row, and the switch seeds the configuring member", async () => {
+  // The jobs drawer's editor: the picker loads the delivery-option
+  // candidates and the notify switch rides the shared seed helper.
+  assert.match(panelSource, /loadMemberNames\(typeof q === "string" \? q : "", \{ delivery: true \}\)/,
+    "the jobs drawer's picker requests the delivery-option mode");
+  assert.match(panelSource, /\{ delivery: true \}\)\s*\.then/,
+    "the editor's own pre-read resolves the configuring member through the same mode");
+  assert.match(panelSource, /onDelivery\(notifySwitchDraft\(delivery, selfRow\)\)/,
+    "the notify switch rides the configuring-member seed");
+  // The shared picker derives the honest hint from the row itself.
+  assert.match(pickerSourceShared, /row\.note \?\? deliveryRouteNote\(row\)/,
+    "the eligibility note renders from the candidate's own state");
+  const built = await jobsSurface();
+  // The row-level hint is a pure derivation from the candidate's own
+  // state (the picker rides it at render; SSR can't run the load
+  // effect, so the derivation is pinned directly).
+  assert.equal(built.deliveryRouteNote({ self: true, agentEnabled: true }), "You · Delivers through their agent");
+  assert.equal(built.deliveryRouteNote({ self: true, agentEnabled: false }), "You · Receives a plain notification");
+  assert.equal(built.deliveryRouteNote({ agentEnabled: false }), "Receives a plain notification");
+  assert.equal(built.deliveryRouteNote({ agentEnabled: null }), undefined, "an unread state claims nothing");
+  assert.equal(built.deliveryRouteNote(null), undefined);
 });
 
 /* ---- the surface swap ------------------------------------------------------- */

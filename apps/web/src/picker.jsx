@@ -14,6 +14,26 @@ import {
 const messageOf = (error) => error?.message || error?.body?.error || "That did not work. Please try again.";
 
 /**
+ * PORCH-243: the honest delivery-route hint a recipient candidate row
+ * renders beside its name — the eligibility law the delivery routing
+ * resolves against, per recipient: the configuring member carries "You";
+ * a member with an enabled dedicated agent delivers through their agent;
+ * a member without one receives the plain notification; an unread state
+ * renders nothing (never a manufactured hint). undefined when nothing
+ * applies.
+ *
+ * @param {object} [row] — { did, name?, role?, self?, agentEnabled? }
+ * @returns {string | undefined}
+ */
+export function deliveryRouteNote(row = null) {
+	const parts = [];
+	if (row?.self === true) parts.push("You");
+	if (row?.agentEnabled === true) parts.push("Delivers through their agent");
+	else if (row?.agentEnabled === false) parts.push("Receives a plain notification");
+	return parts.length > 0 ? parts.join(" · ") : undefined;
+}
+
+/**
  * Shared add-user picker.
  *
  * @param {boolean} open — dialog presence.
@@ -111,7 +131,14 @@ export function AddUserPicker({
           {rows.map((row) => (
             <ListItemButton key={row.did} onClick={() => toggle(row)} selected={picked.has(row.did)}>
               <Checkbox size="small" edge="start" checked={picked.has(row.did)} tabIndex={-1} disableRipple sx={{ p: 0.75 }} />
-              <ListItemText primary={row.name || "Unnamed member"} secondary={row.role === "owner" ? "Owner" : undefined} />
+              <ListItemText
+                primary={row.name || "Unnamed member"}
+                // PORCH-243: the delivery-route state note derived from the
+                // row itself ("You", the agent/plain-route split) — the
+                // delivery candidates carry it; mention rows carry nothing
+                // and render exactly as before. Never a DID.
+                secondary={[row.role === "owner" ? "Owner" : null, row.note ?? deliveryRouteNote(row)].filter(Boolean).join(" · ") || undefined}
+              />
             </ListItemButton>
           ))}
         </List>

@@ -396,6 +396,12 @@ test("wiring ac: the builder dialog — the drawer's create editor shape with th
   assert.match(panelSource, /data-testid="automations-builder-control-command"/);
   assert.match(panelSource, /data-testid="automations-builder-notify-switch"/);
   assert.match(panelSource, /data-testid="automations-builder-channel-switch"/);
+  // PORCH-243: the recipient picker rides the delivery-option mode — self
+  // (the configuring member) never drops out of their own rule's options,
+  // and the notify switch seeds the member's own row over an empty set.
+  assert.match(panelSource, /loadMemberNames\(typeof q === "string" \? q : "", \{ delivery: true \}\)/);
+  assert.match(panelSource, /setDraftField\(notifySwitchDraft\(draft, selfRow\)\)/);
+  assert.match(panelSource, /\{ delivery: true \}\)\s*\.then/);
   // PORCH-242: the destination rides the shared ChannelDestinationPicker —
   // the offered options are the families the write path can deliver to
   // live, and the testids render from the prefix (picker.jsx's own source

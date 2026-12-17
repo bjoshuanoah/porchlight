@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { device, fixture } from "./helpers/content.fixture.js";
+import { NotificationService } from "../src/services/notification.service.js";
 
 const SUSAN = "did:porchlight:susan";
 const JUNE = "did:porchlight:june";
@@ -158,4 +159,75 @@ test("PORCH-068: private-group triggers never compose a notification for a non-m
   // JUNE receives nothing — no inbox row pointing at the private post.
   const rows = await collections.notifications.find({ networkId: FAMILY });
   assert.deepEqual(rows.filter((row) => row.memberId === JUNE), []);
+});
+
+/** A NotificationService riding an injected agent-presence seam (the
+ * PORCH-243 eligibility source), reusing the fixture's own membership. */
+function deliveryNotifications(fx, agentPresence) {
+  return new NotificationService({
+    notifications: fx.collections.notifications,
+    membership: fx.membership,
+    groups: fx.collections.groups,
+    agentPresence,
+  });
+}
+
+test("PORCH-243 ac-1: the delivery-target candidates keep the session member — the configuring member is a first-class recipient of their own job's notifications", async () => {
+  const fx = await notificationFixture();
+  const presence = async (dids) => dids.map((did) => ({ did, hasAgent: did === JUNE }));
+  const notifications = deliveryNotifications(fx, presence);
+
+  // The delivery mode: self rides the roster flagged, every row carries
+  // its honest route state, and the origin containment holds exactly as
+  // in the mention mode (MEG, the other network's member, appears NOWHERE
+  // on the family's delivery roster).
+  const candidates = (await notifications.mentionCandidates({
+    accessToken: fx.familyToken, deliveryMode: true,
+  })).candidates;
+  const self = candidates.find((row) => row.did === SUSAN);
+  assert.ok(self, "the configuring member stays a candidate for their own job's notifications");
+  assert.equal(self.self, true);
+  assert.equal(self.agentEnabled, false, "presence IS the enablement law — no agent row reads as the plain-notification route");
+  assert.equal(candidates.find((row) => row.did === JUNE).agentEnabled, true, "an enabled dedicated agent reads as the agent-delivered route");
+  assert.equal(candidates.some((row) => row.did === MEG), false);
+
+  // The name filter runs over the delivery roster the same way.
+  const byName = (await notifications.mentionCandidates({
+    accessToken: fx.familyToken, q: "susan", deliveryMode: true,
+  })).candidates;
+  assert.deepEqual(byName.map((row) => row.did), [SUSAN]);
+});
+
+test("PORCH-243 ac-2: the default mention mode keeps the PORCH-070 shape — self excluded, rows name-only; a failed presence read degrades to no state, never a manufactured hint", async () => {
+  const fx = await notificationFixture();
+  const presence = async () => { throw new Error("agent plane down"); };
+  const notifications = deliveryNotifications(fx, presence);
+
+  // The default call is byte-identical to the shipped mention mode.
+  const mentionRows = (await notifications.mentionCandidates({ accessToken: fx.familyToken })).candidates;
+  const juneRow = mentionRows.find((row) => row.did === JUNE);
+  assert.deepEqual(Object.keys(juneRow).sort(), ["admittedAt", "did", "name", "role"]);
+  assert.equal(mentionRows.some((row) => row.did === SUSAN), false);
+
+  // The delivery mode with an unreachable presence seam degrades alone:
+  // self stays a candidate flagged, agentEnabled reads null — honest.
+  const degraded = (await notifications.mentionCandidates({
+    accessToken: fx.familyToken, deliveryMode: true,
+  })).candidates;
+  const self = degraded.find((row) => row.did === SUSAN);
+  assert.ok(self);
+  assert.equal(self.self, true);
+  assert.equal(self.agentEnabled, null);
+});
+
+test("PORCH-243 ac-2: an unwired presence seam leaves the delivery candidates with no claimed state", async () => {
+  const fx = await notificationFixture();
+  const notifications = deliveryNotifications(fx, null);
+  const candidates = (await notifications.mentionCandidates({
+    accessToken: fx.familyToken, deliveryMode: true,
+  })).candidates;
+  for (const row of candidates) {
+    assert.equal(row.agentEnabled, null);
+  }
+  assert.ok(candidates.some((row) => row.self === true));
 });

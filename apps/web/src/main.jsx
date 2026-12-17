@@ -1549,7 +1549,7 @@ function App() {
     // PORCH-159: the shared identity name-search the standard add-user
     // picker rides on every membership surface — the hub resolves names to
     // identities; no surface collects or renders the DID.
-    loadMemberNames: (q = "") => fetchMentionCandidates(active, typeof q === "string" ? q : "").then((result) => ({ members: result?.candidates ?? [] })),
+    loadMemberNames: (q = "", opts = {}) => fetchMentionCandidates(active, typeof q === "string" ? q : "", opts).then((result) => ({ members: result?.candidates ?? [] })),
     // PORCH-242: the channel-destination enumeration the Automations
     // builder's picker rides — the member's own conversations plus the
     // groups they hold, the exact families the write path can deliver to

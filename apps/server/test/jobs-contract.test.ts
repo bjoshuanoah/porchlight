@@ -909,3 +909,94 @@ test("PORCH-242: a job with a conversation destination delivers into that conver
 	assert.equal(channelRow?.status, "delivered", JSON.stringify(channelRow));
 	assert.equal(channelRow?.destination, `conversation:${sessionId}`, JSON.stringify(channelRow));
 });
+
+// PORCH-243: the configuring member is a first-class recipient of their
+// own job's notifications — the picker defect of record never leaked into
+// the delivery law, and this proves the delivery layer resolves SELF per
+// recipient on the live hub: the member's own agent takes the delivery
+// turn (agent-delivered), a member without an agent rides the plain
+// notification with the reason stated, and the fired trigger copy stays
+// invisible (the reply is the delivery).
+test("PORCH-243: own-job delivery — the configuring member's agent takes the run's result, a recipient without an agent rides the plain notification, and the trigger copy never renders", async (t) => {
+	const world = await setupWorld(t);
+
+	// The origin network of record (the plain-notification seam's
+	// per-origin containment — same shape the PORCH-207 contract rides).
+	await world.hub.db.collection("networks").insertOne({
+		_id: "net_243", name: "Family", ownerDid: "did:porchlight:jobs-dev-1",
+		ownerAccountId: null, quota: { storageCeilingMb: null, retentionDays: null }, createdAt: new Date().toISOString(),
+	});
+
+	// The member's live conversation (the delivery reply lands there).
+	const opened = await world.callAs("/api/agent/me/conversations");
+	assert.equal(opened.status, 200);
+
+	// The member's own job: self FIRST in the recipient set, beside a
+	// member with no dedicated agent (the eligibility split the law
+	// resolves per recipient, never per job).
+	const memberDid = world.member.did as string;
+	const otherDid = world.other.did as string;
+	const created = await world.callAs("/api/jobs", "POST", {
+		title: "Bins reminder",
+		instructions: "Remind me about the bins",
+		action: "reminder",
+		schedule: { class: "once", at: futureAt(60) },
+		delivery: { notify: { enabled: true, recipients: [memberDid, otherDid] }, channel: { enabled: false, destination: null } },
+	});
+	assert.equal(created.status, 200, JSON.stringify(created.body));
+	const listed = (await world.callAs("/api/jobs")).body.jobs as Json[];
+	const job = listed.find((row) => row.title === "Bins reminder") as Json;
+	assert.ok(job, JSON.stringify(listed));
+	const jobId = job.jobId as string;
+
+	const joined = await socketJoin(world.hub, world.member.token);
+	t.after(() => joined.socket.disconnect());
+	const deliver = Promise.withResolvers<Record<string, unknown>>();
+	const onEnvelope = (envelope: Record<string, unknown>) => {
+		if (envelope.type === "jobs.run.delivered") deliver.resolve(envelope);
+	};
+	joined.socket.on("jobs-event", onEnvelope);
+	t.after(() => joined.socket.off("jobs-event", onEnvelope));
+
+	const due = new Date(job.nextRunAt as string).getTime() + 10_000;
+	const beat = await world.jobs.tick(new Date(due).toISOString());
+	assert.deepEqual(beat, { fired: 1, skipped: 0, deferred: 0, held: null });
+	const deliveredEnvelope = await deliver.promise;
+	const envelopeRows = deliveredEnvelope.deliveryResults as Array<Record<string, unknown>> | undefined;
+	assert.ok(Array.isArray(envelopeRows) && envelopeRows.length === 2, JSON.stringify(deliveredEnvelope));
+
+	// SELF: the member's own agent took the delivery turn (the running
+	// agent was the fire's; the delivering agent is the recipient's own).
+	const selfRow = envelopeRows.find((row) => row.recipientId === memberDid) as Json;
+	assert.ok(selfRow, JSON.stringify(envelopeRows));
+	assert.equal(selfRow.kind, "notify");
+	assert.equal(selfRow.route, "agent", JSON.stringify(selfRow));
+	assert.equal(selfRow.status, "delivered", JSON.stringify(selfRow));
+
+	// No enabled agent → the plain notification route with its reason.
+	const plainRow = envelopeRows.find((row) => row.recipientId === otherDid) as Json;
+	assert.ok(plainRow, JSON.stringify(envelopeRows));
+	assert.equal(plainRow.route, "notification", JSON.stringify(plainRow));
+	assert.equal(plainRow.status, "delivered", JSON.stringify(plainRow));
+	assert.match(String(plainRow.reason ?? ""), /no enabled agent/, JSON.stringify(plainRow));
+
+	// The run record's delivery rows mirror the envelope, exactly.
+	const runs = (await world.callAs(`/api/jobs/${encodeURIComponent(jobId)}/runs`)).body.runs as Array<Json>;
+	const settled = runs[0];
+	const deliveredRows = (settled?.deliveryResults as Array<Json> | undefined) ?? [];
+	assert.deepEqual(deliveredRows.map((row) => ({ recipientId: row.recipientId, route: row.route, status: row.status })), [
+		{ recipientId: memberDid, route: "agent", status: "delivered" },
+		{ recipientId: otherDid, route: "notification", status: "delivered" },
+	], JSON.stringify(settled));
+
+	// The trigger envelope law holds on the delivery turn too: the fired
+	// work's instruction copy renders in NO transcript entry — the reply
+	// is the delivery.
+	const page = await world.callAs("/api/agent/me/conversations");
+	const sessions = page.body.conversations as Array<{ id: string }>;
+	const transcript = await world.callAs(`/api/agent/me/conversations/${encodeURIComponent(sessions[0].id)}/entries`);
+	assert.equal(transcript.status, 200, JSON.stringify(transcript.body));
+	const serialized = JSON.stringify(transcript.body);
+	assert.equal(serialized.includes("Scheduled-job trigger envelope"), false, "the trigger copy renders nowhere");
+	assert.equal(serialized.includes("Remind me about the bins"), false, "the run's instruction copy renders nowhere on the delivery surface");
+});
