@@ -869,3 +869,53 @@ test("pure ac (PORCH-252): the local-network state line — plain default-off co
 	assert.match(governanceSource, /localNetworkStateLine/);
 	assert.doesNotMatch(governanceSource, /row\.updatedBy(?!Name)|did:porch/);
 });
+
+/* ---- the workspace image viewer (PORCH-245) ------------------------------- */
+
+test("pane ac (PORCH-245): the image view of record is the full-screen viewer — row click, hover card's view icon, and the row menu's View hand the file entry to onImageView; every other family keeps its dispatch", async () => {
+	const { WorkspaceHoverCard } = await workspaceSurface();
+	// The card renders with the view icon enabled on either dispatch seam —
+	// the image branch composes at click time (SSR runs no handlers).
+	const card = renderToString(React.createElement(WorkspaceHoverCard, {
+		file: { path: "snek/tower.png", name: "tower", rawName: "tower.png", size: 8, at: "2026-12-17T10:00:00.000Z", mime: "image/png", provenance: null },
+		onFileAction: () => {}, onImageView: () => {}, onRename: () => {}, onDelete: () => {},
+	}));
+	assert.match(card, /data-testid="workspace-file-view"/, "the view icon rides the card as before");
+	assert.equal((card.match(/data-testid="workspace-file-view"/g) ?? []).length, 1, "exactly one view icon — the trigger set never grows");
+
+	// The branches of record: an image's row click, the card's view icon,
+	// and the menu's View route through onImageView with the file entry;
+	// the html family's row click keeps its PORCH-240 new-tab dispatch and
+	// non-image views keep the blob dispatch.
+	assert.match(panelSource, /else if \(kind === "image" && onImageView\) onImageView\(file\)/, "the image row click IS the viewer open");
+	assert.match(panelSource, /if \(onImageView && fileIconKindOf\(file\) === "image"\) onImageView\(file\);\s*\n\s*else onFileAction\?\.\(file\.path, "view"/, "the hover card's view icon dispatches by family");
+	assert.match(panelSource, /if \(row && onImageView && fileIconKindOf\(row\) === "image"\) onImageView\(row\)/, "the row menu composes the same view of record");
+	assert.match(panelSource, /if \(isHtmlFamilyOf\(file\)\) onFileAction\?\.\(file\.path, "view", file\.rawName\)/, "the html family's row click keeps the new-tab law");
+	// The download/save and the dialogs ride the SAME onFileAction/onRename/
+	// onDelete seams they always rode — nothing else moved.
+	assert.match(panelSource, /onClick=\{\(\) => onFileAction\?\.\(file\.path, "download", file\.rawName\)\}/, "the save icon keeps the member-scoped serving route");
+});
+
+test("wire ac (PORCH-245): the pane composes the single-image viewer over the surface and every viewer fetch rides the member-scoped serving route — no parallel path, no new egress", () => {
+	// The pane's actions seam: ONE getMedia into the SAME authorized
+	// serving route the hover card's view and save ride (GET
+	// /agent/me/workspace/file through workspaceFileBytes) — the viewer's
+	// slide load, its zoom-original, and its overlay save all ride it.
+	assert.match(agentSource, /getMedia: \(mediaId\) => actions\.workspaceFileBytes\(mediaId, "view"\)/,
+		"every viewer fetch rides the member-scoped workspace serving route");
+	assert.match(actionsSource, /workspaceFileBytes: \(path, mode = "view"\) => authorizedBlob\(/,
+		"the route of record is the shipped authorized serving lane");
+	// The open seam and the bag: the browser's image triggers hand the
+	// entry in; the bag carries the composed payload; the mount renders
+	// the shared viewer in its single-image shape over the surface.
+	assert.match(agentSource, /onImageView: \(file\) => \{ if \(file\?\.path\) setWorkspaceImageFile\(file\); \}/);
+	assert.match(agentSource, /imageViewer: workspaceViewer/);
+	assert.match(agentSource, /mediaMeta: \{ \[file\.path\]: \{ contentType: typeof file\.mime === "string" \? file\.mime : "application\/octet-stream" \} \}/,
+		"the entry's own mime stamps the mount's media meta — nothing invented");
+	assert.match(surfaceSource, /workspace\?\.imageViewer && \(\s*\n\s*<PhotoViewer/);
+	assert.match(surfaceSource, /singleImage\s*\n\s*onClose=/, "the workspace mount renders the single-image shape");
+	// The dispatch of record for non-image families is untouched — the
+	// workspaceFileAction branch set is exactly as PORCH-240 shipped it
+	// (html new-tab, blob view/download).
+	assert.match(surfaceSource, /onFileAction=\{workspace\?\.onFileAction\}/);
+});

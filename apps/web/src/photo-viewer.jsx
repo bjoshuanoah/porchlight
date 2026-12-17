@@ -237,7 +237,14 @@ function EndCardSlide({ count, onBulk, plan }) {
 // position indicator, and a chrome row carrying close and the original
 // download. Browser history and Escape both exit it; close returns to the
 // surface exactly as the member left it.
-export function PhotoViewer({ post, ids, actions, startIndex = 0, onClose }) {
+//
+// PORCH-245, the workspace image mount: `singleImage` renders the viewer in
+// its single-image shape — one media slide, no end-card, no paged set, no
+// position indicator, and the chrome row carries the original download and
+// nothing else. The set machinery (the end-card, the indicator, the touch
+// share) stays exactly as ruled for its posts contracts; the workspace
+// mount is a consumer, never a second viewer.
+export function PhotoViewer({ post, ids, actions, startIndex = 0, onClose, singleImage = false }) {
   const photos = (Array.isArray(ids) ? ids : []).filter(Boolean);
   const origin = post?.origin ?? originOf(post);
   const total = viewerTotalCount(photos.length);
@@ -245,8 +252,11 @@ export function PhotoViewer({ post, ids, actions, startIndex = 0, onClose }) {
   // per-media control shares the active photo's original through the native
   // sheet (the plain download behavior answers where the platform refused);
   // desktop keeps the ruled Oct 15 download. The end-card books the
-  // platform matrix for the bulk action.
-  const shareActive = overlayOriginalAction() === 'share';
+  // platform matrix for the bulk action. PORCH-245: the workspace image
+  // mount (singleImage) carries the original download and nothing else —
+  // no share affordance exists on the workspace surface, so the Oct 19
+  // touch share path is the posts surface's alone.
+  const shareActive = !singleImage && overlayOriginalAction() === 'share';
   const [position, setPosition] = useState(Math.min(Math.max(startIndex, 0), Math.max(0, photos.length - 1)));
   const [zoom, setZoom] = useState({ scale: 1, x: 0, y: 0 });
   const [chromeUp, setChromeUp] = useState(true);
@@ -617,7 +627,7 @@ export function PhotoViewer({ post, ids, actions, startIndex = 0, onClose }) {
             originalUrl={originalFor} active={!onEndCard} zoom={zoom} fit={fit} />
         </Box>
       ))}
-      {photos.length > 0 && <EndCardSlide count={photos.length}
+      {photos.length > 0 && !singleImage && <EndCardSlide count={photos.length}
         plan={endCardPlan({ deviceClass: shareActive ? shareDeviceClass() : 'desktop', photos: photos.length, shareCapable: shareFileCapable() })}
         onBulk={async () => {
         if (typeof actions?.bulkOriginals !== 'function') throw new Error('Bulk download is not available here yet.');
@@ -641,9 +651,9 @@ export function PhotoViewer({ post, ids, actions, startIndex = 0, onClose }) {
       position: 'absolute', top: 'calc(48px + env(safe-area-inset-top))', left: '50%', transform: 'translateX(-50%)',
       zIndex: 3, maxWidth: 'min(92vw, 480px)',
     }}>{downloadError}</Alert>}
-    <Typography component="div" aria-label={`Image ${Math.min(position + 1, total)} of ${total}`}
+    {!singleImage && <Typography component="div" aria-label={`Image ${Math.min(position + 1, total)} of ${total}`}
       sx={{ ...chips, fontSize: 12, lineHeight: '20px', color: viewerTokens.text }}>
       {position + 1}/{total}
-    </Typography>
+    </Typography>}
   </Box>;
 }

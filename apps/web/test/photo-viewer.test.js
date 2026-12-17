@@ -16,6 +16,7 @@ import {
   panBounds, clampPan, anchoredPan, zoomTo, pinchTo, wheelZoom,
   needsOriginal, viewerTotalCount,
 } from '../src/photo-viewer.js';
+import { mediaFileName } from '../src/media-rung.js';
 
 const here = (name) => fileURLToPath(new URL(name, import.meta.url));
 const social = readFileSync(here('../src/social.jsx'), 'utf8');
@@ -147,7 +148,10 @@ test('PORCH-082 ac-3: the indicator holds within the ruled 3–5s band, fades, a
 // ac-4 — the end-card.
 test('PORCH-082 ac-4: the end-card is the last slide of the paged surface and books the bulk zip', () => {
   // In the paged surface: the end-card renders as a track slide (never a popup).
-  assert.match(viewer, /photos\.length > 0 && <EndCardSlide count=\{photos\.length\}/);
+  // PORCH-245: the mount also gates on the single-image workspace shape
+  // (single-image posts surfaces keep the ruled set machinery; only the
+  // workspace mount unmounts the card and the indicator).
+  assert.match(viewer, /photos\.length > 0 && !singleImage && <EndCardSlide count=\{photos\.length\}/);
   assert.match(viewer, /function EndCardSlide/);
   // Branded composition: thumbnail-stack icon, heading, quantity line, the
   // strong amber button (48px class, ≥44 target).
@@ -196,4 +200,50 @@ test('PORCH-082 ac-5: history, Escape, geometry stamps, warm dark, and containme
   // surface never rendered. PORCH-143: on a mixed post the sequence is the
   // photo subset (viewerIds), resolved by the same surface mount.
   assert.match(social, /<PhotoViewer post=\{post\} ids=\{viewerIds\} actions=\{actions\}/);
+});
+
+// PORCH-245 — the workspace image mount: the same shipped viewer, rendered
+// in its single-image shape, riding the member-scoped workspace serving
+// routes. No new viewer component exists anywhere.
+test('PORCH-245: the workspace mount renders the viewer in its single-image shape — no end-card, no position indicator, no share; the posts set machinery gates on the mount prop, never removed', () => {
+  // The prop of record: optional, defaulting false — posts surfaces render
+  // the ruled set shape with their own contracts intact.
+  assert.match(viewer, /singleImage = false/);
+  // The end-card (the bulk-zip line) unmounts on the workspace mount.
+  assert.match(viewer, /photos\.length > 0 && !singleImage && <EndCardSlide count=\{photos\.length\}/);
+  // The carousel position indicator unmounts on the workspace mount.
+  assert.match(viewer, /!singleImage && <Typography component="div" aria-label=\{`Image \$\{Math\.min\(position \+ 1, total\)\} of \$\{total\}/);
+  // The overlay control carries the original download and nothing else on
+  // the workspace mount — the Oct 19 touch share lane stays the posts
+  // surface's.
+  assert.match(viewer, /!singleImage && overlayOriginalAction\(\) === 'share'/);
+  // The posts mount is untouched: the same component, the same set shape.
+  assert.match(social, /<PhotoViewer post=\{post\} ids=\{viewerIds\} actions=\{actions\}/);
+});
+
+test('PORCH-245: every workspace-mount viewer fetch rides the member-scoped workspace serving seam, and the save lands the file\'s own name', () => {
+  const agent = readFileSync(here('../src/agent.jsx'), 'utf8');
+  const actionsSource = readFileSync(here('../src/agent-actions.js'), 'utf8');
+  const surface = readFileSync(here('../src/agent-chat-surface.jsx'), 'utf8');
+  // The mount composes over the shipped serving route (GET
+  // /agent/me/workspace/file — the hover card's view/save family, the
+  // jailed seam): one getMedia seam serves the slide load, the
+  // zoom-original, and the overlay download alike. Nothing touches the
+  // post media routes on the workspace mount.
+  assert.match(agent, /getMedia: \(mediaId\) => actions\.workspaceFileBytes\(mediaId, "view"\)/);
+  assert.match(actionsSource, /workspaceFileBytes: \(path, mode = "view"\) => authorizedBlob\(/);
+  // The zoom-original decision is the helper's own law: a workspace meta
+  // carries no rendition ladder, so `needsOriginal` refuses — what renders
+  // at fit IS the original, and zoom needs no second fetch.
+  assert.equal(needsOriginal({ renditions: [] }, 2, 1200, 2), false);
+  assert.equal(needsOriginal(null, 2, 1200, 2), false);
+  // The mount renders above the surface on both forms: fixed full-viewport
+  // by the viewer's own contract, mounted at the surface's root.
+  assert.match(surface, /workspace\?\.imageViewer && \(\s*\n\s*<PhotoViewer/);
+  // The save lands the file's real name — an id that already carries the
+  // extension keeps it; post media ids (extension-less) gain it.
+  const rung = readFileSync(here('../src/media-rung.js'), 'utf8');
+  assert.match(rung, /endsWith\(`\.\$\{ext\}`\) \? mediaId : `\$\{mediaId\}\.\$\{ext\}`/);
+  assert.equal(mediaFileName("snek/tower.png", { type: "image/png" }), "snek/tower.png");
+  assert.equal(mediaFileName("b0e6f2a4-9a1e-4d3a-8f6b-31c0d2e77a10", { type: "image/jpeg" }), "b0e6f2a4-9a1e-4d3a-8f6b-31c0d2e77a10.jpg");
 });

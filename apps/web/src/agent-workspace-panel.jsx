@@ -25,6 +25,13 @@
 //   routes that ride the jailed storage seam (the pane renders the hub's
 //   plain-language refusals verbatim; delete keeps its plain-language
 //   confirm and its irreversible-in-V1 shape).
+// - PORCH-245: an IMAGE row's view-click of record — the row click, the
+//   hover card's view icon, and the row menu's View open the shipped posts
+//   full-screen viewer (PhotoViewer) over the workspace surface in its
+//   single-image shape, riding the member-scoped serving route for every
+//   fetch. The html family keeps its PORCH-240 new-tab law; every other
+//   family keeps the blob view/download dispatch; video is outside the
+//   ruling (none of them route to the viewer).
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
@@ -176,11 +183,18 @@ const ANIMATION_SETTLE_MS = 700;
  *   on folders) — the folder card renders no view/save icons and no file
  *   meta (folders carry none).
  */
-export function WorkspaceHoverCard({ file, onFileAction = null, onRename = null, onDelete = null, folder = false }) {
+export function WorkspaceHoverCard({ file, onFileAction = null, onImageView = null, onRename = null, onDelete = null, folder = false }) {
   const label = typeof file?.provenance?.label === "string" && file.provenance.label && !isMachineryTitle(file.provenance.label)
     ? file.provenance.label
     : null;
   const modified = stampOf(file?.at);
+  // PORCH-245: an image's view of record is the full-screen viewer — the
+  // view icon hands the file entry to the mount; every other family keeps
+  // the blob view dispatch.
+  const view = () => {
+    if (onImageView && fileIconKindOf(file) === "image") onImageView(file);
+    else onFileAction?.(file.path, "view", file.rawName);
+  };
   return (
     <Box data-testid="workspace-hover-card" sx={{
       position: "absolute", top: "100%", right: 0, zIndex: 12, minWidth: 190,
@@ -196,8 +210,8 @@ export function WorkspaceHoverCard({ file, onFileAction = null, onRename = null,
       <Stack direction="row" spacing={0.5} alignItems="center" sx={{ mt: 0.75 }}>
         {!folder && (
           <>
-            <IconButton size="small" data-testid="workspace-file-view" disabled={!onFileAction} aria-label="View"
-              onClick={() => onFileAction?.(file.path, "view", file.rawName)}>
+            <IconButton size="small" data-testid="workspace-file-view" disabled={!onFileAction && !onImageView} aria-label="View"
+              onClick={view}>
               <VisibilityOutlined sx={{ fontSize: "1.05rem" }} />
             </IconButton>
             <IconButton size="small" data-testid="workspace-file-download" disabled={!onFileAction} aria-label="Save"
@@ -228,14 +242,20 @@ export function WorkspaceHoverCard({ file, onFileAction = null, onRename = null,
  * long-press open the row menu (the second trigger over the SAME member
  * operation set). A ghost row (the presentation of a change that just
  * left) renders dim and fades out — no pointer, no data of its own. */
-function WorkspaceFileRow({ file, depth = 0, hovered, onHover, onFileAction, onRename, onDelete, controls }) {
+function WorkspaceFileRow({ file, depth = 0, hovered, onHover, onFileAction, onImageView, onRename, onDelete, controls }) {
   const kind = fileIconKindOf(file);
   const Icon = ICON_BY_KIND[kind] ?? ICON_BY_KIND.file;
   const show = !file.ghost && hovered === file.path;
   const click = () => {
     if (file.ghost) return;
     onHover(file.path);
+    // PORCH-240: the html family's row click IS the view action — the page
+    // opens live in a new browser tab at its member-scoped URL.
+    // PORCH-245: an image's row click IS the view action of record — it
+    // opens the shipped full-screen viewer over the workspace surface.
+    // Every other family's view rides the hover card and the row menu.
     if (isHtmlFamilyOf(file)) onFileAction?.(file.path, "view", file.rawName);
+    else if (kind === "image" && onImageView) onImageView(file);
   };
   return (
     <Box position="relative" onMouseEnter={() => onHover(file.path)} onMouseLeave={() => onHover(null)}
@@ -351,7 +371,7 @@ function WorkspaceFolderRow({ node, depth = 0, expanded, onToggle, controls, res
         child.kind === "dir"
           ? <WorkspaceFolderRow key={child.path} node={child} depth={depth + 1} expanded={expanded} onToggle={onToggle} controls={ctl} />
           : <WorkspaceFileRow key={child.path} file={child} depth={depth + 1} hovered={ctl?.hovered} onHover={ctl?.onHover}
-              onFileAction={ctl?.onFileAction} onRename={ctl?.onRename} onDelete={ctl?.onDelete} controls={ctl} />
+              onFileAction={ctl?.onFileAction} onImageView={ctl?.onImageView} onRename={ctl?.onRename} onDelete={ctl?.onDelete} controls={ctl} />
       ))}
     </Box>
   );
@@ -390,6 +410,7 @@ export function WorkspaceBrowser({
   error = "",
   onReload = null,
   onFileAction = null,
+  onImageView = null,
   onRename = null,
   onDelete = null,
   onMove = null,
@@ -614,6 +635,7 @@ export function WorkspaceBrowser({
     hovered,
     onHover: setHovered,
     onFileAction,
+    onImageView,
     onRename: openRename,
     onDelete: openDelete,
     onMove: busyMove == null ? runMove : null,
@@ -690,7 +712,7 @@ export function WorkspaceBrowser({
           node.kind === "dir"
             ? <WorkspaceFolderRow key={node.path} node={node} expanded={expanded} onToggle={toggleFolder} controls={controls} />
             : <WorkspaceFileRow key={node.path} file={node} hovered={hovered} onHover={setHovered}
-                onFileAction={onFileAction} onRename={openRename} onDelete={openDelete} controls={controls} />
+                onFileAction={onFileAction} onImageView={onImageView} onRename={openRename} onDelete={openDelete} controls={controls} />
         ))}
       </Box>
       {/* The row menu of record (PORCH-248): right-click and touch
@@ -709,8 +731,16 @@ export function WorkspaceBrowser({
       >
         {menu?.row?.kind === "file" && (
           <>
-            <MenuItem data-testid="workspace-menu-view" disabled={!onFileAction} disableRipple
-              onClick={() => { setMenu(null); onFileAction?.(menu.row.path, "view", menu.row.rawName); }}>
+            <MenuItem data-testid="workspace-menu-view" disabled={!onFileAction && !onImageView} disableRipple
+              onClick={() => {
+                const row = menu?.row;
+                setMenu(null);
+                // PORCH-245: an image's View rides the same viewer open the
+                // row click and the hover card's icon carry — one view of
+                // record per trigger, never a parallel mechanism.
+                if (row && onImageView && fileIconKindOf(row) === "image") onImageView(row);
+                else onFileAction?.(row?.path, "view", row?.rawName);
+              }}>
               View
             </MenuItem>
             <MenuItem data-testid="workspace-menu-save" disabled={!onFileAction} disableRipple
