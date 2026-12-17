@@ -229,3 +229,82 @@ export function browserTimezone() {
     return null;
   }
 }
+
+// ---------------------------------------------------------------------------
+// Run history (PORCH-244: silent runs are member-visible)
+// ---------------------------------------------------------------------------
+
+/** One run row as the drawer's details render it — the engine's own
+ * fields only (runProjection: runId, firedAt, outcome, log, toolsUsed,
+ * deliveryResults, settledAt), nothing invented. Rows without a run id
+ * drop. The work the run performed rides as the toolsUsed name array —
+ * the honest representation of a run that did its work. */
+export function jobRunRow(doc) {
+  if (!doc || typeof doc.runId !== "string" || !doc.runId) return null;
+  return {
+    runId: doc.runId,
+    jobId: doc.jobId ?? null,
+    firedAt: typeof doc.firedAt === "string" ? doc.firedAt : null,
+    outcome: typeof doc.outcome === "string" && doc.outcome ? doc.outcome : null,
+    log: typeof doc.log === "string" && doc.log ? doc.log : null,
+    toolsUsed: Array.isArray(doc.toolsUsed) ? doc.toolsUsed.filter((name) => typeof name === "string" && name) : [],
+    deliveryResults: Array.isArray(doc.deliveryResults)
+      ? doc.deliveryResults.filter((row) => row && typeof row === "object")
+      : [],
+    settledAt: typeof doc.settledAt === "string" ? doc.settledAt : null,
+  };
+}
+
+/** The run history read (GET /jobs/:jobId/runs) as the drawer's rows —
+ * the hub's own order (newest first), nothing re-sorted here. */
+export function jobRunsRowsFromRead(read) {
+  const source = Array.isArray(read?.runs) ? read.runs : [];
+  return source.map((doc) => jobRunRow(doc)).filter(Boolean);
+}
+
+/** The run's outcome in plain words — the engine's vocabulary is the
+ * record. A settled run with no verdict reads honestly as "No outcome"
+ * (the non-outcome law — never dressed up as success or failure); a run
+ * still settling reads as not settled yet. Pure. */
+export function jobRunOutcomeCopy(outcome) {
+  if (outcome === "success") return "Success";
+  if (outcome === "failure") return "Failed";
+  if (outcome === "skipped-forward") return "Skipped forward";
+  if (outcome === "non-outcome") return "No outcome";
+  return null;
+}
+
+/** The run's work line: the tool names the engine recorded, prefixed for
+ * plain reading — a run that did its work is represented, never omitted.
+ * Runs with no tool work read as nothing (the run's log carries what it
+ * did instead). Pure. */
+export function jobRunWorkCopy(run) {
+  const tools = Array.isArray(run?.toolsUsed) ? run.toolsUsed : [];
+  if (!tools.length) return null;
+  return `Work done: ${tools.join(", ")}.`;
+}
+
+/**
+ * The run's delivery line in plain words — the honest face of the
+ * delivery results the engine recorded (the resolver's own decision
+ * rows): a silent decision row reads as the run's configuration, never
+ * as loss; an enabled run names what it delivered. A REFUSED delivery
+ * says nothing here — the panel renders its refusal verbatim beside the
+ * run (deliveryFailureCopy, the Automations surface's own phrasing; the
+ * failure is the honesty law, never hidden). Returns null when the rows
+ * produce nothing to say. Pure.
+ * @param {Array} deliveryResults - the run's recorded decision rows
+ * @returns {string | null} the line or null
+ */
+export function jobRunDeliveryCopy(deliveryResults) {
+  const rows = Array.isArray(deliveryResults) ? deliveryResults : [];
+  if (!rows.length) return null;
+  const silent = rows.find((row) => row.kind === "none" && row.status === "silent");
+  if (silent) return "Silent run — no delivery configured, the run's outcome is recorded above.";
+  const notified = rows.filter((row) => row.kind === "notify" && row.status === "delivered").length;
+  const posted = rows.filter((row) => row.kind === "channel" && row.status === "delivered").length;
+  if (notified && posted) return `Delivered: notified ${notified} ${notified === 1 ? "member" : "members"} and posted to the ${posted === 1 ? "channel" : `${posted} channels`} it names.`;
+  if (notified) return `Delivered: notified ${notified} ${notified === 1 ? "member" : "members"}.`;
+  if (posted) return `Delivered: posted to the ${posted === 1 ? "channel" : `${posted} channels`} it names.`;
+  return null;
+}

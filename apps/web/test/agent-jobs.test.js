@@ -17,7 +17,7 @@ import { build } from "esbuild";
 import React from "react";
 import { renderToString } from "react-dom/server";
 
-import { jobsRowsFromRead, jobsIsEmpty, whenCopy, nextRunCopy, jobEditRefusal, parseScheduleCopy, scheduleSpecText, jobsRowsAfterEnvelope } from "../src/agent-jobs.js";
+import { jobsRowsFromRead, jobsIsEmpty, whenCopy, nextRunCopy, jobEditRefusal, parseScheduleCopy, scheduleSpecText, jobsRowsAfterEnvelope, jobRunRow, jobRunsRowsFromRead, jobRunOutcomeCopy, jobRunWorkCopy, jobRunDeliveryCopy } from "../src/agent-jobs.js";
 import {
 	editorDraftOfSpec, specOfEditorDraft, editScheduleDraft, refusalFieldOf, previewCopy, zoneOptions,
 	deliveryDraftOfDelivery, deliveryDraftEmpty, RECURRENCE_CLASSES, WEEKDAY_OPTIONS, ORDINAL_OPTIONS, notifySwitchDraft,
@@ -746,4 +746,77 @@ test("wire ac: the deep link of record — /agent/jobs seeds the jobs panel and 
   // The browser timezone rides every send (the creation seam).
   assert.match(agentSource, /timezone: browserTimezone\(\)/,
     "the send carries the member's browser timezone — the hub interprets the job's schedule in this zone");
+});
+
+/* ---- the run history (PORCH-244: silent runs are member-visible) ---------- */
+
+test("PORCH-244 pure ac: the run rows are the engine's projection fields only — outcome, work, log, fired-when, delivery rows; junk drops never guesses", () => {
+  assert.equal(jobRunRow(null), null);
+  assert.equal(jobRunRow({ runId: "" }), null, "a run without its id renders nowhere");
+  const run = jobRunRow({
+    runId: "run_1", jobId: "job_1", firedAt: "2026-12-15T18:00:00.000Z", outcome: "success",
+    log: "Checked; off.", toolsUsed: ["web_search", "web_fetch", 7], deliveryResults: [{ kind: "none", status: "silent" }, null],
+    settledAt: "2026-12-15T18:00:05.000Z", extra: "junk",
+  });
+  assert.equal(run.toolsUsed.join(","), "web_search,web_fetch", "the work rides as the tool names of record only");
+  assert.equal(run.deliveryResults.length, 1, "the resolver's decision rows ride as recorded");
+  assert.equal("extra" in run, false, "the engine's projection fields only — nothing invented client-side");
+  assert.equal(jobRunsRowsFromRead(null).length, 0);
+  assert.equal(jobRunsRowsFromRead({ runs: [run, null, { firedAt: "no-run-id" }] }).length, 1);
+});
+
+test("PORCH-244 pure ac: the plain words of record — the engine's outcome vocabulary, the work line, the delivery line", () => {
+  assert.equal(jobRunOutcomeCopy("success"), "Success");
+  assert.equal(jobRunOutcomeCopy("failure"), "Failed");
+  assert.equal(jobRunOutcomeCopy("skipped-forward"), "Skipped forward");
+  assert.equal(jobRunOutcomeCopy("non-outcome"), "No outcome", "the non-outcome reads honestly — never dressed up as success or failure");
+  assert.equal(jobRunOutcomeCopy(null), null, "an unsettled run reads as not settled yet at render");
+  assert.equal(jobRunWorkCopy({ toolsUsed: ["web_search", "web_fetch"] }), "Work done: web_search, web_fetch.", "a run that did its work is represented, never omitted");
+  assert.equal(jobRunWorkCopy({ toolsUsed: [] }), null, "no tool work reads as nothing — the run's log carries what it did instead");
+  assert.equal(jobRunWorkCopy(null), null);
+  assert.equal(jobRunDeliveryCopy([{ kind: "none", status: "silent" }]), "Silent run — no delivery configured, the run's outcome is recorded above.", "the silent decision reads as the run's configuration, never as loss");
+  assert.equal(jobRunDeliveryCopy([{ kind: "notify", status: "delivered", recipientId: "d1" }]), "Delivered: notified 1 member.");
+  assert.equal(jobRunDeliveryCopy([{ kind: "notify", status: "delivered" }, { kind: "channel", status: "delivered", destination: "timeline" }]), "Delivered: notified 1 member and posted to the channel it names.");
+  assert.equal(jobRunDeliveryCopy([{ kind: "channel", status: "delivered" }, { kind: "channel", status: "delivered" }]), "Delivered: posted to the 2 channels it names.");
+  assert.equal(jobRunDeliveryCopy([]), null);
+  assert.equal(jobRunDeliveryCopy(null), null);
+  assert.equal(jobRunDeliveryCopy([{ kind: "notify", status: "failed" }]), null, "a refused delivery says nothing here — the refusal renders verbatim beside the run (the honesty law)");
+});
+
+test("PORCH-244 drawer ac: the expanded details render the run history — the outcome, when it fired, the run's own words, the work, and the honest silent-run line", async () => {
+  const { JobsRow } = await jobsSurface();
+  const runRows = jobRunsRowsFromRead({
+    runs: [
+      { runId: "run_2", jobId: "job_1", firedAt: "2026-12-15T18:00:00.000Z", outcome: "success", log: "Checked the porch lights; still on.", toolsUsed: ["web_search", "web_fetch"], deliveryResults: [{ kind: "none", status: "silent" }], settledAt: "2026-12-15T18:00:05.000Z" },
+      { runId: "run_1", jobId: "job_1", firedAt: null, outcome: null },
+    ],
+  });
+  const html = renderToString(React.createElement(JobsRow, {
+    row: jobsRowsFromRead(JOB_READ)[0],
+    expanded: true,
+    runs: { rows: runRows, loading: false, error: "" },
+  }));
+  assert.match(html, /data-testid="jobs-row-runs"/, "the run history rides the expanded details");
+  assert.match(html, /Run history/);
+  assert.match(html, /Success/, "the engine's verdict renders in plain words");
+  assert.match(html, /Checked the porch lights; still on\./, "the run's own words render — the result of record, no engine access needed");
+  assert.match(html, /Work done: web_search, web_fetch\./, "the work performed renders");
+  assert.match(html, /Silent run — no delivery configured/, "the silent run's delivery decision reads as configuration, never as loss");
+  assert.match(html, /Not settled yet/, "a fired-but-unsettled run reads honestly");
+  const beforeAnyRun = renderToString(React.createElement(JobsRow, {
+    row: jobsRowsFromRead(JOB_READ)[0], expanded: true, runs: { rows: [], loading: false, error: "" },
+  }));
+  assert.match(beforeAnyRun, /It has not run yet\./, "a job that has not run says so");
+  const reading = renderToString(React.createElement(JobsRow, {
+    row: jobsRowsFromRead(JOB_READ)[0], expanded: true, runs: { rows: [], loading: true, error: "" },
+  }));
+  assert.match(reading, /data-testid="jobs-run-loading"/);
+});
+
+test("PORCH-244 wire ac: the runs read rides the engine's own vertical and the refill rides the ONE app-scope stream — expand reads once, run envelopes refill the expanded job, never a poll", () => {
+  assert.match(actionsSource, /loadJobRuns: \(jobId\) => request\(connection\(\), `jobs\/\$\{enc\(jobId\)\}\/runs\?limit=20`\)/, "the run history read is the engine's own GET vertical (the same read the Automations surface serves — no parallel store)");
+  assert.match(panelSource, /data-testid="jobs-row-runs"/, "the run history block is the drawer's expanded-details section");
+  assert.match(panelSource, /void reloadRuns\(jobId\);/, "the expansion reads the run history once");
+  assert.match(panelSource, /jobs\.run\.fired[\s\S]*?jobs\.run\.settled[\s\S]*?jobs\.run\.delivered[\s\S]*?void reloadRuns\(envelope\.jobId\)/, "a run envelope naming the expanded job refills its history live — the event-driven refill, never a poll");
+  assert.match(panelSource, /Number\(state\?\.attempts \?\? 0\) > 0[\s\S]*?void reloadRuns\(expandedIdRef\.current\)/, "a re-established stream re-reads the expanded job's history once — nothing missed while the socket sat down");
 });
