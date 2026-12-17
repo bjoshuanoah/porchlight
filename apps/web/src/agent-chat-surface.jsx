@@ -193,7 +193,28 @@ function PanelContent({ active, conversationsProps, workspace, jobs, projects })
  * its own). No jobs icon, no workspace icon, and no member or owner label
  * render beside the agent's name: the header carries the agent name
  * alone. The row persists through panel swaps and message scroll. */
-function SurfaceHeader({ agent, topicRows, busy, contextProject = null, onPickTopic, onCurate, onExit, onOpenPanel, mobile }) {
+// PORCH-254 (Dec 17 ruling), the separator contract of record — line 2 is
+// "[project name] - [chat name]"; the chat name alone when the conversation
+// is filed under no project (no dangling separator, no invented project
+// label); nothing renders when no chat name exists. Exported beside
+// SurfaceHeader so the render tests pin the exact composition.
+export function contextLineOf(contextProject, label) {
+  const chatName = typeof label === "string" && label.trim() !== "" ? label.trim() : null;
+  if (!chatName) return null;
+  const projectName = typeof contextProject?.name === "string" && contextProject.name.trim() !== ""
+    ? contextProject.name.trim()
+    : null;
+  return projectName ? `${projectName} - ${chatName}` : chatName;
+}
+
+// PORCH-254 (Dec 17 ruling): the mobile identity area renders TWO LINES —
+// line 1 the agent's name, line 2 the conversation context "[project name]
+// - [chat name]" — fitting the EXISTING header height (tightened
+// line-height is the fit mechanism; a taller header is the defect the
+// ruling retires). Desktop keeps its shipped composition (the name + the
+// project indicator beside it).
+export function SurfaceHeader({ agent, topicRows, busy, contextProject = null, label = null, onPickTopic, onCurate, onExit, onOpenPanel, mobile }) {
+  const contextLine = mobile ? contextLineOf(contextProject, label) : null;
   return (
     <Box data-testid="chat-conversation-header" sx={{
       position: "sticky", top: 0, zIndex: 2, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1,
@@ -201,9 +222,13 @@ function SurfaceHeader({ agent, topicRows, busy, contextProject = null, onPickTo
       borderBottom: "1px solid", borderColor: "divider", bgcolor: "background.paper",
     }}>
       <Stack direction="row" spacing={0.5} alignItems="center" sx={{ minWidth: 0, flex: 1 }}>
+        {/* PORCH-254: the logo renders at its standard in-app size — the
+            main appbar's Lockup size of record (main.jsx, height 30) —
+            never scaled down to make the header text fit. The text
+            adapts; the chrome keeps its standard size. */}
         <IconButton size="small" data-testid="chat-exit" aria-label="Leave the conversation" onClick={onExit}
           sx={{ flexShrink: 0 }}>
-          <LampMark size={18} sx={{ display: "block" }} />
+          <LampMark size={30} sx={{ display: "block" }} />
         </IconButton>
         {mobile && (
           <IconButton size="small" data-testid="panel-hamburger" aria-label="Open the left panel" onClick={onOpenPanel}
@@ -211,23 +236,45 @@ function SurfaceHeader({ agent, topicRows, busy, contextProject = null, onPickTo
             <MenuRounded fontSize="small" />
           </IconButton>
         )}
-        <Typography variant="subtitle1" noWrap sx={{ fontWeight: 600, flexShrink: 0 }}>
-          {agent?.name ?? "Agent"}
-        </Typography>
-        {/* The current-context indicator (PORCH-222, Dec 16 reshape): the
-            open conversation's project named small beside the surface
-            identity, so the member always knows what context they work in
-            (mockup: the agent name with the project beside it). An unfiled
-            conversation renders nothing. Display only — it never mints or
-            re-files anything. */}
-        {contextProject?.name && (
-          <Typography variant="caption" data-testid="chat-context-indicator" noWrap
-            sx={{ color: "text.secondary", flexShrink: 1, mt: "2px" }}>
-            {contextProject.name}
-          </Typography>
+        {mobile ? (
+          /* PORCH-254: the ruled two-line identity area of record. Line 1
+             the agent's name; line 2 the context "[project name] - [chat
+             name]" (the chat name alone when unfiled — no dangling
+             separator, no invented project label). The lines ride the
+             tightened line-height to fit the EXISTING header height; the
+             composition never grows the header to fit. */
+          <Stack data-testid="chat-identity-block" sx={{ minWidth: 0, flex: 1, overflow: "hidden", justifyContent: "center" }}>
+            <Typography data-testid="chat-agent-name" noWrap sx={{ fontWeight: 600, fontSize: "0.85rem", lineHeight: 1.12 }}>
+              {agent?.name ?? "Agent"}
+            </Typography>
+            {contextLine && (
+              <Typography data-testid="chat-context-line" noWrap sx={{ fontSize: "0.7rem", color: "text.secondary", lineHeight: 1.12 }}>
+                {contextLine}
+              </Typography>
+            )}
+          </Stack>
+        ) : (
+          <>
+            <Typography variant="subtitle1" noWrap sx={{ fontWeight: 600, flexShrink: 0 }}>
+              {agent?.name ?? "Agent"}
+            </Typography>
+            {/* The current-context indicator (PORCH-222, Dec 16 reshape): the
+                open conversation's project named small beside the surface
+                identity, so the member always knows what context they work in
+                (mockup: the agent name with the project beside it). An unfiled
+                conversation renders nothing. Display only — it never mints or
+                re-files anything. DESKTOP ONLY since PORCH-254: the mobile
+                identity area is the two-line block above. */}
+            {contextProject?.name && (
+              <Typography variant="caption" data-testid="chat-context-indicator" noWrap
+                sx={{ color: "text.secondary", flexShrink: 1, mt: "2px" }}>
+                {contextProject.name}
+              </Typography>
+            )}
+          </>
         )}
       </Stack>
-      <TopicSelector topics={topicRows} busy={busy} onPick={onPickTopic} onCurate={onCurate} />
+      <TopicSelector topics={topicRows} busy={busy} onPick={onPickTopic} onCurate={onCurate} mobile={mobile} />
     </Box>
   );
 }
@@ -388,7 +435,8 @@ export function AgentChatSurface({ agent, conversation, conversations, topics = 
           </Box>
         )}
         <Box data-testid="conversation-column" sx={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0, overflowX: "hidden", bgcolor: "background.paper", position: "relative" }}>
-          <SurfaceHeader agent={agent} topicRows={topicRows} busy={curateBusy} contextProject={contextProject} onOpenPanel={openPanel}
+          <SurfaceHeader agent={agent} topicRows={topicRows} busy={curateBusy} contextProject={contextProject}
+            label={conversation?.label ?? null} onOpenPanel={openPanel}
             onPickTopic={pickTopic} onCurate={(row) => onManageTopic?.(row)} onExit={onExit} mobile={mobile} />
           <MessageList agent={agent} conversation={conversation} topics={topics} showModelLine={showModelLine}
             onLoadEarlier={onLoadEarlier} onReply={onReply} onFileAction={workspace?.onFileAction ?? null} onDraftAction={onDraftAction} scrollToTopicId={scrollToTopicId} />

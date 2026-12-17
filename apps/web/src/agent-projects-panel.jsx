@@ -51,6 +51,14 @@ const KEBAB_REVEAL = {
  * smaller label than the conversations-tab rows. */
 const COMPACT_ROW = { py: "3px", minHeight: 0 };
 
+// PORCH-254: the nesting law of record — conversation rows render VISIBLY
+// NESTED beneath their section header (project sections and General
+// alike), indented as children; a root-level conversation row is the
+// defect this ruling retires. The header row starts at the panel padding
+// (12px), so the rows carry a deeper left inset (pl: 2 → 16px on top of
+// the panel's 12px), placing them under the header as its children.
+const ROW_INDENT = { pl: 2 };
+
 /* ─────────────────── the membership sections (projects) ─────────────────── */
 
 /** One compact membership row: clickable (opens the conversation through
@@ -193,7 +201,7 @@ function ProjectSection({ project, conversations, busy, onPick, onMove, onOpen, 
   const addCta = typeof onStart === "function" ? (
     <Button size="small" disabled={disabled} data-testid={testids.addCta}
       onClick={startHere}
-      sx={{ textTransform: "none", fontSize: "0.78rem", color: "text.secondary", justifyContent: "flex-start", px: 0.75, minWidth: 0, bgcolor: "transparent", boxShadow: "none" }}>
+      sx={{ textTransform: "none", fontSize: "0.78rem", color: "text.secondary", justifyContent: "flex-start", px: 0.75, minWidth: 0, bgcolor: "transparent", boxShadow: "none", ...ROW_INDENT }}>
       + conversation
     </Button>
   ) : null;
@@ -270,11 +278,11 @@ function ProjectSection({ project, conversations, busy, onPick, onMove, onOpen, 
         <>
           {addCtaPosition === "top" && addCta}
           {membersOf.length === 0 ? (
-            <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.25, fontSize: "0.8rem" }} data-testid={testids.empty}>
+            <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.25, fontSize: "0.8rem", ...ROW_INDENT }} data-testid={testids.empty}>
               No conversations here yet — drag one onto {project.name}, or ask your agent to file one.
             </Typography>
           ) : (
-            <Stack sx={{ mt: 0.25 }}>
+            <Stack sx={{ mt: 0.25, ...ROW_INDENT }}>
               {membersOf.map((row) => (
                 <ProjectConversationRow key={row.id} row={row} projects={project.others ?? []} currentId={project.id ?? null}
                   active={row.id === activeId}
@@ -283,7 +291,7 @@ function ProjectSection({ project, conversations, busy, onPick, onMove, onOpen, 
             </Stack>
           )}
           {picking && (
-            <Box sx={{ pl: 1.5 }} data-testid={testids.addPicker}>
+            <Box sx={{ pl: 2 }} data-testid={testids.addPicker}>
               <Typography variant="caption" sx={{ color: "text.secondary" }}>Add a conversation to {project.name}</Typography>
               <AddConversationPicker conversations={conversations} membersOf={membersOf} busy={busy}
                 onPick={(conversationId) => { setPicking(false); onPick?.(conversationId); }} />

@@ -82,8 +82,14 @@ export function hasRealTitle(title) {
  * topics (each carrying its title, summary line, and curation icon) and a
  * row tap scrolls the conversation to that topic's header. A topic without
  * a real title reads by its subject line (the runtime's derived name).
+ *
+ * PORCH-254 (mobile): the title renders smaller and binds to a PERCENTAGE
+ * max-width of the available header space (resolved against the real
+ * header width — never a fixed pixel guess) with hidden overflow; the
+ * ellipsis is the truncation marker. An overflowing title never spills
+ * onto the agent name and never widens or pushes the header.
  */
-export function TopicSelector({ topics, busy = false, onPick, onCurate }) {
+export function TopicSelector({ topics, busy = false, onPick, onCurate, mobile = false }) {
   const [anchorEl, setAnchorEl] = React.useState(null);
   const rows = Array.isArray(topics) ? topics : [];
   const activeRow = rows.find((row) => row.active) ?? rows.at(-1) ?? null;
@@ -91,8 +97,8 @@ export function TopicSelector({ topics, busy = false, onPick, onCurate }) {
   return (
     <>
       <Button data-testid="topic-selector" size="small" onClick={(event) => setAnchorEl(event.currentTarget)}
-        sx={{ textTransform: "none", minWidth: 0, maxWidth: 260, flexShrink: 1 }}>
-        <Typography variant="subtitle2" noWrap>{activeLabel ?? "Topics"}</Typography>
+        sx={{ textTransform: "none", minWidth: 0, ...(mobile ? { maxWidth: "45%", flex: "0 1 auto", overflow: "hidden" } : { maxWidth: 260, flexShrink: 1 }) }}>
+        <Typography variant={mobile ? "body2" : "subtitle2"} noWrap>{activeLabel ?? "Topics"}</Typography>
       </Button>
       <Menu data-testid="topic-dropdown" anchorEl={anchorEl} open={Boolean(anchorEl)} onClose={() => setAnchorEl(null)}
         anchorOrigin={{ vertical: "bottom", horizontal: "right" }} PaperProps={{ sx: { width: 320, maxHeight: "60vh" } }}>

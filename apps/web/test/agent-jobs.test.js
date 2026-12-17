@@ -594,8 +594,8 @@ test("chrome ac: the amended header composition of record — exit affordance, (
   // BOTH forms — the mobile back arrow was replaced with the app logo
   // (Dec 16; a home icon is the acceptable alternate) — a form change,
   // never a function change: it exits to the app restoring the main nav.
-  assert.match(surfaceSource, /<LampMark size=\{18\} sx=\{\{ display: "block" \}\} \/>/,
-    "the exit affordance is the porchlight icon on both forms");
+  assert.match(surfaceSource, /<LampMark size=\{30\} sx=\{\{ display: "block" \}\} \/>/,
+    "the exit affordance is the porchlight icon on both forms (PORCH-254: the size of record is the app's standard 30px, never scaled down)");
   assert.doesNotMatch(surfaceSource, /ArrowBack/,
     "the mobile back arrow is retired — the app logo is the exit affordance");
   // The hamburger rides IN the header row, right next to the logo — mobile-
