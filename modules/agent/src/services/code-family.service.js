@@ -12,7 +12,11 @@
  * IN-INTERPRETER JAIL. RUN_CODE_PREAMBLE installs a Python audit hook
  * BEFORE the script runs; the hook refuses network events (socket.*), child
  * processes (subprocess.Popen, os.system/fork/exec/spawn families), native
- * bypasses (ctypes.dlopen/dlsym), and every filesystem event (open,
+ * loading beyond the family's world (ctypes.dlopen/dlsym — a dlopen whose
+ * target is the interpreter's own main-program handle or resolves INSIDE
+ * the allowlist set of record rides, since packages the venv legitimately
+ * installed ride that world — numpy's own ctypes use among them, PORCH-237;
+ * anything beyond it refuses), and every filesystem event (open,
  * listdir, scandir, stat, mkdir, remove, rename, rmdir) whose resolved real
  * path falls OUTSIDE the allowlist set of record — the member's workspace
  * root, the member's venv, the Python runtime, /dev/null, /dev/urandom,
@@ -26,8 +30,11 @@
  *
  * THE ORDER OF LAW on run(): the script resolves through the pair-2
  * workspace jail FIRST (any traversal, encoded path, symlink, or
- * out-of-root input refuses before any other work), then the interpreter
- * and the per-member venv provision, then the run executes under the
+ * out-of-root input refuses before any other work), then the per-member
+ * venv resolves through the ONE resolver of record (PORCH-237 — the venv
+ * interpreter pip installs into is the interpreter the run executes
+ * through; the bare runtime interpreter only provisions venvs), then the
+ * run executes under the
  * ceilings of record (wall-clock, RSS-polled memory, output bytes) and the
  * environment sweep. Every run lands an audit row; the read-back string is
  * what re-enters the turn's context.
@@ -62,6 +69,13 @@ export const RUN_MEMORY_MB = 1024;
 export const RUN_MEMORY_POLL_MS = 250;
 /** The pip install leg's wall-clock ceiling of record (build value). */
 export const PIP_WALL_CLOCK_MS = 300_000;
+/**
+ * The install-verification leg's wall-clock ceiling of record (build
+ * value): generous above a cold first import of the largest wheel the
+ * canonical flow uses (pandas), never a ceiling that manufactures
+ * dishonest failures on a slow disk.
+ */
+export const INSTALL_VERIFY_WALL_CLOCK_MS = 120_000;
 /** The tool-result bound of record: what of a run's streams re-enters the turn. */
 export const TOOL_RESULT_BOUND = 16_000;
 /** The tool-result truncation marker. */
@@ -73,6 +87,39 @@ const RUN_CPU_LIMIT_SECONDS = Math.floor(RUN_WALL_CLOCK_MS / 1000) + 5;
 const RUN_FSIZE_LIMIT_BYTES = 512 * 1024 * 1024;
 /** The stderr marker of record for a jail that could not install (the run refuses BEFORE the script). */
 export const JAIL_INSTALL_MARKER = "the code family's jail could not be installed on this run";
+
+/**
+ * The pip specifier's distribution name of record: the name part of a
+ * plain specifier ("pandas==2.2.1" → "pandas"). Plain specifiers only —
+ * the tool's validation already refused extras, flags, and paths.
+ */
+function distributionName(specifier) {
+	return String(specifier).split(/[=<>!~]/, 1)[0].trim();
+}
+
+/**
+ * The install-verification snippet of record (PORCH-237 ac-3): spawned as
+ * `venvPython -c <this> <distribution-names...>` against the SAME member
+ * venv interpreter run_code executes through. Every name must resolve
+ * through importlib.metadata — local package-metadata reads only, never
+ * egress, never the network. Distribution-name matching normalizes
+ * case/-/_ per the packaging registry rules, so "Pillow" resolves.
+ */
+export const INSTALL_VERIFY_SNIPPET = [
+	"import sys",
+	"from importlib.metadata import distribution",
+	"for _name in sys.argv[1:]:",
+	"    distribution(_name)",
+].join("\n");
+
+/** The machinery-tmp cleanup of record — best-effort, never a failure source. */
+function cleanMachineryTmp(dir) {
+	try {
+		rmSync(dir, { recursive: true, force: true });
+	} catch {
+		/* best-effort machinery cleanup */
+	}
+}
 
 /**
  * The Python preamble of record for run_code (the in-interpreter jail):
@@ -147,8 +194,20 @@ export const RUN_CODE_PREAMBLE = [
 	"            return",
 	"        if event.startswith(\"socket.\"):",
 	"            _refuse(event, \"a network call\")",
-	"        if event in (\"os.system\", \"os.fork\", \"os.forkpty\", \"subprocess.Popen\", \"ctypes.dlopen\", \"ctypes.dlsym\") or event.startswith(\"os.exec\") or event.startswith(\"os.spawn\") or event.startswith(\"os.posix_spawn\"):",
-	"            _refuse(event, \"a child process or native bypass\")",
+	"        if event in (\"os.system\", \"os.fork\", \"os.forkpty\", \"subprocess.Popen\") or event.startswith(\"os.exec\") or event.startswith(\"os.spawn\") or event.startswith(\"os.posix_spawn\"):",
+	"            _refuse(event, \"a child process\")",
+	"        if event == \"ctypes.dlopen\":",
+	"            target = args[0] if args else None",
+	"            # The law of the family's world (PORCH-237): the interpreter's",
+	"            # OWN main-program handle is part of the world (ctypes itself",
+	"            # initializes through it — numpy's plain `import ctypes` rides),",
+	"            # and so is any target inside the allowlist set. A library blob",
+	"            # that lives outside the world refuses — the native-code escape.",
+	"            if target is None or isinstance(target, int) or _contained(target):",
+	"                return",
+	"            _refuse(event, \"native code loading beyond the family's world\")",
+	"        if event == \"ctypes.dlsym\":",
+	"            _refuse(event, \"a native symbol resolution\")",
 	"        return",
 	"",
 	"    sys.addaudithook(_hook)",
@@ -320,7 +379,11 @@ export class CodeFamilyService {
 	 */
 	runJailAllowlist({ workspaceRoot, venvDir, tmpDir }) {
 		return JSON.stringify({
-			allow: [workspaceRoot, venvDir, pythonRuntimeDir(this.#toolDepsRoot), "/dev/null", "/dev/urandom", "/dev/zero", tmpDir],
+			// The system timezone data rides the read-only world of record (the
+			// interpreter's own locale/time facts — dateutil and zoneinfo
+			// resolve through them, PORCH-237); the paths are root-owned on
+			// the host, and the child holds no privileges to write there.
+			allow: [workspaceRoot, venvDir, pythonRuntimeDir(this.#toolDepsRoot), "/dev/null", "/dev/urandom", "/dev/zero", "/usr/share/zoneinfo", "/etc/localtime", tmpDir],
 		});
 	}
 
@@ -330,6 +393,10 @@ export class CodeFamilyService {
 	 * The provisioned interpreter path of record from the tooldeps manifest
 	 * (the pair-1 dependency machinery owns its landing). Unprovisioned →
 	 * the plain-language refusal of record with E_CODE_UNPROVISIONED.
+	 *
+	 * PROVISIONING SOURCE ONLY (PORCH-237): this bare interpreter exists to
+	 * `-m venv` the member venvs and for nothing else — never execution,
+	 * never pip. Both tools resolve through ensureVenv's member venv.
 	 */
 	interpreterPath() {
 		if (!this.#toolDepsRoot) {
@@ -348,6 +415,11 @@ export class CodeFamilyService {
 	 * binary stands (and runs as its owner), nothing re-provisions; when it
 	 * does not, the interpreter provisions it (`-m venv`) and the
 	 * machinery row lands audited (memberKey, never the raw DID here).
+	 *
+	 * THE ONE RESOLVER OF RECORD (PORCH-237): both code-family tools
+	 * resolve their Python through this seam and through nothing else —
+	 * run_code executes `{ python }`, install_libraries pips `{ python }`.
+	 * Exactly one per-member venv exists and both targets are it.
 	 */
 	async ensureVenv(memberId) {
 		const memo = this.#venvs.get(memberId);
@@ -368,7 +440,7 @@ export class CodeFamilyService {
 		const dir = this.venvDir(memberId);
 		const venvPython = join(dir, "bin", "python");
 		if (existsSync(venvPython) && isExecutableFile(venvPython)) {
-			return { venvDir: dir, created: false };
+			return { venvDir: dir, python: venvPython, created: false };
 		}
 		const interpreter = this.interpreterPath();
 		mkdirSync(this.venvRoot(), { recursive: true });
@@ -391,11 +463,7 @@ export class CodeFamilyService {
 		} catch (cause) {
 			throw fail("E_CODE_VENV_FAILED", `The agent's Python venv could not be provisioned on this hub — ${plainCause(cause)}.`);
 		} finally {
-			try {
-				rmSync(tmpDir, { recursive: true, force: true });
-			} catch {
-				/* best-effort machinery cleanup */
-			}
+			cleanMachineryTmp(tmpDir);
 		}
 		if (spawned.killed) {
 			throw fail("E_CODE_VENV_FAILED", `The agent's Python venv could not be provisioned on this hub — the run hit the wall-clock ceiling and no venv landed.`);
@@ -410,7 +478,7 @@ export class CodeFamilyService {
 			outcome: "recorded",
 		});
 		this.#log?.(`[${this.#now()}] code family: member venv ready at ${dir}`);
-		return { venvDir: dir, created: true };
+		return { venvDir: dir, python: venvPython, created: true };
 	}
 
 	// ─────────────────────────── the jailed run ───────────────────────────
@@ -418,7 +486,8 @@ export class CodeFamilyService {
 	/**
 	 * One jailed, ceiling-bounded, in-interpreter-confined run of an
 	 * agent-written workspace script. The order of law: (1) the jail — any
-	 * escape refuses BEFORE any other work; (2) interpreter + venv; (3) the
+	 * escape refuses BEFORE any other work; (2) the member venv, the one
+	 * resolver of record; (3) the
 	 * ceilings of record; (4) the environment sweep; (5) the preamble jail
 	 * + allowlist argv; (6) the bounded runner with the RSS memory poll;
 	 * (7) the honest outcome; (8) the audit row; (9) the read-back string.
@@ -445,8 +514,11 @@ export class CodeFamilyService {
 		}
 
 		const started = Date.now();
-		const interpreter = this.interpreterPath();
-		const { venvDir } = await this.ensureVenv(memberId);
+		// (2) THE MEMBER VENV THROUGH THE ONE RESOLVER OF RECORD (PORCH-237,
+		// ac-1): the run executes through the SAME venv interpreter pip
+		// installs into — never the bare runtime interpreter. Packages
+		// reported installed are importable on the very next run.
+		const { venvDir, python: venvPython } = await this.ensureVenv(memberId);
 		const workspaceRoot = this.#workspace.memberRoot(memberId);
 		const tmpDir = this.#runTmpDir(memberId);
 
@@ -458,7 +530,7 @@ export class CodeFamilyService {
 			spawned = await awaitRunner({
 				seams: this.#seams,
 				input: {
-					command: interpreter,
+					command: venvPython,
 					args: ["-c", RUN_CODE_PREAMBLE, allowlist, "--", jailed.resolved, ...args],
 					cwd: workspaceRoot,
 					env,
@@ -468,11 +540,7 @@ export class CodeFamilyService {
 				},
 			});
 		} finally {
-			try {
-				rmSync(tmpDir, { recursive: true, force: true });
-			} catch {
-				/* best-effort machinery cleanup */
-			}
+			cleanMachineryTmp(tmpDir);
 		}
 
 		// (7) the honest outcome, ceiling-named. A preamble whose jail could
@@ -546,10 +614,10 @@ export class CodeFamilyService {
 
 	/**
 	 * The ONLY network-bearing leg in this family. Validate → sanction →
-	 * ensureVenv → pip through the same runner (the sanctioned-leg
-	 * precedent: egress guards at the service, the transport outside — the
-	 * engine precedent the reader rides). pip never runs the jail preamble;
-	 * no secret classes ride the env.
+	 * ensureVenv → pip through the same runner → the honest verification
+	 * leg (PORCH-237: pip's exit 0 alone never claims "installed" — the
+	 * member venv's own interpreter must resolve every distribution first).
+	 * pip never runs the jail preamble; no secret classes ride the env.
 	 *
 	 * @param {string} memberId
 	 * @param {{ packages: string[], sessionId?: string | null }} input
@@ -577,10 +645,11 @@ export class CodeFamilyService {
 		// the guard set composing at the service.
 		await this.#egress.sanction({ tool: "code", memberId, url: "https://pypi.org/simple/" });
 
-		// (3) ensureVenv + pip through the family runner.
+		// (3) ensureVenv + pip through the family runner — pip rides the
+		// venv's own python, the SAME interpreter the next run_code resolves
+		// through (the one resolver of record, PORCH-237).
 		const started = Date.now();
-		const { venvDir } = await this.ensureVenv(memberId);
-		const venvPython = join(venvDir, "bin", "python");
+		const { venvDir, python: venvPython } = await this.ensureVenv(memberId);
 		const tmpDir = this.#runTmpDir(memberId);
 		const env = sweptEnvironment({ venvDir, workspaceRoot: this.#workspace.memberRoot(memberId), toolDepsRoot: this.#toolDepsRoot, tmpDir });
 		let spawned;
@@ -599,6 +668,7 @@ export class CodeFamilyService {
 			});
 		} catch (cause) {
 			const durationMs = Date.now() - started;
+			cleanMachineryTmp(tmpDir);
 			await this.#audit.record({
 				type: "code-pip",
 				actorIdentityRef: memberId,
@@ -606,24 +676,50 @@ export class CodeFamilyService {
 				outcome: "failed",
 			});
 			return JSON.stringify({ ok: false, exitCode: null, reason: plainCause(cause), durationMs });
-		} finally {
-			try {
-				rmSync(tmpDir, { recursive: true, force: true });
-			} catch {
-				/* best-effort machinery cleanup */
-			}
 		}
 
 		const durationMs = Date.now() - started;
 		if (spawned.exitCode === 0 && !spawned.killed) {
+			// (4) THE HONEST OUTCOME OF RECORD (PORCH-237 ac-3): pip's exit 0
+			// never stands alone — the row claims "installed" only when the
+			// member venv's own interpreter, the SAME interpreter run_code
+			// executes through, resolves every installed distribution. The
+			// leg reads local metadata only: no egress sanction rides it, no
+			// network child exists here.
+			const verify = await awaitRunner({
+				seams: this.#seams,
+				input: {
+					command: venvPython,
+					args: ["-c", INSTALL_VERIFY_SNIPPET, ...wanted.map(distributionName)],
+					cwd: venvDir,
+					env,
+					wallClockMs: INSTALL_VERIFY_WALL_CLOCK_MS,
+					outputBytes: RUN_OUTPUT_BYTES,
+					memoryMb: RUN_MEMORY_MB,
+				},
+			});
+			cleanMachineryTmp(tmpDir);
+			if (verify.exitCode === 0 && !verify.killed) {
+				await this.#audit.record({
+					type: "code-pip",
+					actorIdentityRef: memberId,
+					detail: { agentId: await this.#agentIdFor(memberId), packages: wanted, outcome: "ok", durationMs, sessionId },
+					outcome: "recorded",
+				});
+				return `Installed: ${wanted.join(", ")} — the venv can import them next run.`;
+			}
+			const reason = verify.killed
+				? "pip reported the install, but the verification leg hit the wall-clock ceiling before the agent's venv interpreter resolved the libraries — the row stays honest, nothing claims installed."
+				: `pip reported the install, but the agent's venv interpreter could not resolve the libraries — the row stays honest: ${boundedTail(verify.stderr.length > 0 ? verify.stderr : verify.stdout)}`;
 			await this.#audit.record({
 				type: "code-pip",
 				actorIdentityRef: memberId,
-				detail: { agentId: await this.#agentIdFor(memberId), packages: wanted, outcome: "ok", durationMs, sessionId },
-				outcome: "recorded",
+				detail: { agentId: await this.#agentIdFor(memberId), packages: wanted, outcome: "failed", reason, durationMs, sessionId },
+				outcome: "failed",
 			});
-			return `Installed: ${wanted.join(", ")} — the venv can import them next run.`;
+			return JSON.stringify({ ok: false, exitCode: spawned.exitCode ?? null, reason, durationMs });
 		}
+		cleanMachineryTmp(tmpDir);
 		const reason = spawned.killed
 			? "pip was stopped by the family's wall-clock ceiling — the failure is honest, nothing claims success."
 			: `pip could not install the libraries (exit ${String(spawned.exitCode)}) — output ended with: ${boundedTail(spawned.stderr.length > 0 ? spawned.stderr : spawned.stdout)}`;
