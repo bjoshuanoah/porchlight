@@ -271,6 +271,18 @@ export const CONVERSATION_PAGE_MAX = 200;
 export const NAMING_LAW =
   "When asked to name a conversation, reply with a short plain-language name (two to six everyday words) that captures its opening exchange. Reply with the name only — no quotes, no punctuation around it, no explanation.";
 
+/**
+ * PORCH-239 (pair 2, Brian Dec 17, the flat-structure correction): the
+ * workspace browser renders the member's REAL paths as a standard folder
+ * tree, so the agent's file composition organizes into real folder
+ * structures within the member root. Guidance only — no enforced taxonomy
+ * is invented anywhere, and the browser always shows reality as written.
+ * The line composes fresh every turn at the standing-note seam (never a
+ * memory or history write) so a rename or refresh never drops it.
+ */
+export const WORKSPACE_ORGANIZATION_LAW =
+  "The member's workspace renders for them as a standard folder tree over your real file paths. When you create, update, or deliver workspace files, organize them into real folder structures inside their workspace — a folder per topic or project, named naturally (for example “snek/castles/report.html” instead of a loose pile of files in the root). This is guidance, never a rule: there is no enforced taxonomy, and their browser shows reality exactly as written — so file things where they make sense, keep related files beside each other, and tell them where each landed file went.";
+
 /** The session projection of record: family-facing fields, nothing internal.
  * `preview` (PORCH-182) is the conversation's last message line for the
  * sidebar's row — the caller's projection over the one store, never a
@@ -1513,7 +1525,7 @@ export class ConversationService {
    * the runtime's, never a member-side copy.
    */
   async #turnNotes() {
-    return [CAPABILITY_LAW];
+    return [CAPABILITY_LAW, WORKSPACE_ORGANIZATION_LAW];
   }
 
   /**

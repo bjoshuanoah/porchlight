@@ -227,7 +227,12 @@ test("PORCH-042: no screen file carries a literal color or a mode branch", async
   // PORCH-182: agent-chat-curation.js carries the ruled tri-state curation
   // icon colors the same way — contract data pinned to the ruled set in
   // agent-chat.test.js (the curation icon's color-to-state map of record).
-  const paletteData = new Set(["group-settings.js", "agent-chat-curation.js"]);
+  // PORCH-239: agent-workspace.js carries the file-type families as
+  // contract data — the mime/extension family list of record the bare
+  // rows' prefix icons read (pinned in agent-workspace.test.js); its
+  // ".css"-class extension strings are data, never styling or a stylesheet
+  // reference, and it consumes no ink of its own.
+  const paletteData = new Set(["group-settings.js", "agent-chat-curation.js", "agent-workspace.js"]);
   const { GROUP_COLOR_ROWS } = await import("../src/group-settings.js");
   const palette = new Set(GROUP_COLOR_ROWS.map((row) => row.value));
   for (const name of await readdir(srcDir)) {

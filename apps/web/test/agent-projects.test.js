@@ -129,7 +129,9 @@ test("ac-1: the projects panel carries no workspace browser, folder tree, or fil
   // and the projects panel receives neither.
   assert.match(surfaceSource, /active === "workspace"/, "the workspace tab swaps in its own panel content");
   assert.match(surfaceSource, /<WorkspaceBrowser/, "the workspace tab renders the WorkspaceBrowser");
-  assert.match(surfaceSource, /mirror=\{workspace\?\.mirror \?\? null\}/, "the mirror rides the workspace tab's browser (the surface of record)");
+  // PORCH-239: the browsing surface reads the member's REAL paths — the
+  // tree read rides the workspace tab's browser (the surface of record).
+  assert.match(surfaceSource, /entries=\{workspace\?\.entries \?\? null\}/, "the real-path tree rides the workspace tab's browser (the surface of record)");
   assert.match(surfaceSource, /onFileAction=\{workspace\?\.onFileAction\}/, "the file actions ride the workspace tab's browser");
   assert.doesNotMatch(surfaceSource, /mirror=\{projects\?\.mirror/, "the projects panel receives no mirror");
   assert.doesNotMatch(surfaceSource, /onFileAction=\{projects\?\.onFileAction/, "the projects panel receives no file-action wiring");
@@ -210,11 +212,10 @@ test("ac-4: the member drags conversations to projects (and to General); every r
   assert.match(agentSource, /const moveProjectConversation = async \(conversationId, projectId\)/, "the app carries one move handler for drag, menus, and pickers alike");
   assert.match(agentSource, /actions\.addProjectConversation\?\.\(projectId, conversationId\)/, "the move handler rides the hub's move-into route");
   assert.match(agentSource, /actions\.removeProjectConversation\?\.\(current\.id, conversationId\)/, "the unfile move rides the hub's unfile route");
-  // PORCH-223 (ac-3): the move re-reads the ONE mirror read of record —
-  // the workspace tab's browser re-projects the re-filed files on the
-  // move's own read (the browsing surface of record, PORCH-232).
-  assert.match(agentSource, /await reloadProjects\(\);\s*\/\/ PORCH-223[\s\S]*?await reloadWorkspaceMirror\(\);/,
-    "a re-file re-reads the mirror — the workspace tab's browser re-projects on the move's own read");
+  // PORCH-232 carried, amended PORCH-239: the workspace tab browses the
+  // member's REAL paths — a membership move re-projects the projects
+  // panel and moves nothing in the browser (no file path changes).
+  assert.doesNotMatch(agentSource, /await reloadWorkspaceMirror\(\)/, "the superseded mirror re-projection rides nowhere — a re-file moves no workspace row");
 });
 
 /* ---- the Dec 16 live-use follow-ups (Brian's four asks) -------------------- */

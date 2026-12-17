@@ -44,7 +44,7 @@ import {
 // PORCH-190: the workspace's pure half — the mirror projection, the
 // intake attachment of record, and the delivered-file rows' payload ride
 // this module; the surfaces render its projections.
-import { attachmentFromIntake, attachmentPayloadOf, workspaceMirrorFromRead } from "./agent-workspace.js";
+import { attachmentFromIntake, attachmentPayloadOf } from "./agent-workspace.js";
 // PORCH-234: the left panel tab's own derivation — the deep-link echo and
 // the member's own selection choreography (the first click navigates).
 import { panelTabOfProps, propsKeyOf, propsKeyOfTab } from "./agent-panel-tabs.js";
@@ -876,8 +876,13 @@ export function AssignForm({ profiles, busy, error, onAssign, loadCandidates = n
  * copy never render for an agent that does not exist. `initial` seeds the
  * entity/model the surface renders at first paint (the mount read then
  * refreshes both). */
-export function MemberAgentEntry({ actions, navigate, initial = null, workspaceActive = false, jobsActive = false, projectsActive = false, onSurfaceMode = null, onDraftHandoff = null, openSession = null, onOpenSessionConsumed = null, openTopic = null, onTopicConsumed = null }) {
+export function MemberAgentEntry({ actions, navigate, initial = null, workspaceActive = false, jobsActive = false, projectsActive = false, onSurfaceMode = null, onDraftHandoff = null, openSession = null, onOpenSessionConsumed = null, openTopic = null, onTopicConsumed = null, scopeKey = "" }) {
   const [agent, setAgent] = useState(initial ? initial.agent : undefined); // undefined = still reading; null = none exists yet
+  // PORCH-239: the persisted folder-expansion scope — the open identity's
+  // own scope seam (one member's expanded folders never leak into
+  // another's). No identity data rides the entry itself: only the scope
+  // string.
+  const persistScope = typeof scopeKey === "string" ? scopeKey : "";
   const [model, setModel] = useState(initial ? initial.model : null);
   // ac-7's gate source: the member's selectable profiles (the availability
   // projection — withheld profiles never leak). Exactly one option renders
@@ -936,10 +941,13 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
   // exactly once; the row's affordance stays for anything re-opened
   // (history, refresh) and the member's own tap.
   const handedOffEntryIds = useRef(new Set());
-  // PORCH-190/213: the member workspace — the project mirror of record and
-  // the intake state (the pending attachment the NEXT send composes, its
-  // upload's busy fact, and a refusal's plain language near the composer).
-  const [workspaceMirror, setWorkspaceMirror] = useState(null);
+  // PORCH-239: the member workspace — the standard file browser's tree
+  // read of record (the member's REAL paths: the directories the agent's
+  // writes created, files inside their real folders — no project grouping
+  // and no unfiled bucket render anywhere) and the intake state (the
+  // pending attachment the NEXT send composes, its upload's busy fact, and
+  // a refusal's plain language near the composer).
+  const [workspaceEntries, setWorkspaceEntries] = useState(null);
   const [workspaceLoading, setWorkspaceLoading] = useState(false);
   const [workspaceError, setWorkspaceError] = useState("");
   const [workspaceAttachment, setWorkspaceAttachment] = useState(null);
@@ -982,16 +990,16 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
 
   // ─────────────── PORCH-190: the member workspace ───────────────
 
-  // The project mirror of record: the browser re-reads on the surface's
-  // landing (and on the panel's explicit refresh); the pure projection
-  // shapes what the browser renders.
-  const reloadWorkspaceMirror = async () => {
-    if (typeof actions?.loadWorkspaceMirror !== "function") return;
+  // The standard browser's tree read of record: the browser re-reads on the
+  // surface's landing (and on the panel's explicit refresh); the pure
+  // projection shapes the folder tree the browser renders.
+  const reloadWorkspaceTree = async () => {
+    if (typeof actions?.loadWorkspaceTree !== "function") return;
     setWorkspaceError("");
     setWorkspaceLoading(true);
     try {
-      const read = await actions.loadWorkspaceMirror();
-      setWorkspaceMirror(workspaceMirrorFromRead(read));
+      const read = await actions.loadWorkspaceTree();
+      setWorkspaceEntries(Array.isArray(read?.entries) ? read.entries : []);
     } catch (failure) {
       setWorkspaceError(messageOf(failure));
     } finally {
@@ -1095,10 +1103,10 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
     return actions.subscribeWorkspace({
       onEvent: (envelope) => {
         if (envelope?.type !== "workspace.change") return;
-        void reloadWorkspaceMirror().catch(() => {});
+        void reloadWorkspaceTree().catch(() => {});
       },
       onState: (state) => {
-        if (state?.connected && state?.established && Number(state?.attempts ?? 0) > 0) void reloadWorkspaceMirror().catch(() => {});
+        if (state?.connected && state?.established && Number(state?.attempts ?? 0) > 0) void reloadWorkspaceTree().catch(() => {});
       },
     });
   }, [agent?.agentId, typeof actions?.subscribeWorkspace]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1170,13 +1178,10 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
         // Already unfiled: nothing moves, the rows re-read unchanged.
       }
       await reloadProjects();
-      // PORCH-223 (ac-3): the move re-projects its files on the NEXT read —
-      // the move's own read. The workspace tab (the browsing surface of
-      // record, PORCH-232 — the per-project browsers left the panel)
-      // renders from the ONE mirror read of record, so the move re-reads
-      // it: the re-filed files render under their new project immediately
-      // — nothing mints a file row, nothing moves in storage.
-      await reloadWorkspaceMirror();
+      // PORCH-232 (the panel reversal) carried, amended PORCH-239: the
+      // workspace tab browses the member's REAL paths (a re-file changes
+      // no file path and moves nothing in storage), so a membership move
+      // re-projects the projects panel and nothing else.
     } catch (failure) {
       setProjectsError(messageOf(failure));
     } finally {
@@ -1266,7 +1271,7 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
       if (!landed) setIntakeError("The hub accepted the file but could not place it in your workspace — nothing was attached, nothing was sent.");
       else {
         setWorkspaceAttachment(landed);
-        void reloadWorkspaceMirror().catch(() => {});
+        void reloadWorkspaceTree().catch(() => {});
       }
     } catch (failure) {
       setIntakeError(messageOf(failure));
@@ -1392,7 +1397,7 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
     if (!agent || typeof actions?.loadConversations !== "function") return undefined;
     void reloadConversations().catch((failure) => setPaneError(messageOf(failure)));
     void refreshTopics();
-    if (typeof actions?.loadWorkspaceMirror === "function") void reloadWorkspaceMirror();
+    if (typeof actions?.loadWorkspaceTree === "function") void reloadWorkspaceTree();
     return undefined;
   }, [agent?.agentId]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -1618,7 +1623,7 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
           steerSeq.current += 1;
           setPendingSteers((rows) => (rows.some((row) => row.text === text) ? rows : [...rows, { id: `steer-${steerSeq.current}`, text }]));
         }
-        if (attachment) void reloadWorkspaceMirror().catch(() => {});
+        if (attachment) void reloadWorkspaceTree().catch(() => {});
       }
       void reloadConversations().catch(() => {});
     } catch (failure) {
@@ -1743,18 +1748,31 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
       <Alert severity="warning">{readError}</Alert>
     </Paper>;
   }
-  // The workspace panel's wiring of record: the mirror, the intake state,
-  // and the actions the panel rides (the refresh, the file view/download,
-  // the attach/clear).
+  // The workspace panel's wiring of record: the real-path tree, the intake
+  // state, and the actions the panel rides (the refresh, the file
+  // view/download, the card rename/delete through the member-acting
+  // routes, the attach/clear). persistScope keys the persisted folder
+  // expansion per member scope and surface origin.
   const workspace = {
-    mirror: workspaceMirror,
+    entries: workspaceEntries,
     loading: workspaceLoading,
     error: workspaceError,
     attachment: workspaceAttachment,
     intakeBusy,
     intakeError,
-    onReload: () => void reloadWorkspaceMirror(),
+    persistScope,
+    onReload: () => void reloadWorkspaceTree(),
     onFileAction: (path, mode, name) => void workspaceFileAction(path, mode, name),
+    onRename: async (path, name) => {
+      if (!actions?.renameWorkspaceFile) throw new Error("The hub has no workspace write surface wired yet — nothing was renamed.");
+      await actions.renameWorkspaceFile(path, name);
+      await reloadWorkspaceTree();
+    },
+    onDelete: async (path) => {
+      if (!actions?.deleteWorkspaceFile) throw new Error("The hub has no workspace write surface wired yet — nothing was deleted.");
+      await actions.deleteWorkspaceFile(path);
+      await reloadWorkspaceTree();
+    },
     onAttach: (file) => void intakeWorkspaceFile(file),
     onClearAttachment: () => { setWorkspaceAttachment(null); setIntakeError(""); },
   };

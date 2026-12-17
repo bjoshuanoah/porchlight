@@ -98,11 +98,19 @@ export function createAgentRouter({ governance, member }) {
   router.put("/tool-gates/:toolKey", governance.setToolGate);
   router.post("/tool-gates/provision", governance.provisionToolDependency);
 
-  // PORCH-190/213: the workspace — the member browser (the project mirror) and
-  // intake; the owner's per-member quota governance beside the tool gates
-  // it administers. The file route serves member-scoped (view + download);
+  // PORCH-190/213: the workspace — the member browser and intake; the
+  // owner's per-member quota governance beside the tool gates it
+  // administers. The file route serves member-scoped (view + download);
   // no share-grant surface exists in V1 (no route grants another member
-  // access to a file).
+  // access to a file). PORCH-239 amended the browsing surface: the
+  // standard file browser reads the member's REAL paths through
+  // /me/workspace/tree, and the member's card rename/delete act through
+  // the jailed storage seam (PUT/DELETE /me/workspace/file, audited with
+  // member attribution); the project-mirror read stays served for its
+  // other consumers, superseded only as the browser's presentation.
+  router.get("/me/workspace/tree", member.workspaceTree);
+  router.put("/me/workspace/file", member.workspaceRename);
+  router.delete("/me/workspace/file", member.workspaceDelete);
   router.get("/me/workspace/mirror", member.workspaceMirror);
   router.post("/me/workspace/files", member.workspaceIntake);
   router.get("/me/workspace/file", member.workspaceFile);

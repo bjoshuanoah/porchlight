@@ -1,16 +1,18 @@
-// PORCH-190: the member workspace's pure half — the same pure-module
-// discipline the conversation state machine rides (agent-conversation.js):
-// no socket, no DOM, no React import — node --test loads it without a
-// loader. The JSX surfaces render these projections anywhere they are fed.
+// PORCH-190, amended PORCH-239: the member workspace's pure half — the
+// same pure-module discipline the conversation state machine rides
+// (agent-conversation.js): no socket, no DOM, no React import — node
+// --test loads it without a loader. The JSX surfaces render these
+// projections anywhere they are fed.
 //
-// Three concerns ride this module: (1) the project mirror of record — the
-// member's files grouped under their projects, the groups in the server's
-// newest-activity-first order (nothing re-guessed here), the files within
-// a project settling by time; (2) the delivery row of record — a role:
-// "tool" memory entry whose tool is workspace_deliver renders as a file
-// row riding the conversation stream; (3) the intake attachment payload —
-// the next conversation:send carries the landed file's path and nothing
-// else.
+// The concerns ride this module: (1) the standard file browser's render
+// tree (PORCH-239) — the REAL folder tree over the tree read's entries
+// (the store never reorganizes; the tree IS the agent's real paths), the
+// bare-row render names, and the per-file-type family kinds; (2) the
+// persisted folder-expansion state (client-local per member and surface
+// origin); (3) the delivery row of record — a role:"tool" memory entry
+// whose tool is workspace_deliver renders as a file row riding the
+// conversation stream; (4) the intake attachment payload — the next
+// conversation:send carries the landed file's path and nothing else.
 
 /** The one tool whose tool entries render as file rows (delivery window —
  * the pane's generic tool row stays for every other tool). */
@@ -49,62 +51,167 @@ export function workspaceDeliveryFile(entry) {
   };
 }
 
-/** One mirror file row as the surfaces render it: the server's own
- * projection fields only (path, name, at, size, mime, and the attributed
- * acting conversation's label where the row carries it) — nothing
- * invented. Rows without a renderable path are dropped, never guessed
- * into shape. */
-function mirrorFileRow(file) {
-  if (!file || typeof file !== "object" || typeof file.path !== "string" || !file.path) return null;
+/* ─────────────── the standard browser's render tree (PORCH-239) ────────────── */
+
+/** The bare-row render name of record: the file's name WITHOUT its
+ * extension — the stem before the last dot when that dot is a real
+ * separator (a leading-dot name like ".gitignore" renders whole). */
+export function renderNameOf(name) {
+  if (typeof name !== "string" || name.length === 0) return "";
+  const dot = name.lastIndexOf(".");
+  if (dot <= 0 || dot === name.length - 1) return name;
+  return name.slice(0, dot);
+}
+
+/** The row's file-type family of record — ONE prefix icon per family, a
+ * generic file icon for the unknown (never a broken image, never a
+ * fetch: the icons ride the app's own bundle). Mime decides; the
+ * extension settles the unknowns. */
+export function fileIconKindOf(entry) {
+  const name = typeof entry?.name === "string" ? entry.name : "";
+  const mime = typeof entry?.mime === "string" ? entry.mime : "";
+  const dot = name.lastIndexOf(".");
+  const ext = dot > -1 ? name.slice(dot).toLowerCase() : "";
+  if (mime.startsWith("image/") || [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"].includes(ext)) return "image";
+  if (mime.startsWith("video/") || [".mp4", ".mov", ".webm", ".m4v", ".mkv"].includes(ext)) return "video";
+  if (mime.startsWith("audio/") || [".mp3", ".wav", ".m4a", ".aac", ".ogg", ".oga", ".flac", ".opus"].includes(ext)) return "audio";
+  if (mime === "application/pdf" || ext === ".pdf") return "pdf";
+  if (mime.includes("spreadsheet") || mime.includes("ms-excel") || ext === ".xlsx" || ext === ".xls" || ext === ".csv") return "sheet";
+  if (mime === "application/zip" || ext === ".zip") return "archive";
+  if (["application/json", "text/csv"].includes(mime) || [".json", ".js", ".ts", ".py", ".css", ".html", ".htm", ".xml", ".yml", ".yaml", ".sh"].includes(ext)) return "code";
+  if (mime.startsWith("text/") || [".txt", ".md", ".rtf"].includes(ext)) return "doc";
+  return "file";
+}
+
+/** One entry normalized from the tree read (GET /agent/me/workspace/tree):
+ * the server's own projection fields only — nothing invented; rows
+ * without a renderable path are dropped, never guessed into shape. */
+function treeEntryOf(entry) {
+  if (!entry || typeof entry !== "object" || typeof entry.path !== "string" || !entry.path) return null;
+  const kind = entry.kind === "dir" ? "dir" : "file";
+  const rawName = typeof entry.name === "string" && entry.name ? entry.name : (entry.path.split("/").filter(Boolean).at(-1) ?? "");
+  const provenance = entry.provenance && typeof entry.provenance === "object"
+    ? {
+        label: typeof entry.provenance.label === "string" && entry.provenance.label ? entry.provenance.label : null,
+        via: typeof entry.provenance.via === "string" ? entry.provenance.via : null,
+        at: typeof entry.provenance.at === "string" ? entry.provenance.at : null,
+      }
+    : null;
   return {
-    path: file.path,
-    name: typeof file.name === "string" && file.name ? file.name : fileNameOf(file.path) ?? "",
-    at: typeof file.at === "string" ? file.at : null,
-    size: Number.isFinite(file.size) ? file.size : null,
-    mime: typeof file.mime === "string" ? file.mime : null,
-    sessionLabel: typeof file.sessionLabel === "string" && file.sessionLabel ? file.sessionLabel : null,
+    path: entry.path,
+    kind,
+    rawName,
+    name: kind === "file" ? renderNameOf(rawName) : rawName,
+    size: kind === "file" && Number.isFinite(entry.size) ? entry.size : null,
+    at: typeof entry.at === "string" ? entry.at : null,
+    mime: kind === "file" && typeof entry.mime === "string" ? entry.mime : null,
+    provenance,
   };
 }
 
-function sortedFiles(files) {
-  return (Array.isArray(files) ? files : [])
-    .map(mirrorFileRow)
-    .filter(Boolean)
-    .sort((a, b) => String(b.at ?? "").localeCompare(String(a.at ?? "")) || a.name.localeCompare(b.name));
-}
-
 /**
- * The project mirror of record (GET /agent/me/workspace/mirror, PORCH-213)
- * as the browser's render projection. The server already groups and
- * orders — the projects render newest-activity-first and stay exactly as
- * read; the files within a project settle by time (newest first) so a
- * delivered file lands where the member just looked. Files whose
- * attribution cannot resolve ride the ONE unfiled bucket, in the same
- * time order — nothing is dropped, nothing is double-claimed.
- * @returns {{ projects: Array, unfiled: Array }}
+ * The standard browser's render tree of record: the REAL folder tree over
+ * the read's entries — folders carry their children (files render inside
+ * their real folders), the store never reorganizes, and no second
+ * hierarchy is invented (this composes the tree exactly as the paths
+ * hold it). Order settles per level: folders first, then files, each by
+ * display name. A folder node carries the count of the files beneath it
+ * (any depth) — meta only, never a row.
+ * @returns {Array<object>} the root-level nodes
  */
-export function workspaceMirrorFromRead(read) {
-  const projects = (Array.isArray(read?.projects) ? read.projects : [])
-    .filter((row) => row && typeof row === "object" && typeof row.id === "string" && row.id)
-    .map((row) => ({
-      id: row.id,
-      name: typeof row.name === "string" && row.name ? row.name : null,
-      files: sortedFiles(row.files),
-    }));
-  const unfiled = sortedFiles(read?.unfiled);
-  return { projects, unfiled };
+export function workspaceTreeNodes(entries) {
+  const normalized = (Array.isArray(entries) ? entries : []).map(treeEntryOf).filter(Boolean);
+  const dirByPath = new Map(); // dir path → node
+  const rootNodes = [];
+  const ensureDir = (path, rawName) => {
+    if (dirByPath.has(path)) return dirByPath.get(path);
+    const parentPath = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+    const node = { path, kind: "dir", rawName, name: rawName, children: [] };
+    dirByPath.set(path, node);
+    if (parentPath) ensureDir(parentPath, parentPath.split("/").filter(Boolean).at(-1)).children.push(node);
+    else rootNodes.push(node);
+    return node;
+  };
+  for (const entry of normalized) {
+    if (entry.kind === "dir") ensureDir(entry.path, entry.rawName);
+    else {
+      const parentPath = entry.path.includes("/") ? entry.path.slice(0, entry.path.lastIndexOf("/")) : "";
+      if (parentPath) ensureDir(parentPath, parentPath.split("/").filter(Boolean).at(-1)).children.push(entry);
+      else rootNodes.push(entry);
+    }
+  }
+  const sortLevel = (nodes) => {
+    nodes.sort((a, b) => (a.kind === b.kind ? String(a.name).localeCompare(String(b.name)) : a.kind === "dir" ? -1 : 1));
+    for (const node of nodes) if (node.kind === "dir") sortLevel(node.children);
+  };
+  sortLevel(rootNodes);
+  const fileCountOf = (node) => {
+    let count = 0;
+    for (const child of node.children) count += child.kind === "file" ? 1 : fileCountOf(child);
+    return count;
+  };
+  for (const node of dirByPath.values()) node.fileCount = fileCountOf(node);
+  return rootNodes;
 }
 
-/** All mirror file rows in one list (the private-eyes sweep: the browser
- * renders view and download on EVERY row — projects and unfiled alike). */
-export function mirrorFileRows(mirror) {
-  const projects = Array.isArray(mirror?.projects) ? mirror.projects : [];
-  return [...projects.flatMap((row) => row.files), ...(Array.isArray(mirror?.unfiled) ? mirror.unfiled : [])];
+/** Every file node in one list (the sweep: rows render bare — icon and
+ * name only — everywhere in the tree). */
+export function treeFileNodes(nodes) {
+  const files = [];
+  const walk = (level) => {
+    for (const node of level ?? []) {
+      if (node.kind === "file") files.push(node);
+      else walk(node.children);
+    }
+  };
+  walk(nodes);
+  return files;
 }
 
-/** Any empty shape renders the honest empty state (the never-silent law). */
-export function mirrorIsEmpty(mirror) {
-  return mirrorFileRows(mirror).length === 0;
+/** The honest empty state: a tree with no file rows renders empty — a
+ * structure of empty folders is not a workspace of files. */
+export function treeIsEmpty(nodes) {
+  return treeFileNodes(nodes).length === 0;
+}
+
+/* ─────────────── the persisted folder expansion (PORCH-239) ────────────── */
+
+/** The expansion state's storage key of record: client-local, keyed per
+ * surface origin and per member scope (the scope arrives from the entry's
+ * own identity seam; a bare scope keys the default slot). Never server
+ * state — the open/closed folders survive navigation and reload because
+ * they ride the browser's own storage, and one member's tree never leaks
+ * into another's. */
+export function expandedFoldersKeyOf(origin, scopeKey) {
+  const scope = typeof scopeKey === "string" && scopeKey ? scopeKey : "default";
+  const base = typeof origin === "string" && origin ? origin : "";
+  return ["porchlight", base, "agent-workspace-expanded", scope].filter(Boolean).join(":");
+}
+
+/** The open-folder set of record read from the storage-like (localStorage
+ * in the app; a Map-backed stand-in in tests). Anything unreadable reads
+ * as the empty set — the honest default. */
+export function loadExpandedFolders(storage, key) {
+  if (!storage || typeof storage.getItem !== "function") return new Set();
+  try {
+    const raw = storage.getItem(key);
+    const parsed = typeof raw === "string" && raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(parsed) ? parsed.filter((path) => typeof path === "string" && path) : []);
+  } catch {
+    return new Set();
+  }
+}
+
+/** The open-folder set written back in full (the set is the state; there
+ * is no incremental delta). A failed write never disturbs the browser's
+ * render — the state survives the session in memory either way. */
+export function saveExpandedFolders(storage, key, expanded) {
+  if (!storage || typeof storage.setItem !== "function") return;
+  try {
+    storage.setItem(key, JSON.stringify([...(expanded ?? [])]));
+  } catch {
+    // Storage may be full or unavailable.
+  }
 }
 
 /**

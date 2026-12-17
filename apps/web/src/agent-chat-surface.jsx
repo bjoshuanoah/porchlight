@@ -134,11 +134,14 @@ function PanelTabs({ active, onPanelSelect, vertical = false }) {
 function PanelContent({ active, conversationsProps, workspace, jobs, projects }) {
   if (active === "workspace") {
     return <WorkspaceBrowser
-      mirror={workspace?.mirror ?? null}
+      entries={workspace?.entries ?? null}
       loading={Boolean(workspace?.loading)}
       error={workspace?.error ?? ""}
       onReload={workspace?.onReload}
       onFileAction={workspace?.onFileAction}
+      onRename={workspace?.onRename}
+      onDelete={workspace?.onDelete}
+      persistScope={workspace?.persistScope ?? ""}
     />;
   }
   if (active === "jobs") {
