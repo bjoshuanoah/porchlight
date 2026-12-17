@@ -382,8 +382,12 @@ export class MemberAgentService {
     if (!actorDid) {
       return fail("E_MUST_SIGN_IN", "Sign in first.");
     }
-    if (!["settings", "agent-tool"].includes(via)) {
-      return fail("E_VALIDATION", "A profile write rides the member's editor or the agent's tool — nothing else.");
+    // PORCH-249: "migration" is the workspace conversion's write path of
+    // record — the landing's persona-of-the-user material rides the ONE
+    // member profile write path (never a parallel store), with the write's
+    // audit detail naming the migration as via.
+    if (!["settings", "agent-tool", "migration"].includes(via)) {
+      return fail("E_VALIDATION", "A profile write rides the member's editor, the agent's tool, or the migration landing — nothing else.");
     }
     const removals = normalizeProfileRemovals({ removedKeys, via });
     const updates = Array.isArray(keys) && keys.length > 0
@@ -436,35 +440,31 @@ export class MemberAgentService {
   }
 
   /**
-   * PORCH-199 → PORCH-211 (pair 9): the migration seeding path — the
-   * ingestion head's user-description material lands as the member's
-   * starting PROFILE KEYS: the unattributed prose rides the custom key of
-   * record (About me) so nothing confirmed drops; the default keys
-   * (Interests, Hobbies) ride empty. Name and timezone NEVER seed from
-   * the workspace — they stay settings-resolved. Unattributable (or
-   * over-long) material blocks nothing: it simply does not land. A
-   * populated profile is never overwritten — the seed only fills an
-   * empty set (the member's own words always win).
-   * @returns {Promise<{ seeded: boolean, existing?: boolean }>}
+   * PORCH-199 → PORCH-249: the migration conversion's compensating
+   * snapshot restore — a failed landing's rollback writes the member agent
+   * entity's KVP arrays back verbatim to what stood before the conversion
+   * (retry updates in place, never duplicates). This is the migration
+   * family's own write (audited as such), never a member write path: the
+   * landing never half-lands and the member's own words never lose.
+   * @returns {Promise<object>} the restored entity row
    */
-  async seedProfileKeys({ memberId, userDescription, at = null } = {}) {
-    const text = typeof userDescription === "string" ? userDescription.trim() : "";
-    if (!text || text.length > PROFILE_MIGRATION_MAX) return { seeded: false };
+  async restoreProfileSnapshot({ memberId, personalityKeys = undefined, profileKeys = undefined } = {}) {
+    if (!memberId) return fail("E_MUST_SIGN_IN", "Sign in first.");
     const existing = await this.forMember(memberId);
-    if (!existing) return { seeded: false };
-    if (profileKeyProjection(existing.profileKeys).some((pair) => typeof pair.value === "string" && pair.value.trim())) {
-      return { seeded: false, existing: true };
-    }
-    const seeds = PROFILE_DEFAULT_KEYS.map((key) => ({ key, value: "", addedBy: "member", updatedAt: at ?? this.now() }));
-    seeds.push({ key: PROFILE_ABOUT_KEY, value: text, addedBy: "member", updatedAt: at ?? this.now() });
-    await this.memberAgents.updateOne({ memberId }, { $set: { profileKeys: seeds, profileUpdatedAt: at ?? this.now() } });
+    if (!existing) return fail("E_AGENT_REQUIRED", "Create the member's agent first — the profile rides the entity of record.");
+    const update = {};
+    if (personalityKeys !== undefined) update.personalityKeys = personalityKeys;
+    if (profileKeys !== undefined) update.profileKeys = profileKeys;
+    if (!Object.keys(update).length) return existing;
+    update.profileUpdatedAt = this.now();
+    await this.memberAgents.updateOne({ memberId }, { $set: update });
     await this.audit.record({
-      type: "agent-profile-seeded",
+      type: "agent-profile-restored",
       actorIdentityRef: memberId,
-      detail: { agentId: existing._id, memberId, origin: "migration", keys: seeds.map((seed) => seed.key) },
+      detail: { agentId: existing._id, memberId, origin: "migration-rollback", keys: Object.keys(update).filter((key) => key !== "profileUpdatedAt") },
       outcome: "recorded",
     });
-    return { seeded: true };
+    return { ...existing, ...update };
   }
 
   /**
@@ -557,8 +557,6 @@ export function memberAgentView(row) {
 const PROFILE_KEY_MAX = 60;
 const PROFILE_VALUE_MAX = 2000;
 const PROFILE_KEYS_MAX = 64;
-/** The conversion/migration prose bound of record — the shipped PORCH-199 description bound carries under the KVP shape so nothing confirmed drops. */
-const PROFILE_MIGRATION_MAX = 4000;
 
 /**
  * PORCH-211 (pair 9): the user profile's default keys of record — seeded

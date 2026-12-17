@@ -383,7 +383,8 @@ test("the write path refuses what plain language never is, gates on the agent of
   await assertDenied(await mod.memberPersonalityService.save(MEMBER, { keys: Array.from({ length: 65 }, (_, i) => ({ key: `K${i}`, value: "v" })) }).catch((e) => e), "E_VALIDATION");
   await assertDenied(await mod.memberPersonalityService.save(MEMBER, { keys: [{ key: "Tone", value: "{{ model }}" }] }).catch((e) => e), "E_VALIDATION", "template syntax and system internals never ride");
   await assertDenied(await mod.memberPersonalityService.save(MEMBER, { keys: [{ key: "Tone", value: `${PERSONALITY_DRAFT_OPEN} leak` }] }).catch((e) => e), "E_VALIDATION", "template syntax and system internals never ride");
-  await assertDenied(await mod.memberPersonalityService.save(MEMBER, { keys: [{ key: "Tone", value: "ok" }], via: "migration" }).catch((e) => e), "E_VALIDATION", "rides the member's editor or the agent's audited tool");
+  await assertDenied(await mod.memberPersonalityService.save(MEMBER, { keys: [{ key: "Tone", value: "ok" }], via: "manual" }).catch((e) => e), "E_VALIDATION", "rides the member's editor, the agent's audited tool, or the migration landing");
+  await assertDenied(await mod.memberPersonalityService.save(MEMBER, { keys: [{ key: "Tone", value: "ok" }], via: "migration", removedKeys: ["Humor level"] }).catch((e) => e), "E_VALIDATION", "removing keys is the member.s own work in settings");
   await assertDenied(await mod.memberPersonalityService.save("did:porch:nobody", { keys: [{ key: "Tone", value: "ok" }] }).catch((e) => e), "E_AGENT_REQUIRED");
   await assertDenied(await mod.memberPersonalityService.view("did:porch:nobody").catch((e) => e), "E_AGENT_REQUIRED");
 

@@ -157,10 +157,12 @@ function normalizeKeyInputs({ keys, via } = {}) {
 function normalizeRemovedKeys({ removedKeys, via } = {}) {
   const requested = Array.isArray(removedKeys) ? removedKeys : [];
   if (requested.length === 0) return { removed: [] };
-  if (via === "agent-tool") {
+  if (via === "agent-tool" || via === "migration") {
     fail(
       "E_VALIDATION",
-      "The agent's profile tool adds and updates keys only — removing keys is the member's own work in settings.",
+      via === "migration"
+        ? "The migration landing maps keys only — removing keys is the member's own work in settings."
+        : "The agent's profile tool adds and updates keys only — removing keys is the member's own work in settings.",
     );
   }
   if (requested.length > KEYS_MAX) {
@@ -265,8 +267,14 @@ export class MemberPersonalityService {
    * @returns {Promise<{agent: object, personality: object}>}
    */
   async save(did, { keys, via = "settings", removedKeys } = {}) {
-    if (via !== "settings" && via !== "agent-tool") {
-      return fail("E_VALIDATION", "A profile write rides the member's editor or the agent's audited tool — nothing else.");
+    // PORCH-249: "migration" is the workspace conversion's write path of
+    // record — the landing's mapped persona rides the ONE versioned save
+    // seam (never a parallel path), with the write's audit detail naming
+    // the migration as via and the persona values carrying member
+    // attribution (addedBy "member" — they are the member's own carried
+    // persona, not an agent write).
+    if (via !== "settings" && via !== "agent-tool" && via !== "migration") {
+      return fail("E_VALIDATION", "A profile write rides the member's editor, the agent's audited tool, or the migration landing — nothing else.");
     }
     this.#requireStore();
     const agent = await this.agents.forMember(did);
