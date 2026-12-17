@@ -512,6 +512,13 @@ export class MigrationService {
           ...(e.role === "tool" ? { tool: e.tool } : {}),
         });
         plan.push({ store: stores.memory, key: `entry:${entry.id}`, value: entry });
+        // Durable backends return fresh documents on every read. Refresh the
+        // topic's expected value after MemoryStream.touch increments its
+        // entry count, so read-back verifies the stored document rather than
+        // relying on MapBackend's object-reference behavior.
+        const topic = await topics.byName(e.topic ?? "general");
+        const topicPlanRow = plan.find(({ store, key }) => store === stores.topics && key === `topic:${topic?.id}`);
+        if (topicPlanRow && topic) topicPlanRow.value = topic;
       }
 
       // PORCH-190 (the migration landing): the source workspace's file

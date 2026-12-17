@@ -3,6 +3,7 @@ import { AssignmentService } from "./services/assignments.service.js";
 import { ResolutionService } from "./services/resolution.service.js";
 import { ProvenanceService } from "./services/provenance.service.js";
 import { MigrationService } from "./services/migration.service.js";
+import { createMemberKvBackend } from "./services/member-kv-backend.js";
 import { InferenceDiscoveryService } from "./services/discovery.service.js";
 import { RosterService } from "./services/roster.service.js";
 import { MemberAgentService } from "./services/agents.service.js";
@@ -101,10 +102,10 @@ import { HeartbeatService } from "./services/heartbeat.service.js";
  *   agentTypeFor?: (memberId: string) => string | Promise<string>,
  *     The member's agent type resolver; default AGENT_TYPE_HOUSEHOLD_MEMBER.
  *   migrationBackend?: import("@porchlight/agent-runtime").KeyValueBackend,
- *     PORCH-151: the per-member storage-seam backend the migration import
- *     writes through (createMemberStores member:<id>:<scope> keying over the
- *     hub's own KV store). Absent → the migration surface fails closed with
- *     an explicit not-configured state; nothing else in the module needs it.
+ *     PORCH-151: an optional optimized per-member storage seam for
+ *     migration imports. When absent, PORCH-187 auto-provisions the same
+ *     member_kv store through the injected domain store; no CLI setup is
+ *     required and the import remains durable and member-keyed.
  *   discoverySeam?: {
  *     discoverServices?: (timeoutMs: number) => Promise<Array<{providerClass, serviceAddress, serviceIdentity, models}>>,
  *     probeService?: (endpoint: object, timeoutMs: number) => Promise<{status: "alive"|"unreachable", models: string[], reason: string|null}>,
@@ -365,14 +366,16 @@ export function assembleAgentModule(store, options = {}) {
   });
   const codeTools = createCodeTools({ code: codeFamily });
 
-  // PORCH-151: the per-member nanobot-class migration service. The export
-  // artifact is the ONLY input surface (one-time artifact, never a bridge,
-  // never a coexistence path); the import writes the member's topics/memory/
-  // soul/keyset through @porchlight/agent-runtime's own per-member stores
-  // over the injected backend. Without a backend the migration fails closed
-  // with an explicit not-configured state.
+  // PORCH-151/PORCH-187: the per-member nanobot-class migration service. The
+  // export artifact is the ONLY input surface (one-time artifact, never a
+  // bridge, never a coexistence path); the import writes the member's
+  // topics/memory/soul/keyset through @porchlight/agent-runtime's own
+  // per-member stores. A production boot may inject the optimized Mongo
+  // adapter; otherwise the module auto-provisions the same member_kv
+  // collection through the domain store, so owners never need CLI setup.
+  const migrationBackend = options.migrationBackend ?? createMemberKvBackend(store);
   const migration = new MigrationService({
-    backend: options.migrationBackend ?? null,
+    backend: migrationBackend,
     migrations: collection("agent_migrations"),
     audit,
     // PORCH-190: the migration's file material lands through the SAME
