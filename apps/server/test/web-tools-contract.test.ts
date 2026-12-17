@@ -420,7 +420,7 @@ test("PORCH-252 ac-6: the Lux request-shape verification runs INSIDE the agent l
 	// The owner flips the member's grant over the governance surface —
 	// live, no restart, own process.
 	const flip = await world.call(`/api/agent/workspace-governance/${encodeURIComponent(world.owner.did)}/local-network`, "PUT", { granted: true });
-	assert.equal(flip.status, 200, flip.text);
+	assert.equal(flip.status, 200);
 
 	// The same request shape now runs end to end inside the loop: the
 	// executes call rides the managed path, its result feeds the composed

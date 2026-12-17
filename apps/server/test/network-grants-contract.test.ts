@@ -108,11 +108,12 @@ interface GrantsWorld {
 	member: { token: string; did: string };
 	call: (path: string, method?: string, payload?: object | null, token?: string) => Promise<{ status: number; body: Json; text: string }>;
 	agentModule: AgentModuleServices;
+	hub: { port: Promise<number>; close: () => void };
 }
 
 async function setupWorld(
 	t: { after(fn: () => unknown): unknown },
-	assembly: { egressResolve?: (host: string) => Promise<Array<{ address: string; family: number }>>; egressFetch?: (url: string, init?: RequestInit) => Promise<Response> } = {},
+	assembly: { egressResolve?: (host: string) => Promise<Array<{ address: string; family: number }>>; egressFetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response> } = {},
 ): Promise<GrantsWorld> {
 	const hub = testHub();
 	t.after(hub.close);
