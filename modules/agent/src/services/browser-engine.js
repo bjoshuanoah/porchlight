@@ -9,7 +9,6 @@
 // module — one probe, one launch, never a second engine or a stale copy.
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
 
 /**
  * The provisioned engine binary of record, re-probed at every use (never a
@@ -34,13 +33,18 @@ export function engineExecutable(manifest, { family }) {
  * The engine's npm seam: playwright-core resolves from the runtime
  * package's install closure — the hub's runtime setup provisions the
  * binary beside it, and the module carries no parallel install path.
+ * The resolution is the provisioning entrance's anchor of record (the
+ * bare `@porchlight/agent-runtime` specifier, then playwright-core from
+ * the resolved runtime entry): resolving the package.json subpath
+ * instead diverges from the provisioning entrance — with an `exports`
+ * map present, `.../package.json` is not an exported subpath and the
+ * reader refused playwright-core in the same boot a provisioned engine
+ * row landed (PORCH-256).
  * @returns {Promise<object | null>} the playwright chromium seam (null when the package is absent)
  */
 export async function loadChromium() {
 	try {
-		const requireFromRuntime = createRequire(
-			fileURLToPath(createRequire(import.meta.url).resolve("@porchlight/agent-runtime/package.json")),
-		);
+		const requireFromRuntime = createRequire(createRequire(import.meta.url).resolve("@porchlight/agent-runtime"));
 		const playwright = requireFromRuntime("playwright-core");
 		return playwright.chromium ?? null;
 	} catch {
