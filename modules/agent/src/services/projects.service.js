@@ -61,9 +61,14 @@ export class MemberProjectsService {
    *   agents: import("./agents.service.js").MemberAgentService,
    *   audit: import("./audit.service.js").AgentAuditService,
    *   now?: () => string,
+   *   emit?: ((did: string, envelope: object) => void) | null,
+   *     PORCH-238: the live fan-out seam for membership changes — a real
+   *     move reports one envelope to the member's conversation channels
+   *     (the projects panel re-reads the hub's one projection on arrival).
+   *     Unreachable fan-out never errors the settled move.
    * }} deps
    */
-  constructor({ projects, conversations, agents, audit, now = defaultNow }) {
+  constructor({ projects, conversations, agents, audit, now = defaultNow, emit = null }) {
     if (!projects || typeof projects.insertOne !== "function") {
       throw new TypeError("MemberProjectsService: the member_projects collection is required");
     }
@@ -78,6 +83,7 @@ export class MemberProjectsService {
     this.agents = agents;
     this.audit = audit;
     this.now = now;
+    this.emit = typeof emit === "function" ? emit : null;
   }
 
   /** Every record carries the agentId of the member agent of record. */
@@ -87,6 +93,74 @@ export class MemberProjectsService {
       return fail("E_AGENT_REQUIRED", "Name your agent first — the projects open once it exists.");
     }
     return agent;
+  }
+
+  /**
+   * The audited attribution of record (PORCH-238, the resolved-display
+   * names law): who acted — the member agent's own name beside the owning
+   * member's display name, resolved from the identity plane's member-name
+   * seam. The names resolve gracefully: an unreachable seam carries nulls,
+   * never an error on the settled mutation, and never an invented name.
+   */
+  async #attribution(memberId, agent) {
+    let memberName = null;
+    const resolver = this.agents?.identity?.memberNames;
+    if (typeof resolver === "function") {
+      try {
+        const rows = await resolver([memberId]);
+        const mine = Array.isArray(rows) ? rows.find((row) => row?.did === memberId) : null;
+        if (typeof mine?.displayName === "string" && mine.displayName.trim()) memberName = mine.displayName.trim();
+      } catch {
+        memberName = null; // the audit row carries the ids alone
+      }
+    }
+    return {
+      agentName: typeof agent?.name === "string" && agent.name.trim() ? agent.name.trim() : null,
+      memberName,
+    };
+  }
+
+  /** The fan-out point for membership changes: one envelope per real move,
+   * member-keyed; an unreachable fan-out never errors the settled move. */
+  #emitMove(memberId, detail) {
+    if (!this.emit) return;
+    try {
+      this.emit(memberId, { type: "projects.change", did: memberId, at: this.now(), ...detail });
+    } catch {
+      // The write of record already settled; the panel re-reads on its
+      // next landing even when the live envelope never fires.
+    }
+  }
+
+  /**
+   * The conversation reference resolution of record (PORCH-238): the
+   * member's real session ids of record resolve — exact match first, then
+   * a decorated reference carrying exactly one real id of record (the
+   * live field report's "session &lt;id&gt;" shape). The resolution only ever
+   * lands on a real id of the member's own stream — a foreign reference,
+   * an idless decoration, or a reference naming several conversations
+   * refuses plainly. With no conversation surface wired there is no
+   * ownership identity to resolve against: the trimmed reference passes
+   * through (the pre-existing permissive wiring).
+   * @returns {{ empty: boolean, ok: boolean, id: string | null, ambiguous: boolean }}
+   */
+  #resolveConversationReference(reference, byId, hasSource) {
+    const cleaned = typeof reference === "string" ? reference.trim() : "";
+    if (!cleaned) return { empty: true, ok: false, id: null, ambiguous: false };
+    if (byId.has(cleaned)) return { empty: false, ok: true, id: cleaned, ambiguous: false };
+    if (!hasSource) return { empty: false, ok: true, id: cleaned, ambiguous: false };
+    const hits = new Set();
+    for (const id of byId.keys()) {
+      let at = cleaned.indexOf(id);
+      while (at !== -1) {
+        const before = at > 0 ? cleaned[at - 1] : "";
+        const after = cleaned[at + id.length] ?? "";
+        if (!/[A-Za-z0-9_-]/.test(before) && !/[A-Za-z0-9_-]/.test(after)) hits.add(id);
+        at = cleaned.indexOf(id, at + id.length);
+      }
+    }
+    if (hits.size === 1) return { empty: false, ok: true, id: hits.values().next().value, ambiguous: false };
+    return { empty: false, ok: false, id: null, ambiguous: hits.size > 1 };
   }
 
   /** Plain-language name validation — never a guessed default. */
@@ -123,7 +197,9 @@ export class MemberProjectsService {
     await this.audit.record({
       type: "member-project.create",
       actorIdentityRef: memberId,
-      detail: { agentId: agent._id, projectId: record._id, name: clean },
+      // The audited attribution of record: the acting agent's and the
+      // owning member's resolved display names beside the ids (PORCH-238).
+      detail: { agentId: agent._id, ...(await this.#attribution(memberId, agent)), projectId: record._id, name: clean },
       outcome: "recorded",
     });
     return projectProjection(record);
@@ -161,25 +237,41 @@ export class MemberProjectsService {
    * unfiles it to the unfiled group (the conversations belonging to no
    * project). Idempotent: a conversation already exactly where the move
    * puts it reads back unchanged, no duplicate write, no extra audit row.
-   * The membership rides the sessions model by its real id — a
-   * conversation that is not the member's own refuses plainly, never a
-   * leak, never an invented row; the move never mints a conversation.
+   * The membership rides the sessions model by its real id — the member's
+   * own conversation (INCLUDING the one the agent is working in, the
+   * PORCH-238 self-management law) re-files; a genuinely foreign reference
+   * refuses plainly, never a leak, never an invented row; the move never
+   * mints a conversation. A decorated reference resolves to exactly one
+   * real id of record (the live field report's "session <id>" shape);
+   * a reference matching several of the member's conversations refuses
+   * rather than guessing. The move carries the resolved
+   * attribution into its audit row and reports the change live (ac-4).
    */
   async moveConversation({ memberId, conversationId, projectId = null }) {
     const agent = await this.#agentOf(memberId);
-    const conversation = String(conversationId ?? "").trim();
-    if (!conversation) {
-      return fail("E_VALIDATION", "Name the conversation you're filing.");
-    }
     // The sessions model's real ids are the only conversations that
-    // re-file — a foreign id refuses plainly (never a leak).
+    // re-file — a foreign id refuses plainly (never a leak). The member's
+    // own conversation, INCLUDING the one the agent is working in, is
+    // movable (PORCH-238, the self-management law of record): the acting
+    // session is one of the member's own conversations.
     let known = [];
     if (this.conversations) {
       known = (await this.conversations.conversations(memberId)).conversations ?? [];
-      if (!known.some((entry) => entry?.id === conversation)) {
-        return fail("E_VALIDATION", "That conversation is not one of yours — projects hold the conversations of your own stream.");
-      }
     }
+    const byId = new Map(known.filter((entry) => entry?.id).map((entry) => [entry.id, entry]));
+    const resolved = this.#resolveConversationReference(conversationId, byId, Boolean(this.conversations));
+    if (resolved.empty) {
+      return fail("E_VALIDATION", "Name the conversation you're filing.");
+    }
+    if (!resolved.ok) {
+      return fail(
+        "E_VALIDATION",
+        resolved.ambiguous
+          ? "Name one conversation — that reference matches several of yours, and the move won't guess."
+          : "That conversation is not one of yours — projects hold the conversations of your own stream.",
+      );
+    }
+    const conversation = resolved.id;
     const rows = (await this.projects.find({ memberId, agentId: agent._id }) ?? []);
     const from = rows.filter((row) => (row.conversationIds ?? []).includes(conversation));
     const wanted = String(projectId ?? "").trim();
@@ -206,14 +298,23 @@ export class MemberProjectsService {
       await this.audit.record({
         type: "member-project.conversation.move",
         actorIdentityRef: memberId,
+        // The audited attribution of record: the acting agent's and the
+        // owning member's resolved display names beside the ids (PORCH-238);
+        // the containment laws ride the write itself — nothing minted, no
+        // conversation titled, exactly one project carries the membership.
         detail: {
           agentId: agent._id,
+          ...(await this.#attribution(memberId, agent)),
           conversationId: conversation,
           fromProjectIds: from.map((row) => row._id),
           toProjectId: target?._id ?? null,
         },
         outcome: "recorded",
       });
+      // The live fan-out of record (PORCH-238, ac-4): the membership
+      // change reaches every connected surface of the member — the
+      // projects panel re-reads the hub's one projection on arrival.
+      this.#emitMove(memberId, { conversationId: conversation, projectId: target?._id ?? null });
     }
     return { moved: !already, conversationId: conversation, projectId: target?._id ?? null };
   }
