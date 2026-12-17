@@ -145,12 +145,14 @@ test("the import refuses an unsigned caller and a non-admin with an audited plai
   assert.equal(auditRows[1].outcome, "denied");
 });
 
-test("without a wired storage backend, migration fails closed with the explicit not-configured state", async () => {
-  const { mod } = makeAgentHub({ admins: [ADMIN] });
-  await expectDenied(
-    mod.migrationService.importOne({ actorDid: ADMIN, isAdmin: true, export: artifactFor("m1") }),
-    "E_MIGRATION_NOT_CONFIGURED",
-  );
+test("migration auto-provisions durable member storage when no backend is injected", async () => {
+  const { mod, store } = makeAgentHub({ admins: [ADMIN] });
+  const result = await mod.migrationService.importOne({ actorDid: ADMIN, isAdmin: true, export: artifactFor("m1") });
+
+  assert.equal(result.state, "imported");
+  assert.equal(result.readBack, "verified");
+  const rows = await store.collection("member_kv").find({});
+  assert.ok(rows.some((row) => String(row._id).startsWith("member:m1:")), "migration writes through the hub store");
 });
 
 // ── ac-2: a valid import lands per-member state with a read-back ──────────

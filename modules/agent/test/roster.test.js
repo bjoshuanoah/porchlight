@@ -235,6 +235,25 @@ test("real nanobot workspaces detect authored layout and map session JSONL in bo
     await rm(workspaceRoot, { recursive: true, force: true });
   }
 });
+test("owner roster migration auto-provisions the member store when the hub omits the backend injection", async () => {
+  const hub = makeAgentHub({ admins: [ADMIN], memberRoster: async () => [{ memberId: ALICE, memberName: "Alice" }] });
+  await hub.mod.memberAgentService.create({ actorDid: ADMIN, isAdmin: true, forMemberId: ALICE, name: "Luna" });
+  const { server, port } = await serverFor(hub);
+  try {
+    const response = await call(port, hub.sign(ADMIN), `/roster/${encodeURIComponent(ALICE)}/migrate`, {
+      method: "POST",
+      headers: { "content-type": "application/zip", "x-workspace-file-name": "workspace.zip" },
+      body: Buffer.from(workspaceZip("openclaw"), "base64"),
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.body.state, "imported");
+    assert.equal(response.body.readBack, "verified");
+    const rows = await hub.store.collection("member_kv").find({});
+    assert.ok(rows.some((row) => String(row._id).startsWith(`member:${ALICE}:`)));
+  } finally {
+    server.close();
+  }
+});
 test("binary roster uploads use a separate cap and return an earned JSON refusal", async () => {
   const hub = makeAgentHub({ admins: [ADMIN], migrationBackend: new MapBackend() });
   const { server, port } = await serverFor(hub, 1024);
