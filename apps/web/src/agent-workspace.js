@@ -312,6 +312,48 @@ export function envelopePulseOf(envelope) {
   return { arrived: [], left: [] };
 }
 
+/* ─────────── the drop's composed destination (PORCH-248, amended
+   PORCH-248 Dec 18: the enclosing-folder drop is the honest no-op) ─────────── */
+
+/** The file row's drop sentinel of record: a file-to-file drop is the
+ * deliberate no-op (the store carries real paths; no per-folder ordering
+ * exists anywhere). */
+export const FILE_ROW_DROPPABLE = "__file-row-noop__";
+
+/** The path's parent folder of record: the segments before the last
+ * separator. A root-level row (or a bare name) parents at the root. Pure. */
+export function parentOf(path) {
+  const raw = typeof path === "string" ? path : "";
+  const cut = raw.lastIndexOf("/");
+  return cut > 0 ? raw.slice(0, cut) : "";
+}
+
+/** The composed destination of a drop into one folder (the root composes
+ * the bare name), under the never-false-move guards. Pure. */
+function destinationPathOf(from, folderPath) {
+  const name = from.split("/").filter(Boolean).at(-1) ?? "";
+  if (!name) return null;
+  if (folderPath === "" && parentOf(from) === "") return null; // already at the root — nothing moves
+  if (from === folderPath) return null; // the row dropped onto itself
+  if (folderPath !== "" && `${folderPath}/`.startsWith(`${from}/`)) return null; // never into its own subtree
+  if (folderPath !== "" && parentOf(from) === folderPath) return null; // already there — nothing moves
+  return folderPath === "" ? name : `${folderPath}/${name}`;
+}
+
+/** The drop's composed destination of record: a folder zone composes the
+ * folder path plus the dragged row's own name; the tree's root zone
+ * composes the bare name (the drag-out's drop of record). The zone that IS
+ * the row's own containing folder composes NOTHING — dropping memory.md
+ * onto its own memory folder stays put (the Dec 18 ruling of record: never
+ * a one-level-up). A file-row zone, the row dropped onto itself, a folder
+ * into its own subtree, and the row's already-there spot are all the
+ * honest no-ops: null composes nothing, nothing calls, nothing moves.
+ * @returns {string | null} the full destination path, or null (no-op) */
+export function destinationOf(from, zonePath) {
+  if (!from || zonePath == null || zonePath === FILE_ROW_DROPPABLE) return null;
+  return destinationPathOf(from, zonePath);
+}
+
 /* ─────────────── the persisted folder expansion (PORCH-239) ────────────── */
 
 /** The expansion state's storage key of record: client-local, keyed per

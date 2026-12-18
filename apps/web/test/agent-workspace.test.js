@@ -24,6 +24,7 @@ import {
   expandedFoldersKeyOf, loadExpandedFolders, saveExpandedFolders,
   attachmentFromIntake, attachmentPayloadOf, parseRefusalCopy, quotaUsageLine, quotaByteValue,
   entriesAfterEnvelope, envelopePulseOf,
+  FILE_ROW_DROPPABLE, destinationOf, parentOf,
 } from "../src/agent-workspace.js";
 import { emptyConversationState, applyConversationEvent, conversationFromEntriesPage } from "../src/agent-conversation.js";
 import { closeConversationStreams, openConversationStream } from "../src/agent-chat.js";
@@ -749,6 +750,33 @@ test("pure ac (PORCH-248): the pulse derives purely from the envelope — the af
   assert.deepEqual(envelopePulseOf({ action: "nonsense", path: "" }), { arrived: [], left: [] });
 });
 
+test("pure ac (PORCH-248, Dec 18): the enclosing-folder drop is the honest no-op — dropping memory.md onto its own memory folder never moves it up a level", () => {
+  // The ruling of record (Brian, Dec 18: "I drag memory.md to memory, but it
+  // moves it to root. This is not desired."): root > memory > memory.md
+  // dragged onto the memory folder row composes nothing — no call, no move,
+  // never a one-level-up.
+  assert.equal(destinationOf("memory/memory.md", "memory"), null);
+  assert.equal(destinationOf("snek/castles/tower.md", "snek/castles"), null);
+  // Every other drop keeps composing: into another folder and out to the
+  // root (the drag-out's drop of record).
+  assert.equal(destinationOf("memory/memory.md", "snek"), "snek/memory.md");
+  assert.equal(destinationOf("memory/memory.md", ""), "memory.md");
+  // The standing guards hold: a row already at the root, a row dropped
+  // where it already lives, onto itself, into its own subtree, the
+  // file-to-file sentinel, and a foreign drag.
+  assert.equal(destinationOf("memory.md", ""), null);
+  assert.equal(destinationOf("snek/x.md", "snek"), null);
+  assert.equal(destinationOf("a/b.md", "a/b.md"), null);
+  assert.equal(destinationOf("a", "a/b"), null);
+  assert.equal(destinationOf("memory.md", FILE_ROW_DROPPABLE), null);
+  assert.equal(destinationOf(null, "snek"), null);
+  assert.equal(destinationOf("memory.md", null), null);
+  // parentOf: the parent of record the guards ride (a bare name parents at
+  // the root).
+  assert.equal(parentOf("memory/memory.md"), "memory");
+  assert.equal(parentOf("memory.md"), "");
+});
+
 test("pane ac (PORCH-248): the browser carries the drag-and-drop of record — rows drag, folders are the drop targets, the root zone composes the drag-out, and the file-to-file drop is the deliberate no-op", async () => {
   const { WorkspaceBrowser } = await workspaceSurface();
   const storage = {
@@ -768,11 +796,14 @@ test("pane ac (PORCH-248): the browser carries the drag-and-drop of record — r
   // The source of record: one drag payload family, the destination
   // composition, and the never-false-move guards.
   assert.match(panelSource, /event\.dataTransfer\.setData\("text\/plain", dragPayloadOf\(/, "the row drags its own path");
-  assert.match(panelSource, /const destination = destinationOf\(from, node\.path, true\)/, "a folder drop composes the folder destination");
-  assert.match(panelSource, /destinationOf\(from, "", false\)/, "the root zone composes the drag-out");
-  assert.match(panelSource, /already at the root — nothing moves/, "a row already at the root composes nothing");
-  assert.match(panelSource, /already there — nothing moves/, "a row dropped where it already lives composes nothing (no false move)");
-  assert.match(panelSource, /never into its own subtree/, "a folder never composes a move into its own subtree");
+  assert.match(panelSource, /const destination = destinationOf\(from, node\.path\)/, "a folder drop composes the folder destination");
+  assert.match(panelSource, /destinationOf\(from, ""\)/, "the root zone composes the drag-out");
+  // The never-false-move guards ride the pure composition now: the guards'
+  // comments live in the pure module of record (agent-workspace.js).
+  assert.match(pureSource, /already at the root — nothing moves/, "a row already at the root composes nothing");
+  assert.match(pureSource, /already there — nothing moves/, "a row dropped where it already lives composes nothing (no false move)");
+  assert.match(pureSource, /never into its own subtree/, "a folder never composes a move into its own subtree");
+  assert.match(pureSource, /— dropping memory\.md\n \* onto its own memory folder stays put/, "the enclosing-folder drop is the honest no-op (the Dec 18 ruling: never a one-level-up)");
   assert.match(panelSource, /moveWorkspaceFile|onMove\(from, destination\)/, "the composed destination rides the member-acting move");
 
   // The refusals render in place: the drop's inline alert carries the hub's
