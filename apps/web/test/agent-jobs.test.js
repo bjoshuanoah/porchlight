@@ -21,6 +21,7 @@ import { jobsRowsFromRead, jobsIsEmpty, whenCopy, nextRunCopy, jobEditRefusal, p
 import {
 	editorDraftOfSpec, specOfEditorDraft, editScheduleDraft, refusalFieldOf, previewCopy, zoneOptions,
 	deliveryDraftOfDelivery, deliveryDraftEmpty, RECURRENCE_CLASSES, WEEKDAY_OPTIONS, ORDINAL_OPTIONS, notifySwitchDraft,
+	draftErrorAfterEdit,
 } from "../src/jobs-editor-model.js";
 import { deliveryBody } from "../src/automations-model.js";
 
@@ -467,6 +468,59 @@ test("pane ac: the Schedule section's refusals land AT the field (the engine's o
   // record; a device without the zone list falls to the honest copy).
   assert.match(previewing, /data-testid="jobs-editor-timezone"/, "the zone select rides beside the fields");
   assert.ok(previewing.includes("Time zone"), "the zone is labeled where the member can fix it");
+});
+
+test("PORCH-260 ac-1: the field refusals reserve their caption slot — an appearing or disappearing refusal never displaces the sibling the member is typing into, and a refusal naming a field the class does not render rides the section (never invisible)", async () => {
+  const { ScheduleEditor } = await jobsSurface();
+  // The clean weekly editor reserves the weekday caption's line: when the
+  // refusal lands there (or leaves), the time control's position cannot shift.
+  const clean = renderToString(React.createElement(ScheduleEditor, {
+    draft: { kind: "recurring", class: "weekly", weekday: 5, time: "18:00" },
+    onDraft: () => {},
+  }));
+  assert.match(clean, /data-testid="jobs-editor-field-error-slot"/, "the clean editor reserves the refusal's caption slot");
+  assert.ok(!clean.includes("data-testid=\"jobs-editor-field-error\" "), "no refusal copy renders while the draft is clean");
+  const weekdayRefused = renderToString(React.createElement(ScheduleEditor, {
+    draft: { kind: "recurring", class: "weekly", weekday: "", time: "18:00" },
+    onDraft: () => {},
+    error: { name: "weekday", message: "Choose a day of the week." },
+  }));
+  assert.match(weekdayRefused, /data-testid="jobs-editor-field-error"/, "the refusal renders in the reserved slot at the weekday control");
+  assert.ok(weekdayRefused.includes("Choose a day of the week."), "the hub's ruled copy renders at the field where the member fixes it");
+  assert.doesNotMatch(weekdayRefused, /data-testid="jobs-editor-field-error-slot"/, "the refusal and its reserved seat never render side by side");
+  // The monthly ordinal's refusal rides the same reserved-seat law.
+  const ordinalRefused = renderToString(React.createElement(ScheduleEditor, {
+    draft: { kind: "recurring", class: "monthly-ordinal", ordinal: "fourth", weekday: "", time: "23:00" },
+    onDraft: () => {},
+    error: { name: "ordinal", message: "Choose the ordinal — first, second, third, fourth, fifth, or last." },
+  }));
+  assert.ok(ordinalRefused.includes("first, second, third, fourth, fifth, or last"), "the ordinal refusal renders at the ordinal control in its reserved slot");
+  // A refusal naming a field the rendered class does not show (the hub
+  // refused schedule.at while the editor renders the daily class) falls
+  // back to the Schedule section — never an invisible refusal.
+  const invisibleRefused = renderToString(React.createElement(ScheduleEditor, {
+    draft: { kind: "recurring", class: "daily", time: "15:00" },
+    onDraft: () => {},
+    error: { name: "at", message: "Pick a time in the future." },
+  }));
+  assert.match(invisibleRefused, /data-testid="jobs-editor-schedule-error"/, "a refusal naming an unrendered field rides the section, never disappears");
+  assert.ok(invisibleRefused.includes("Pick a time in the future."), "the section copy carries the hub's refusal verbatim");
+});
+
+test("PORCH-260 ac-2: the live revalidation law — draftErrorAfterEdit folds every editor activity so no refusal outlives its fix, and a field-named schedule refusal survives only edits that cannot fix it", async () => {
+  // Schedule edits clear every refusal state — the preview re-refuses
+  // within a beat when the draft still genuinely fails.
+  assert.equal(draftErrorAfterEdit({ name: "at", message: "Pick a time in the future." }, "schedule"), null, "a schedule edit clears the field refusal — the preview re-refuses within a beat if it still fails");
+  assert.equal(draftErrorAfterEdit({ name: null, message: "Every job carries its short, friendly display title" }, "schedule"), null, "a schedule edit clears the section refusal");
+  assert.equal(draftErrorAfterEdit({ name: null, message: "A notification switch that is on names who receives the notification" }, "delivery"), null, "a delivery edit clears the section refusal the delivery guidance raised");
+  const keptThroughDelivery = draftErrorAfterEdit({ name: "weekday", message: "Choose a day of the week." }, "delivery");
+  assert.deepEqual(keptThroughDelivery, { name: "weekday", message: "Choose a day of the week." }, "a delivery toggle never hides a field-named schedule refusal");
+  // Copy/delivery edits can never fix a field-named schedule refusal: it
+  // survives so the member still sees what the hub named.
+  const kept = draftErrorAfterEdit({ name: "at", message: "Pick a time in the future." }, "copy");
+  assert.deepEqual(kept, { name: "at", message: "Pick a time in the future." }, "a title keystroke never hides the schedule refusal the hub named");
+  assert.deepEqual(draftErrorAfterEdit({ name: "weekday", message: "Choose a day of the week." }, "copy"), { name: "weekday", message: "Choose a day of the week." }, "copy edits can never fix the weekday refusal — it stays visible");
+  assert.equal(draftErrorAfterEdit(null, "schedule"), null, "no refusal state folds to no refusal state");
 });
 
 test("pane ac: the two delivery switches are independent — notify names its recipients, channel names its explicit destination, both off state the silent-run law", async () => {
