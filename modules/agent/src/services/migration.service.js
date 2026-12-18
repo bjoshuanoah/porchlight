@@ -23,7 +23,7 @@
  */
 import { fail } from "./errors.js";
 import { requireAdmin } from "./profiles.service.js";
-import { ingestWorkspaceZip } from "./workspace-ingestion.js";
+import { ingestWorkspaceZip, MACHINERY_CLASSES } from "./workspace-ingestion.js";
 import {
   composeAgentPersonaMapping,
   composeUserProfileMapping,
@@ -40,7 +40,7 @@ export const MIGRATION_FORMAT = "porchlight-agent-migration/1";
 /** Source runtimes accepted by the owner workspace ingestion head. */
 export const MIGRATION_SOURCES = ["nanobot-class", "nanobot", "hermes", "openclaw"];
 
-const ARTIFACT_KEYS = new Set(["format", "source", "sourceRuntime", "memberId", "exportId", "exportedAt", "config", "memory", "sessions", "topics", "files", "userDescription", "skills", "skillFlags"]);
+const ARTIFACT_KEYS = new Set(["format", "source", "sourceRuntime", "memberId", "exportId", "exportedAt", "config", "memory", "sessions", "topics", "files", "userDescription", "skills", "skillFlags", "excluded", "sessionFlags"]);
 const DESCRIPTION_KEYS = new Set(["text", "at", "origin"]);
 const USER_DESCRIPTION_MAX = 4000;
 const CONFIG_KEYS = new Set(["soul", "keyset"]);
@@ -48,6 +48,9 @@ const CONFIG_KEYS = new Set(["soul", "keyset"]);
 const SKILL_KEYS = new Set(["name", "description", "whenToUse", "instructions"]);
 const SKILL_CAPS = { name: 80, description: 400, whenToUse: 400, instructions: 20000 };
 const SKILL_FLAG_KEYS = new Set(["file", "reason"]);
+/** PORCH-263: the excluded-machinery class keys + the skip-flags keys of record. */
+const EXCLUDED_KEYS = new Set(MACHINERY_CLASSES);
+const SESSION_FLAG_KEYS = new Set(["subject", "reason"]);
 const ENTRY_ROLES = new Set(["user", "agent", "tool"]);
 const MEMORY_KEYS = new Set(["entries"]);
 const ENTRY_KEYS = new Set(["role", "text", "topic", "at", "tool", "session"]);
@@ -289,6 +292,36 @@ export function validateExport(doc) {
     return { file: flag.file.trim(), reason: flag.reason.trim() };
   });
 
+  // PORCH-263 (the landed-history composition): the excluded-machinery
+  // counts by class and the skipped-artifact-session ledger ride with the
+  // artifact — validated when present (the ingestion head always carries
+  // them; an artifact without them is honest at the zeros).
+  const excluded = Object.fromEntries(MACHINERY_CLASSES.map((name) => [name, 0]));
+  if (doc.excluded !== undefined) {
+    if (!doc.excluded || typeof doc.excluded !== "object" || Array.isArray(doc.excluded)) {
+      return fail("E_MIGRATION_REJECTED", "The export's excluded must be an object of machinery class → excluded count.");
+    }
+    const bad = Object.keys(doc.excluded).filter((k) => !EXCLUDED_KEYS.has(k));
+    if (bad.length) return fail("E_MIGRATION_REJECTED", `Unknown field(s) in excluded: ${plainKeys(bad)}.`);
+    for (const [key, value] of Object.entries(doc.excluded)) {
+      if (!Number.isInteger(value) || value < 0) {
+        return fail("E_MIGRATION_REJECTED", `excluded.${key} must be a non-negative integer count.`);
+      }
+      excluded[key] = value;
+    }
+  }
+  const sessionFlags = (doc.sessionFlags ?? []).map((flag, i) => {
+    if (!flag || typeof flag !== "object" || Array.isArray(flag)) {
+      return fail("E_MIGRATION_REJECTED", `sessionFlags[${i}] must be an object {subject, reason}.`);
+    }
+    const bad = Object.keys(flag).filter((k) => !SESSION_FLAG_KEYS.has(k));
+    if (bad.length) return fail("E_MIGRATION_REJECTED", `Unknown field(s) in sessionFlags[${i}]: ${plainKeys(bad)}.`);
+    if (typeof flag.subject !== "string" || !flag.subject.trim() || typeof flag.reason !== "string" || !flag.reason.trim()) {
+      return fail("E_MIGRATION_REJECTED", `sessionFlags[${i}] must name the conversation and the plain-language reason it did not move.`);
+    }
+    return { subject: flag.subject.trim(), reason: flag.reason.trim() };
+  });
+
   // PORCH-199 (pair 9): the user-description material of record — optional;
   // validated when present (one plain-language document, the source
   // runtime's user.md material). Absent → nothing lands, nothing blocks.
@@ -315,7 +348,7 @@ export function validateExport(doc) {
     userDescription = { text: ud.text.trim(), ...(ud.at ? { at: ud.at } : {}), ...(ud.origin ? { origin: ud.origin } : {}) };
   }
 
-  return { memberId: doc.memberId, exportId: doc.exportId, source: doc.source, sourceRuntime: doc.sourceRuntime ?? null, exportedAt: doc.exportedAt, soul, keyset, entries, sessions, hasSessions: Array.isArray(doc.sessions), topics, files: doc.files ?? [], skills, skillFlags, userDescription: userDescription ?? (doc.userDescription === undefined ? undefined : null) };
+  return { memberId: doc.memberId, exportId: doc.exportId, source: doc.source, sourceRuntime: doc.sourceRuntime ?? null, exportedAt: doc.exportedAt, soul, keyset, entries, sessions, hasSessions: Array.isArray(doc.sessions), topics, files: doc.files ?? [], skills, skillFlags, excluded, sessionFlags, userDescription: userDescription ?? (doc.userDescription === undefined ? undefined : null) };
 }
 
 /**
@@ -770,6 +803,16 @@ export class MigrationService {
     // write — a normal import persists landing + flags and never a
     // rejection checklist.
     const landingTopics = new Map((shape.topics ?? []).map((topic) => [topic.name, topic]));
+    // PORCH-263: the flagged-item ledger of record — the landed-history
+    // skips (pure-artifact sessions, excluded BY DESIGN: the old agent's
+    // own machinery, never carried) beside the conversion flags. Each row
+    // carries its disposition so the view's resolution honesty renders:
+    // a by-design skip is the exclusion ruling, never re-zip advice, and
+    // never hub fix work.
+    const ledger = [
+      ...(shape.sessionFlags ?? []).map((flag) => ({ subject: flag.subject, reason: flag.reason, disposition: "by-design" })),
+      ...(composition?.flags ?? []).map((flag) => ({ subject: flag.file ?? flag.subject ?? null, reason: flag.reason, disposition: "hub-fix" })),
+    ];
     const detail = {
       landing: {
         runtime: shape.sourceRuntime ?? null,
@@ -786,8 +829,12 @@ export class MigrationService {
         },
         skills: composition ? composition.skills.length : 0,
         credentials: 0,
+        // PORCH-263: the excluded-machinery counts by class — honest zeros
+        // included (never silent), the composition run at the ingestion
+        // head before session mapping, naming, and analysis.
+        machinery: { ...shape.excluded },
       },
-      ...(composition?.flags.length ? { flags: composition.flags.map((flag) => ({ subject: flag.file ?? flag.subject ?? null, reason: flag.reason })) } : {}),
+      ...(ledger.length ? { flags: ledger } : {}),
     };
     const row = {
       _id: `agmig_${crypto.randomUUID()}`,
@@ -799,7 +846,7 @@ export class MigrationService {
       /** imported | failed — the explicit per-member states of record. */
       state: "imported",
       counts,
-      ...(composition?.flags.length ? { flags: composition.flags } : {}),
+      ...(ledger.length ? { flags: ledger } : {}),
       detail,
       at: this.now(),
       actorIdentityRef: actorDid ?? null,
@@ -836,7 +883,7 @@ export class MigrationService {
       keysetNames: shape.keyset ? Object.keys(shape.keyset).sort() : [],
       readBack: "verified",
       counts,
-      ...(composition?.flags.length ? { flags: composition.flags } : {}),
+      ...(ledger.length ? { flags: ledger } : {}),
       detail,
     };
   }

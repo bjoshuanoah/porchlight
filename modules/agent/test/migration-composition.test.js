@@ -170,7 +170,7 @@ test("ac-2: prose that maps by no structure rides the analysis pass under the me
   assert.equal(unassigned.counts.profileKeys, 1, "without an assigned profile the prose lands its About me fallback");
   const before = keyRows((await mod.memberAgentService.forMember(MEMBER)).profileKeys);
   assert.ok(before.get("About me")?.value.includes("Sarah runs the porch garden"), "the never-dropped fallback landed");
-  assert.ok((unassigned.flags ?? []).some((flag) => flag.file === "profile" && /no model profile was assigned/.test(flag.reason)), "the unassigned profile renders its plain flag — the pass never silently skips");
+  assert.ok((unassigned.flags ?? []).some((flag) => flag.subject === "profile" && /no model profile was assigned/.test(flag.reason)), "the unassigned profile renders its plain flag — the pass never silently skips");
 
   // A member WITH the profile assigned: the analysis pass drafts the keys
   // riding that assigned profile.

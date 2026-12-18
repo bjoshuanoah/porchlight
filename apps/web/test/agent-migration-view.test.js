@@ -251,3 +251,46 @@ test("source pins: the view opens per row, reads once on open, and introduces no
   // The view never renders a DID as a name: rows render what the seam carries.
   assert.match(viewSource, /memberName/);
 });
+
+/* ---- PORCH-263: the landed-history composition ----------------------------- */
+
+test("porch-263: the excluded-machinery counts render in family language, by class, and the ledger splits its dispositions honestly", async () => {
+  const composed = {
+    ...MIGRATED_ROW,
+    detail: {
+      landing: {
+        ...MIGRATED_ROW.detail.landing,
+        machinery: { "consolidation-prompt": 2, "consolidation-output": 2, "tool-meta": 0, meta: 1 },
+      },
+      flags: [
+        { subject: "main", reason: "only the old agent's own machinery after the exclusion — no conversation of theirs carried in this one, so it was not moved", disposition: "by-design" },
+        { subject: "printer skill header", reason: "no readable when-to-use could be found", disposition: "hub-fix" },
+      ],
+    },
+  };
+  const html = await render({ memberName: "Sarah", agentName: "Luna", rows: [composed] });
+  // The excluded counts by class, never silent, in family language.
+  assert.match(html, /setup and machinery messages left out of their history: 5/);
+  assert.match(html, /memory-tidying prompts: 2/);
+  assert.match(html, /their outputs: 2/);
+  assert.match(html, /system and setup messages: 1/);
+  // The ledger: per-item reasons ride; the by-design skip never reads as
+  // nothing-lost dishonesty, and the hub-fix rows keep their resolution copy.
+  assert.match(html, /only the old agent.{0,7}s own machinery after the exclusion/);
+  assert.match(html, /skipped by design/);
+  assert.match(html, /own fix work/);
+});
+
+test("porch-263: a machine-free landing states the honest zero and nothing-lost where it is true", async () => {
+  const clean = {
+    ...MIGRATED_ROW,
+    detail: {
+      ...MIGRATED_ROW.detail,
+      landing: { ...MIGRATED_ROW.detail.landing, machinery: { "consolidation-prompt": 0, "consolidation-output": 0, "tool-meta": 0, meta: 0 } },
+      flags: [],
+    },
+  };
+  const html = await render({ memberName: "Sarah", rows: [clean] });
+  assert.match(html, /left out of their history: 0 — nothing of theirs was excluded/);
+  assert.match(html, /Nothing was lost on the way over/);
+});

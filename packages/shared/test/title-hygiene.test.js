@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { isMachineryTitle } from "../src/title-hygiene.js";
+import { isMachineryTitle, isMachineryVocabulary } from "../src/title-hygiene.js";
 
 test("the machinery-vocabulary class of record refuses: the setup exemplar, the wake's machinery names", () => {
 	// The regression exemplar of record ("PERSONALITY SETUP AND TESTING").
@@ -45,4 +45,20 @@ test("content-derived titles pass — any real subject, including the member's o
 	assert.equal(isMachineryTitle(""), false);
 	assert.equal(isMachineryTitle("   "), false);
 	assert.equal(isMachineryTitle(42), false);
+});
+
+// PORCH-263 (the migration's landed-history composition): the vocabulary
+// class alone classifies SESSION content — the positional-ghost phrases are
+// title-render refinements, not session machinery, and a member's own
+// phrase carrying one is still content.
+test("isMachineryVocabulary classifies the vocabulary class alone, without the positional-ghost class", () => {
+	assert.equal(isMachineryVocabulary("PERSONALITY SETUP AND TESTING"), true, "the setup-flow exemplar rides the vocabulary class");
+	assert.equal(isMachineryVocabulary("Todo review"), true);
+	assert.equal(isMachineryVocabulary("Trigger envelope"), true);
+	assert.equal(isMachineryVocabulary("Later in this conversation"), false, "the positional-ghost class is not session machinery");
+	assert.equal(isMachineryVocabulary("in this chat"), false);
+	assert.equal(isMachineryVocabulary("Mentioned in this topic"), false);
+	assert.equal(isMachineryVocabulary("what time is it, though?"), false);
+	assert.equal(isMachineryVocabulary(""), false);
+	assert.equal(isMachineryVocabulary(null), false);
 });
