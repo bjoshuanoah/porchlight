@@ -265,6 +265,25 @@ export function deliveryDraftEmpty() {
 	return deliveryDraftOfDelivery(null);
 }
 
+/** PORCH-260: the editor's refusal state after a draft edit — the live
+ * revalidation law of record. A refusal must never outlive the fix: any
+ * editor activity dismisses it immediately, and the draft's own seams
+ * re-refuse within a beat when the draft still genuinely fails (the
+ * schedule preview re-rides the hub for schedule edits; the pre-write
+ * check re-raises copy/delivery guidance on the next save attempt).
+ * Scope of record: "schedule" (any Schedule control), "copy" (title and
+ * what your agent runs), "delivery" (the two delivery switches).
+ * @returns {object | null} the refusal state after the edit, or null
+ */
+export function draftErrorAfterEdit(current, editScope = null) {
+	if (current == null) return null;
+	if (editScope === "schedule") return null;
+	if (current.name == null) return null;
+	// A field-named SCHEDULE refusal survives copy/delivery edits — a
+	// title keystroke fixes nothing about the schedule the hub named.
+	return current;
+}
+
 /** PORCH-243: the notify switch's honest turn — the configuring member is
  * a first-class recipient of their own job's notifications (the delivery
  * law: the worked example notifies Brian through his own agent), so a

@@ -1330,6 +1330,12 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
   // PORCH-259: the row editor's Cancel closes cleanly — the editing fact
   // clears with the editor so no grayed dead-end survives a refused save.
   const closeJobEdit = () => setJobsBusy(null);
+  // PORCH-260: the refused save's banner rides jobsBusy, so the member
+  // fixing the field clears it the same way the editor clears its own
+  // refusal state (the live revalidation law — no refusal outlives the
+  // fix; the corrected retry re-renders refused verbatim if the write
+  // still fails). The editing fact itself stays.
+  const clearJobEditRefused = () => setJobsBusy((prev) => (prev?.refused != null ? { action: null, jobId: prev.jobId, editing: prev.editing } : prev));
 
   const deleteJobRow = async (jobId) => {
     if (!jobId) return;
@@ -1935,6 +1941,7 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
     onToggleJob: (row) => void toggleJob(row),
     onEdit: (jobId, draft) => void saveJobEdit(jobId, draft),
     onCloseEdit: () => closeJobEdit(),
+    onEditDraftChange: () => clearJobEditRefused(),
     onDelete: (jobId) => void deleteJobRow(jobId),
     // PORCH-202: the editors' pre-save preview rides the engine's own
     // preview vertical, and the recipients picker reads the hub's

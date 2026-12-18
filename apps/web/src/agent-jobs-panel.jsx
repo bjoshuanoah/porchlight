@@ -55,7 +55,7 @@ import { deliveryBody, deliveryFailureCopy } from "./automations-model.js";
 import { relativeTime } from "./time.js";
 import {
 	RECURRENCE_CLASSES, WEEKDAY_OPTIONS, ORDINAL_OPTIONS,
-	editorDraftOfSpec, specOfEditorDraft, editScheduleDraft, refusalFieldOf,
+	editorDraftOfSpec, specOfEditorDraft, editScheduleDraft, refusalFieldOf, draftErrorAfterEdit,
 	previewCopy, zoneOptions, deliveryDraftOfDelivery, deliveryDraftEmpty, notifySwitchDraft,
 } from "./jobs-editor-model.js";
 
@@ -113,7 +113,18 @@ function useSchedulePreview({ scheduleDraft, onPreviewSchedule, setError }) {
 export function ScheduleEditor({ draft, onDraft, error = null, preview = null, previewResolving = false }) {
 	const zones = zoneOptions(browserTimezone(), draft?.timezone ?? null);
 	const fieldError = (name) => (error && error.name === name ? error.message : null);
-	const sectionError = error && error.name == null ? error : null;
+	// PORCH-260: the refusal's field law — the refusal renders at the
+	// control it names; a refusal naming a field this class does not
+	// render (the hub refused the schedule.at write while the editor
+	// shows the daily class, say) falls back to the Schedule section —
+	// never an invisible refusal.
+	const renderedFields = draft.kind === "once" ? ["at"]
+		: draft.class === "interval" ? ["hours"]
+		: draft.class === "daily" ? ["time"]
+		: draft.class === "weekly" ? ["weekday", "time"]
+		: draft.class === "monthly-ordinal" ? ["ordinal", "weekday", "time"]
+		: [];
+	const sectionError = error && (error.name == null || !renderedFields.includes(error.name)) ? error : null;
 	const helper = (name) => fieldError(name) ?? undefined;
 	const timeField = (
 		<TextField
@@ -132,7 +143,19 @@ export function ScheduleEditor({ draft, onDraft, error = null, preview = null, p
 			>
 				{WEEKDAY_OPTIONS.map((entry) => <MenuItem key={entry.value} value={entry.value}>{entry.label}</MenuItem>)}
 			</Select>
-			{fieldError("weekday") && <Typography variant="caption" color="error" data-testid="jobs-editor-field-error">{fieldError("weekday")}</Typography>}
+			{/* PORCH-260: the refusal's caption slot is RESERVED — an appearing
+			    or disappearing refusal never inserts a layout line that moves
+			    the control the member is typing into (the observed defect: the
+			    weekly class's weekday caption displaced the time field
+			    mid-edit). The slot holds the caption's height while clean and
+			    renders the hub's refusal copy at the control when refusing. */}
+			<Box
+				component="div" aria-live="polite"
+				data-testid={fieldError("weekday") ? "jobs-editor-field-error" : "jobs-editor-field-error-slot"}
+				sx={{ minHeight: 20, lineHeight: "20px", fontSize: "0.75rem", color: fieldError("weekday") ? "error.main" : undefined }}
+			>
+				{fieldError("weekday") ?? ""}
+			</Box>
 		</FormControl>
 	);
 	return (
@@ -192,7 +215,16 @@ export function ScheduleEditor({ draft, onDraft, error = null, preview = null, p
 							>
 								{ORDINAL_OPTIONS.map((entry) => <MenuItem key={entry.value} value={entry.value}>{entry.label}</MenuItem>)}
 							</Select>
-							{fieldError("ordinal") && <Typography variant="caption" color="error" data-testid="jobs-editor-field-error">{fieldError("ordinal")}</Typography>}
+							{/* PORCH-260: the same reserved refusal slot as the weekday
+							    control — an appearing ordinal refusal never displaces the
+							    weekday and time controls the member edits beside it. */}
+							<Box
+								component="div" aria-live="polite"
+								data-testid={fieldError("ordinal") ? "jobs-editor-field-error" : "jobs-editor-field-error-slot"}
+								sx={{ minHeight: 20, lineHeight: "20px", fontSize: "0.75rem", color: fieldError("ordinal") ? "error.main" : undefined }}
+							>
+								{fieldError("ordinal") ?? ""}
+							</Box>
 						</FormControl>
 						{weekdayField}
 						{timeField}
@@ -374,7 +406,7 @@ export function DeliveryEditor({ delivery, onDelivery, actions = null }) {
  * and the editor surface — the title field and the full instructions are
  * separate fields by law, and expanding opens the SAME schedule editor
  * populated from the row's stored spec. */
-export function JobsRow({ row, busy, expanded = false, runs = null, onExpand = null, onToggle = null, onEdit = null, onDelete = null, onCloseEdit = null, actions = null, onPreviewSchedule = null }) {
+export function JobsRow({ row, busy, expanded = false, runs = null, onExpand = null, onToggle = null, onEdit = null, onDelete = null, onCloseEdit = null, onEditDraftChange = null, actions = null, onPreviewSchedule = null }) {
 	const editing = busy?.editing === row.jobId;
 	const [draft, setDraft] = useState(null);
 	const [draftError, setDraftError] = useState(null);
@@ -401,8 +433,19 @@ export function JobsRow({ row, busy, expanded = false, runs = null, onExpand = n
 		onPreviewSchedule,
 		setError: setDraftError,
 	});
-	const setSchedule = (next) => setDraft({ ...activeDraft, schedule: next });
-	const setDelivery = (next) => setDraft({ ...activeDraft, delivery: next });
+	// PORCH-260: any editor activity runs the live-revalidation law — the
+	// editor's own refusal state folds through draftErrorAfterEdit (and
+	// the surface's onEditDraftChange seam folds the refused-save fact the
+	// same way), so no refusal lingers past the fix; the seams that own a
+	// still-invalid draft re-refuse within a beat (the schedule preview
+	// for schedule edits, the pre-write check on the next save attempt).
+	const editDraft = (patch, scope) => {
+		setDraft({ ...activeDraft, ...patch });
+		setDraftError((prev) => draftErrorAfterEdit(prev, scope));
+		onEditDraftChange?.();
+	};
+	const setSchedule = (next) => editDraft({ schedule: next }, "schedule");
+	const setDelivery = (next) => editDraft({ delivery: next }, "delivery");
 	const startEdit = () => {
 		setDraft({
 			title: row.title ?? "",
@@ -600,7 +643,7 @@ export function JobsRow({ row, busy, expanded = false, runs = null, onExpand = n
 						label="Title"
 						data-testid="jobs-row-edit-title"
 						value={activeDraft.title}
-						onChange={(event) => setDraft({ ...activeDraft, title: event.target.value })}
+						onChange={(event) => editDraft({ title: event.target.value }, "copy")}
 					/>
 					<TextField
 						size="small"
@@ -608,7 +651,7 @@ export function JobsRow({ row, busy, expanded = false, runs = null, onExpand = n
 						data-testid="jobs-row-edit-instructions"
 						value={activeDraft.instructions}
 						multiline
-						onChange={(event) => setDraft({ ...activeDraft, instructions: event.target.value })}
+						onChange={(event) => editDraft({ instructions: event.target.value }, "copy")}
 					/>
 					<ScheduleEditor
 						draft={activeDraft.schedule}
@@ -649,7 +692,7 @@ export function JobsRow({ row, busy, expanded = false, runs = null, onExpand = n
  * Schedule section with its class controls, the browser timezone as the
  * new job's zone of record, and the two delivery switches.
  */
-export function JobsPanel({ jobs = [], loading = false, error = "", busy = null, onReload = null, onToggle = null, onEdit = null, onDelete = null, onCreate = null, onCloseEdit = null, actions = null, onPreviewSchedule = null }) {
+export function JobsPanel({ jobs = [], loading = false, error = "", busy = null, onReload = null, onToggle = null, onEdit = null, onDelete = null, onCreate = null, onCloseEdit = null, onEditDraftChange = null, actions = null, onPreviewSchedule = null }) {
 	const empty = jobsIsEmpty(jobs);
 	const [expandedId, setExpandedId] = useState(null);
 	const [creating, setCreating] = useState(false);
@@ -775,7 +818,7 @@ export function JobsPanel({ jobs = [], loading = false, error = "", busy = null,
 								label="Title"
 								data-testid="jobs-new-title"
 								value={draft.title}
-								onChange={(event) => setDraft({ ...draft, title: event.target.value })}
+								onChange={(event) => { setDraft({ ...draft, title: event.target.value }); setDraftError((prev) => draftErrorAfterEdit(prev, "copy")); }}
 							/>
 							<TextField
 								size="small"
@@ -783,16 +826,16 @@ export function JobsPanel({ jobs = [], loading = false, error = "", busy = null,
 								data-testid="jobs-new-instructions"
 								value={draft.instructions}
 								multiline
-								onChange={(event) => setDraft({ ...draft, instructions: event.target.value })}
+								onChange={(event) => { setDraft({ ...draft, instructions: event.target.value }); setDraftError((prev) => draftErrorAfterEdit(prev, "copy")); }}
 							/>
 							<ScheduleEditor
 								draft={draft.schedule}
-								onDraft={(next) => setDraft({ ...draft, schedule: next })}
+								onDraft={(next) => { setDraft({ ...draft, schedule: next }); setDraftError((prev) => draftErrorAfterEdit(prev, "schedule")); }}
 								error={draftError?.name ? draftError : null}
 								preview={previewState.preview}
 								previewResolving={previewState.previewResolving}
 							/>
-							<DeliveryEditor delivery={draft.delivery} onDelivery={(next) => setDraft({ ...draft, delivery: next })} actions={actions} />
+							<DeliveryEditor delivery={draft.delivery} onDelivery={(next) => { setDraft({ ...draft, delivery: next }); setDraftError((prev) => draftErrorAfterEdit(prev, "delivery")); }} actions={actions} />
 							{draftError?.name == null && draftError?.message && (
 								<Alert severity="warning" data-testid="jobs-create-error" sx={{ borderRadius: 0 }}>{draftError.message}</Alert>
 							)}
@@ -821,6 +864,7 @@ export function JobsPanel({ jobs = [], loading = false, error = "", busy = null,
 								onEdit={onEdit}
 								onDelete={onDelete}
 								onCloseEdit={onCloseEdit}
+								onEditDraftChange={onEditDraftChange}
 								actions={actions}
 								onPreviewSchedule={onPreviewSchedule}
 							/>

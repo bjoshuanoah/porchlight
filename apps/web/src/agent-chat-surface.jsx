@@ -160,6 +160,7 @@ function PanelContent({ active, conversationsProps, workspace, jobs, projects })
       onToggle={jobs?.onToggleJob}
       onEdit={jobs?.onEdit}
       onCloseEdit={jobs?.onCloseEdit ?? null}
+      onEditDraftChange={jobs?.onEditDraftChange ?? null}
       onDelete={jobs?.onDelete}
       onCreate={jobs?.onCreate}
       actions={jobs?.actions ?? null}
