@@ -283,7 +283,7 @@ test("PORCH-254 ac-1: the mobile topic title binds to a percentage max-width wit
   assert.match(headerRule, /min-width:0/, "the header row never widens for the title");
 });
 
-test("PORCH-254 ac-2: the mobile identity block renders two lines — [agent name] / [project name] - [chat name] — inside the unchanged header height", async () => {
+test("PORCH-254 ac-2: the identity block renders two lines — [agent name] / [project name] - [chat name] — on BOTH forms inside the unchanged header height", async () => {
   const { contextLineOf } = await chromeSurface();
   // The separator contract: filed → "[project] - [chat]"; unfiled → the
   // chat name ALONE (no dangling separator, no invented project label);
@@ -328,11 +328,26 @@ test("PORCH-254 ac-2: the mobile identity block renders two lines — [agent nam
   assert.ok(!unfiled.includes("Porch"), "no invented project label renders for the unfiled row");
   assert.ok(!unfiledSlice.includes("- "), "no dangling separator renders before or after the chat name");
 
-  // Desktop keeps its shipped composition: no identity block, the project
-  // indicator beside the name as shipped.
+  // The desktop form rides the SAME two-line identity block (Brian, Dec
+  // 18: "the chat title wasn't just for mobile — let's get the chat title
+  // in the desktop view"): line 1 keeps the shipped desktop name
+  // rendering (subtitle1), line 2 carries the chat title, and the retired
+  // project-only indicator renders nowhere on either form.
   const desktop = await mobileHeader({ contextProject: { projectId: "memberproject_1", name: "Porch" }, label: "Bins", mobile: false });
-  assert.ok(!desktop.includes('data-testid="chat-identity-block"'), "the desktop form never renders the mobile identity block");
-  assert.ok(desktop.includes('data-testid="chat-context-indicator"'), "the desktop form keeps the shipped project indicator beside the name");
+  const desktopBlockAt = desktop.indexOf('data-testid="chat-identity-block"');
+  const desktopNameAt = desktop.indexOf('data-testid="chat-agent-name"', desktopBlockAt);
+  const desktopLineAt = desktop.indexOf('data-testid="chat-context-line"', desktopNameAt);
+  assert.ok(desktopBlockAt > -1 && desktopNameAt > desktopBlockAt && desktopLineAt > desktopNameAt,
+    "the desktop form renders the identity block: line 1 (agent name) then line 2 (chat title)");
+  assert.ok(desktop.slice(desktopLineAt, desktopLineAt + 300).includes("Porch - Bins"),
+    "the desktop chat title carries [project name] - [chat name]");
+  assert.ok(desktop.includes("MuiTypography-subtitle1"),
+    "the desktop name line keeps its shipped subtitle1 rendering");
+  const desktopHeaderRule = styleRuleOf(desktop, "chat-conversation-header");
+  assert.match(desktopHeaderRule, /padding-top:8px;/, "the desktop header keeps its shipped top padding — the two lines never grow the header");
+  assert.match(desktopHeaderRule, /padding-bottom:8px/, "the desktop header keeps its shipped bottom padding");
+  assert.ok(!desktop.includes('data-testid="chat-context-indicator"'),
+    "the retired project-only indicator renders nowhere");
 });
 
 test("PORCH-254 ac-3: the porchlight logo renders at its standard in-app size on both forms", async () => {

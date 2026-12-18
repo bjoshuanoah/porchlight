@@ -3,8 +3,9 @@
 // carrying its name + "..." menu and its compact clickable conversation
 // rows; the unfiled group (General) with the same anatomy; the membership
 // re-file riding ONE audited move (drag, kebab, picker, and the agent's
-// self-management alike); the current-context indicator in the chat
-// header; the project pill under the conversations rows' titles; machine
+// self-management alike); the chat-title context line in the chat header
+// (PORCH-254, amended Dec 18: both forms carry the two-line identity
+// block; the desktop project-only indicator is retired); the project pill under the conversations rows' titles; machine
 // parity asserts ride the mockup of record.
 // PORCH-231: the panel amendment of record (the Dec 16 live-use round) —
 // General (the unfiled group) expands by default on every entry; project
@@ -137,29 +138,40 @@ test("ac-1: the projects panel carries no workspace browser, folder tree, or fil
   assert.doesNotMatch(surfaceSource, /onFileAction=\{projects\?\.onFileAction/, "the projects panel receives no file-action wiring");
 });
 
-/* ---- ac-2: the current-context indicator ---------------------------------- */
+/* ---- ac-2: the chat-title context line ------------------------------------ */
 
-test("ac-2: the open project conversation carries the current-context indicator; an unfiled conversation carries none; the indicator never mints or re-files", async () => {
+test("ac-2: the open conversation carries the chat-title context line — [project name] - [chat name] — an unfiled conversation carries its chat name alone, and the line never mints or re-files", async () => {
   const { AgentChatSurface } = await projectsSurface();
   const base = { agent: AGENT, topics: [], streamState: STREAM, conversations: [], onSend: () => {}, onExit: () => {}, panel: "conversations", onPanelSelect: () => {} };
   const filed = renderToString(React.createElement(AgentChatSurface, {
-    ...base, conversation: conversationWith("s1"), contextProject: { id: "memberproject_1", name: "Lakeside reno" },
+    ...base, conversation: { ...conversationWith("s1"), label: "Deck quote" }, contextProject: { id: "memberproject_1", name: "Lakeside reno" },
   }));
-  assert.match(filed, /data-testid="chat-context-indicator"/, "the indicator renders in the chat panel");
+  assert.match(filed, /data-testid="chat-context-line"/, "the chat-title line renders in the chat header (both forms since PORCH-254)");
   const headerAt = filed.indexOf('data-testid="chat-conversation-header"');
   const nameAt = filed.indexOf("Pemberton", headerAt);
-  const indicatorAt = filed.indexOf('data-testid="chat-context-indicator"', nameAt);
-  assert.ok(indicatorAt > nameAt, "the indicator rides beside the surface identity (the mockup: agent name + project)");
-  const scope = filed.slice(indicatorAt, indicatorAt + 600);
-  assert.ok(scope.includes("Lakeside reno"), "the indicator names the project by its name of record");
+  const lineAt = filed.indexOf('data-testid="chat-context-line"', nameAt);
+  assert.ok(lineAt > nameAt, "the chat-title line rides beneath the surface identity (line 1 the name, line 2 the context)");
+  const scope = filed.slice(lineAt, lineAt + 600);
+  assert.ok(scope.includes("Lakeside reno - Deck quote"), "the line carries [project name] - [chat name]");
+  // The unfiled case: the chat name alone on the line — no dangling
+  // separator, no invented project label.
   const unfiled = renderToString(React.createElement(AgentChatSurface, {
-    ...base, conversation: conversationWith("s3"), contextProject: null,
+    ...base, conversation: { ...conversationWith("s3"), label: "What can you actually do" }, contextProject: null,
   }));
-  assert.ok(!unfiled.includes('data-testid="chat-context-indicator"'), "an unfiled conversation renders no indicator");
-  // Display only: the indicator composes no write path of any kind.
-  assert.match(surfaceSource, /contextProject\?\.name && \(/, "the indicator renders conditionally on the resolved project");
+  const unfiledLineAt = unfiled.indexOf('data-testid="chat-context-line"');
+  const unfiledScope = unfiled.slice(unfiledLineAt, unfiledLineAt + 600);
+  assert.ok(unfiledScope.includes("What can you actually do"), "an unfiled conversation still carries its chat name on the line");
+  assert.ok(!unfiled.includes("Lakeside reno"), "no invented project label renders for an unfiled row");
+  assert.ok(!unfiledScope.slice(0, unfiledScope.indexOf("What can you actually do")).includes("- "), "no dangling separator renders before the chat name");
+  // No chat name at all → no line.
+  const unlabeled = renderToString(React.createElement(AgentChatSurface, {
+    ...base, conversation: { ...conversationWith("s1"), label: null }, contextProject: { id: "memberproject_1", name: "Lakeside reno" },
+  }));
+  assert.ok(!unlabeled.includes('data-testid="chat-context-line"'), "a conversation with no chat name renders no context line");
+  // Display only: the line composes no write path of any kind.
+  assert.match(surfaceSource, /contextLineOf\(contextProject, label\)/, "the line renders through the ruled separator contract");
   assert.doesNotMatch(surfaceSource, /onMoveConversation=\{contextProject|onCreate=\{contextProject/,
-    "the indicator never mints or re-files (no write handler rides it)");
+    "the line never mints or re-files (no write handler rides it)");
 });
 
 /* ---- ac-3: the project-name pill under the chat title ---------------------- */
