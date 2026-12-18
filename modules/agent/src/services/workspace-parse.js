@@ -100,6 +100,44 @@ export function formatOf(fileName = "", mime = null) {
 	return null;
 }
 
+// ── PORCH-265 (the landing scope, Brian, Dec 18: "only move supported
+// media types... it's not a back-up"): the MIGRATION admission's format
+// question, answered from this intake family — shared with intake, never
+// invented twice. An admitted migration candidate is either something the
+// platform already serves as intake (the formatOf family) or an
+// agent-authored plain-text/script artifact (the code family's products:
+// scripts, pages, and styles the agent composed for the member).
+export const AGENT_ARTIFACT_EXTENSIONS = [
+	".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".rb", ".sh", ".bash",
+	".html", ".htm", ".css",
+];
+
+/**
+ * The migration's admitted format of record for one path: an intake format
+ * name, "script" for an agent-authored artifact extension, or null when
+ * the format is never admitted. Extension truth only — the caller layers
+ * the dot-file, runtime, and conversion-only rules on top.
+ * @returns {string | null}
+ */
+export function migrationAdmittedFormat(fileName = "") {
+	const admitted = formatOf(fileName);
+	if (admitted) return admitted;
+	const name = String(fileName).toLowerCase();
+	return AGENT_ARTIFACT_EXTENSIONS.some((ext) => name.endsWith(ext)) ? "script" : null;
+}
+
+/**
+ * Whether a candidate carries text content the machinery-classification
+ * inference pass can read (PORCH-265 layer 2): the text-family formats.
+ * Binary media (images, video, audio), PDFs, spreadsheets, and archives
+ * are admitted by format but skip the pass — they carry no classifiable
+ * plain text.
+ * @returns {boolean}
+ */
+export function migrationInferable(fileName = "") {
+	return ["text", "csv", "script"].includes(migrationAdmittedFormat(fileName));
+}
+
 /** Bytes exceed the per-file intake ceiling — the plain-language refusal of record. */
 export function inputLimitMessage(fileName, _bytes) {
 	return `“${fileName}” is larger than the workspace file limit of ${bytesLabel(WORKSPACE_FILE_LIMIT_BYTES)} — nothing was stored, nothing truncated. Split the file or send a smaller one.`;

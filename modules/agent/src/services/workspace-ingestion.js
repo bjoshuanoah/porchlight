@@ -3,6 +3,7 @@ import AdmZip from "adm-zip";
 import { isMachineryTitle, isMachineryVocabulary } from "@porchlight/shared/title-hygiene";
 
 import { composeSkillsFromWorkspace } from "./migration-composition.js";
+import { migrationAdmittedFormat } from "./workspace-parse.js";
 
 const RUNTIMES = ["nanobot", "hermes", "openclaw"];
 const ROLE_MAP = new Map([
@@ -464,6 +465,83 @@ export function userDescriptionOf(files, parsed = []) {
 	return null;
 }
 
+// ── PORCH-265 (the landing scope, Brian, Dec 18, 2026: "everything from
+// the file is being injected into workspace including .ds store, sessions,
+// triggers, .git, llm_usage. all the .files shouldn't be moved. only move
+// supported media types. this isn't a back-up"): the workspace arm's
+// DETERMINISTIC admission filter — layer 1 of the two-layer machinery
+// filter, applied recursively to every path candidate BEFORE any write.
+// Exclusion classes of record: their counts ride the migration row's
+// detail by class (never silent — the honest zero rides); per-file ledger
+// rows are layer 2's (the inference pass's) shape.
+export const FILE_EXCLUSION_CLASSES = Object.freeze({
+  dot: "dot-file or dot-directory (.git with any committed hooks, .DS_Store, hidden editor/OS state)",
+  runtime: "the source runtime's own machinery paths (sessions, triggers, config, llm_usage-class ledgers)",
+  conversion: "skills, memory, persona, and credential material — they convert through their ruled seams, never land as files",
+  format: "not a supported media, document, or agent-authored plain-text/script format",
+});
+
+/** Every path segment that is a dot-file or dot-directory is excluded, at any nesting depth. */
+const DOT_SEGMENT = /^\./;
+/**
+ * The per-runtime machinery deny list, the same names across the three
+ * source runtimes of record: the sessions, triggers, and config home of
+ * every runtime (directory names, at any depth), and the llm_usage-class
+ * ledger both by directory and by file basename. [Assumed, confirmed at
+ * build against the real workspace shapes: the Dec 18 nanobot workspace
+ * (Pepper) — sessions/, triggers/, config files, llm_usage ledgers.]
+ */
+const RUNTIME_MACHINERY_SEGMENTS = new Set([
+  "sessions", "session", "triggers", "trigger", "config", "configs",
+  "llm_usage", "llm-usage", "llmusage",
+]);
+const RUNTIME_MACHINERY_BASENAME = /^(?:llm[-_. ]?usage)(?:[-_. ].*)?$/i;
+/** The memory-material home (the MEMORY.md class and per-runtime equivalents). */
+const MEMORY_SEGMENT = /^(?:memory|memories)$/;
+const MEMORY_BASENAME = /^(?:memory|memories)(?:[-_.].*)?\.(?:md|markdown|txt)$/i;
+/** Persona files: the soul document, the user.md family, persona/personality documents. */
+const PERSONA_BASENAMES = [/^soul\.md$/i, /^persona(?:[-_.].*)?\.md$/i, /^personality(?:[-_.].*)?\.md$/i];
+/** The skills detector's own candidates (mirroring composeSkillsFromWorkspace — never a second rule). */
+const SKILLS_DIR_CHILD = /(?:^|\/)skills\/[^/]+$/i;
+const SKILL_NAMED = /^skills?(?:[-_ ].+)?\.(?:md|markdown|txt)$/i;
+/** Credential/keyset-adjacent material: the shipped keyset path only. */
+const CREDENTIAL_BASENAME = /^(?:keysets?|secrets?|credentials?)(?:[-_. ].*)?$/i;
+
+/**
+ * Layer 1 of the two-layer machinery filter: the deterministic admission
+ * verdict for one candidate path. Name, path, and extension truth — no
+ * content, no judgment call. The JSON/JSONL conversation-record diversion
+ * happens before this filter (those files parse into the landed history,
+ * never into the workspace arm's candidates).
+ * @returns {{ class: string } | null} the exclusion class, or null when the path is admitted
+ */
+export function workspaceAdmissionDenial(path) {
+  const norm = String(path ?? "").replaceAll("\\", "/");
+  if (!norm || norm.endsWith("/")) return null;
+  const segments = norm.split("/").filter(Boolean);
+  const base = segments[segments.length - 1];
+  // Dot-files and dot-directories: excluded at ANY depth (.git with any
+  // committed hooks, .DS_Store, hidden editor/runtime state).
+  if (segments.some((segment) => DOT_SEGMENT.test(segment))) return { class: "dot" };
+  // The source runtime's own machinery paths: never land as files.
+  if (segments.some((segment) => RUNTIME_MACHINERY_SEGMENTS.has(segment.toLowerCase())) || RUNTIME_MACHINERY_BASENAME.test(base)) {
+    return { class: "runtime" };
+  }
+  // Conversion-only classes: skills (PORCH-249's library), memory and
+  // persona material (the profile mapping composition), credentials (the
+  // shipped keyset path). They never land as workspace files even where
+  // their names would pass the format filter.
+  if (SKILLS_DIR_CHILD.test(norm) || SKILL_NAMED.test(base)) return { class: "conversion" };
+  if (segments.some((segment) => MEMORY_SEGMENT.test(segment)) || MEMORY_BASENAME.test(base)) return { class: "conversion" };
+  if (PERSONA_BASENAMES.some((pattern) => pattern.test(base)) || USER_MD_BASENAME.test(base)) return { class: "conversion" };
+  if (CREDENTIAL_BASENAME.test(base) || CREDENTIAL_BASENAME.test(base.replace(/\.[^.]+$/, ""))) return { class: "conversion" };
+  // Format admission rides the platform's existing intake format family
+  // (shared with intake, never invented twice); the agent-authored
+  // plain-text/script artifacts land beside them.
+  if (!migrationAdmittedFormat(base)) return { class: "format" };
+  return null;
+}
+
 /**
  * Parse one owner-provided workspace zip into the artifact consumed by the
  * existing migration landing path. The zip bytes are not returned or stored.
@@ -494,16 +572,30 @@ export function ingestWorkspaceZip(input, { memberId } = {}) {
   const { entries: zipEntries, layoutRoot } = normalizeZipLayout(rawZipEntries);
   const rawFiles = rawZipEntries.map(({ bytes: _bytes, at: _at, ...rest }) => rest);
   const files = zipEntries.map(({ bytes: _bytes, at: _at, ...rest }) => rest);
-  // PORCH-190: the zip's file material — every entry that is not the
-  // runtime's JSON/JSONL conversation record — lands in the member's
-  // workspace through the jailed seam at import (the migration landing).
-  const fileMaterial = zipEntries
-    .filter((entry) => !/\.(json|jsonl|ndjson)$/i.test(entry.name))
-    .map((entry) => ({
+  // PORCH-190 (the zip's runtime records): the JSON/JSONL conversation
+  // record parses into the landed history — never a workspace-file
+  // candidate, so it leaves BEFORE the admission filter.
+  // PORCH-265: the workspace arm's deterministic admission filter (layer
+  // 1 of the two-layer machinery filter) — only admitted file material is
+  // a landing candidate, and every exclusion class counts on the artifact
+  // (the migration row's detail ledger, honest zeros included, never
+  // silent). Layer 2 (the machinery-classification inference pass) runs
+  // at the landing, before any write (PORCH-265 ac-3/ac-4).
+  const fileMaterial = [];
+  const fileExclusions = Object.fromEntries(Object.keys(FILE_EXCLUSION_CLASSES).map((className) => [className, 0]));
+  for (const entry of zipEntries) {
+    if (/\.(json|jsonl|ndjson)$/i.test(entry.name)) continue;
+    const denial = workspaceAdmissionDenial(entry.name);
+    if (denial) {
+      fileExclusions[denial.class] += 1;
+      continue;
+    }
+    fileMaterial.push({
       path: entry.name,
       bytes: entry.bytes,
       ...(entry.at ? { at: entry.at.toISOString() } : {}),
-    }));
+    });
+  }
   if (!files.length) throw new Error("The workspace zip contains no files; nothing was imported.");
   let parsed = [];
   try {
@@ -528,7 +620,7 @@ export function ingestWorkspaceZip(input, { memberId } = {}) {
   // the error; a NORMAL import carries no checklist at all.
   const evidence = detectionEvidence(rawFiles, parsed, layoutRoot);
   try {
-    return buildArtifactFromZip({ memberId, files, parsed, fileMaterial, rawFiles, layoutRoot });
+    return buildArtifactFromZip({ memberId, files, parsed, fileMaterial, fileExclusions, rawFiles, layoutRoot });
   } catch (error) {
     error.evidence = error.evidence ?? evidence;
     throw error;
@@ -536,7 +628,7 @@ export function ingestWorkspaceZip(input, { memberId } = {}) {
 }
 
 /** The post-parse artifact build of record (the zip bytes never survive it). */
-function buildArtifactFromZip({ memberId, files, parsed, fileMaterial, rawFiles, layoutRoot }) {
+function buildArtifactFromZip({ memberId, files, parsed, fileMaterial, fileExclusions, rawFiles, layoutRoot }) {
   const runtime = detectRuntime(files, parsed, layoutRoot);
   const source = "nanobot-class";
   // PORCH-249 (the migration composition): the workspace's skill material
@@ -624,6 +716,10 @@ function buildArtifactFromZip({ memberId, files, parsed, fileMaterial, rawFiles,
     // only — the landing writes them through the workspace seam and the
     // zip bytes themselves are never retained).
     files: fileMaterial,
+    // PORCH-265: the deterministic admission filter's exclusion counts by
+    // class — the honest zero rides when nothing was excluded (never
+    // silent). Layer 2's per-file verdict rows are the landing's ledger.
+    fileExclusions,
     // PORCH-249 (the migration composition): the detected skill material
     // of record — each row a complete skill header the migration landing
     // converts into the member's ACTIVE library records; unparseable
