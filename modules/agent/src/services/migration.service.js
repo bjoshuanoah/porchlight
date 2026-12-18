@@ -23,16 +23,19 @@
  */
 import { fail } from "./errors.js";
 import { requireAdmin } from "./profiles.service.js";
-import { ingestWorkspaceZip, MACHINERY_CLASSES } from "./workspace-ingestion.js";
+import { ingestWorkspaceZip, MACHINERY_CLASSES, FILE_EXCLUSION_CLASSES } from "./workspace-ingestion.js";
 import {
   composeAgentPersonaMapping,
   composeUserProfileMapping,
   draftUserProfilePrompt,
   parseDraftedKeys,
+  machineryClassifyPrompt,
+  parseMachineryVerdicts,
+  MACHINERY_TEXT_CLASS_LIMIT,
 } from "./migration-composition.js";
 import { PROFILE_ABOUT_KEY } from "./agents.service.js";
 import { MemoryStream, TopicsStore, KeysetStore, SessionsStore, createMemberStores, normalizeSoul, SESSION_DEFAULT } from "@porchlight/agent-runtime";
-import { WORKSPACE_FILE_LIMIT_BYTES } from "./workspace-parse.js";
+import { WORKSPACE_FILE_LIMIT_BYTES, migrationInferable } from "./workspace-parse.js";
 
 /** The one export schema of record this import accepts. */
 export const MIGRATION_FORMAT = "porchlight-agent-migration/1";
@@ -40,7 +43,7 @@ export const MIGRATION_FORMAT = "porchlight-agent-migration/1";
 /** Source runtimes accepted by the owner workspace ingestion head. */
 export const MIGRATION_SOURCES = ["nanobot-class", "nanobot", "hermes", "openclaw"];
 
-const ARTIFACT_KEYS = new Set(["format", "source", "sourceRuntime", "memberId", "exportId", "exportedAt", "config", "memory", "sessions", "topics", "files", "userDescription", "skills", "skillFlags", "excluded", "sessionFlags"]);
+const ARTIFACT_KEYS = new Set(["format", "source", "sourceRuntime", "memberId", "exportId", "exportedAt", "config", "memory", "sessions", "topics", "files", "userDescription", "skills", "skillFlags", "excluded", "sessionFlags", "fileExclusions"]);
 const DESCRIPTION_KEYS = new Set(["text", "at", "origin"]);
 const USER_DESCRIPTION_MAX = 4000;
 const CONFIG_KEYS = new Set(["soul", "keyset"]);
@@ -51,6 +54,10 @@ const SKILL_FLAG_KEYS = new Set(["file", "reason"]);
 /** PORCH-263: the excluded-machinery class keys + the skip-flags keys of record. */
 const EXCLUDED_KEYS = new Set(MACHINERY_CLASSES);
 const SESSION_FLAG_KEYS = new Set(["subject", "reason"]);
+/** PORCH-265: the deterministic landing-scope exclusion class keys (the workspace arm's filter). */
+const FILE_EXCLUSION_KEYS = new Set(Object.keys(FILE_EXCLUSION_CLASSES));
+/** The machinery-classification pass's bounded batch shape (per inference call). */
+const MACHINERY_BATCH = 4;
 const ENTRY_ROLES = new Set(["user", "agent", "tool"]);
 const MEMORY_KEYS = new Set(["entries"]);
 const ENTRY_KEYS = new Set(["role", "text", "topic", "at", "tool", "session"]);
@@ -322,6 +329,25 @@ export function validateExport(doc) {
     return { subject: flag.subject.trim(), reason: flag.reason.trim() };
   });
 
+  // PORCH-265 (the landing scope): the workspace arm's deterministic
+  // admission-filter exclusion counts by class — validated when present
+  // (the ingestion head always carries them; an artifact without them is
+  // honest at the zeros).
+  const fileExclusions = Object.fromEntries([...FILE_EXCLUSION_KEYS].map((className) => [className, 0]));
+  if (doc.fileExclusions !== undefined) {
+    if (!doc.fileExclusions || typeof doc.fileExclusions !== "object" || Array.isArray(doc.fileExclusions)) {
+      return fail("E_MIGRATION_REJECTED", "The export's fileExclusions must be an object of exclusion class → excluded count.");
+    }
+    const bad = Object.keys(doc.fileExclusions).filter((k) => !FILE_EXCLUSION_KEYS.has(k));
+    if (bad.length) return fail("E_MIGRATION_REJECTED", `Unknown field(s) in fileExclusions: ${plainKeys(bad)}.`);
+    for (const [key, value] of Object.entries(doc.fileExclusions)) {
+      if (!Number.isInteger(value) || value < 0) {
+        return fail("E_MIGRATION_REJECTED", `fileExclusions.${key} must be a non-negative integer count.`);
+      }
+      fileExclusions[key] = value;
+    }
+  }
+
   // PORCH-199 (pair 9): the user-description material of record — optional;
   // validated when present (one plain-language document, the source
   // runtime's user.md material). Absent → nothing lands, nothing blocks.
@@ -348,7 +374,7 @@ export function validateExport(doc) {
     userDescription = { text: ud.text.trim(), ...(ud.at ? { at: ud.at } : {}), ...(ud.origin ? { origin: ud.origin } : {}) };
   }
 
-  return { memberId: doc.memberId, exportId: doc.exportId, source: doc.source, sourceRuntime: doc.sourceRuntime ?? null, exportedAt: doc.exportedAt, soul, keyset, entries, sessions, hasSessions: Array.isArray(doc.sessions), topics, files: doc.files ?? [], skills, skillFlags, excluded, sessionFlags, userDescription: userDescription ?? (doc.userDescription === undefined ? undefined : null) };
+  return { memberId: doc.memberId, exportId: doc.exportId, source: doc.source, sourceRuntime: doc.sourceRuntime ?? null, exportedAt: doc.exportedAt, soul, keyset, entries, sessions, hasSessions: Array.isArray(doc.sessions), topics, files: doc.files ?? [], skills, skillFlags, excluded, sessionFlags, fileExclusions, userDescription: userDescription ?? (doc.userDescription === undefined ? undefined : null) };
 }
 
 /**
@@ -401,13 +427,15 @@ export class MigrationService {
    *     wire — the conversation runtime and the personality service build
    *     after this service in the assembly). Absent or unresolved → the
    *     agent persona flags on the migration row and does not convert.
-   *   resolution?: (input: object) => Promise<{ state: string }> | null,
-   *     PORCH-249: the profile resolution read the analysis pass gates on
-   *     (the pass rides the member's assigned profile ONCE ASSIGNED).
-   *   inference?: () => { complete: (request) => Promise<object> } | null,
-   *     PORCH-249: the ONE profile-routed inference seam (a lazy wire to
-   *     the assembly's seam — zero new credentials: the pass rides the
-   *     member's assigned profile, never a provider key of its own).
+  resolution?: (input: object) => Promise<{ state: string }> | null,
+     PORCH-249: the profile resolution read the analysis pass gates on
+     (the pass rides the member's assigned profile ONCE ASSIGNED); the
+     PORCH-265 machinery-classification pass gates on the same read.
+  inference?: () => { complete: (request) => Promise<object> } | null,
+     PORCH-249: the ONE profile-routed inference seam (a lazy wire to
+     the assembly's seam — zero new credentials: the pass rides the
+     member's assigned profile, never a provider key of its own); it also
+     carries the PORCH-265 machinery-classification pass.
    *   now?: () => string,
    *   report?: ((actorDid: string, envelope: object) => void) | null,
    *     PORCH-264: the import's own live stage reporting (the migration
@@ -631,6 +659,11 @@ export class MigrationService {
     const plan = [];
     /** The workspace file material landed in THIS import — the rollback plan's file half. */
     let workspaceLanded = [];
+    // PORCH-265 (layer 2): the machinery pass's ledger rows and its
+    // precondition note — the detail build reads them after the landing.
+    let machineryRows = [];
+    let uncertainRows = [];
+    let classificationNote = null;
     /** PORCH-249: the composition conversion's before-images and its landed record — the conversion halves' own rollback input. */
     let compositionBefore = null;
     /** PORCH-249: the conversion's landing state — the mid-failure rollback restores from it. */
@@ -731,11 +764,22 @@ export class MigrationService {
       // project — or the unfiled bucket when it carries none; the
       // PORCH-190 session-mirror "main session" grouping line is
       // superseded.
-      const workspaceLanded = [];
-      if (this.workspace && (shape.files ?? []).length > 0) {
+      // PORCH-265 (the landing scope): the deterministic filter has
+      // already narrowed the candidates at the ingestion head; the
+      // two-layer machinery filter's INFERENCE pass runs here, BEFORE any
+      // write — verdicts resolve (machinery excluded, uncertain flagged)
+      // before anything exists in the member's workspace, and a thrown
+      // inference call fails the phase with the workspace byte-identical
+      // (nothing half-lands).
+      let landingFiles = shape.files ?? [];
+      if (this.workspace && landingFiles.length > 0) {
+        stage = "classifying the workspace file material";
+        ({ files: landingFiles, machinery: machineryRows, uncertain: uncertainRows, note: classificationNote } = await this.#classifyWorkspaceFiles(shape, landingFiles));
+      }
+      if (this.workspace && landingFiles.length > 0) {
         stage = "landing the member's workspace file material";
         const mainSession = shape.sessions.length > 0 ? shape.sessions[0].id : null;
-        for (const file of shape.files) {
+        for (const file of landingFiles) {
           if (Buffer.isBuffer(file.bytes) && file.bytes.byteLength > WORKSPACE_FILE_LIMIT_BYTES) {
             throw new Error(
               `workspace file ${file.path} is larger than the ${Math.round(WORKSPACE_FILE_LIMIT_BYTES / (1024 * 1024))} MiB per-file workspace limit — the landing refused it plainly and nothing half-landed`,
@@ -904,6 +948,14 @@ export class MigrationService {
     const ledger = [
       ...(shape.sessionFlags ?? []).map((flag) => ({ subject: flag.subject, reason: flag.reason, disposition: "by-design" })),
       ...(composition?.flags ?? []).map((flag) => ({ subject: flag.file ?? flag.subject ?? null, reason: flag.reason, disposition: "hub-fix" })),
+      // PORCH-265 (layer 2's ledger rows): the machinery verdict excludes
+      // the file pre-write — the flagged-item family, verdict-source named;
+      // an uncertain verdict lands FLAGGED (the content-protective lean:
+      // one-time import, a lost file is unrecoverable, residue caught late
+      // is member-cleanable — never a silent drop).
+      ...(machineryRows ?? []).map((row) => ({ subject: row.subject, reason: row.reason, disposition: "by-design", verdict: "inference" })),
+      ...(uncertainRows ?? []).map((row) => ({ subject: row.subject, reason: row.reason, verdict: "uncertain" })),
+      ...(classificationNote ? [classificationNote] : []),
     ];
     const detail = {
       landing: {
@@ -925,6 +977,16 @@ export class MigrationService {
         // included (never silent), the composition run at the ingestion
         // head before session mapping, naming, and analysis.
         machinery: { ...shape.excluded },
+        // PORCH-265: the workspace arm's landing accounting — the landed
+        // count beside the deterministic exclusion counts by class (the
+        // honest zero rides; never silent) and the inference layer's
+        // verdict counts, deterministic first, then classified.
+        files: {
+          landed: workspaceLanded.length,
+          excluded: { ...shape.fileExclusions },
+          machineryInference: machineryRows.length,
+          uncertain: uncertainRows.length,
+        },
       },
       ...(ledger.length ? { flags: ledger } : {}),
     };
@@ -1286,6 +1348,97 @@ export class MigrationService {
       });
       return { used: false, keys: [] };
     }
+  }
+
+  /**
+   * PORCH-265 ac-4 (the two-layer machinery filter, layer 2 — Brian,
+   * Dec 18: "deterministic exclusions are great. but we want to run
+   * inference over it as well. The 1-2 punch."): candidates that pass the
+   * deterministic filter and carry text content run the machinery-
+   * classification inference pass on the hub's inference machinery — the
+   * migration's analysis class riding the member's ASSIGNED profile (the
+   * ONE profile-routed seam, zero new credentials). Verdicts resolve
+   * BEFORE any write:
+   *   machinery → excluded pre-write, ledger row {subject, reason, verdict: inference};
+   *   content   → lands byte-identical, unchanged;
+   *   uncertain → lands FLAGGED on the ledger, never silently dropped
+   *               (content-protective lean: one-time import, a lost file
+   *               is unrecoverable, residue caught late is member-cleanable);
+   *   unresolved profile or unwired seam → the pass does not run; the
+   *               files land unclassified with the ledger note naming it
+   *               (the shipped precondition posture of the persona
+   *               analysis pass — never silent);
+   *   a thrown inference call → FAILS THE PHASE with its named cause;
+   *               the landing write's atomicity keeps the workspace
+   *               byte-identical (nothing half-lands, retry re-runs).
+   * Binary supported media skips the pass: admitted by format, no text to
+   * classify.
+   * @param {object} shape the validated artifact
+   * @param {Array<{ path: string, bytes?: Uint8Array }>} files the deterministic layer's surviving candidates
+   * @returns {Promise<{ files: object[], machinery: object[], uncertain: object[], note: object | null }>}
+   */
+  async #classifyWorkspaceFiles(shape, files) {
+    const candidates = files.filter((file) => migrationInferable(String(file?.path ?? "")));
+    if (!candidates.length) return { files, machinery: [], uncertain: [], note: null };
+    const seam = this.inference ? this.inference() : null;
+    const resolver = this.resolution
+      ? (typeof this.resolution === "function" ? this.resolution : this.resolution.resolve?.bind(this.resolution))
+      : null;
+    let resolution = null;
+    if (seam && typeof seam.complete === "function" && typeof resolver === "function") {
+      try {
+        resolution = await resolver({ memberId: shape.memberId, agentType: "household-member" });
+      } catch {
+        resolution = null;
+      }
+    }
+    if (!seam || typeof seam.complete !== "function" || typeof resolver !== "function" || !resolution || resolution.state !== "resolved") {
+      const why = !resolution || resolution.state !== "resolved"
+        ? `no model profile was assigned to this member (${resolution?.state ?? "unresolvable"})`
+        : "the hub's inference seam is not wired";
+      return {
+        files,
+        machinery: [],
+        uncertain: [],
+        note: {
+          subject: `${candidates.length} workspace file${candidates.length === 1 ? "" : "s"} with text content`,
+          reason: `the machinery-classification pass did not run (${why}) — the files landed unclassified; retry the migration once a profile is assigned and the pass re-runs over the same candidates`,
+          verdict: "uncertain",
+        },
+      };
+    }
+    const machinery = [];
+    const uncertain = [];
+    for (let start = 0; start < candidates.length; start += MACHINERY_BATCH) {
+      const batch = candidates.slice(start, start + MACHINERY_BATCH);
+      const rows = batch.map((file) => ({
+        path: file.path,
+        text: Buffer.isBuffer(file.bytes) || file.bytes instanceof Uint8Array
+          ? Buffer.from(file.bytes).toString("utf8").slice(0, MACHINERY_TEXT_CLASS_LIMIT)
+          : "",
+      }));
+      let response;
+      try {
+        response = await seam.complete({
+          memberId: shape.memberId,
+          sessionId: null,
+          messages: [{ role: "user", content: machineryClassifyPrompt(rows) }],
+        });
+      } catch (error) {
+        // The inference failure of record: the phase fails with its named
+        // cause, nothing has been written, the workspace stays
+        // byte-identical, and a retry re-runs the pass (never silent,
+        // never half-lands).
+        throw new Error(`the machinery-classification pass could not ride the member's assigned profile (${String(error?.message ?? error)}) — nothing was written and the workspace is unchanged; the migration can be retried`);
+      }
+      for (const row of parseMachineryVerdicts(response?.text, rows)) {
+        if (row.verdict === "machinery") machinery.push(row);
+        else if (row.verdict === "uncertain") uncertain.push(row);
+      }
+    }
+    if (!machinery.length) return { files, machinery, uncertain, note: null };
+    const excludedPaths = new Set(machinery.map((row) => row.subject));
+    return { files: files.filter((file) => !excludedPaths.has(String(file.path ?? ""))), machinery, uncertain, note: null };
   }
 
   /**

@@ -158,6 +158,86 @@ export function composeUserProfileMapping(text) {
 /** The document's own identity headings — its naming of its subject, never a key label. */
 const IDENTITY_HEADINGS = /^(?:about(?:\s+the)?|user(?:\s+profile)?|profile|about\s+me|about the user)$/i;
 
+// ── PORCH-265 (Brian, Dec 18, 2026: "deterministic exclusions are great.
+// but we want to run inference over it as well. The 1-2 punch."): layer 2
+// of the two-layer machinery filter — the machinery-classification pass's
+// prompt and verdict parser. Pure like the rest of this module: no store,
+// no audit, no inference call; the migration service composes the pass
+// through the ONE profile-routed inference seam. The classification
+// targets the machinery pattern family of record — the landed-history
+// exclusion classes (Porchlight Agent pair 3: one pattern family, two
+// consumers, no drift): consolidation-engine outputs and artifacts,
+// scaffolding and meta material, tool-internal residue.
+
+/** One candidate's bounded classification head (the pass reads the head, never a dump). */
+const MACHINERY_TEXT_LIMIT = 4000;
+
+export const MACHINERY_TEXT_CLASS_LIMIT = MACHINERY_TEXT_LIMIT;
+
+/**
+ * The machinery-classification prompt of record for one bounded batch of
+ * candidate files. Never names providers, endpoints, keys, or tokens.
+ * @param {Array<{ path: string, text: string }>} rows batch rows, text pre-truncated
+ * @returns {string}
+ */
+export function machineryClassifyPrompt(rows) {
+	return [
+		"A family member is migrating their personal agent's workspace into this hub. The workspace files below already passed a format check; some may be the OLD agent runtime's own machinery hiding behind an ordinary file name.",
+		"The machinery classes: the old runtime's memory-consolidation engine outputs and artifacts (operating prompts like \"you are a memory consolidation engine\", condensation digests), system and meta scaffolding, and tool-internal meta material — runtime plumbing, not the member's own words.",
+		"For EACH file, answer its verdict: \"machinery\" if its content is the old runtime's own machinery; \"content\" if it carries member-valuable material; \"uncertain\" if you cannot decide — never guess between machinery and content, because the import is one-time and a lost file cannot be recovered.",
+		'Answer with ONLY a JSON array of objects with exactly the fields "file" (the file path as given), "verdict" ("machinery", "content", or "uncertain"), and "reason" (one plain-language sentence) — no prose, no code fence.',
+		"",
+		...rows.flatMap((row) => [`--- FILE: ${row.path} ---`, row.text ?? "", ""]),
+	].join("\n");
+}
+
+/**
+ * The machinery pass's verdict parser: pulls the JSON verdict rows out of
+ * the composed answer, keeps only the three honest verdicts, and returns
+ * a ledger row for every candidate — a candidate the answer names poorly
+ * or omits reads "uncertain" (never a silent guess either direction, the
+ * content-protective lean of record).
+ *
+ * @param {string} text the model's composed answer
+ * @param {Array<{ path: string }>} rows the batch candidates, in prompt order
+ * @returns {Array<{ subject: string, reason: string, verdict: "machinery" | "content" | "uncertain" }>}
+ */
+export function parseMachineryVerdicts(text, rows) {
+	const raw = String(text ?? "").replace(/```(?:json)?/gi, "");
+	const match = raw.match(/\[\s*\{[\s\S]*\}\s*\]/);
+	let parsed = null;
+	if (match) {
+		try {
+			parsed = JSON.parse(match[0]);
+		} catch {
+			parsed = null;
+		}
+	}
+	const byName = new Map();
+	if (Array.isArray(parsed)) {
+		for (const entry of parsed) {
+			const name = typeof entry?.file === "string" ? entry.file.trim() : null;
+			if (name && !byName.has(name.toLowerCase())) byName.set(name.toLowerCase(), entry);
+		}
+	}
+	return rows.map((row) => {
+		const path = String(row?.path ?? "");
+		const entry = byName.get(path.toLowerCase());
+		const verdict = typeof entry?.verdict === "string" ? entry.verdict.trim().toLowerCase() : null;
+		if (verdict === "machinery" || verdict === "content" || verdict === "uncertain") {
+			const reason = typeof entry?.reason === "string" && entry.reason.trim() ? entry.reason.trim() : "the classification pass named no reason";
+			return { subject: path, reason, verdict };
+		}
+		return {
+			subject: path,
+			reason: byName.size
+				? "the classification pass named no usable verdict for this file — it lands flagged rather than guessed"
+				: "the classification pass returned no usable answer — the file lands flagged rather than guessed",
+			verdict: "uncertain",
+		};
+	});
+}
+
 /**
  * The migration-time analysis pass's prompt of record: drafts the member's
  * user-profile key rows from the persona-of-the-user prose where no
