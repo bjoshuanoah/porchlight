@@ -1,5 +1,7 @@
 import AdmZip from "adm-zip";
 
+import { isMachineryTitle, isMachineryVocabulary } from "@porchlight/shared/title-hygiene";
+
 import { composeSkillsFromWorkspace } from "./migration-composition.js";
 
 const RUNTIMES = ["nanobot", "hermes", "openclaw"];
@@ -159,6 +161,160 @@ function normalizeEntry(message, sessionId, index, fallbackTopic = "general") {
     ...(role === "tool" ? { tool: String(message.tool ?? message.name ?? "tool") } : {}),
     _index: index,
   };
+}
+
+/** The raw message's conversational text, extracted exactly the way normalizeEntry does. */
+function messageTextOf(message) {
+  return textOf(message?.text ?? message?.content ?? message?.message ?? message?.body ?? message?.output);
+}
+
+// ── PORCH-263 (the landed-history composition, Brian, Dec 18): the
+// source-runtime machinery classes of record. The exclusion is a clean
+// SUBTRACTION at the ingestion head — ahead of session mapping, conversation
+// naming, and the topic/drift analysis — never an adoption: the source
+// runtime's consolidation machinery never becomes hub machinery, and the
+// migration never performs its own work through member-visible
+// conversations (the hub's own memory model runs post-landing). Classes:
+//   consolidation-prompt — the source consolidator's operating prompt (the
+//     "you are a memory consolidation engine" class)
+//   consolidation-output — the consolidator's own output turns, detected
+//     STRUCTURALLY as the agent turn(s) an operating prompt closes with
+//     (inside the machinery exchange, until the next member turn)
+//   tool-meta            — tool-internal meta turns inside a machinery
+//     exchange
+//   meta                 — system/meta scaffolding: a role outside the
+//     three landable roles, or an empty-voiced scaffolding line
+// [Assumed, per TS 3]: the content pattern classes confirm at build against
+// the real workspace shapes (the Dec 18 nanobot history carrying the
+// consolidation-prompt class; Pepper).
+export const MACHINERY_CLASSES = ["consolidation-prompt", "consolidation-output", "tool-meta", "meta"];
+
+const CONSOLIDATION_PROMPT_PATTERNS = [
+  /\bmemory\s+consolidation\s+engine\b/i,
+  /\byou\s+are\s+(?:a|an|the)\b[^\n]{0,200}\bconsolidat(?:e|ion|ing|es|ed)\b/i,
+  /\bconsolidat(?:e|ion|ing)\s+(?:your|the)\s+memor(?:y|ies)\b/i,
+];
+
+/** The setup-definition class ("you're a _ agent that does etc…", Brian, Dec 18): the old agent's own setup talk about the agent itself, not the member's history. */
+const SETUP_DEFINITION_PATTERNS = [
+  /\byou\s+are\s+(?:a|an|the|my)\b[^\n]{0,120}\bagent\b/i,
+  /\byou(?:'|’)re\s+(?:a|an|the|my)\b[^\n]{0,120}\bagent\b/i,
+];
+
+/**
+ * The ruling's own short-conversation boundary for the setup class
+ * ("don't migrate 'you're a _ agent that does etc' if it's a SHORT
+ * conversation"): a session of at most this many landable exchanges whose
+ * content (or whose source label) carries the setup class is machinery,
+ * not history. [Assumed: the boundary confirms at build against the real
+ * workspace shapes.]
+ */
+const SHORT_SETUP_BOUNDARY = 4;
+
+/**
+ * One session's machinery classification (PORCH-263). Returns the class of
+ * each message (null when the message is member-authored history that
+ * lands) plus per-class counts. The consolidation exchange walks
+ * structurally: a member-role consolidation operating prompt opens it, the
+ * agent turn(s) and tool turns inside it are the consolidator's own
+ * plumbing, and the next member turn closes it.
+ * @param {Array<object>} messages raw source messages of one session
+ * @returns {{ classes: (string|null)[], counts: Record<string, number> }}
+ */
+function classifySessionMessages(messages) {
+  const classes = new Array(messages.length).fill(null);
+  const counts = Object.fromEntries(MACHINERY_CLASSES.map((name) => [name, 0]));
+  let inConsolidation = false;
+  for (const [index, message] of messages.entries()) {
+    const role = roleOf(message);
+    const text = messageTextOf(message);
+    if (role === "user" && CONSOLIDATION_PROMPT_PATTERNS.some((pattern) => pattern.test(text))) {
+      classes[index] = "consolidation-prompt";
+      inConsolidation = true;
+      continue;
+    }
+    if (!role || !text.trim()) {
+      // System/meta scaffolding: roles outside the landable set, and
+      // empty-voiced scaffold lines (previously dropped uncounted).
+      classes[index] = "meta";
+      continue;
+    }
+    if (role === "user") {
+      inConsolidation = false;
+      continue;
+    }
+    if (inConsolidation) {
+      classes[index] = role === "tool" ? "tool-meta" : "consolidation-output";
+      continue;
+    }
+  }
+  for (const index of classes.keys()) if (classes[index]) counts[classes[index]] += 1;
+  return { classes, counts };
+}
+
+/** Whether a landable message carries the setup-definition class. */
+function isSetupDefinition(message) {
+  const text = messageTextOf(message);
+  return SETUP_DEFINITION_PATTERNS.some((pattern) => pattern.test(text));
+}
+
+/** @returns {string | null} one bounded, single-line excerpt of an entry (the conversation-name bound of record). */
+function excerptLabel(text) {
+  const line = String(text ?? "").replace(/\s+/g, " ").trim();
+  if (!line) return null;
+  return line.length > 60 ? `${line.slice(0, 57)}…` : line;
+}
+
+/** The source label placeholder class ("new conversation", Brian's live exemplar — never a name). */
+const PLACEHOLDER_LABEL = /^\s*(?:a\s+)?(?:new|untitled|unnamed)\s*(?:conversation|chat|thread|session)?\s*$/i;
+
+/**
+ * The content-derived conversation name of record (PORCH-263 ac: every
+ * landed conversation carries a name derived from its content). The
+ * member's own words name it first, then the agent's; a machinery-titled
+ * or placeholder candidate never names a conversation (the title-hygiene
+ * laws of record); a genuine source label (e.g. a title the old runtime
+ * actually derived from content) stands.
+ * @param {Array<{role: string, text: string}>} entries the session's kept, normalized entries
+ * @param {string | null} sourceLabel the source session's own label, verbatim
+ * @returns {string | null}
+ */
+function conversationName(entries, sourceLabel) {
+  const real = typeof sourceLabel === "string" && sourceLabel.trim()
+    && !PLACEHOLDER_LABEL.test(sourceLabel) && !isMachineryTitle(sourceLabel)
+    ? sourceLabel.trim() : null;
+  if (real) return real;
+  for (const role of ["user", "agent"]) {
+    for (const entry of entries.filter((candidate) => candidate.role === role)) {
+      const label = excerptLabel(entry.text);
+      if (label && !isMachineryTitle(label)) return label;
+    }
+  }
+  // Last resort inside a landed conversation: the exchange always names
+  // itself by its own words; the screen only ever refuses machinery
+  // vocabulary, and a landed session carries member-authored content (pure
+  // artifact sessions already skipped), so the raw excerpt stands.
+  for (const role of ["user", "agent"]) {
+    for (const entry of entries.filter((candidate) => candidate.role === role)) {
+      const label = excerptLabel(entry.text);
+      if (label) return label;
+    }
+  }
+  return null;
+}
+
+/**
+ * The flagged ledger's subject of record for one source session: the
+ * source's own label when it names content, else the session's own source
+ * id (the owner's own zip naming — the member-privacy class law).
+ * @param {{ id: string, label: string | null }} src
+ * @returns {string}
+ */
+function sessionLabelOf(src) {
+  const label = typeof src.label === "string" && src.label.trim() && !PLACEHOLDER_LABEL.test(src.label) ? src.label.trim() : null;
+  if (label) return label;
+  const tail = String(src.id ?? "").split("/").filter(Boolean).pop();
+  return tail || "an unnamed conversation";
 }
 
 function messageArray(value) {
@@ -391,20 +547,59 @@ function buildArtifactFromZip({ memberId, files, parsed, fileMaterial, rawFiles,
   const { skills, flags: skillFlags } = composeSkillsFromWorkspace(files);
   const sources = sourceSessions(parsed);
   if (!sources.length) throw new Error(`The ${runtime} workspace contains no recognizable conversation sessions; nothing was imported.`);
-  const sessionRows = sources.map((session, index) => ({
-    id: safeId(session.id, `source-${index + 1}`),
-    label: session.label,
+  // PORCH-263 (the landed-history composition): EXCLUSION RUNS FIRST.
+  // Source-runtime machinery never reaches the landed history, and a
+  // session with no member-authored exchange after the exclusion skips
+  // entirely — the flagged-item ledger records every skip with its reason
+  // and the migration row's detail carries the excluded counts by class.
+  // Session mapping and conversation naming then run over the cleaned
+  // landed history (the single survivor still becomes the member's main
+  // conversation; every landed conversation carries a content-derived
+  // name, never "new conversation").
+  const excluded = Object.fromEntries(MACHINERY_CLASSES.map((name) => [name, 0]));
+  const sessionFlags = [];
+  const surviving = [];
+  for (const src of sources) {
+    const { classes, counts } = classifySessionMessages(src.messages);
+    for (const name of MACHINERY_CLASSES) excluded[name] += counts[name];
+    const kept = [];
+    for (const [index, message] of src.messages.entries()) {
+      if (classes[index]) continue;
+      const entry = normalizeEntry(message, src.id, index, String(message.topic ?? message.topicName ?? "general"));
+      if (entry) kept.push(entry);
+    }
+    const authored = kept.filter((entry) => entry.role === "user" || entry.role === "agent");
+    const plainSubject = sessionLabelOf(src);
+    if (!authored.length) {
+      sessionFlags.push({
+        subject: plainSubject,
+        reason: "only the old agent's own machinery after the exclusion — no conversation of theirs carried in this one, so it was not moved",
+      });
+      continue;
+    }
+    const setupLabel = typeof src.label === "string" && isMachineryVocabulary(src.label);
+    if (kept.length <= SHORT_SETUP_BOUNDARY && (authored.some(isSetupDefinition) || setupLabel)) {
+      sessionFlags.push({
+        subject: plainSubject,
+        reason: 'a short conversation about the old agent itself ("you\'re a ___ agent that does …") — the old agent\'s setup talk, not their history, so it was not moved',
+      });
+      continue;
+    }
+    surviving.push({ src, entries: kept });
+  }
+  const single = surviving.length === 1;
+  const sessionRows = surviving.map(({ src, entries: kept }, index) => ({
+    id: safeId(src.id, `source-${index + 1}`),
+    label: conversationName(kept, src.label ?? null),
   }));
-  const single = sessionRows.length === 1;
   const entries = [];
-  for (let index = 0; index < sources.length; index += 1) {
-    const target = single ? "default" : `migrated-${safeId(sessionRows[index].id, `session-${index + 1}`)}`;
-    for (const [messageIndex, message] of sources[index].messages.entries()) {
-      const entry = normalizeEntry(message, target, messageIndex, String(message.topic ?? message.topicName ?? "general"));
-      if (entry) entries.push(entry);
+  for (const [index, row] of sessionRows.entries()) {
+    const target = single ? "default" : `migrated-${safeId(row.id, `session-${index + 1}`)}`;
+    for (const entry of surviving[index].entries) {
+      entry.session = target;
+      entries.push(entry);
     }
   }
-  if (!entries.length) throw new Error(`The ${runtime} workspace contains no recognizable conversation entries; nothing was imported.`);
   const now = new Date().toISOString();
   return {
     format: "porchlight-agent-migration/1",
@@ -414,12 +609,17 @@ function buildArtifactFromZip({ memberId, files, parsed, fileMaterial, rawFiles,
     exportId: `workspace-${runtime}-${Date.now()}`,
     exportedAt: now,
     config: configOf(parsed, files),
-    sessions: sessionRows.map((session, index) => ({
-      id: single ? "default" : `migrated-${safeId(session.id, `session-${index + 1}`)}`,
-      label: session.label ?? (single ? "Main conversation" : null),
+    sessions: sessionRows.map((row, index) => ({
+      id: single ? "default" : `migrated-${safeId(row.id, `session-${index + 1}`)}`,
+      label: row.label,
     })),
     memory: { entries: entries.map(({ _index, ...entry }) => entry) },
     topics: topicRows(entries),
+    // PORCH-263: the excluded-machinery counts by class (never silent —
+    // the honest zero rides when nothing was excluded) and the flagged-item
+    // ledger rows for every skipped pure-artifact session.
+    excluded,
+    ...(sessionFlags.length ? { sessionFlags } : {}),
     // PORCH-190: the file material of record (binary Buffers, in-memory
     // only — the landing writes them through the workspace seam and the
     // zip bytes themselves are never retained).

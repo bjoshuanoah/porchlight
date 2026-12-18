@@ -56,4 +56,21 @@ export function isMachineryTitle(title) {
 	return MACHINERY_PATTERNS.some((pattern) => pattern.test(candidate)) || GHOST_PATTERNS.some((pattern) => pattern.test(candidate));
 }
 
-export default { isMachineryTitle };
+/**
+ * Whether a title candidate belongs to the machinery-VOCABULARY class only
+ * (the write-side source exclusion — setup-flow vocabulary, machinery
+ * names), without the positional-ghost class. Consumers that classify
+ * SESSION content (e.g. the migration's landed-history composition) use
+ * the vocabulary class alone: a member's own phrase containing a ghost
+ * pattern is still content, not machinery.
+ * @param {string | null | undefined} title
+ * @returns {boolean}
+ */
+export function isMachineryVocabulary(title) {
+	if (typeof title !== "string") return false;
+	const candidate = title.trim();
+	if (!candidate) return false;
+	return MACHINERY_PATTERNS.some((pattern) => pattern.test(candidate));
+}
+
+export default { isMachineryTitle, isMachineryVocabulary };

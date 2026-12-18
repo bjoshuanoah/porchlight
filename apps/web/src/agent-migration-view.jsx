@@ -16,6 +16,26 @@ function conversationsLine(landing, counts) {
   return `Earlier conversations carried over: ${sessions} — each opens as its own conversation.`;
 }
 
+/** The machinery classes' family-language names of record (PORCH-263). */
+const MACHINERY_CLASS_LINES = {
+  "consolidation-prompt": "the old agent's memory-tidying prompts",
+  "consolidation-output": "their outputs",
+  "tool-meta": "internal tool notes",
+  meta: "system and setup messages",
+};
+
+/** One plain-language sum of the excluded-machinery counts by class (the honest zero included). */
+export function machineryLine(landing) {
+  const machinery = landing?.machinery ?? null;
+  if (!machinery) return null;
+  const total = Object.values(machinery).reduce((sum, count) => sum + (Number.isInteger(count) && count > 0 ? count : 0), 0);
+  const parts = Object.entries(MACHINERY_CLASS_LINES)
+    .filter(([name]) => (machinery[name] ?? 0) > 0)
+    .map(([name, wording]) => `${wording}: ${machinery[name]}`);
+  if (!total) return "The old agent's own setup and machinery messages left out of their history: 0 — nothing of theirs was excluded.";
+  return `The old agent's own setup and machinery messages left out of their history: ${total} (${parts.join(", ")}).`;
+}
+
 function topicsLine(landing, counts) {
   const count = landing?.topics?.count ?? counts?.topics ?? 0;
   if (!count) return "Conversations arrived without topic organization.";
@@ -55,6 +75,7 @@ export function WhatLanded({ row }) {
         <LandedLine>{conversationsLine(landing, counts)}</LandedLine>
         <LandedLine>{topicsLine(landing, counts)}</LandedLine>
         <LandedLine>Messages carried into their memory: {landing?.entries ?? counts?.entries ?? 0}.</LandedLine>
+        {machineryLine(landing) ? <LandedLine>{machineryLine(landing)}</LandedLine> : null}
         <LandedLine>Their agent's profile keys now carry: {agentKeys.length ? agentKeys.join(", ") : "nothing needed converting"}.</LandedLine>
         <LandedLine>Their own profile keys now carry: {memberKeys.length ? memberKeys.join(", ") : "nothing needed converting"}.</LandedLine>
         <LandedLine>Skills moved into their library: {landing?.skills ?? counts?.skills ?? 0}.</LandedLine>
@@ -75,7 +96,12 @@ export function WhatLanded({ row }) {
             ))}
           </List>
           <Typography variant="body2" sx={{ color: "text.secondary" }}>
-            These are the hub's own fix work: the items were seen and skipped by the hub's moving machinery, and no re-zip of this workspace changes them. The fix happens on the hub's side, then a retry brings them over.
+            {flags.some((flag) => flag.disposition === "by-design")
+              ? "The conversations listed here were skipped by design: they carried only the old agent's own machinery, never the member's history — nothing of theirs was lost."
+              : ""}
+            {flags.some((flag) => flag.disposition !== "by-design")
+              ? "These are the hub's own fix work: the items were seen and skipped by the hub's moving machinery, and no re-zip of this workspace changes them. The fix happens on the hub's side, then a retry brings them over."
+              : ""}
           </Typography>
         </Box>
       ) : (
