@@ -327,6 +327,23 @@ export class GovernanceController {
     });
   };
 
+  /** GET /roster/:memberId/migrations/:id — PORCH-258: the migration view's owner-scoped read seam. */
+  migrationView = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#actor(req);
+      const memberId = req.params?.memberId;
+      const read = await this.migration.rowsForMember({
+        actorDid: did,
+        isAdmin: await this.assignments.resolvesAdmin(did),
+        memberId,
+        id: req.params?.id,
+      });
+      // The member label resolves hub-side (the roster read law: names,
+      // never DIDs rendered as names).
+      return { ...read, memberName: await this.roster.memberNameFor({ memberId }) };
+    });
+  };
+
   /** POST /roster/:memberId/migrate — owner binary zip upload into the existing migration service. */
   migrateRosterAgent = async (req, res) => {
     return delegate(res, async () => {

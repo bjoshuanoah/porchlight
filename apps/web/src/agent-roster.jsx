@@ -22,7 +22,7 @@ function migrationCopy(state) {
 }
 
 /** Owner-only roster projection and its per-agent actions. IDs stay in state and request paths; family copy renders names only. */
-export function OwnerAgentRoster({ rows = [], profiles = [], error = "", migrationErrors = {}, busy = false, onRefresh, onCreate, onAssign, onRename, onMigrate }) {
+export function OwnerAgentRoster({ rows = [], profiles = [], error = "", migrationErrors = {}, busy = false, onRefresh, onCreate, onAssign, onRename, onMigrate, onViewMigration }) {
   const [names, setNames] = useState({});
   const [selected, setSelected] = useState({});
   return (
@@ -51,9 +51,22 @@ export function OwnerAgentRoster({ rows = [], profiles = [], error = "", migrati
               <Typography variant="body2" color="text.secondary" sx={{ minWidth: { md: 190 } }}>
                 Profile: {row.profileName ?? "Unassigned"}
               </Typography>
-              <Typography variant="body2" color="text.secondary" sx={{ minWidth: { md: 230 } }}>
-                {migrationCopy(row.migrationState)}
-              </Typography>
+              <Box sx={{ minWidth: { md: 230 } }}>
+                <Button
+                  color="inherit"
+                  size="small"
+                  disabled={busy || typeof onViewMigration !== "function"}
+                  data-testid="migration-state-open"
+                  onClick={() => onViewMigration(row)}
+                  sx={{
+                    p: 0, minWidth: 0, textTransform: "none", fontWeight: 400, fontSize: "0.875rem",
+                    lineHeight: 1.43, textAlign: "left", justifyContent: "flex-start", color: "text.secondary",
+                    "&:hover": { bgcolor: "transparent", textDecoration: "underline" },
+                  }}
+                >
+                  {migrationCopy(row.migrationState)}
+                </Button>
+              </Box>
             </Stack>
             {migrationErrors[row.memberId] && (
               <Alert severity="warning" sx={{ mt: 1 }}>

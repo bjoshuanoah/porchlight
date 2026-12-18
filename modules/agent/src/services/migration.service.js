@@ -394,6 +394,9 @@ export class MigrationService {
     const imported = await this.migrations.findOne({ memberId, state: "imported" });
     if (imported) {
       return {
+        // PORCH-258: the row's own id — the roster's clickable migration
+        // state opens the view seam with it.
+        id: imported._id ?? null,
         state: "migrated",
         sourceRuntime: imported.sourceRuntime ?? imported.source ?? null,
         counts: imported.counts ?? null,
@@ -403,7 +406,7 @@ export class MigrationService {
       };
     }
     const failed = await this.migrations.findOne({ memberId, state: "failed" });
-    if (failed) return { state: "failed", reason: failed.reason, retryable: true, at: failed.at ?? null };
+    if (failed) return { id: failed._id ?? null, state: "failed", reason: failed.reason, retryable: true, at: failed.at ?? null };
     return { state: "not-migrated", retryable: false };
   }
 
@@ -425,6 +428,11 @@ export class MigrationService {
           state: "failed",
           reason,
           counts: null,
+          // PORCH-258: the rejection diagnostic — the marker checklist per
+          // detector, recorded as the evidence detection actually evaluated
+          // (found or absent). This detail record persists at rejection
+          // only; a normal import persists landing + flags.
+          ...(Array.isArray(error?.evidence) && error.evidence.length ? { detail: { rejection: { checklist: error.evidence } } } : {}),
           at: this.now(),
           actorIdentityRef: actorDid ?? null,
           retryable: true,
@@ -754,6 +762,33 @@ export class MigrationService {
         skills: composition.skills.length,
       } : {}),
     };
+    // PORCH-258 (the migration view's detail record): document-additive,
+    // beside the existing state fields, written at import time. landing
+    // carries the full what-landed detail (credential material excluded:
+    // the honest zero, never silence); flags is the per-item flagged-item
+    // ledger ({subject, reason}). This is the ONLY success-side detail
+    // write — a normal import persists landing + flags and never a
+    // rejection checklist.
+    const landingTopics = new Map((shape.topics ?? []).map((topic) => [topic.name, topic]));
+    const detail = {
+      landing: {
+        runtime: shape.sourceRuntime ?? null,
+        sessions: landedSessions.length,
+        topics: {
+          count: landedTopics.length,
+          titled: landedTopics.filter((topic) => landingTopics.get(topic.name)?.title).length,
+          summarized: landedTopics.filter((topic) => landingTopics.get(topic.name)?.summary).length,
+        },
+        entries: landedEntries.length,
+        profileKeys: {
+          agent: (composition?.personaKeys ?? []).map((key) => key),
+          member: (composition?.profileKeys ?? []).map((key) => key),
+        },
+        skills: composition ? composition.skills.length : 0,
+        credentials: 0,
+      },
+      ...(composition?.flags.length ? { flags: composition.flags.map((flag) => ({ subject: flag.file ?? flag.subject ?? null, reason: flag.reason })) } : {}),
+    };
     const row = {
       _id: `agmig_${crypto.randomUUID()}`,
       memberId: shape.memberId,
@@ -765,6 +800,7 @@ export class MigrationService {
       state: "imported",
       counts,
       ...(composition?.flags.length ? { flags: composition.flags } : {}),
+      detail,
       at: this.now(),
       actorIdentityRef: actorDid ?? null,
       retryable: false,
@@ -801,6 +837,7 @@ export class MigrationService {
       readBack: "verified",
       counts,
       ...(composition?.flags.length ? { flags: composition.flags } : {}),
+      detail,
     };
   }
 
@@ -833,6 +870,47 @@ export class MigrationService {
       return { memberId, state: "failed", reason: failedRow.reason, exportId: failedRow.exportId, sourceRuntime: failedRow.sourceRuntime ?? null, retryable: true, at: failedRow.at };
     }
     return { memberId, state: "not-migrated", retryable: false };
+  }
+
+  /**
+   * PORCH-258 (the migration view's read seam): every migration row for ONE
+   * member, newest first, each carrying its additive detail record (the
+   * landing detail, the flagged-item ledger, and the rejection checklist
+   * where one was recorded). Owner-gated like the roster read; the
+   * requested id (`all`, or one row's own id) names the row the view was
+   * opened from — the seam still returns the member's full record so the
+   * view renders the whole history, an id that belongs to no row of this
+   * member refusing plainly.
+   */
+  async rowsForMember({ actorDid, isAdmin, memberId, id = null } = {}) {
+    await requireAdmin({ actorDid, isAdmin, audit: this.audit, action: "member-migration-view" });
+    if (typeof memberId !== "string" || !memberId) {
+      return fail("E_VALIDATION", "memberId is required.");
+    }
+    const stored = await this.migrations.find({ memberId });
+    const rows = [...stored].sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+    const requested = typeof id === "string" && id && id !== "all" ? id : null;
+    if (requested && !rows.some((row) => row._id === requested)) {
+      return fail("E_MIGRATION_NOT_FOUND", `No migration record for that member matches the requested migration id — the member's state of record is${rows.length ? " their migration history below" : " not migrated yet"}. Nothing was changed.`);
+    }
+    return {
+      memberId,
+      ...(requested ? { matchedId: requested } : {}),
+      rows: rows.map((row) => ({
+        id: row._id ?? null,
+        memberId: row.memberId,
+        exportId: row.exportId,
+        source: row.source,
+        sourceRuntime: row.sourceRuntime ?? row.source ?? null,
+        state: row.state,
+        counts: row.counts ?? null,
+        ...(Array.isArray(row.flags) && row.flags.length ? { flags: row.flags } : {}),
+        reason: row.reason ?? null,
+        retryable: row.retryable ?? null,
+        at: row.at,
+        ...(row.detail ? { detail: row.detail } : {}),
+      })),
+    };
   }
 
   /** Every migration row, newest first (the admin surface's migration list). */

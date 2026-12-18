@@ -66,6 +66,11 @@ import { AgentWorkspaceGovernance } from "./agent-workspace-governance.jsx";
 import { AgentChatSurface, PANEL_TABS } from "./agent-chat-surface.jsx";
 import { trackedAgentHref } from "./agent-deeplink.js";
 import { OwnerAgentRoster } from "./agent-roster.jsx";
+// PORCH-258: the migration view — the roster row's clickable migration
+// state opens the full status of record, the what-landed detail, the
+// class-by-class failure handling with its resolution, the rejection
+// checklist diagnostic, and the flagged-item ledger.
+import MigrationViewDialog from "./agent-migration-view.jsx";
 import { viewerRole } from "./member-directory.js";
 import {
   MEMBER_AGENT_TYPE_LABEL, PROVIDER_CLASSES, advancedFormReady, agentTypeLabel,
@@ -2668,6 +2673,9 @@ export function Agent({ data = null, actions, scope = "all" }) {
   const [roster, setRoster] = useState(null);
   const [rosterError, setRosterError] = useState("");
   const [migrationErrors, setMigrationErrors] = useState({});
+  // PORCH-258: the open migration view — the roster row whose full status
+  // of record is on screen.
+  const [viewRow, setViewRow] = useState(null);
   // PORCH-190: the owner's workspace governance numbers — the per-member
   // usage-against-quota rows of record (GET workspace-governance) and the
   // ONE quota write.
@@ -3011,7 +3019,7 @@ export function Agent({ data = null, actions, scope = "all" }) {
     if (ok) await reloadRoster();
   };
 
-  const migrateRosterAgent = async (row, file) => {
+  const migrateRosterAgent = async (row, file, { rethrow = false } = {}) => {
     setAdminBusy(true);
     setRosterError("");
     setMigrationErrors((current) => ({ ...current, [row.memberId]: null }));
@@ -3026,6 +3034,9 @@ export function Agent({ data = null, actions, scope = "all" }) {
           : messageOf(failure);
       setMigrationErrors((current) => ({ ...current, [row.memberId]: message }));
       await reloadRoster();
+      // PORCH-258: the migration view rethrows the refusal it caught so the
+      // verdict renders beside its resolution path inside the view.
+      if (rethrow) throw failure;
     } finally {
       setAdminBusy(false);
     }
@@ -3087,6 +3098,17 @@ export function Agent({ data = null, actions, scope = "all" }) {
             onAssign={assignRosterProfile}
             onRename={renameRosterAgent}
             onMigrate={migrateRosterAgent}
+            onViewMigration={(row) => setViewRow(row)}
+          />
+          {/* PORCH-258: the migration view — opened from the roster row's
+              clickable migration state; the retry affordance and the
+              class-by-class resolution ride the view. */}
+          <MigrationViewDialog
+            row={viewRow}
+            loadRows={typeof actions?.loadMigrationRows === "function" ? actions.loadMigrationRows : null}
+            busy={adminBusy}
+            onClose={() => setViewRow(null)}
+            onRetry={migrateRosterAgent}
           />
           {/* PORCH-190: the workspace governance beside the agent roster —
               numbers only, no member file contents render anywhere. */}

@@ -412,6 +412,10 @@ export function createAgentActions({ active } = {}) {
         body: await file.arrayBuffer(),
       });
     },
+    // PORCH-258: the migration view's read seam — the member's migration
+    // rows with their detail records, ided by the one-line state's row.
+    loadMigrationRows: (memberId, id = "all") =>
+      request(connection(), `agent/roster/${enc(memberId)}/migrations/${enc(String(id ?? "all"))}`),
     createRosterAgent: (memberId, name) => request(connection(), "agent/agents", {
       method: "POST", body: JSON.stringify({ memberId, name: String(name ?? "") }),
     }),
