@@ -36,6 +36,18 @@ export class RosterService {
     }));
     return { rows: rows.filter(Boolean) };
   }
+
+  /**
+   * PORCH-258: hub-side member-name resolution for the migration view's
+   * member label — the same projection law as list(): names resolved from
+   * the identity seam, never DIDs rendered as names.
+   */
+  async memberNameFor({ memberId } = {}) {
+    if (typeof memberId !== "string" || !memberId) return null;
+    const members = await this.memberRoster();
+    const row = (members ?? []).find((member) => (member?.memberId ?? member?.did) === memberId);
+    return row?.memberName ?? row?.displayName ?? row?.name ?? "Family member";
+  }
 }
 
 export default RosterService;

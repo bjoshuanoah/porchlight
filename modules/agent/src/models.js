@@ -268,6 +268,20 @@ export const agentModels = {
       reason: { type: "string" },
       retryable: { type: "boolean" },
       rollback: { type: "object" },
+      /**
+       * PORCH-258: the flagged-item shape of the roster's one-line copy
+       * (composition flags ride unchanged; the detail record's ledger
+       * carries {subject, reason}).
+       */
+      flags: { type: "array" },
+      /**
+       * PORCH-258: the migration view's additive detail record — landing
+       * (what landed, credentials excluded as the honest zero), the
+       * flagged-item ledger, and the rejection marker checklist where one
+       * was recorded (at rejection only). Beside the state fields, never
+       * replacing them.
+       */
+      detail: { type: "object" },
       at: { type: "string" },
       actorIdentityRef: { type: ["string", "null"] },
     },

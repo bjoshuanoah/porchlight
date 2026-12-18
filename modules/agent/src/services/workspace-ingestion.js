@@ -55,6 +55,71 @@ function normalizeZipLayout(entries) {
   };
 }
 
+/**
+ * PORCH-258 (the migration view's rejection diagnostic): the nanobot-class
+ * layout detector's own marker patterns, named for the view's family
+ * rendering — the checklist records each one's evaluation against the
+ * owner's own zip (found paths ride verbatim, absent ride the evaluated
+ * pattern's path).
+ */
+const NANOBOT_MARKER_PATTERNS = [
+  { label: "SOUL.md — the agent's persona", pattern: /(?:^|\/)soul\.md$/ },
+  { label: "USER.md — notes about the person", pattern: /(?:^|\/)user\.md$/ },
+  { label: "memory/history.jsonl — the memory journal", pattern: /(?:^|\/)memory\/history\.jsonl$/ },
+  { label: "a session journal under sessions/", pattern: /(?:^|\/)sessions\/[^/]+\/[^/]+\.jsonl$/ },
+];
+
+/**
+ * PORCH-258: the runtime-detection evidence of record — every detector's
+ * evaluation (found or absent) as a per-runtime marker checklist. The
+ * shape of the migration row's detail record: {runtime, markers:
+ * [{name, path, found}]} per detector. Recorded at rejection only.
+ * @returns {Array<{ runtime: string, markers: Array<{ name: string, path: ?string, found: boolean }> }>}
+ */
+export function detectionEvidence(rawFiles, parsed = [], layoutRoot = null) {
+  const paths = rawFiles.map(({ name }) => ({ raw: name, lower: String(name).toLowerCase().replaceAll("\\", "/") }));
+  return RUNTIMES.map((runtime) => {
+    const markers = [];
+    // The folder-name detector: a single root folder named for the runtime.
+    markers.push({
+      name: `a workspace folder named ${runtime}`,
+      path: layoutRoot ?? "(zip root)",
+      found: Boolean(layoutRoot && String(layoutRoot).toLowerCase().includes(runtime)),
+    });
+    // The path-segment detector: the runtime's name woven into file paths
+    // (a folder segment, an <runtime>-workspace / <runtime>_workspace name).
+    const woven = paths.find(({ lower, raw: _raw }) => lower.split("/").includes(runtime) || lower.includes(`${runtime}-workspace`) || lower.includes(`${runtime}_workspace`));
+    markers.push({
+      name: "the runtime's name inside a file path",
+      path: woven ? woven.raw : null,
+      found: Boolean(woven),
+    });
+    // The named-in-record detector: one of the workspace's records naming
+    // the runtime in its own fields.
+    let namedIn = null;
+    for (const { value, name } of parsed) {
+      const candidate = String(value?.runtime ?? value?.runtimeName ?? value?.sourceRuntime ?? value?.engine ?? "").toLowerCase();
+      if (candidate.includes(runtime)) { namedIn = name; break; }
+    }
+    markers.push({
+      name: "a settings record naming the runtime",
+      path: namedIn ?? null,
+      found: Boolean(namedIn),
+    });
+    // The nanobot-class layout detector: the four layout markers of record,
+    // evaluated individually (the Pepper exemplar: the zip carried them and
+    // the detection of the day read nothing of them — the checklist proves
+    // what detection actually examined, in one diagnostic read).
+    if (runtime === "nanobot") {
+      for (const { label, pattern } of NANOBOT_MARKER_PATTERNS) {
+        const hit = paths.find(({ lower }) => pattern.test(lower));
+        markers.push({ name: label, path: hit ? hit.raw : null, found: Boolean(hit) });
+      }
+    }
+    return { runtime, markers };
+  });
+}
+
 function detectRuntime(files, parsed, layoutRoot = null) {
   const rootRuntime = runtimeFromValue({ runtime: layoutRoot });
   if (rootRuntime) return rootRuntime;
@@ -284,13 +349,38 @@ export function ingestWorkspaceZip(input, { memberId } = {}) {
       ...(entry.at ? { at: entry.at.toISOString() } : {}),
     }));
   if (!files.length) throw new Error("The workspace zip contains no files; nothing was imported.");
-  const parsed = files.flatMap((file) => {
-    if (!/\.(json|jsonl|ndjson)$/i.test(file.name)) return [];
-    if (/\.(jsonl|ndjson)$/i.test(file.name)) {
-      return file.text.split(/\r?\n/).filter(Boolean).map((line) => ({ name: file.name, value: parseJson(line, file.name) }));
-    }
-    return [{ name: file.name, value: parseJson(file.text, file.name) }];
-  });
+  let parsed = [];
+  try {
+    parsed = files.flatMap((file) => {
+      if (!/\.(json|jsonl|ndjson)$/i.test(file.name)) return [];
+      if (/\.(jsonl|ndjson)$/i.test(file.name)) {
+        return file.text.split(/\r?\n/).filter(Boolean).map((line) => ({ name: file.name, value: parseJson(line, file.name) }));
+      }
+      return [{ name: file.name, value: parseJson(file.text, file.name) }];
+    });
+  } catch (error) {
+    // PORCH-258: a record that cannot be read is a rejection like any other
+    // — the checklist still records what the file names evidence about the
+    // detectors (an unreadable record evaluates every path marker, found
+    // from the owner's own zip, and the records-not-read marker stays honest).
+    error.evidence = detectionEvidence(rawFiles, [], layoutRoot);
+    throw error;
+  }
+  // PORCH-258: the detection evidence is computed before any evaluation so
+  // a rejection (unattributable structure, no recognizable sessions or
+  // entries, an unreadable record) persists the checklist of record with
+  // the error; a NORMAL import carries no checklist at all.
+  const evidence = detectionEvidence(rawFiles, parsed, layoutRoot);
+  try {
+    return buildArtifactFromZip({ memberId, files, parsed, fileMaterial, rawFiles, layoutRoot });
+  } catch (error) {
+    error.evidence = error.evidence ?? evidence;
+    throw error;
+  }
+}
+
+/** The post-parse artifact build of record (the zip bytes never survive it). */
+function buildArtifactFromZip({ memberId, files, parsed, fileMaterial, rawFiles, layoutRoot }) {
   const runtime = detectRuntime(files, parsed, layoutRoot);
   const source = "nanobot-class";
   // PORCH-249 (the migration composition): the workspace's skill material

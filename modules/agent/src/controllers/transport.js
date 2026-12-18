@@ -25,6 +25,9 @@ const STATUS_BY_CODE = {
   E_MIGRATION_ALREADY_MIGRATED: 409,
   E_MIGRATION_NOT_CONFIGURED: 503,
   E_MIGRATION_FAILED: 500,
+  // PORCH-258: the migration view's read seam — a migration id that is no
+  // row of this member resolves to nothing (a 404, never 200).
+  E_MIGRATION_NOT_FOUND: 404,
   // PORCH-162: the member-agent entity vocabulary.
   E_AGENT_EXISTS: 409,
   // PORCH-165: the member conversation vocabulary — the conversation opens

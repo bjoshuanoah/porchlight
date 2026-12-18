@@ -80,6 +80,9 @@ export function createAgentRouter({ governance, member }) {
   // Owner roster: one projection plus per-agent rename and zip migration.
   // Every write stays owner-gated in the controller/service.
   router.get("/roster", governance.rosterList);
+  // PORCH-258: the migration view's read seam — the member's migration rows
+  // with their detail records, opened from the roster row's migration state.
+  router.get("/roster/:memberId/migrations/:id", governance.migrationView);
   router.put("/roster/:memberId/name", governance.renameRosterAgent);
   router.post("/roster/:memberId/migrate", governance.migrateRosterAgent);
 
