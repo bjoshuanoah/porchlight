@@ -20,6 +20,15 @@
  * The tools return plain-language read-backs; the conversation notice is
  * the agent's own composed answer that follows the tool result (the loop
  * re-enters the read-back as context).
+ *
+ * PORCH-257 (bug, filed Dec 17, 2026): the addressing path was broken —
+ * todo_create returned no machine id, no read path exposed ids, and the
+ * refusal copy claimed ids "ride the standing context block" when the
+ * injected block carried none, so every todo_update was refused and the
+ * backbone could only grow. Now the create result carries the machine
+ * todoId beside its confirmation, todo_list reads every id of record
+ * (title, status, scope), and the todo refusal copy points at that read
+ * path honestly; a refused update lands its audit row.
  */
 
 const TODO_SCOPE_ENUM = ["turn", "session", "cross-session"];
@@ -33,7 +42,8 @@ const TODO_CREATE_TOOL = Object.freeze({
     "“I'll be watching xyz and let you know if something has changed”). Choose the scope PER ITEM: " +
     "'cross-session' rides your standing context into every later conversation and survives restarts; " +
     "'session' lives with the conversation it was made in; 'turn'-scoped items never become records — keep those " +
-    "in your working notes (the notes tool) instead. Announce what you are watching in the conversation.",
+    "in your working notes (the notes tool) instead. The tool result carries the new todo's machine todoId " +
+    "(todo_list reads the ids of everything on your backbone). Announce what you are watching in the conversation.",
   parameters: {
     type: "object",
     properties: {
@@ -45,6 +55,19 @@ const TODO_CREATE_TOOL = Object.freeze({
   },
 });
 
+const TODO_LIST_TOOL = Object.freeze({
+  name: "todo_list",
+  description:
+    "READ your own backbone todos — the addressing truth source. Every todo returns with its machine todoId " +
+    "beside its title, status, and scope, whatever its status (open, done, dropped). Call this before any " +
+    "todo_update: address only real ids of record, never one you guessed.",
+  parameters: {
+    type: "object",
+    properties: {},
+    required: [],
+  },
+});
+
 const TODO_UPDATE_TOOL = Object.freeze({
   name: "todo_update",
   description:
@@ -53,7 +76,7 @@ const TODO_UPDATE_TOOL = Object.freeze({
   parameters: {
     type: "object",
     properties: {
-      todoId: { type: "string", description: "The todo's id, as your records returned it." },
+      todoId: { type: "string", description: "The todo's machine id of record — take it from todo_list (or a todo_create result); a guessed id is refused. Your records are the only ones reachable." },
       title: { type: "string", description: "A new title for the todo, when editing one." },
       status: { type: "string", enum: TODO_STATUS_ENUM, description: "Set to done or dropped to close it; open re-opens." },
       goalRef: { type: "string", description: "Link or unlink (empty string) a goal of record." },
@@ -127,7 +150,11 @@ export function createBackboneTools({ backbone }) {
   if (!backbone || typeof backbone.createTodo !== "function") {
     throw new TypeError("createBackboneTools: the BackboneService is required");
   }
-  const notFound = (what) => new Error(`No ${what} of that id is on your backbone — the ids ride the standing context block and your own records.`);
+  // PORCH-257 (ac-4): the todo refusal names the real read path —
+  // todo_list returns the ids of record (todo_create echoes each new one),
+  // so the copy claims nothing it does not back.
+  const todoNotFound = () => new Error("No todo of that id is on your backbone — call todo_list for the real ids of record (todo_create echoes each new id too); never guess an id.");
+  const goalNotFound = (what) => new Error(`No ${what} of that id is on your backbone — the ids ride the standing context block and your own records.`);
   return [
     {
       ...TODO_CREATE_TOOL,
@@ -139,7 +166,33 @@ export function createBackboneTools({ backbone }) {
           scope,
           ...(goalRef ? { goalRef: String(goalRef) } : {}),
         });
-        return `Todo recorded: “${record.title}” (${record.scope}, open). It rides your standing context from this turn and every later one its scope covers.`;
+        // PORCH-257 (ac-1): the machine todoId rides the result beside the
+        // human-readable confirmation — the agent can address this exact
+        // todo by id in the same session.
+        return {
+          ok: true,
+          todoId: record.id,
+          confirmation:
+            `Todo recorded: “${record.title}” (${record.scope}, open). It rides your standing context from this turn and every later one its scope covers.` +
+            " Address it by its todoId when you update or close it; todo_list reads the ids of everything on your backbone.",
+        };
+      },
+    },
+    {
+      ...TODO_LIST_TOOL,
+      run: async (_args, authority) => {
+        const todos = await backbone.listTodos({ memberId: authority.memberId });
+        // PORCH-257 (ac-2): the read path exposes each real todoId beside
+        // its title, status, and scope — addressing never depends on a
+        // guessed id. No inventable rows: the empty backbone says so.
+        if (todos.length === 0) {
+          return { ok: true, count: 0, todoId: null, summary: "Your backbone has no todos on record — todo_create adds one when you start watching something." };
+        }
+        return {
+          ok: true,
+          count: todos.length,
+          todos: todos.map((t) => ({ todoId: t.id, title: t.title, status: t.status, scope: t.scope, ...(t.goalRef ? { goalRef: t.goalRef } : {}) })),
+        };
       },
     },
     {
@@ -152,7 +205,7 @@ export function createBackboneTools({ backbone }) {
           ...(status !== undefined ? { status } : {}),
           ...(goalRef !== undefined ? { goalRef } : {}),
         });
-        if (!record) throw notFound("todo");
+        if (!record) throw todoNotFound();
         return `Todo updated: “${record.title}” is now ${record.status}${record.status === "open" ? " and rides your standing context again" : " and stopped riding it"}.`;
       },
     },
@@ -174,7 +227,7 @@ export function createBackboneTools({ backbone }) {
       ...GOAL_ACHIEVE_TOOL,
       run: async ({ goalId, evidenceOfRecord }, authority) => {
         const record = await backbone.achieveGoal({ memberId: authority.memberId, goalId, evidenceOfRecord });
-        if (!record) throw notFound("goal");
+        if (!record) throw goalNotFound("goal");
         return `Goal “${record.objective}” is achieved of record. It stopped riding your standing context; its evidence stays with the record. Announce this in the conversation.`;
       },
     },
@@ -182,7 +235,7 @@ export function createBackboneTools({ backbone }) {
       ...GOAL_ABANDON_TOOL,
       run: async ({ goalId }, authority) => {
         const record = await backbone.abandonGoal({ memberId: authority.memberId, goalId });
-        if (!record) throw notFound("goal");
+        if (!record) throw goalNotFound("goal");
         return `Goal “${record.objective}” is abandoned and no longer rides your standing context; its record stands in the audit trail. Acknowledge this in the conversation.`;
       },
     },

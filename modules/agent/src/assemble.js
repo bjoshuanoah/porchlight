@@ -476,8 +476,9 @@ export function assembleAgentModule(store, options = {}) {
   for (const impl of createPersonalityTools({ personality: () => memberPersonality, emit: options.conversationEmit ?? null })) {
     sharedRegistry.register(impl);
   }
-  // PORCH-205 (pair 10): the backbone tool family — todo_create,
-  // todo_update, goal_propose, goal_achieve, goal_abandon ride the registry
+  // PORCH-205 (pair 10) / PORCH-257: the backbone tool family — todo_create,
+  // todo_list (the id read path of record), todo_update, goal_propose,
+  // goal_achieve, goal_abandon ride the registry
   // verbatim (the agent's own records: always-declared core tooling, never
   // owner-gated, never egress-class; every mutation audited with the agent
   // attribution beneath the acting member's identity).

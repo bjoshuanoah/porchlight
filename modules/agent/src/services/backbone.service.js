@@ -146,7 +146,19 @@ export class BackboneService {
   async updateTodo({ memberId, todoId, title = null, status = null, goalRef = undefined }) {
     const agent = await this.#agentOf(memberId);
     const existing = await this.todos.findOne({ memberId, agentId: agent._id, _id: String(todoId ?? "") });
-    if (!existing) return null;
+    if (!existing) {
+      // PORCH-257 (ac-4): a refused update is an action on the backbone and
+      // lands its audit row like every mutation — who, what id was probed,
+      // refused. The lookup leads with memberId+agentId (the delegation
+      // law): a foreign member's record is simply never reachable.
+      await this.audit.record({
+        type: "backbone.todo.update-refused",
+        actorIdentityRef: memberId,
+        detail: { agentId: agent._id, todoId: String(todoId ?? "") },
+        outcome: "refused",
+      });
+      return null;
+    }
     const $set = { updatedAt: this.now() };
     if (typeof title === "string" && title.trim()) $set.title = this.#text(title, "todo title");
     if (status !== null && status !== undefined) {
@@ -165,6 +177,21 @@ export class BackboneService {
       outcome: "recorded",
     });
     return projectionOf(updated);
+  }
+
+  /**
+   * PORCH-257 (ac-2): the todo read path of record — every stored todo of
+   * the acting member's agent, any status, each carrying its machine id.
+   * The addressing truth source: an agent never needs a guessed id while
+   * this exists (todo_create echoes its id too). Nothing is invented:
+   * only the member's own stored records return, projections like the
+   * other read-backs.
+   * @returns {Promise<object[]>} the stored record projections, oldest first
+   */
+  async listTodos({ memberId }) {
+    const agent = await this.#agentOf(memberId);
+    const rows = await this.todos.find({ memberId, agentId: agent._id });
+    return rows.sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0)).map(projectionOf);
   }
 
   /**

@@ -373,3 +373,125 @@ test("parseGoalDirective derives objective, condition, and scope from the member
 test("the backbone tool family is exactly the five registry tools of record", async () => {
   assert.deepEqual([...BACKBONE_TOOL_NAMES], ["todo_create", "todo_update", "goal_propose", "goal_achieve", "goal_abandon"]);
 });
+
+/* ---- PORCH-257: the todo addressing path (create echoes ids, the list read tool, an end-to-end close, the honest refusal) ---- */
+
+test("PORCH-257 ac-1: todo_create carries the machine todoId beside its confirmation, and the agent addresses that exact todo in the same conversation", async () => {
+  const hub = makeBackboneHub();
+  await ready(hub);
+  await hub.mod.memberAgentService.create({ actorDid: MEMBER, name: "Luna" });
+  const { conversation } = await hub.mod.conversationService.createConversation(MEMBER);
+
+  hub.script.push({ text: "", toolCalls: [{ name: "todo_create", args: { title: "water the porch plants", scope: "cross-session" } }] }, { text: "On it — watching the plants.", toolCalls: [] });
+  const created = await hub.mod.conversationService.send({ did: MEMBER, text: "watch the porch plants for me", session: conversation.id });
+  const createOutcome = toolEntriesOf(created).find((o) => o.ok && o.result?.todoId);
+  assert.ok(createOutcome, "the create result carries a machine todoId");
+  assert.match(createOutcome.result.confirmation, /Todo recorded: “water the porch plants”/, "the human-readable confirmation rides beside the id");
+  assert.equal(createOutcome.result.ok, true);
+  const todoId = createOutcome.result.todoId;
+  assert.match(todoId, /^bbtodo_/, "the id is the record's machine id of record");
+
+  // The agent addresses THAT exact id in the same conversation.
+  hub.script.push({ text: "", toolCalls: [{ name: "todo_update", args: { todoId, title: "water the porch plants twice a day" } }] }, { text: "Noted — twice a day now.", toolCalls: [] });
+  const updated = await hub.mod.conversationService.send({ did: MEMBER, text: "make it twice a day", session: conversation.id });
+  const updateOutcome = toolEntriesOf(updated).find((o) => o.ok);
+  assert.ok(updateOutcome, "the update with the echoed id executed (the addressing path works)");
+  assert.equal((await hub.store.collection("agent_todos").findOne({ _id: todoId })).title, "water the porch plants twice a day");
+});
+
+test("PORCH-257 ac-2: todo_list exposes every real todoId beside its title/status/scope; guessed ids stay refused", async () => {
+  const hub = makeBackboneHub();
+  await ready(hub);
+  await hub.mod.memberAgentService.create({ actorDid: MEMBER, name: "Luna" });
+  const open = await hub.mod.backboneService.createTodo({ memberId: MEMBER, title: "water the porch plants", scope: "cross-session" });
+  const closed = await hub.mod.backboneService.createTodo({ memberId: MEMBER, title: "return the ladder", scope: "cross-session" });
+  await hub.mod.backboneService.updateTodo({ memberId: MEMBER, todoId: closed.id, status: "dropped" });
+
+  hub.script.push({ text: "", toolCalls: [{ name: "todo_list", args: {} }] }, { text: "Here is my backbone.", toolCalls: [] });
+  const settled = await hub.mod.conversationService.send({ did: MEMBER, text: "what's on your list?" });
+  const listOutcome = toolEntriesOf(settled).find((o) => o.ok && o.result?.todos);
+  assert.ok(listOutcome, "the read path executed through the real registry");
+  const byId = Object.fromEntries(listOutcome.result.todos.map((t) => [t.todoId, t]));
+  assert.deepEqual({ todoId: byId[open.id].todoId, title: byId[open.id].title, status: byId[open.id].status, scope: byId[open.id].scope }, { todoId: open.id, title: "water the porch plants", status: "open", scope: "cross-session" }, "the real id rides beside title, status, and scope");
+  assert.equal(byId[closed.id].status, "dropped", "closed items stay readable (addressable) on the read path");
+  assert.equal(listOutcome.result.count, 2);
+
+  // The probed invented set stays refused — nothing addresses by guess.
+  // Driven through the registry execute seam directly (the exact call the
+  // loop makes) so the refusal proof is deterministic per probed id.
+  const authority = { memberId: MEMBER, scopes: [] };
+  for (const invented of ["1", "2", "3", "7", "garden-watch"]) {
+    await assert.rejects(
+      () => hub.mod.toolRegistry.execute("todo_update", { todoId: invented, status: "done" }, authority),
+      (err) => err.message.startsWith("No todo of that id is on your backbone"),
+      `the invented id ${invented} refused`,
+    );
+    assert.ok((await hub.store.collection("agent_todos").find({ status: "open" })).length === 1, "the open record was never touched by a guess");
+  }
+});
+
+test("PORCH-257 ac-3: todo_update with a real id runs open → done end to end — record, audit row, and the block refresh drop the closed item", async () => {
+  const hub = makeBackboneHub();
+  await ready(hub);
+  await hub.mod.memberAgentService.create({ actorDid: MEMBER, name: "Luna" });
+  const record = await hub.mod.backboneService.createTodo({ memberId: MEMBER, title: "water the porch plants", scope: "cross-session" });
+  assert.ok((await hub.mod.backboneService.standingNotes({ memberId: MEMBER })).some((line) => line.includes("water the porch plants")), "the open item rides the standing injection first");
+
+  hub.script.push({ text: "", toolCalls: [{ name: "todo_update", args: { todoId: record.id, status: "done" } }] }, { text: "Done — the plants are watered.", toolCalls: [] });
+  const settled = await hub.mod.conversationService.send({ did: MEMBER, text: "the plants are watered, close it out" });
+  assert.ok(settled.toolsUsed.includes("todo_update"));
+  const closed = await hub.store.collection("agent_todos").findOne({ _id: record.id });
+  assert.equal(closed.status, "done", "the status transition ran per the record shape of record");
+
+  const audit = await hub.mod.auditService.list({ limit: 10 });
+  const row = audit.rows.find((r) => r.type === "backbone.todo.update" && r.detail.todoId === record.id);
+  assert.ok(row, "the close landed its audit row");
+  assert.equal(row.actorIdentityRef, MEMBER);
+  assert.equal(row.detail.status, "done");
+  assert.equal(row.outcome, "recorded");
+  const readBack = toolEntriesOf(settled).find((o) => o.ok);
+  assert.match(readBack?.result ?? "", /is now done.*stopped riding/, "the confirmation lands in plain language");
+  assert.ok(!readBack?.result?.toString().includes("standing"), "sanity on the plain-language read-back");
+
+  // Same-turn invalidation: the loop's next round assembles without the closed todo.
+  assert.ok(systemOf(hub.calls[0]).includes("water the porch plants"), "the pre-mutation round carried the open todo");
+  assert.ok(!systemOf(hub.calls[1]).includes("water the porch plants"), "the block refreshed in-turn — the closed item stopped riding");
+  assert.ok(!(await hub.mod.backboneService.standingNotes({ memberId: MEMBER })).some((line) => line.includes("water the porch plants")), "the closed item stopped riding the open-todos standing-context injection");
+
+  // The dropped transition closes the same way.
+  const other = await hub.mod.backboneService.createTodo({ memberId: MEMBER, title: "return the ladder", scope: "cross-session" });
+  await hub.mod.backboneService.updateTodo({ memberId: MEMBER, todoId: other.id, status: "dropped" });
+  assert.equal((await hub.store.collection("agent_todos").findOne({ _id: other.id })).status, "dropped", "open → dropped is the other of the two close transitions");
+});
+
+test("PORCH-257 ac-4: the refusal stays plain-language, member-scoped, audited, and claims no standing-context ids", async () => {
+  const hub = makeBackboneHub();
+  await ready(hub);
+  await hub.mod.memberAgentService.create({ actorDid: MEMBER, name: "Luna" });
+  await hub.mod.memberAgentService.create({ actorDid: OTHER, name: "Rex" });
+  const theirs = await hub.mod.backboneService.createTodo({ memberId: OTHER, title: "other member's todo", scope: "cross-session" });
+
+  // Both refusals run through the registry execute seam directly (the exact
+  // call the loop makes) so the copy, scoping, and audit proof is
+  // deterministic per probed id.
+  const authority = { memberId: MEMBER, scopes: [] };
+
+  const refusal = await hub.mod.toolRegistry.execute("todo_update", { todoId: "1", status: "done" }, authority).catch((err) => err);
+  const copy = String(refusal.message ?? refusal);
+  assert.ok(refusal instanceof Error, "the refusal throws as the tool error");
+  assert.ok(copy.startsWith("No todo of that id is on your backbone"), "the refusal stays plain language");
+  assert.ok(copy.includes("todo_list"), "the copy points at the real read path");
+  assert.ok(!copy.includes("standing context"), "the copy never claims ids exist in standing context");
+
+  assert.equal((await hub.store.collection("agent_todos").findOne({ _id: theirs.id })).status, "open", "never another member's record (delegation law)");
+  const foreignRefusal = await hub.mod.toolRegistry.execute("todo_update", { todoId: theirs.id, status: "done" }, authority).catch((err) => err);
+  const foreignCopy = String(foreignRefusal.message ?? foreignRefusal);
+  assert.ok(foreignCopy.startsWith("No todo of that id is on your backbone"), "a foreign id refuses exactly like a guessed one — never another member's record");
+  assert.equal((await hub.store.collection("agent_todos").findOne({ _id: theirs.id })).status, "open");
+
+  const audit = await hub.mod.auditService.list({ limit: 10 });
+  const rows = audit.rows.filter((r) => r.type === "backbone.todo.update-refused");
+  assert.ok(rows.length === 2, "each refused update landed its audit row");
+  assert.ok(rows.every((r) => r.actorIdentityRef === MEMBER && r.outcome === "refused" && r.detail.todoId), "the refusal rows name the acting member, the probed id, and the refused outcome");
+  assert.ok(rows.some((r) => r.detail.todoId === "1") && rows.some((r) => r.detail.todoId === theirs.id), "both probed ids are on the refusal trail");
+});
