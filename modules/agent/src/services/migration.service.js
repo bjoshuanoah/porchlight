@@ -409,9 +409,17 @@ export class MigrationService {
    *     the assembly's seam — zero new credentials: the pass rides the
    *     member's assigned profile, never a provider key of its own).
    *   now?: () => string,
+   *   report?: ((actorDid: string, envelope: object) => void) | null,
+   *     PORCH-264: the import's own live stage reporting (the migration
+   *     wizard's phase states). One envelope per real stage transition,
+   *     best-effort — an unreachable fan-out never disturbs the import.
+   *     The FIRST argument is the ACTOR's did (the owner wizard's routing
+   *     key); the subject member rides the envelope's memberId (a routing
+   *     key, read to filter — never rendered). Absent → no reporting, the
+   *     import runs exactly as before (no second path, nothing invented).
    * }} deps
    */
-  constructor({ backend, migrations, audit, workspace = null, agents = null, skills = null, personality = null, resolution = null, inference = null, now = defaultNow }) {
+  constructor({ backend, migrations, audit, workspace = null, agents = null, skills = null, personality = null, resolution = null, inference = null, report = null, now = defaultNow }) {
     this.backend = backend ?? null;
     this.migrations = migrations;
     this.audit = audit;
@@ -421,7 +429,24 @@ export class MigrationService {
     this.personality = typeof personality === "function" ? personality : null;
     this.resolution = resolution ?? null;
     this.inference = typeof inference === "function" ? inference : null;
+    this.report = typeof report === "function" ? report : null;
     this.now = now;
+  }
+
+  /**
+   * The import's own stage-report envelope of record (PORCH-264). The
+   * closed vocabulary: { type: "migration.stage", memberId, phase, state,
+   * at, code?, reason?, detail? }. Best-effort throughout: a delivery
+   * failure never disturbs the import and never lands anywhere.
+   */
+  #stageReport(actorDid, envelope) {
+    if (!this.report) return;
+    try {
+      this.report(actorDid, { type: "migration.stage", ...envelope, at: this.now() });
+    } catch {
+      // transport-local delivery failure; the import and its audit rows
+      // are the record, the wire is the courtesy.
+    }
   }
   async stateFor(memberId) {
     const imported = await this.migrations.findOne({ memberId, state: "imported" });
@@ -446,11 +471,22 @@ export class MigrationService {
   /** Owner-only zip entry point. The bytes are parsed and immediately discarded. */
   async importWorkspace({ actorDid, isAdmin, memberId, workspaceZip, fileName = "workspace.zip" } = {}) {
     await requireAdmin({ actorDid, isAdmin, audit: this.audit, action: "member-migration" });
+    // The wizard's upload-and-detect phase (PORCH-264): the zip's parse and
+    // the source-runtime detection are the ingestion head's own stages; the
+    // import reports them AS they run, never from a side path.
+    this.#stageReport(actorDid, { memberId: memberId ?? null, phase: "upload-and-detect", state: "started" });
     let artifact;
     try {
       artifact = ingestWorkspaceZip(workspaceZip, { memberId, fileName });
     } catch (error) {
       const reason = String(error?.message ?? error);
+      this.#stageReport(actorDid, {
+        memberId: memberId ?? null,
+        phase: "upload-and-detect",
+        state: "failed",
+        code: "E_MIGRATION_REJECTED",
+        reason,
+      });
       if (typeof memberId === "string" && MEMBER_ID.test(memberId)) {
         await this.migrations.insertOne({
           _id: `agmig_${crypto.randomUUID()}`,
@@ -479,6 +515,20 @@ export class MigrationService {
       });
       return fail("E_MIGRATION_REJECTED", reason, { memberId: memberId ?? null });
     }
+    // The detection verdict of record rides the wizard's phase states
+    // (PORCH-264): the runtime named the row and what detection actually
+    // found, in the import's own reporting — invented totals never ride.
+    this.#stageReport(actorDid, {
+      memberId,
+      phase: "upload-and-detect",
+      state: "complete",
+      detail: {
+        sourceRuntime: artifact.sourceRuntime ?? artifact.source ?? null,
+        sessionsFound: Array.isArray(artifact.sessions) ? artifact.sessions.length : 0,
+        entries: Array.isArray(artifact.memory?.entries) ? artifact.memory.entries.length : 0,
+        topics: Array.isArray(artifact.topics) ? artifact.topics.length : 0,
+      },
+    });
     return this.importOne({ actorDid, isAdmin, export: artifact });
   }
 
@@ -497,13 +547,17 @@ export class MigrationService {
   async importOne({ actorDid, isAdmin, export: artifact } = {}) {
     await requireAdmin({ actorDid, isAdmin, audit: this.audit, action: "member-migration" });
     if (!this.backend) {
-      return fail("E_MIGRATION_NOT_CONFIGURED", "Member migration is not configured on this hub yet — no member storage backend is wired. Nothing was imported.");
+      const notice = "Member migration is not configured on this hub yet — no member storage backend is wired. Nothing was imported.";
+      this.#stageReport(actorDid, { memberId: artifact?.memberId ?? null, phase: "map", state: "failed", code: "E_MIGRATION_NOT_CONFIGURED", reason: notice });
+      return fail("E_MIGRATION_NOT_CONFIGURED", notice);
     }
     // The workspace file material is a landing prerequisite (PORCH-190):
     // the workspace is the landing home of record, and a member cannot
     // migrate file material where no workspace exists.
     if ((artifact?.files ?? []).length > 0 && !this.workspace) {
-      return fail("E_MIGRATION_NOT_CONFIGURED", "This export carries workspace file material, but the hub's workspace storage is not configured yet — nothing was imported, and the migration stays retryable once workspace storage lands.");
+      const notice = "This export carries workspace file material, but the hub's workspace storage is not configured yet — nothing was imported, and the migration stays retryable once workspace storage lands.";
+      this.#stageReport(actorDid, { memberId: artifact?.memberId ?? null, phase: "map", state: "failed", code: "E_MIGRATION_NOT_CONFIGURED", reason: notice });
+      return fail("E_MIGRATION_NOT_CONFIGURED", notice);
     }
 
     // The explicit per-member failed state (ac-3), even for artifacts the
@@ -515,6 +569,7 @@ export class MigrationService {
       shape = validateExport(artifact);
     } catch (error) {
       const reason = String(error?.message ?? error);
+      this.#stageReport(actorDid, { memberId: artifact?.memberId ?? null, phase: "map", state: "failed", code: "E_MIGRATION_REJECTED", reason });
       if (error?.code === "E_MIGRATION_REJECTED" && typeof artifact?.memberId === "string" && MEMBER_ID.test(artifact.memberId)) {
         await this.migrations.insertOne({
           _id: `agmig_${crypto.randomUUID()}`,
@@ -541,12 +596,18 @@ export class MigrationService {
 
     const prior = await this.migrations.findOne({ memberId: shape.memberId, state: "imported" });
     if (prior) {
+      const refusal = `Member ${shape.memberId} already migrated on ${prior.at} (export ${prior.exportId}) — imports are one-time per-member actions, and one-time artifacts cannot re-migrate them.`;
+      this.#stageReport(actorDid, { memberId: shape.memberId, phase: "map", state: "failed", code: "E_MIGRATION_ALREADY_MIGRATED", reason: refusal });
       return fail(
         "E_MIGRATION_ALREADY_MIGRATED",
-        `Member ${shape.memberId} already migrated on ${prior.at} (export ${prior.exportId}) — imports are one-time per-member actions, and one-time artifacts cannot re-migrate them.`,
+        refusal,
         { memberId: shape.memberId },
       );
     }
+
+    // The wizard's map phase (PORCH-264): session mapping is the ingestion
+    // head's own stage; the import reports it AS it runs.
+    this.#stageReport(actorDid, { memberId: shape.memberId, phase: "map", state: "started" });
 
     // The rollback baseline: the set of keys that already exist in THIS
     // member's namespace before the import touches anything. A failed
@@ -575,6 +636,9 @@ export class MigrationService {
     /** PORCH-249: the conversion's landing state — the mid-failure rollback restores from it. */
     let compositionState = null;
     let composition = null;
+    // The wizard's phase the run currently rides (PORCH-264): every stage
+    // event carries it, so a failure renders in-phase, never phaseless.
+    let reportedPhase = "map";
     let stage = "writing the member's topics";
     try {
       // Session mapping is explicit: one source session becomes the member's
@@ -583,6 +647,24 @@ export class MigrationService {
         const row = await sessions.create({ id: sourceSession.id, label: sourceSession.label });
         plan.push({ store: stores.sessions, key: `session:${row.id}`, value: row });
       }
+      // The map phase's honest completion — what mapping actually produced,
+      // never an invented total (nothing renders as success where nothing
+      // happened, PORCH-264).
+      this.#stageReport(actorDid, {
+        memberId: shape.memberId,
+        phase: "map",
+        state: "complete",
+        detail: {
+          sessionsMapped: shape.sessions.length,
+          singleSessionToMain: shape.sessions.length === 1,
+        },
+      });
+      // The analyze-and-land phase (PORCH-264): the topic and drift
+      // analysis (the artifact's landed topic rows: titles, summaries, and
+      // drift boundaries) ride the landing write — the phase reports AS
+      // the landing runs, through its own stages.
+      reportedPhase = "analyze-and-land";
+      this.#stageReport(actorDid, { memberId: shape.memberId, phase: "analyze-and-land", state: "started" });
       // Topics are landed before entries, then receive the imported title and
       // summary so the first member open is organized, not an undifferentiated blob.
       const topicByName = new Map(shape.topics.map((topic) => [topic.name, topic]));
@@ -712,6 +794,16 @@ export class MigrationService {
       await this.#compositionReadBack(shape.memberId, composition, shape.skills ?? []);
     } catch (error) {
       const rollback = await this.#rollbackTo(shape.memberId, baseline);
+      // The wizard's in-phase failure of record (PORCH-264): the phase the
+      // run rode when it stopped, with the plain reason — the wizard's
+      // class-by-class resolution copy renders from it, never invented.
+      this.#stageReport(actorDid, {
+        memberId: shape.memberId,
+        phase: reportedPhase,
+        state: "failed",
+        code: "E_MIGRATION_FAILED",
+        reason: String(error?.message ?? error),
+      });
       // PORCH-190: the landing's file half rolls back through the SAME
       // jailed seam (each delete is its own audited row) — nothing half-
       // landed, nothing half-landed outside the member root.
@@ -858,6 +950,23 @@ export class MigrationService {
       actorIdentityRef: actorDid ?? null,
       detail: { memberId: shape.memberId, exportId: shape.exportId, counts },
       outcome: "recorded",
+    });
+    // The analyze-and-land phase's honest completion (PORCH-264): the
+    // landed counts, exactly what the row carries — never an invented
+    // progress line, never a success where nothing happened.
+    this.#stageReport(actorDid, {
+      memberId: shape.memberId,
+      phase: "analyze-and-land",
+      state: "complete",
+      detail: {
+        sessions: counts.sessions ?? 0,
+        topics: counts.topics ?? 0,
+        topicsTitled: detail.landing.topics.titled,
+        topicsSummarized: detail.landing.topics.summarized,
+        entries: counts.entries ?? 0,
+        skills: counts.skills ?? 0,
+        machinery: { ...detail.landing.machinery },
+      },
     });
 
     return {

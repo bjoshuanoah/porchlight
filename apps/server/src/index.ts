@@ -106,8 +106,8 @@ export async function bootServer(): Promise<BootResult> {
   // conversation channels, the jobs event channels, and the workspace
   // change channels share the SAME socket endpoint.
   // Attaches when any surface exists.
-  const io = app.realtime || app.agentChat || app.jobsChat || app.workspaceChat
-    ? attachRealtimeGateway(httpServer, { realtime: app.realtime, agentChat: app.agentChat, jobsChat: app.jobsChat ?? null, workspaceChat: app.workspaceChat ?? null })
+  const io = app.realtime || app.agentChat || app.jobsChat || app.workspaceChat || app.rosterChat
+    ? attachRealtimeGateway(httpServer, { realtime: app.realtime, agentChat: app.agentChat, jobsChat: app.jobsChat ?? null, workspaceChat: app.workspaceChat ?? null, rosterChat: app.rosterChat ?? null })
     : null;
   return {
     app,

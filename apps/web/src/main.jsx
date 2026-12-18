@@ -43,6 +43,9 @@ import { openConversationStream } from "./agent-chat.js";
 // subscribe through the actions seam, never open sockets).
 import { openJobsStream } from "./agent-jobs-stream.js";
 import { openWorkspaceStream } from "./agent-workspace-stream.js";
+// PORCH-264: the migration wizard's stage envelopes ride the roster stream
+// (one app-scope socket; the wizard subscribes through the actions seam).
+import { openRosterStream } from "./agent-roster-stream.js";
 // PORCH-102: the bounded freshness-note auto-recovery driver — the
 // beyond-window catch-up re-serves fresh over REST by itself, event-driven
 // on reconnect, bounded retries with exponential backoff, never a cadence.
@@ -296,8 +299,12 @@ function App() {
   // no view opens sockets, late subscribers get the last fact).
   const jobsRegistryRef = useRef({ listeners: new Set(), state: null });
   const workspaceRegistryRef = useRef({ listeners: new Set(), state: null });
+  // PORCH-264: the migration wizard's stage envelopes ride ONE app-scope
+  // roster stream (the same no-view-opens-a-socket law).
+  const rosterRegistryRef = useRef({ listeners: new Set(), state: null });
   const jobsStreamRef = useRef(null);
   const workspaceStreamRef = useRef(null);
+  const rosterStreamRef = useRef(null);
   // The nav label's name of record: the member agent's own name once read
   // (the pane reports creations live), the plain "Agent" fallback before.
   const [agentNavName, setAgentNavName] = useState(null);
@@ -1006,11 +1013,14 @@ function App() {
   useEffect(() => {
     const jobsRegistry = jobsRegistryRef.current;
     const workspaceRegistry = workspaceRegistryRef.current;
+    const rosterRegistry = rosterRegistryRef.current;
     if (!identity?.id || membershipEnded || signedOut.current) {
       jobsRegistry.state = null;
       jobsStreamRef.current = null;
       workspaceRegistry.state = null;
       workspaceStreamRef.current = null;
+      rosterRegistry.state = null;
+      rosterStreamRef.current = null;
       return undefined;
     }
     const streamOrigin = active?.url ? new URL(active.url).origin : origin;
@@ -1046,11 +1056,28 @@ function App() {
     });
     jobsStreamRef.current = jobs;
     workspaceStreamRef.current = workspace;
+    // PORCH-264: the roster stream (the migration wizard's stage envelopes)
+    // rides the SAME app-scope discipline as the jobs/workspace streams.
+    const roster = openRosterStream({
+      url: streamOrigin,
+      identityToken: active?.identityToken ?? null,
+      getAuth: readAuth,
+      onEvent: (envelope) => {
+        for (const listener of rosterRegistry.listeners) listener.onEvent?.(envelope);
+      },
+      onState: (state) => {
+        rosterRegistry.state = state;
+        for (const listener of rosterRegistry.listeners) listener.onState?.(state);
+      },
+    });
+    rosterStreamRef.current = roster;
     return () => {
       jobs.close();
       if (jobsStreamRef.current === jobs) jobsStreamRef.current = null;
       workspace.close();
       if (workspaceStreamRef.current === workspace) workspaceStreamRef.current = null;
+      roster.close();
+      if (rosterStreamRef.current === roster) rosterStreamRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the streams ride the open identity's hub, not the snapshot objects
   }, [identity?.id, membershipEnded]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -2150,6 +2177,14 @@ function App() {
     // change envelopes fan to the surface; no view opens a socket.
     subscribeWorkspace: (listener) => {
       const registry = workspaceRegistryRef.current;
+      registry.listeners.add(listener);
+      if (registry.state) listener.onState?.(registry.state);
+      return () => registry.listeners.delete(listener);
+    },
+    // PORCH-264: the migration wizard's live seam — the roster stream's
+    // migration.stage envelopes fan to the wizard; no view opens a socket.
+    subscribeRoster: (listener) => {
+      const registry = rosterRegistryRef.current;
       registry.listeners.add(listener);
       if (registry.state) listener.onState?.(registry.state);
       return () => registry.listeners.delete(listener);

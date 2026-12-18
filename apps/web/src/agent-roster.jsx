@@ -88,9 +88,13 @@ export function OwnerAgentRoster({ rows = [], profiles = [], error = "", migrati
                 </Select>
               </FormControl>
               <Button variant="contained" disabled={busy || !profileId || !row.agentId} onClick={() => onAssign(row, profileId)}>Assign profile</Button>
-              <Button component="label" variant="outlined" disabled={busy || !row.agentId}>
+              <Button variant="outlined" disabled={busy || !row.agentId || typeof onMigrate !== "function"} onClick={() => onMigrate(row)} data-testid="migrate-open">
+                {/* PORCH-264: the wizard is the migrate action's front door —
+                    the staged walk of the ONE existing import run. The
+                    direct zip pick still rides the migration view's retry
+                    affordance, and the row's migration state still opens
+                    the view. */}
                 {row.migrationState?.state === "failed" ? "Retry migration" : "Migrate workspace"}
-                <input hidden type="file" accept=".zip,application/zip" onChange={(event) => { const file = event.target.files?.[0]; if (file) void onMigrate(row, file); event.target.value = ""; }} />
               </Button>
             </Stack>
           </Box>

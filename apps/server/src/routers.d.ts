@@ -1016,6 +1016,8 @@ declare module "@porchlight/agent" {
       workspaceRoot?: string | null;
       /** PORCH-202: the workspace live fan-out seam (the hub's workspace channel registry); one change envelope per jailed write/delete. */
       workspaceEmit?: (memberId: string, event: object) => void;
+      /** PORCH-264: the migration's own stage-report seam (the hub's roster channel registry); the routing key is the ACTOR's did — the owner wizard's channel — and the subject member rides the envelope's memberId. */
+      migrationEmit?: (actorDid: string, event: object) => void;
       /** PORCH-191: the hub state root the tooldeps manifest of record loads from (the reader's engine state). */
       toolDepsRoot?: string | null;
       /** PORCH-191: the reader's engine launch seam (tests inject their own browser). */

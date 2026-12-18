@@ -53,6 +53,8 @@ export interface ExpressWithRealtime extends Express {
   jobsChat?: JobsChatGatewayOptions;
   /** PORCH-202: the workspace change socket seam (the workspace:subscribe family) when the hub serves the agent workspace. */
   workspaceChat?: WorkspaceChatGatewayOptions;
+  /** PORCH-264: the migration wizard's stage-report socket seam (the roster:subscribe family) when the hub serves the agent roster. */
+  rosterChat?: JobsChatGatewayOptions;
   /** PORCH-194: the in-process jobs machine of record — start()/stop() by the boot and its graceful shutdown. */
   agentJobsScheduler?: { start: () => void; stop: () => void };
   /** PORCH-206: the in-process heartbeat wake machine of record — start()/stop() by the boot and its graceful shutdown. */
@@ -239,7 +241,7 @@ export interface OgTagSet {
  * module routers so bootstrap progress is recorded without any module
  * depending on the system layer.
  */
-export function createServerRouter(options: ServerOptions): { api: Router; wellKnown: Router | null; realtime: unknown; ogTags: ((path: string) => Promise<OgTagSet | null>) | null; agentChat: AgentChatGatewayOptions | null; jobsChat: JobsChatGatewayOptions | null; workspaceChat: WorkspaceChatGatewayOptions | null; workspaceServing: Router | null; jobsScheduler: { start: () => void; stop: () => void } | null; heartbeatScheduler: { start: () => void; stop: () => void } | null; agentToolProvisionService: ExpressWithRealtime["agentToolProvisionService"]; bootTooldepsEnsure: ExpressWithRealtime["bootTooldepsEnsure"]; bootProjectWorkspaceSeed: ExpressWithRealtime["bootProjectWorkspaceSeed"] } {
+export function createServerRouter(options: ServerOptions): { api: Router; wellKnown: Router | null; realtime: unknown; ogTags: ((path: string) => Promise<OgTagSet | null>) | null; agentChat: AgentChatGatewayOptions | null; jobsChat: JobsChatGatewayOptions | null; workspaceChat: WorkspaceChatGatewayOptions | null; rosterChat: JobsChatGatewayOptions | null; workspaceServing: Router | null; jobsScheduler: { start: () => void; stop: () => void } | null; heartbeatScheduler: { start: () => void; stop: () => void } | null; agentToolProvisionService: ExpressWithRealtime["agentToolProvisionService"]; bootTooldepsEnsure: ExpressWithRealtime["bootTooldepsEnsure"]; bootProjectWorkspaceSeed: ExpressWithRealtime["bootProjectWorkspaceSeed"] } {
   const router: Router = Router();
   // PORCH-170: the assembled home module reference the front door's
   // machine-local engine connect route reads (null when home serving is off).
@@ -353,6 +355,10 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
   // channels (the subscribe verifier and the channel registry the gateway
   // registers into).
   let workspaceChat: WorkspaceChatGatewayOptions | null = null;
+  // PORCH-264: the migration wizard's socket seam — the migration stage
+  // channels (the subscribe verifier and the channel registry the agent
+  // module's migrationEmit closure fans out through).
+  let rosterChat: JobsChatGatewayOptions | null = null;
   // PORCH-194 → PORCH-201: the jobs machine of record — the jobs engine
   // the assembly fills (the ONE scheduler of record); the return exposes
   // it (the boot starts it, the graceful shutdown stops it).
@@ -1027,6 +1033,24 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       unsubscribe: (channelId: string) => workspaceChannels.unsubscribe(channelId),
       registry: workspaceChannels,
     };
+    // PORCH-264: the migration stage channels of record — the wizard
+    // family's live fan-out registry keyed by the ACTOR's did (the owner
+    // who runs the owner-gated import; only the owner's own channels
+    // receive their own runs' envelopes), the exact shape the conversation
+    // channels ride. The agent module's migrationEmit fans out through
+    // it; the gateway registers each verified roster subscription into it.
+    const rosterChannels = createMemberChannelRegistry();
+    // The socket seam (the conversation/jobs seam's verbatim shape): the
+    // subscribe verbatim-verifies the device-bound identity token; the
+    // registry unsubscribe is the disconnect cleanup of record.
+    rosterChat = {
+      subscribe: async (token: string | null) => {
+        const session = await identityAuth!.verifyAccessTokenWithDevice(token ?? "");
+        return session?.did ? { did: session.did } : null;
+      },
+      unsubscribe: (channelId: string) => rosterChannels.unsubscribe(channelId),
+      registry: rosterChannels,
+    };
     // PORCH-181: the send/stop seams reference the conversation service the
     // assemble below builds — a late-bound holder (the gateway options are
     // built before the module's services exist).
@@ -1188,6 +1212,11 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       // write/delete through the workspace channel registry (the drawer's
       // no-refresh law).
       workspaceEmit: (did: string, envelope: unknown) => workspaceChannels.fanout(did, envelope),
+      // PORCH-264: the migration's own stage reporting — one envelope per
+      // real import stage transition through the roster channel registry
+      // (the wizard's no-polling law; routing key = the ACTOR's did, so
+      // only the owner's own channels carry their own runs).
+      migrationEmit: (did: string, envelope: unknown) => rosterChannels.fanout(did, envelope),
       // PORCH-189: the managed egress path — the hub's own origins of record
       // (the local serving origin + the captured tunnel URL) ride the
       // service's hub-origin guard; the hub never reaches itself or its LAN
@@ -1462,6 +1491,10 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
     // family and the workspace channel registry) — the boot hands it to
     // the gateway beside the conversation/jobs seams.
     workspaceChat,
+    // PORCH-264: the migration wizard's socket seam (the roster:subscribe
+    // family and the migration channel registry) — the boot hands it to
+    // the gateway beside the other seams.
+    rosterChat,
     // PORCH-240: the workspace virtual directory's origin-root serving
     // family (the member-scoped html + reference serving) — mounted last
     // by the app factory.
@@ -1567,6 +1600,9 @@ export function createServer(options: ServerOptions) {
   // PORCH-202: the workspace change socket seam rides the app the same way
   // — the boot passes it to the gateway with the other seams.
   app.workspaceChat = routers.workspaceChat ?? undefined;
+  // PORCH-264: the migration wizard's socket seam rides the app the same
+  // way — the boot passes it to the gateway with the other seams.
+  app.rosterChat = routers.rosterChat ?? undefined;
   // PORCH-201: the in-process jobs engine rides the app the same way —
   // the boot calls start() after wiring (its first beat applies the
   // missed-run skip-forward on a hub resume) and the graceful shutdown
