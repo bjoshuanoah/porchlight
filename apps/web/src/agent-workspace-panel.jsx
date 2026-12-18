@@ -70,10 +70,13 @@ import DeleteOutlineOutlined from "@mui/icons-material/DeleteOutlineOutlined";
 import FolderOffOutlined from "@mui/icons-material/FolderOffOutlined";
 import {
   bytesCopy,
+  FILE_ROW_DROPPABLE,
+  destinationOf,
   expandedFoldersKeyOf,
   fileIconKindOf,
   isHtmlFamilyOf,
   loadExpandedFolders,
+  parentOf,
   saveExpandedFolders,
   treeIsEmpty,
   workspaceTreeNodes,
@@ -121,10 +124,6 @@ const WORKSPACE_DRAG_PREFIX = "workspace-move:";
  * reactions machine uses): held-and-still opens the row menu; held-and-
  * moved lifts the drag. */
 const LONG_PRESS_MS = 450;
-/** The file row's drop sentinel: a file-to-file drop is the deliberate
- * no-op (the store carries real paths; no per-folder ordering exists). */
-const FILE_ROW_DROPPABLE = "__file-row-noop__";
-
 const dragPayloadOf = (path) => `${WORKSPACE_DRAG_PREFIX}${path ?? ""}`;
 
 /** The dragged workspace path of a text/plain payload — ours only. */
@@ -132,38 +131,6 @@ function draggedPathOf(text) {
   return typeof text === "string" && text.startsWith(WORKSPACE_DRAG_PREFIX)
     ? text.slice(WORKSPACE_DRAG_PREFIX.length) || null
     : null;
-}
-
-function parentOf(path) {
-  const raw = typeof path === "string" ? path : "";
-  const cut = raw.lastIndexOf("/");
-  return cut > 0 ? raw.slice(0, cut) : "";
-}
-
-/** The drop's composed destination of record: a folder zone composes the
- * folder path plus the dragged row's own name; the tree's root zone
- * composes the bare name (the row moves up to the root); the zone that IS
- * the row's own containing folder composes one level up — the drag-out of
- * record. A file-row zone, the row dropped onto itself, a folder into its
- * own subtree, and the row's already-there spot are all the honest
- * no-ops: null composes nothing, nothing calls, nothing moves.
- * @returns {string | null} the full destination path, or null (no-op) */
-function destinationOf(from, zonePath, zoneIsFolderRow) {
-  if (!from || zonePath == null || zonePath === FILE_ROW_DROPPABLE) return null;
-  if (zoneIsFolderRow && parentOf(from) === zonePath) {
-    return destinationPathOf(from, parentOf(zonePath));
-  }
-  return destinationPathOf(from, zonePath);
-}
-
-function destinationPathOf(from, folderPath) {
-  const name = from.split("/").filter(Boolean).at(-1) ?? "";
-  if (!name) return null;
-  if (folderPath === "" && parentOf(from) === "") return null; // already at the root — nothing moves
-  if (from === folderPath) return null; // the row dropped onto itself
-  if (folderPath !== "" && `${folderPath}/`.startsWith(`${from}/`)) return null; // never into its own subtree
-  if (folderPath !== "" && parentOf(from) === folderPath) return null; // already there — nothing moves
-  return folderPath === "" ? name : `${folderPath}/${name}`;
 }
 
 /** The settle window of record for the row animations (presentation only —
@@ -339,7 +306,7 @@ function WorkspaceFolderRow({ node, depth = 0, expanded, onToggle, controls, res
             if (!ctl?.onMove) return;
             const from = draggedPathOf(event.dataTransfer.getData("text/plain"));
             if (!from) return; // a foreign drag never moves a file
-            const destination = destinationOf(from, node.path, true);
+            const destination = destinationOf(from, node.path);
             if (destination === null) return; // the honest no-op — nothing moved, nothing called
             void ctl.onMove(from, destination);
           }}
@@ -591,7 +558,7 @@ export function WorkspaceBrowser({
         return;
       }
       if (!over) return;
-      const destination = destinationOf(path, over.zone, over.folder);
+      const destination = destinationOf(path, over.zone);
       if (destination === null) return; // the deliberate no-op: nothing moved
       void runMove(path, destination);
     };
@@ -699,7 +666,7 @@ export function WorkspaceBrowser({
           if (busyMove != null) return;
           const from = draggedPathOf(event.dataTransfer.getData("text/plain"));
           if (!from) return; // a foreign drag never moves a file
-          const destination = destinationOf(from, "", false);
+          const destination = destinationOf(from, "");
           if (destination === null) return; // the honest no-op — nothing moved
           void runMove(from, destination);
         }}
