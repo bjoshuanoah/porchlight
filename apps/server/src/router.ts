@@ -36,7 +36,7 @@ import type { BootstrapService, BootstrapStep } from "./services/bootstrap.servi
 import type { Probe } from "./dependencies.js";
 import { createMemberChannelRegistry } from "./agent-channel.js";
 import { createJobChannelRegistry } from "./jobs-channel.js";
-import type { RealtimeEndpointLike, AgentChatGatewayOptions, JobsChatGatewayOptions, WorkspaceChatGatewayOptions } from "./realtime-gateway.js";
+import type { RealtimeEndpointLike, AgentChatGatewayOptions, JobsChatGatewayOptions, WorkspaceChatGatewayOptions, RosterChatGatewayOptions } from "./realtime-gateway.js";
 import type { KeyValueBackend } from "@porchlight/agent-runtime";
 
 /**
@@ -54,7 +54,7 @@ export interface ExpressWithRealtime extends Express {
   /** PORCH-202: the workspace change socket seam (the workspace:subscribe family) when the hub serves the agent workspace. */
   workspaceChat?: WorkspaceChatGatewayOptions;
   /** PORCH-264: the migration wizard's stage-report socket seam (the roster:subscribe family) when the hub serves the agent roster. */
-  rosterChat?: JobsChatGatewayOptions;
+  rosterChat?: RosterChatGatewayOptions;
   /** PORCH-194: the in-process jobs machine of record — start()/stop() by the boot and its graceful shutdown. */
   agentJobsScheduler?: { start: () => void; stop: () => void };
   /** PORCH-206: the in-process heartbeat wake machine of record — start()/stop() by the boot and its graceful shutdown. */
@@ -241,7 +241,7 @@ export interface OgTagSet {
  * module routers so bootstrap progress is recorded without any module
  * depending on the system layer.
  */
-export function createServerRouter(options: ServerOptions): { api: Router; wellKnown: Router | null; realtime: unknown; ogTags: ((path: string) => Promise<OgTagSet | null>) | null; agentChat: AgentChatGatewayOptions | null; jobsChat: JobsChatGatewayOptions | null; workspaceChat: WorkspaceChatGatewayOptions | null; rosterChat: JobsChatGatewayOptions | null; workspaceServing: Router | null; jobsScheduler: { start: () => void; stop: () => void } | null; heartbeatScheduler: { start: () => void; stop: () => void } | null; agentToolProvisionService: ExpressWithRealtime["agentToolProvisionService"]; bootTooldepsEnsure: ExpressWithRealtime["bootTooldepsEnsure"]; bootProjectWorkspaceSeed: ExpressWithRealtime["bootProjectWorkspaceSeed"] } {
+export function createServerRouter(options: ServerOptions): { api: Router; wellKnown: Router | null; realtime: unknown; ogTags: ((path: string) => Promise<OgTagSet | null>) | null; agentChat: AgentChatGatewayOptions | null; jobsChat: JobsChatGatewayOptions | null; workspaceChat: WorkspaceChatGatewayOptions | null; rosterChat: RosterChatGatewayOptions | null; workspaceServing: Router | null; jobsScheduler: { start: () => void; stop: () => void } | null; heartbeatScheduler: { start: () => void; stop: () => void } | null; agentToolProvisionService: ExpressWithRealtime["agentToolProvisionService"]; bootTooldepsEnsure: ExpressWithRealtime["bootTooldepsEnsure"]; bootProjectWorkspaceSeed: ExpressWithRealtime["bootProjectWorkspaceSeed"] } {
   const router: Router = Router();
   // PORCH-170: the assembled home module reference the front door's
   // machine-local engine connect route reads (null when home serving is off).
@@ -358,7 +358,7 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
   // PORCH-264: the migration wizard's socket seam — the migration stage
   // channels (the subscribe verifier and the channel registry the agent
   // module's migrationEmit closure fans out through).
-  let rosterChat: JobsChatGatewayOptions | null = null;
+  let rosterChat: RosterChatGatewayOptions | null = null;
   // PORCH-194 → PORCH-201: the jobs machine of record — the jobs engine
   // the assembly fills (the ONE scheduler of record); the return exposes
   // it (the boot starts it, the graceful shutdown stops it).
