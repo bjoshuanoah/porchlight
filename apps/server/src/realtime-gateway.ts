@@ -74,6 +74,19 @@ export interface WorkspaceChatGatewayOptions {
   registry: MemberChannelRegistry;
 }
 
+/**
+ * PORCH-264: the migration wizard's socket seam — the jobs/workspace seam's
+ * verbatim shape (`subscribe` verifies a DEVICE-BOUND identity access token
+ * to the member's DID — here the ACTOR's did, the owner who runs the
+ * owner-gated import; `unsubscribe` drops a channel; the registry is the
+ * member channel registry the migration stage fan-out rides).
+ */
+export interface RosterChatGatewayOptions {
+  subscribe(token: string | null): Promise<{ did: string } | null>;
+  unsubscribe(channelId: string): void;
+  registry: MemberChannelRegistry;
+}
+
 export interface RealtimeGatewayOptions {
   /** The social module's realtime service (assembled by createServerRouter). */
   realtime?: RealtimeEndpointLike | null;
@@ -84,7 +97,7 @@ export interface RealtimeGatewayOptions {
   /** PORCH-202: the workspace change channels (when the hub serves the agent workspace). */
   workspaceChat?: WorkspaceChatGatewayOptions | null;
   /** PORCH-264: the migration wizard's roster channels (when the hub serves the agent roster). */
-  rosterChat?: JobsChatGatewayOptions | null;
+  rosterChat?: RosterChatGatewayOptions | null;
   /** Auth-failure capture sink (PORCH-019 shape); defaults to console.log. */
   log?: ((line: string) => void) | null;
 }
