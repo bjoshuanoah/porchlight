@@ -403,6 +403,20 @@ test("agent jobs drawer + workspace panel, deployed-hub stage 2: every client ro
       assert.equal(delivery.body.job.delivery?.notify?.enabled, true, "the notify switch is on and names its recipient");
       assert.deepEqual(delivery.body.job.delivery?.notify?.recipients, [memberDid], "the recipients ride the member's dids — never a DID rendered");
       assert.equal(delivery.body.job.delivery?.channel?.enabled, false, "the channel switch stays its own independent switch");
+      // PORCH-259 ac-1: the write LANDS — the read-back across a reload
+      // (the drawer's own list read) carries the resolved selection, and a
+      // refused save names its reason (never a silent gray button). The
+      // enabling write persists; the refusal refuses with the engine's own
+      // copy; the family restores to both-off for the later steps.
+      const readBack = await memberCall("/api/jobs");
+      assert.equal(readBack.status, 200, JSON.stringify(readBack.body));
+      const readBackJob = readBack.body.jobs.find((job) => job.jobId === jobId);
+      assert.equal(readBackJob?.delivery?.notify?.enabled, true, "the enabled notification config persists across the reload face");
+      assert.deepEqual(readBackJob?.delivery?.notify?.recipients, [memberDid], "the resolved recipients persist");
+      const refused = await memberCall(`/api/jobs/${jobId}`, "PUT", { delivery: { notify: { enabled: true, recipients: [] }, channel: { enabled: false, destination: null } } });
+      assert.equal(refused.status, 400, JSON.stringify(refused.body));
+      assert.equal(refused.body.code, "E_JOB_BODY");
+      assert.match(refused.body.error, /names who receives the notification/, "a refused delivery save states its reason — the editor renders it, the button re-arms");
       const bothOff = await memberCall(`/api/jobs/${jobId}`, "PUT", { delivery: { notify: { enabled: false, recipients: [] }, channel: { enabled: false, destination: null } } });
       assert.equal(bothOff.status, 200, JSON.stringify(bothOff.body));
       assert.equal(bothOff.body.job.delivery?.notify?.enabled, false, "both off = the job still runs and records its work");

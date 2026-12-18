@@ -820,3 +820,65 @@ test("PORCH-244 wire ac: the runs read rides the engine's own vertical and the r
   assert.match(panelSource, /jobs\.run\.fired[\s\S]*?jobs\.run\.settled[\s\S]*?jobs\.run\.delivered[\s\S]*?void reloadRuns\(envelope\.jobId\)/, "a run envelope naming the expanded job refills its history live — the event-driven refill, never a poll");
   assert.match(panelSource, /Number\(state\?\.attempts \?\? 0\) > 0[\s\S]*?void reloadRuns\(expandedIdRef\.current\)/, "a re-established stream re-reads the expanded job's history once — nothing missed while the socket sat down");
 });
+
+/* ---- PORCH-259: the delivery save's own affordances ------------------------- */
+
+/** The Save button's opening tag from rendered HTML — attribute order is
+ * not a contract; the whole open tag is the disabled-state of record. */
+function saveButtonTag(html, testid) {
+  const match = html.match(new RegExp(`<button[^>]*data-testid="${testid}"[^>]*>`));
+  assert.ok(match, `the ${testid} button renders`);
+  return match[0];
+}
+
+test("PORCH-259 ac-1/ac-2: the delivery editors' Save is never grayed without a stated reason — the open editor leaves Save live, an in-flight save reads Saving…, a refusal re-arms Save with its reason rendered, and Cancel closes cleanly", async () => {
+  const { JobsRow } = await jobsSurface();
+  const row = jobsRowsFromRead(JOB_READ)[0];
+
+  // The editor-open fact rides alone: enabling notifications and picking
+  // recipients happens while Save is PRESSABLE — the reported defect had
+  // action:"edit" riding the open state, which the Save button read as
+  // busy, so Save sat grayed the whole time and no press reached the hub.
+  const open = renderToString(React.createElement(JobsRow, {
+    row, expanded: true,
+    busy: { action: null, jobId: row.jobId, editing: row.jobId },
+    onEdit: () => {}, onCloseEdit: () => {},
+  }));
+  assert.ok(!saveButtonTag(open, "jobs-row-save").includes("disabled"), "the open editor's Save is pressable from the first render");
+  assert.match(open, />Save changes</, "the open editor's Save states itself plainly");
+
+  // An in-flight save IS busy — and it says so.
+  const flying = renderToString(React.createElement(JobsRow, {
+    row, expanded: true,
+    busy: { action: "edit", jobId: row.jobId, editing: row.jobId },
+    onEdit: () => {},
+  }));
+  assert.ok(saveButtonTag(flying, "jobs-row-save").includes("disabled"), "the in-flight save disables its button");
+  assert.match(flying, />Saving…</, "the in-flight save states its reason — never a silent gray button");
+
+  // A refused save: the hub's refusal renders verbatim in the open editor
+  // and Save re-arms for the corrected retry — never a locked dead-end.
+  const refused = renderToString(React.createElement(JobsRow, {
+    row, expanded: true,
+    busy: { action: null, jobId: row.jobId, editing: row.jobId, refused: "A notification switch that is on names who receives the notification — no implicit recipients, ever." },
+    onEdit: () => {},
+  }));
+  assert.match(refused, /data-testid="jobs-row-editor-refused"/, "the refusal rides the open editor");
+  assert.ok(refused.includes("no implicit recipients, ever."), "the hub's refusal copy renders verbatim");
+  assert.ok(!saveButtonTag(refused, "jobs-row-save").includes("disabled"), "the refused save re-arms Save — a refusal is never a lockout");
+
+  // The wiring of record: open rides action null, the refusal folds the
+  // action but keeps the editing fact, Cancel closes cleanly.
+  assert.match(agentSource, /setJobsBusy\(\{ action: null, jobId, editing: jobId \}\)/, "opening the editor is not an in-flight action");
+  assert.match(agentSource, /setJobsBusy\(\{ action: null, jobId, editing: jobId, refused: messageOf\(failure\) \}\)/, "the refusal folds the action and keeps the editor honest");
+  assert.match(agentSource, /closeJobEdit = \(\) => setJobsBusy\(null\)/, "the close-edit affordance clears the busy fact");
+  assert.match(agentSource, /onCloseEdit: \(\) => closeJobEdit\(\)/, "the jobs wiring carries the close seam");
+  assert.equal((surfaceSource.match(/onCloseEdit=\{jobs\?\.onCloseEdit \?\? null\}/g) ?? []).length, 1, "the ruled panel content passes the close seam once");
+  assert.match(panelSource, /onCloseEdit\?\.\(\)/, "the row editor's Cancel closes cleanly");
+
+  // The create editor's Save states its own in-flight fact and never
+  // double-submits: its write is real during flight, the finally re-arms.
+  assert.match(panelSource, /disabled=\{saving \|\| busy != null\}/, "the create Save guards its own flight and the jobs busy state");
+  assert.match(panelSource, /\{saving \? "Saving…" : "Save job"\}/, "the create's in-flight Save reads Saving…");
+  assert.match(panelSource, /\} finally \{\s*\n\s*setSaving\(false\);\s*\n\s*\}/, "the create save re-arms in the finally");
+});
