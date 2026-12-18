@@ -374,7 +374,7 @@ export function DeliveryEditor({ delivery, onDelivery, actions = null }) {
  * and the editor surface — the title field and the full instructions are
  * separate fields by law, and expanding opens the SAME schedule editor
  * populated from the row's stored spec. */
-export function JobsRow({ row, busy, expanded = false, runs = null, onExpand = null, onToggle = null, onEdit = null, onDelete = null, actions = null, onPreviewSchedule = null }) {
+export function JobsRow({ row, busy, expanded = false, runs = null, onExpand = null, onToggle = null, onEdit = null, onDelete = null, onCloseEdit = null, actions = null, onPreviewSchedule = null }) {
 	const editing = busy?.editing === row.jobId;
 	const [draft, setDraft] = useState(null);
 	const [draftError, setDraftError] = useState(null);
@@ -437,6 +437,13 @@ export function JobsRow({ row, busy, expanded = false, runs = null, onExpand = n
 		}
 	};
 	const missed = Boolean(row.missedAt);
+	// PORCH-259: two distinct facts. The overflow and the row affordances
+	// stay guarded while ANY jobs busy state is live (an open editor, an
+	// in-flight write, a refusal) — the editor-open state no longer counts
+	// as an action, so Save is pressable the whole time the member
+	// configures notifications and reads "Saving…" only while the write is
+	// really in flight.
+	const editorBusy = busy != null;
 	const actionBusy = Boolean(busy?.action);
 	return (
 		<Box data-testid="jobs-row" sx={{ py: "8px", borderBottom: "1px solid", borderColor: "divider", minWidth: 0 }}>
@@ -467,7 +474,7 @@ export function JobsRow({ row, busy, expanded = false, runs = null, onExpand = n
 					data-testid="jobs-row-menu"
 					aria-label="Job actions"
 					sx={{ flexShrink: 0 }}
-					disabled={actionBusy}
+					disabled={editorBusy}
 					onClick={(event) => setMenuAnchor(event.currentTarget)}
 				>
 					<MoreVertOutlined fontSize="small" />
@@ -503,13 +510,13 @@ export function JobsRow({ row, busy, expanded = false, runs = null, onExpand = n
 							<ListItemText>Resume</ListItemText>
 						</MenuItem>
 					)}
-					<MenuItem data-testid="jobs-row-edit" disabled={actionBusy} onClick={startEdit}>
+					<MenuItem data-testid="jobs-row-edit" disabled={editorBusy} onClick={startEdit}>
 						<ListItemIcon><EditOutlined fontSize="small" /></ListItemIcon>
 						<ListItemText>Edit</ListItemText>
 					</MenuItem>
 					<MenuItem
 						data-testid="jobs-row-delete"
-						disabled={actionBusy}
+						disabled={editorBusy}
 						onClick={() => { setMenuAnchor(null); if (window.confirm("Delete this scheduled job? This cannot be undone.")) onDelete?.(row.jobId); }}
 					>
 						<ListItemIcon><DeleteOutlineOutlined fontSize="small" /></ListItemIcon>
@@ -614,9 +621,14 @@ export function JobsRow({ row, busy, expanded = false, runs = null, onExpand = n
 					{draftError?.name == null && draftError?.message && (
 						<Alert severity="warning" data-testid="jobs-row-editor-error" sx={{ borderRadius: 0 }}>{draftError.message}</Alert>
 					)}
+					{typeof busy?.refused === "string" && busy?.editing === row.jobId && (
+						<Alert severity="warning" data-testid="jobs-row-editor-refused" sx={{ borderRadius: 0 }}>{busy.refused}</Alert>
+					)}
 					<Stack direction="row" spacing={1}>
-						<Button size="small" variant="contained" data-testid="jobs-row-save" disabled={actionBusy} onClick={() => void commitEdit()}>Save changes</Button>
-						<Button size="small" onClick={() => { setDraft(null); setDraftError(null); }}>Cancel</Button>
+						<Button size="small" variant="contained" data-testid="jobs-row-save" disabled={actionBusy} onClick={() => void commitEdit()}>
+							{actionBusy ? "Saving…" : "Save changes"}
+						</Button>
+						<Button size="small" onClick={() => { setDraft(null); setDraftError(null); onCloseEdit?.(); }}>Cancel</Button>
 					</Stack>
 				</Stack>
 			)}
@@ -637,10 +649,15 @@ export function JobsRow({ row, busy, expanded = false, runs = null, onExpand = n
  * Schedule section with its class controls, the browser timezone as the
  * new job's zone of record, and the two delivery switches.
  */
-export function JobsPanel({ jobs = [], loading = false, error = "", busy = null, onReload = null, onToggle = null, onEdit = null, onDelete = null, onCreate = null, actions = null, onPreviewSchedule = null }) {
+export function JobsPanel({ jobs = [], loading = false, error = "", busy = null, onReload = null, onToggle = null, onEdit = null, onDelete = null, onCreate = null, onCloseEdit = null, actions = null, onPreviewSchedule = null }) {
 	const empty = jobsIsEmpty(jobs);
 	const [expandedId, setExpandedId] = useState(null);
 	const [creating, setCreating] = useState(false);
+	// PORCH-259: the create editor's Save states its own in-flight fact —
+	// its write is real during flight (no double submit) and the button
+	// never grays silently after a refusal (the refusal renders at
+	// jobs-create-error and the button re-arms in the finally).
+	const [saving, setSaving] = useState(false);
 	const [draft, setDraft] = useState(null);
 	const [draftError, setDraftError] = useState(null);
 	// PORCH-244: the expanded job's run history — one read per expansion
@@ -710,6 +727,7 @@ export function JobsPanel({ jobs = [], loading = false, error = "", busy = null,
 			setDraftError({ name: null, message: refusal });
 			return;
 		}
+		setSaving(true);
 		try {
 			await onCreate?.({
 				title: draft.title,
@@ -723,6 +741,8 @@ export function JobsPanel({ jobs = [], loading = false, error = "", busy = null,
 			setDraftError(null);
 		} catch (failure) {
 			setDraftError(errorOf(failure, "The create was refused."));
+		} finally {
+			setSaving(false);
 		}
 	};
 	return (
@@ -733,7 +753,7 @@ export function JobsPanel({ jobs = [], loading = false, error = "", busy = null,
 				</Typography>
 				<Stack direction="row" spacing={0.5}>
 					{typeof onCreate === "function" && (
-						<Button size="small" startIcon={<AddOutlined />} data-testid="jobs-new" disabled={Boolean(busy?.action)} onClick={startCreate}>New job</Button>
+						<Button size="small" startIcon={<AddOutlined />} data-testid="jobs-new" disabled={busy != null} onClick={startCreate}>New job</Button>
 					)}
 					<Button size="small" data-testid="jobs-reload" onClick={onReload}>Refresh</Button>
 				</Stack>
@@ -777,7 +797,9 @@ export function JobsPanel({ jobs = [], loading = false, error = "", busy = null,
 								<Alert severity="warning" data-testid="jobs-create-error" sx={{ borderRadius: 0 }}>{draftError.message}</Alert>
 							)}
 							<Stack direction="row" spacing={1}>
-								<Button size="small" variant="contained" data-testid="jobs-create-save" disabled={Boolean(busy?.action)} onClick={() => void commitCreate()}>Save job</Button>
+								<Button size="small" variant="contained" data-testid="jobs-create-save" disabled={saving || busy != null} onClick={() => void commitCreate()}>
+									{saving ? "Saving…" : "Save job"}
+								</Button>
 								<Button size="small" onClick={() => { setCreating(false); setDraft(null); setDraftError(null); }}>Cancel</Button>
 							</Stack>
 						</Stack>
@@ -798,6 +820,7 @@ export function JobsPanel({ jobs = [], loading = false, error = "", busy = null,
 								onToggle={onToggle}
 								onEdit={onEdit}
 								onDelete={onDelete}
+								onCloseEdit={onCloseEdit}
 								actions={actions}
 								onPreviewSchedule={onPreviewSchedule}
 							/>

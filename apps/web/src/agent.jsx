@@ -1300,8 +1300,15 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
 
   const saveJobEdit = async (jobId, draft) => {
     if (!jobId) return;
+    // PORCH-259: opening the editor is NOT an in-flight action — the
+    // editing fact rides alone (action null) so the Save affordance is
+    // live from the first render and the overflow stays guarded while an
+    // editor is open. A grayed Save that never unlocks was the reported
+    // defect: the open state rode action:"edit", which the Save button
+    // reads as busy, so Save was grayed the whole time the member
+    // configured notifications — no press ever reached the hub.
     if (draft == null) {
-      setJobsBusy({ action: "edit", jobId, editing: jobId });
+      setJobsBusy({ action: null, jobId, editing: jobId });
       return;
     }
     setJobsBusy({ action: "edit", jobId, editing: jobId });
@@ -1310,11 +1317,19 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
       await reloadJobs();
       setJobsBusy(null);
     } catch (failure) {
-      // The row editor renders the refusal and stays open (the member's
-      // draft preserved); the busy fact folds.
-      setJobsBusy({ action: "edit", jobId, editing: jobId, refused: messageOf(failure) });
+      // PORCH-259: a refused save is never a lockout. The refusal folds the
+      // in-flight action (the row's Save re-arms) but keeps the editing
+      // fact and renders the hub's refusal verbatim in the open editor
+      // (busy.refused → jobs-row-editor-refused) — the member's draft
+      // survives and a corrected retry is one press away; Cancel closes
+      // the editor cleanly.
+      setJobsBusy({ action: null, jobId, editing: jobId, refused: messageOf(failure) });
     }
   };
+
+  // PORCH-259: the row editor's Cancel closes cleanly — the editing fact
+  // clears with the editor so no grayed dead-end survives a refused save.
+  const closeJobEdit = () => setJobsBusy(null);
 
   const deleteJobRow = async (jobId) => {
     if (!jobId) return;
@@ -1919,6 +1934,7 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
     onCreate: (draft) => createJobRow(draft),
     onToggleJob: (row) => void toggleJob(row),
     onEdit: (jobId, draft) => void saveJobEdit(jobId, draft),
+    onCloseEdit: () => closeJobEdit(),
     onDelete: (jobId) => void deleteJobRow(jobId),
     // PORCH-202: the editors' pre-save preview rides the engine's own
     // preview vertical, and the recipients picker reads the hub's
