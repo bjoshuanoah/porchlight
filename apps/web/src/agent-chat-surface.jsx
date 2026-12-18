@@ -212,14 +212,16 @@ export function contextLineOf(contextProject, label) {
   return projectName ? `${projectName} - ${chatName}` : chatName;
 }
 
-// PORCH-254 (Dec 17 ruling): the mobile identity area renders TWO LINES —
-// line 1 the agent's name, line 2 the conversation context "[project name]
-// - [chat name]" — fitting the EXISTING header height (tightened
-// line-height is the fit mechanism; a taller header is the defect the
-// ruling retires). Desktop keeps its shipped composition (the name + the
-// project indicator beside it).
+// PORCH-254 (Dec 17 ruling, amended Dec 18 live use): the identity area
+// renders TWO LINES on BOTH forms — line 1 the agent's name, line 2 the
+// conversation context "[project name] - [chat name]" — fitting the
+// EXISTING header height (tightened line-height is the fit mechanism; a
+// taller header is the defect the ruling retires). The amendment of
+// record ("the chat title wasn't just for mobile — let's get the chat
+// title in the desktop view") retires the desktop-only project indicator:
+// the context line is the presentation of record on both forms.
 export function SurfaceHeader({ agent, topicRows, busy, contextProject = null, label = null, onPickTopic, onCurate, onExit, onOpenPanel, mobile }) {
-  const contextLine = mobile ? contextLineOf(contextProject, label) : null;
+  const contextLine = contextLineOf(contextProject, label);
   return (
     <Box data-testid="chat-conversation-header" sx={{
       position: "sticky", top: 0, zIndex: 2, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1,
@@ -241,43 +243,28 @@ export function SurfaceHeader({ agent, topicRows, busy, contextProject = null, l
             <MenuRounded fontSize="small" />
           </IconButton>
         )}
-        {mobile ? (
-          /* PORCH-254: the ruled two-line identity area of record. Line 1
-             the agent's name; line 2 the context "[project name] - [chat
-             name]" (the chat name alone when unfiled — no dangling
-             separator, no invented project label). The lines ride the
-             tightened line-height to fit the EXISTING header height; the
-             composition never grows the header to fit. */
-          <Stack data-testid="chat-identity-block" sx={{ minWidth: 0, flex: 1, overflow: "hidden", justifyContent: "center" }}>
-            <Typography data-testid="chat-agent-name" noWrap sx={{ fontWeight: 600, fontSize: "0.85rem", lineHeight: 1.12 }}>
-              {agent?.name ?? "Agent"}
+        {/* PORCH-254: the ruled two-line identity area of record, BOTH
+            forms (line 1 the agent's name; line 2 the context "[project
+            name] - [chat name]" — the chat name alone when unfiled, no
+            dangling separator, no invented project label). The lines ride
+            the tightened line-height to fit the EXISTING header height;
+            the composition never grows the header to fit. Line 1 keeps
+            each form's shipped name rendering (mobile 0.85rem, desktop
+            subtitle1); line 2 is the chat title carried from the mobile
+            amendment to the desktop view (Brian, Dec 18: "the chat title
+            wasn't just for mobile"). */}
+        <Stack data-testid="chat-identity-block" sx={{ minWidth: 0, flex: 1, overflow: "hidden", justifyContent: "center" }}>
+          <Typography data-testid="chat-agent-name" noWrap
+            variant={mobile ? undefined : "subtitle1"}
+            sx={{ fontWeight: 600, lineHeight: 1.12, ...(mobile ? { fontSize: "0.85rem" } : null) }}>
+            {agent?.name ?? "Agent"}
+          </Typography>
+          {contextLine && (
+            <Typography data-testid="chat-context-line" noWrap sx={{ fontSize: "0.7rem", color: "text.secondary", lineHeight: 1.12 }}>
+              {contextLine}
             </Typography>
-            {contextLine && (
-              <Typography data-testid="chat-context-line" noWrap sx={{ fontSize: "0.7rem", color: "text.secondary", lineHeight: 1.12 }}>
-                {contextLine}
-              </Typography>
-            )}
-          </Stack>
-        ) : (
-          <>
-            <Typography variant="subtitle1" noWrap sx={{ fontWeight: 600, flexShrink: 0 }}>
-              {agent?.name ?? "Agent"}
-            </Typography>
-            {/* The current-context indicator (PORCH-222, Dec 16 reshape): the
-                open conversation's project named small beside the surface
-                identity, so the member always knows what context they work in
-                (mockup: the agent name with the project beside it). An unfiled
-                conversation renders nothing. Display only — it never mints or
-                re-files anything. DESKTOP ONLY since PORCH-254: the mobile
-                identity area is the two-line block above. */}
-            {contextProject?.name && (
-              <Typography variant="caption" data-testid="chat-context-indicator" noWrap
-                sx={{ color: "text.secondary", flexShrink: 1, mt: "2px" }}>
-                {contextProject.name}
-              </Typography>
-            )}
-          </>
-        )}
+          )}
+        </Stack>
       </Stack>
       <TopicSelector topics={topicRows} busy={busy} onPick={onPickTopic} onCurate={onCurate} mobile={mobile} />
     </Box>
