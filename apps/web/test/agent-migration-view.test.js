@@ -294,3 +294,24 @@ test("porch-263: a machine-free landing states the honest zero and nothing-lost 
   assert.match(html, /left out of their history: 0 — nothing of theirs was excluded/);
   assert.match(html, /Nothing was lost on the way over/);
 });
+
+/* ---- PORCH-266: the one-time full-agent reset run's shape guards -------- */
+// The reset of record is ONE one-time verification run for the bobby-bones
+// test member — no reusable reset action, no owner-facing affordance, no
+// confirmation UI anywhere. The migration view retires any reset action
+// with the corrected ruling (Brian, Dec 18, 2026), so no roster/migration/
+// wizard surface carries reset affordance copy or a reset action path.
+
+test("porch-266: no reset affordance exists on the roster, migration view, or wizard surfaces", async () => {
+	for (const file of [
+		"agent-migration-view.jsx",
+		"agent-migration-wizard.jsx",
+		"agent-migration-wizard-model.js",
+		"agent-roster.jsx",
+		"agent-actions.js",
+		"agent-migration-model.js",
+	]) {
+		const source = await readFile(join(webRoot, "src", file), "utf8");
+		assert.ok(!/full[- ]agent reset|fullAgentReset|reset this agent|reset the agent|wipe/i.test(source), `${file} carries no reset or wipe affordance — the one-time reset run is verification tooling, never a surface action`);
+	}
+});
