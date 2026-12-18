@@ -140,6 +140,13 @@ import { HeartbeatService } from "./services/heartbeat.service.js";
  *     registry); the module emits the closed workspace change vocabulary
  *     (one envelope per jailed write/delete) and nothing else. Default
  *     no-op.
+ *   migrationEmit?: (actorDid: string, event: object) => void,
+ *     PORCH-264: the migration's own stage-report seam (the hub's roster
+ *     channel registry — the wizard family's channel). The FIRST argument
+ *     is the ACTOR's did (the owner wizard's routing key); the subject
+ *     member rides the envelope's memberId. The module emits the closed
+ *     migration.stage vocabulary (one envelope per real stage transition)
+ *     and nothing else. Default no-op (the import reports nothing).
  *   inferenceProviders?: { [providerClass: string]: import("@porchlight/agent-runtime").InferenceProvider },
  *     PORCH-165: per-class provider implementations overriding the hub's
  *     network providers (tests, or a hub that routes a class elsewhere).
@@ -417,6 +424,11 @@ export function assembleAgentModule(store, options = {}) {
     personality: () => memberPersonality,
     resolution,
     inference: () => profileInferenceSeam,
+    // PORCH-264: the import's own live stage reporting — the migration
+    // wizard's phase states ride the hub's roster channel registry through
+    // this seam (the migrationEmit option; routing key = the ACTOR's did,
+    // the owner wizard's channel; the subject member rides the envelope).
+    report: typeof options.migrationEmit === "function" ? options.migrationEmit : null,
     now,
   });
   const roster = new RosterService({

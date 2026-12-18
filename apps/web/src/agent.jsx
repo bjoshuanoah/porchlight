@@ -71,6 +71,10 @@ import { OwnerAgentRoster } from "./agent-roster.jsx";
 // class-by-class failure handling with its resolution, the rejection
 // checklist diagnostic, and the flagged-item ledger.
 import MigrationViewDialog from "./agent-migration-view.jsx";
+// PORCH-264: the migration wizard — the staged front door of the ONE
+// existing import run (choose and name, upload and detect, map, analyze
+// and land), with migration-time agent naming and live phase states.
+import MigrationWizardDialog from "./agent-migration-wizard.jsx";
 import { viewerRole } from "./member-directory.js";
 import {
   MEMBER_AGENT_TYPE_LABEL, PROVIDER_CLASSES, advancedFormReady, agentTypeLabel,
@@ -2699,6 +2703,10 @@ export function Agent({ data = null, actions, scope = "all" }) {
   // PORCH-258: the open migration view — the roster row whose full status
   // of record is on screen.
   const [viewRow, setViewRow] = useState(null);
+  // PORCH-264: the migration wizard — the roster row whose staged import
+  // walk (choose and name, upload and detect, map, analyze and land) is on
+  // screen. The wizard drives the ONE existing import run.
+  const [wizardRow, setWizardRow] = useState(null);
   // PORCH-190: the owner's workspace governance numbers — the per-member
   // usage-against-quota rows of record (GET workspace-governance) and the
   // ONE quota write.
@@ -3120,7 +3128,7 @@ export function Agent({ data = null, actions, scope = "all" }) {
             onCreate={createRosterAgent}
             onAssign={assignRosterProfile}
             onRename={renameRosterAgent}
-            onMigrate={migrateRosterAgent}
+            onMigrate={(row) => setWizardRow(row)}
             onViewMigration={(row) => setViewRow(row)}
           />
           {/* PORCH-258: the migration view — opened from the roster row's
@@ -3132,6 +3140,25 @@ export function Agent({ data = null, actions, scope = "all" }) {
             busy={adminBusy}
             onClose={() => setViewRow(null)}
             onRetry={migrateRosterAgent}
+          />
+          {/* PORCH-264: the migration wizard — the roster's migrate action
+              opens the staged walk of the ONE existing import run; the
+              naming step rides the shipped owner rename seam, the live
+              phase states apply from the import's own stage envelopes
+              through the roster stream subscription (no polling), and the
+              already-migrated refusal renders read-only with the prior
+              landing. The direct upload and the migration view remain
+              available — the view still opens from the row's migration
+              state, and its retry affordance keeps the direct pick-zip. */}
+          <MigrationWizardDialog
+            row={wizardRow}
+            busy={adminBusy}
+            onClose={() => setWizardRow(null)}
+            onRename={renameRosterAgent}
+            onPickZip={(row, file) => migrateRosterAgent(row, file, { rethrow: true })}
+            loadRows={typeof actions?.loadMigrationRows === "function" ? actions.loadMigrationRows : null}
+            subscribeRoster={typeof actions?.subscribeRoster === "function" ? actions.subscribeRoster : null}
+            onViewMigration={(row) => setViewRow(row)}
           />
           {/* PORCH-190: the workspace governance beside the agent roster —
               numbers only, no member file contents render anywhere. */}

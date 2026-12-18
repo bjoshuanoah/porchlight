@@ -83,6 +83,8 @@ export interface RealtimeGatewayOptions {
   jobsChat?: JobsChatGatewayOptions | null;
   /** PORCH-202: the workspace change channels (when the hub serves the agent workspace). */
   workspaceChat?: WorkspaceChatGatewayOptions | null;
+  /** PORCH-264: the migration wizard's roster channels (when the hub serves the agent roster). */
+  rosterChat?: JobsChatGatewayOptions | null;
   /** Auth-failure capture sink (PORCH-019 shape); defaults to console.log. */
   log?: ((line: string) => void) | null;
 }
@@ -238,6 +240,35 @@ export function attachRealtimeGateway(httpServer: HttpServer, deps: RealtimeGate
       }
     });
     socket.on("workspace:unsubscribe", () => deps.workspaceChat?.unsubscribe(socket.id));
+    // PORCH-264: the migration wizard's channels — the jobs seam's
+    // verbatim shape. Delivery: verified channels receive `roster-event`
+    // messages carrying the migration's own stage envelope (the import's
+    // own reporting; the routing key is the ACTOR's did — the owner who
+    // runs the owner-gated import — so a non-owner's channel never reads
+    // another member's migration states).
+    socket.on("roster:subscribe", async (message: { token?: unknown } = {}, ack?: (result: Record<string, unknown>) => void) => {
+      if (!deps.rosterChat) {
+        ack?.({ ok: false, code: "E_ROSTER_UNAVAILABLE", message: "The agent roster events are not available on this hub." });
+        return;
+      }
+      const token = typeof message?.token === "string" ? message.token : null;
+      try {
+        const view = await deps.rosterChat.subscribe(token);
+        if (!view?.did) {
+          ack?.({ ok: false, code: "E_MUST_SIGN_IN", message: "Sign in to follow your agent roster." });
+          return;
+        }
+        deps.rosterChat.registry.subscribe({
+          did: view.did,
+          id: socket.id,
+          emit: (envelope: unknown) => socket.emit("roster-event", envelope),
+        });
+        ack?.({ ok: true, did: view.did });
+      } catch {
+        ack?.({ ok: false, code: "E_MUST_SIGN_IN", message: "Sign in to follow your agent roster." });
+      }
+    });
+    socket.on("roster:unsubscribe", () => deps.rosterChat?.unsubscribe(socket.id));
     // PORCH-181: the member turn's send — the socket plane of record (the
     // REST message-send route carries no member sends and returns no
     // settled turn). The handler verifies the SAME device-bound token per
@@ -322,6 +353,7 @@ export function attachRealtimeGateway(httpServer: HttpServer, deps: RealtimeGate
       deps.agentChat?.unsubscribe(socket.id);
       deps.jobsChat?.unsubscribe(socket.id);
       deps.workspaceChat?.unsubscribe(socket.id);
+      deps.rosterChat?.unsubscribe(socket.id);
     });
   });
   io.engine.on("connection_error", (error) => {
