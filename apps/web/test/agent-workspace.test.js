@@ -1002,3 +1002,27 @@ test("wire ac (PORCH-245): the pane composes the single-image viewer over the su
 	// (html new-tab, blob view/download).
 	assert.match(surfaceSource, /onFileAction=\{workspace\?\.onFileAction\}/);
 });
+
+test("pane ac (PORCH-245, the Dec 18 user-testing return): the delivery row's image view is the same single-image viewer — the conversation stream's View joins the browser's image view of record; every other family keeps its dispatch", () => {
+	// The whole workspace view dispatch is image-aware: the delivered
+	// image's View (the chat stream's most-traveled trigger) hands the file
+	// entry to the mount state exactly as the browser's triggers do — one
+	// classification through the panel's family classifier (the tree's own
+	// mime when the entry is known, the path's own extension otherwise),
+	// not a second classifier.
+	assert.match(agentSource, /const workspaceViewAction = \(path, mode, name\) => \{/,
+		"one image-aware view dispatch exists on the pane's wiring of record");
+	assert.match(agentSource, /const entry = workspaceEntries\.find\(\(candidate\) => candidate\?\.path === path\)/,
+		"the tree's own entry is the mime source of record — nothing invented");
+	assert.match(agentSource, /if \(fileIconKindOf\(\{ name: rawName, mime \}\) === "image"\) \{\s*\n\s*setWorkspaceImageFile\(\{ path, rawName, name: renderNameOf\(rawName\), mime \}\);\s*\n\s*return undefined;/,
+		"an image's View hands the file entry to the single-image viewer mount");
+	assert.match(agentSource, /return workspaceFileAction\(path, mode, name\);\s*\n\s*\};/,
+		"every other family keeps the exact dispatch it always rode (html new-tab, blob view)");
+	// The chat stream and the browser ride the SAME wire: the MessageList's
+	// file action is the workspace wiring's onFileAction (one surface, one
+	// dispatch), and the delivery row's View is wired through it.
+	assert.match(surfaceSource, /MessageList[\s\S]{0,200}onFileAction=\{workspace\?\.onFileAction \?\? null\}/,
+		"the conversation stream rides the same image-aware dispatch");
+	assert.match(actionsSource, /workspaceFileBytes: \(path, mode = "view"\) => authorizedBlob\(/,
+		"the serving seam stays untouched — the viewer's own seams carry the fetches");
+});
