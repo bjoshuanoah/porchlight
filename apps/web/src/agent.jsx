@@ -3244,6 +3244,36 @@ export function Agent({ data = null, actions, scope = "all" }) {
     }
   };
 
+  // PORCH-283: the owner context-control writes — the budget number and
+  // the per-part caps-table numbers only (no member context content ever
+  // rides these paths); each write lands audited owner-scoped and applies
+  // from the profile's next turn.
+  const setRosterContextBudget = async (row, budget) => {
+    setAdminBusy(true);
+    setRosterError("");
+    try {
+      await actions.setRosterContextBudget(row.memberId, budget);
+      await reloadRoster();
+    } catch (failure) {
+      setRosterError(messageOf(failure));
+    } finally {
+      setAdminBusy(false);
+    }
+  };
+
+  const setRosterContextAllotments = async (row, allotments) => {
+    setAdminBusy(true);
+    setRosterError("");
+    try {
+      await actions.setRosterContextAllotments(row.memberId, allotments);
+      await reloadRoster();
+    } catch (failure) {
+      setRosterError(messageOf(failure));
+    } finally {
+      setAdminBusy(false);
+    }
+  };
+
   const assignRosterProfile = async (row, profileId) => {
     const ok = await assign({ memberId: row.memberId }, profileId);
     if (ok) await reloadRoster();
@@ -3331,6 +3361,8 @@ export function Agent({ data = null, actions, scope = "all" }) {
             onViewMigration={(row) => setViewRow(row)}
             onSetQuota={(row, quotaBytes) => void setMemberWorkspaceQuota(row, quotaBytes)}
             onSetLocalNetwork={(row, granted) => void setMemberLocalNetwork(row, granted)}
+            onSetContextBudget={(row, budget) => void setRosterContextBudget(row, budget)}
+            onSetContextAllotments={(row, allotments) => void setRosterContextAllotments(row, allotments)}
           />
           {/* PORCH-258: the migration view — opened from the roster row's
               clickable migration state; the retry affordance and the

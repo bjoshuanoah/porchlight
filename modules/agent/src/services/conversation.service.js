@@ -52,7 +52,7 @@ import { isMachineryTitle } from "@porchlight/shared/title-hygiene";
 import { fail } from "./errors.js";
 import { agentProjection } from "./agents.service.js";
 import { topicProjection } from "./memory.service.js";
-import { CONTEXT_BACKBONE_CAP, clipBlockCopy } from "./context-budget.service.js";
+import { CONTEXT_BACKBONE_CAP, clipBlockCopy, TOPIC_SUMMARY_TOPIC_CAP_CHARS } from "./context-budget.service.js";
 import { BACKBONE_TOOL_NAMES } from "../tools/backbone-tools.js";
 import { MAX_TURN_MEDIA_ITEMS, postReferencesOf, turnMediaRowsOf, visionNotesOf, IMAGE_MEMORY_NOTES_LAW } from "./vision.js";
 
@@ -1385,6 +1385,10 @@ export class ConversationService {
         blocks: compositionGroups
           .map((group) => ({ id: group.id, text: group.parts.filter((part) => typeof part === "string" && part.length > 0).join("\n\n") }))
           .filter((block) => block.text),
+        // PORCH-283: the per-profile caps table of record — the entity's
+        // stored allotments (advanced mode) merged over the platform
+        // defaults, read live per composition (the freshness law).
+        caps: this.#budget.capsFor(identity),
         triggerNote: trigger != null ? triggerEnvelopeNote(trigger) : null,
       });
       turn.notes = plan.copies;
@@ -1811,6 +1815,21 @@ export class ConversationService {
   }
 
   /**
+   * PORCH-283: the recomposition's backbone cap of record — the profile's
+   * own allotment (advanced mode) read live from the entity of record;
+   * an unset allotment, an unreachable seam, or a missing budget composes
+   * the platform default (never an error on a turn).
+   */
+  async #backboneCapFor(did) {
+    try {
+      const caps = this.#budget?.capsFor(await this.agents.forMember(did));
+      return typeof caps?.backbone === "number" && caps.backbone >= 1 ? caps.backbone : CONTEXT_BACKBONE_CAP;
+    } catch {
+      return CONTEXT_BACKBONE_CAP;
+    }
+  }
+
+  /**
    * PORCH-205 (pair 10): recompose the active turn's backbone block after
    * a registry mutation. The block rides the turn's notes array at its
    * recorded index — the loop re-assembles from the same array every
@@ -1839,9 +1858,10 @@ export class ConversationService {
       let block = await this.#backboneNote(did, turn.session);
       // PORCH-280 (pair 15): the budgeted composition clamps even the
       // in-turn recomposed copy (copy-side only — the store's records
-      // never change to fit).
+      // never change to fit). PORCH-283: the clamp reads the profile's
+      // own allotment of record (advanced mode), live per recomposition.
       if (block && this.#budget) {
-        block = clipBlockCopy({ text: block, cap: CONTEXT_BACKBONE_CAP }).text ?? block;
+        block = clipBlockCopy({ text: block, cap: await this.#backboneCapFor(did) }).text ?? block;
       }
       if (block) {
         turn.notes[turn.backboneIndex] = block;
@@ -2028,7 +2048,14 @@ export class ConversationService {
           // the block; a topic with no summary yet renders its title.
           if (!record || record.deprecated) continue;
           const title = typeof record.title === "string" && record.title.trim() ? record.title.trim() : name;
-          rows.push(`- ${title}${typeof record.summary === "string" && record.summary.trim() ? ` — ${record.summary.trim()}` : ""}`);
+          // PORCH-283 (Brian, December 19, 2026): the per-topic bound of
+          // record — each summaries ENTRY's composed copy clamps to the
+          // 100-token per-topic bound (mechanical truncation, machinery
+          // class) before the block's aggregate bound applies. Copy-only:
+          // the topic record renders byte-identical (the store never
+          // sees a clamp).
+          const entry = `- ${title}${typeof record.summary === "string" && record.summary.trim() ? ` — ${record.summary.trim()}` : ""}`;
+          rows.push(entry.length > TOPIC_SUMMARY_TOPIC_CAP_CHARS ? entry.slice(0, TOPIC_SUMMARY_TOPIC_CAP_CHARS) : entry);
         }
       }
       const bounded = rows.slice(0, PROJECT_BLOCK_TOPIC_CAP);

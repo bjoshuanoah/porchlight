@@ -876,3 +876,51 @@ test("the seeded directory renders as a plain real folder and holds stable — m
   assert.ok(routes.includes('router.post("/me/projects"'), "the member project surfaces of record");
   assert.ok(!routes.includes("/rename"), "no project rename route exists — a rename can never relocate the directory");
 });
+
+// ═════════════════ PORCH-283: the per-topic summaries clamp (pair 15, Dec 19, 2026) ═════════════════
+
+test("PORCH-283: the project-context block's topic summaries compose clamped at the 100-token per-topic bound before the aggregate — the head rides, the bound's tail composes nowhere, and the topic record renders byte-identical", async () => {
+  const hub = makeProjectsHub();
+  await projectsReady(hub);
+  await hub.mod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
+  // The standing conversation rides filed too — its turn's block composes
+  // the project's OTHER conversation's topic summaries from the one store.
+  const standing = (await hub.mod.conversationService.conversations(MEMBER)).conversations[0].id;
+  const { conversation: deck } = await hub.mod.conversationService.createConversation(MEMBER);
+
+  // The deck conversation gains a real topic record whose summary rides
+  // far past the per-topic bound (100 tokens = 400 characters under the
+  // shared estimator — the twin of the runtime's own summary carry).
+  hub.script.push({ text: "Deck notes.", toolCalls: [] });
+  await hub.mod.conversationService.send({ did: MEMBER, text: "let's plan the deck rebuild", session: deck.id });
+  const entity = hub.mod.conversationService.memberEntity(MEMBER);
+  const topic = await entity.topics.ensure("general");
+  // A NON-periodic summary (numbered sentences) — the bound's tail is a
+  // unique substring whose presence would be a real unclamped ride.
+  const longSummary = Array.from({ length: 45 }, (_, i) => `Cedar plank line ${i} runs the whole lakeside deck.`).join(" ");
+  await entity.topics.setFields(topic.id, { title: "Deck rebuild", summary: longSummary });
+
+  const projects = hub.mod.memberProjectsService;
+  const project = await projects.create({ memberId: MEMBER, name: "Lakeside reno" });
+  await projects.moveConversation({ memberId: MEMBER, conversationId: deck.id, projectId: project.id });
+  await projects.moveConversation({ memberId: MEMBER, conversationId: standing, projectId: project.id });
+
+  // A turn in the project's standing conversation composes the block with
+  // the deck conversation's topic summaries inside it. The chat call of
+  // record filters the session-naming machinery ride (its own payload).
+  hub.script.push({ text: "Cedar notes.", toolCalls: [] });
+  hub.script.push({ text: "Name: porch work", toolCalls: [] });
+  await hub.mod.conversationService.send({ did: MEMBER, text: "what am I working on here?", session: standing });
+  const isNamingRide = (ride) => String(ride?.messages?.[0]?.content ?? "").startsWith("When asked to name");
+  const chatCalls = hub.calls.filter((ride) => !isNamingRide(ride));
+  const system = systemOf(chatCalls.at(-1));
+  const entry = `- Deck rebuild — ${longSummary}`;
+  assert.ok(system.includes("Project context:") && system.includes("Deck rebuild"), "the project block composes the topic summary row from the one store");
+  // The composed COPY clamps: the first 400 characters ride (mechanical
+  // truncation, machinery class), the tail composes nowhere.
+  assert.ok(system.includes(entry.slice(0, 400)), "the entry's composed copy rides its clamped head (the per-topic bound)");
+  assert.ok(!system.includes(longSummary.slice(-120)), "the bound's tail composes nowhere in the block");
+  // The STORE stays untouched: the topic record's summary byte-identical.
+  const record = await entity.topics.byName("general");
+  assert.equal(record.summary, longSummary, "the topic record renders byte-identical — the clamp composes copies only");
+});

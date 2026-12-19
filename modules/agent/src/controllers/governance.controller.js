@@ -355,6 +355,27 @@ export class GovernanceController {
     });
   };
 
+  /**
+   * PORCH-283 (pair 15, December 2026): PUT
+   * /roster/:memberId/context-allotments — the owner's per-part caps
+   * table write. Same owner-scoped class as the budget write: the route
+   * accepts and writes allotment numbers ONLY — no read of the member's
+   * assembled prompt, conversation, or any context content ever exists
+   * on any owner path. The write applies from the profile's next turn
+   * with no restart.
+   */
+  setMemberContextAllotments = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#actor(req);
+      return this.agents.setContextAllotments({
+        actorDid: did,
+        isAdmin: await this.assignments.resolvesAdmin(did),
+        memberId: req.params?.memberId,
+        allotments: this.#body(req).allotments,
+      });
+    });
+  };
+
   /** GET /roster/:memberId/migrations/:id — PORCH-258: the migration view's owner-scoped read seam. */
   migrationView = async (req, res) => {
     return delegate(res, async () => {

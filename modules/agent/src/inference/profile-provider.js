@@ -18,6 +18,11 @@
  */
 import { PROVIDER_CLASSES } from "@porchlight/agent-runtime";
 import { fail, typed } from "../services/errors.js";
+// PORCH-283 (pair 15 amendment): the active-window composition bound of
+// record — scope parse, trailing-topic count, and the assembled-request
+// window clip ride the one shared seam module side (the runtime library
+// stays untouched).
+import { ACTIVE_WINDOW_BOUND_MESSAGES, assembledScopeOf, clipAssembledWindow, trailingTopicRowCount } from "../services/context-budget.service.js";
 
 export const PROFILE_PROVIDER_NAME = "porchlight-profile-router";
 
@@ -60,7 +65,7 @@ export const AGENT_TYPE_HOUSEHOLD_MEMBER = "household-member";
  *   now?: () => string,
  * }}
  */
-export function createProfileInferenceProvider({ resolve, providers, provenance, profiles, agentTypeFor = null, log = null, now = defaultNow, contextBudget = null }) {
+export function createProfileInferenceProvider({ resolve, providers, provenance, profiles, agentTypeFor = null, log = null, now = defaultNow, contextBudget = null, windowBound = null }) {
   if (typeof resolve !== "function") {
     throw new TypeError("createProfileInferenceProvider: resolve (the one resolution function) is required — no parallel path");
   }
@@ -77,6 +82,14 @@ export function createProfileInferenceProvider({ resolve, providers, provenance,
   // nothing measures (the graceful pattern every seam option carries).
   if (contextBudget != null && typeof contextBudget.recordRequest !== "function") {
     throw new TypeError("createProfileInferenceProvider: contextBudget (the ContextBudgetService of record) must carry recordRequest when given");
+  }
+  // PORCH-283 (pair 15 amendment): the window-bound seams — scopeRows
+  // (the one store's session rows for the assembled payload's scope) and
+  // budgetFor (the member's live budget) — clip the composed window at
+  // THIS seam. Absent → the runtime's own bounded window rides untouched
+  // (the graceful pattern every seam option carries).
+  if (windowBound != null && (typeof windowBound.scopeRows !== "function" || typeof windowBound.budgetFor !== "function")) {
+    throw new TypeError("createProfileInferenceProvider: windowBound must carry scopeRows and budgetFor when given");
   }
   const classes = Object.keys(providers ?? {});
   for (const providerClass of classes) {
@@ -111,6 +124,46 @@ export function createProfileInferenceProvider({ resolve, providers, provenance,
           await recordDegraded(provenance, request, profile, message);
           throw typed("E_PROVIDER_UNCONFIGURED", message);
         }
+        // PORCH-283 (pair 15 amendment, Brian Dec 19, 2026): the
+        // active-window composition bound of record — the window the turn
+        // composes clips HERE, at the final assembled payload (assembly
+        // discipline at the seam; the runtime library stays untouched).
+        // The ruled shape: the current topic only (the payload's own
+        // [Memory] scope line names the session and topic of record; the
+        // one store's trailing run scopes the keep), at most the last 20
+        // messages of that topic (tool rows and results riding inside
+        // that set), bounded further by the member's budget cap
+        // (oldest-first within the set) and any window allotment the
+        // owner set. Prior topics ride as summaries only — the [Memory]
+        // carry, untouched here. A bound-resolution failure never errors
+        // the turn: the window rides the runtime's own bounded assembly
+        // untouched (the graceful pattern every seam option carries).
+        let requestMessages = Array.isArray(request.messages) ? request.messages : [];
+        // The clip gates on the chat window's own size (a runtime
+        // machinery ride — the drift evaluator, boundary scan, title and
+        // checkpoint audits — composes a system+user payload and never
+        // clips; the member conversation's window rides system + the
+        // bounded window). A 2-row payload has no window to bound.
+        if (windowBound && requestMessages.length > 2) {
+          try {
+            const system = typeof requestMessages[0]?.content === "string" ? requestMessages[0].content : "";
+            const scope = assembledScopeOf(system);
+            const rows = scope ? await windowBound.scopeRows(memberId, scope.session) : null;
+            const trailing = scope && Array.isArray(rows) ? trailingTopicRowCount(rows, scope.topic) : null;
+            const budget = await windowBound.budgetFor(memberId);
+            const allotment = typeof windowBound.windowAllotmentFor === "function" ? await windowBound.windowAllotmentFor(memberId) : null;
+            const maxRows =
+              typeof allotment === "number" && allotment >= 1 ? Math.min(ACTIVE_WINDOW_BOUND_MESSAGES, Math.floor(allotment)) : ACTIVE_WINDOW_BOUND_MESSAGES;
+            requestMessages = clipAssembledWindow({
+              messages: requestMessages,
+              maxRows,
+              trailingTopicRows: trailing != null && trailing > 0 ? trailing : null,
+              budgetCap: budget,
+            }).messages;
+          } catch {
+            // Never fatal on a turn (see above).
+          }
+        }
         // The seam request the per-class provider receives: identity rides every
         // call, plus the profile's inference context (model, and the endpoint
         // REFERENCE only — refs resolve in the server's secrets handling).
@@ -125,10 +178,10 @@ export function createProfileInferenceProvider({ resolve, providers, provenance,
           memberId: request.memberId,
           sessionId: request.sessionId ?? null,
           messages: mediaAccepted
-            ? request.messages ?? []
+            ? requestMessages
             : turnMedia.length > 0
-              ? [...(request.messages ?? []), { role: "system", content: NON_VISION_MEDIA_DIRECTIVE }]
-              : request.messages ?? [],
+              ? [...requestMessages, { role: "system", content: NON_VISION_MEDIA_DIRECTIVE }]
+              : requestMessages,
           tools: request.tools ?? [],
           ...(mediaAccepted ? { media: turnMedia } : {}),
           modelId: profile.modelId,

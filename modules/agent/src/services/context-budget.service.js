@@ -19,13 +19,14 @@
 // breakdown. No parallel counting path exists anywhere: every consumer
 // reads the same estimator and the same summary shape.
 //
-// Overflow posture (the pair-15 PRD's build contract): machinery-class
-// blocks compress by truncation (composition copies only — the store's
-// records are never written); member-authored blocks (soul, user profile,
-// important info) compose fit-then-flag: they truncate into the cap and
-// the modal flags the block — degradation composes visibly, never a
-// silent rewrite, never a store mutation. [Pending Brian's ruling
-// recorded on the task; the fit-then-flag posture composes either way.]
+// Overflow posture (the pair-15 PRD's build contract, amended by Brian,
+// December 2026 — the never-overwrite law): machinery-class blocks
+// compress by truncation (composition copies only — the store's records
+// are never written); member-authored blocks (soul, user profile,
+// important info) COMPOSE WHOLE and flag in the gauge rather than
+// truncate — the persona allotments govern composition only, and no
+// write path ever overwrites or truncates stored persona material to
+// fit. The store byte-identical, always.
 //
 // Owner boundary: the owner path accepts and writes the budget number
 // only (agents.service.setContextBudget) and never reads a member's
@@ -34,8 +35,10 @@
 // the summary shape.
 import { fail } from "./errors.js";
 
-/** The default member budget of record [Assumed: Brian's stated goal number, shipped default]. */
-export const DEFAULT_CONTEXT_BUDGET = 20_000;
+/** The default member budget of record (Brian, Dec 19, 2026: "default
+ * should be 32k total budget" — the pinned default of record, superseding
+ * the 20,000 build default of PORCH-280 PR #373). */
+export const DEFAULT_CONTEXT_BUDGET = 32_000;
 
 /** The band thresholds of record [Assumed, confirmed at build]:
  * green ≤ 50%, yellow ≤ 80%, red > 80%. */
@@ -47,6 +50,17 @@ export const BAND_YELLOW_MAX = 80;
  * same-turn swap through this constant). */
 export const CONTEXT_BACKBONE_CAP = 400;
 
+/** The topic-summaries per-topic bound of record (Brian, live use,
+ * December 19, 2026): 100 tokens per topic entry, clamped at composition
+ * (mechanical truncation, machinery class) before the block's aggregate
+ * bound applies. The same bound the runtime's own summary carry clamps
+ * to (PORCH-271's 400-character summary carry: 4 characters per token
+ * under the shared estimator — the two bounds agree by construction). */
+export const TOPIC_SUMMARY_TOPIC_CAP = 100;
+/** The same bound in characters under the shared ~4-chars/token estimator
+ * (the exact arithmetic twin of the runtime's 400-character summary carry). */
+export const TOPIC_SUMMARY_TOPIC_CAP_CHARS = TOPIC_SUMMARY_TOPIC_CAP * 4;
+
 /**
  * The per-block cap table of record. The 500-token caps on the
  * soul/personality block and the user-profile block are Brian's named
@@ -55,16 +69,22 @@ export const CONTEXT_BACKBONE_CAP = 400;
  * WITH the modal flag (fit-then-flag); "machinery" blocks truncate with
  * an honest bound line and no flag; runtime-composed components measure
  * under no module cap (the runtime's own bounded machinery). Block ids
- * label one modal row each; the standing cap columns sum to ~6.3k tokens
- * (including the soul cap) — the pair-15 5–10k standing band, VERIFIED as
- * a sum of per-block caps, never a second enforcement.
+ * label one modal row each.
+ *
+ * PORCH-283: every block's cap is a PLATFORM DEFAULT — the owner's
+ * per-profile caps table (the member agent entity's `contextAllotments`
+ * of record) overrides these values live per profile (advanced mode);
+ * `capsFor` merges an entity's stored allotments over this table. The
+ * topic-summaries default is the December 2026 aggregate ruling: 5,000
+ * (superseding the 2,000 build-set value), with the 100-token per-topic
+ * clamp composing inside it first.
  */
 export const CONTEXT_BLOCKS = [
   { id: "identity", label: "Identity & standing context", cap: 1500, posture: "machinery" },
   { id: "soul", label: "Agent personality", cap: 500, posture: "member" },
   { id: "profile", label: "User profile", cap: 500, posture: "member" },
   { id: "importantInfo", label: "Important info", cap: 500, posture: "member" },
-  { id: "summaries", label: "Topic summaries", cap: 2000, posture: "machinery" },
+  { id: "summaries", label: "Topic summaries", cap: 5000, posture: "machinery" },
   { id: "backbone", label: "Todos & goals", cap: CONTEXT_BACKBONE_CAP, posture: "machinery" },
   { id: "skills", label: "Skills & tools", cap: 400, posture: "machinery" },
   { id: "window", label: "Active conversation window", cap: null, posture: "runtime" },
@@ -73,6 +93,19 @@ export const CONTEXT_BLOCKS = [
 
 /** The standing cap table's sum of record (the 5–10k band check). */
 export const CONTEXT_STANDING_CAP_SUM = CONTEXT_BLOCKS.filter((block) => block.cap !== null).reduce((sum, block) => sum + block.cap, 0);
+
+/** The owner allotment ceiling (the tuning guard; matches the budget's
+ * own upper bound in agents.service). */
+export const CONTEXT_ALLOTMENT_MAX = 500_000;
+
+/** PORCH-283 (pair 15 amendment, Brian Dec 19, 2026): the active-window
+ * composition bound of record — the window the turn composes rides the
+ * CURRENT TOPIC ONLY, at most this many of its messages (tool rows and
+ * results inside that set), bounded further by the member's budget cap.
+ * Prior topics compose as summaries only. Enforcement sits at the module's
+ * profile-routed inference seam (the final assembled payload) — the
+ * runtime library stays untouched. */
+export const ACTIVE_WINDOW_BOUND_MESSAGES = 20;
 
 /** The identity floor of record for the budget-level trim: the identity
  * and household lines never drop entirely under pressure (the fit law). */
@@ -169,6 +202,136 @@ export function clipBlockCopy({ text, cap }) {
 }
 
 /**
+ * PORCH-283 (pair 15 amendment): the assembled-request window clip of
+ * record — the composition-bound enforcement at the module's inference
+ * seam. The runtime assembles the turn; THIS clips the composed copy at
+ * the final payload: the window rides the current topic only (its
+ * trailing-run count rides in), at most `maxRows` of that topic, and —
+ * when the clipped window would push the whole request past the member's
+ * budget cap — trims oldest-first within the set. Copy-only: the store
+ * never sees this, and the module never mutates what the runtime wrote.
+ *
+ * Wire safety: a head-trimmed result row whose call row sits dropped is
+ * an orphan on the wire (providers refuse unpaired results) — the clip
+ * advances past leading tool-result rows whose call rides beyond the
+ * kept head. The final row (the turn's active composition) never drops.
+ *
+ * @param {{
+ *   messages: Array<{ role?: string, content?: string }>,
+ *   maxRows: number|null,
+ *   trailingTopicRows: number|null,
+ *   budgetCap: number|null,
+ * }} input
+ * @returns {{ messages: Array<object>, droppedRows: number }}
+ */
+export function clipAssembledWindow({ messages, maxRows = null, trailingTopicRows = null, budgetCap = null }) {
+  if (!Array.isArray(messages) || messages.length < 2) {
+    return { messages: Array.isArray(messages) ? messages : [], droppedRows: 0 };
+  }
+  const system = messages[0];
+  const windowRows = messages.slice(1);
+  let keepFrom = 0; // index into windowRows
+  // The topic-scoped bound: keep at most maxRows rows whose entries ride
+  // the current topic's trailing run (the caller counted it from the one
+  // store). The rows align tail-to-tail with the store's trailing run, so
+  // keeping the tail's last `bound` rows keeps exactly current-topic rows.
+  if (Number.isFinite(trailingTopicRows) && trailingTopicRows != null) {
+    keepFrom = Math.max(keepFrom, Math.max(0, windowRows.length - Math.min(maxRows ?? ACTIVE_WINDOW_BOUND_MESSAGES, trailingTopicRows, windowRows.length)));
+  } else if (maxRows != null) {
+    keepFrom = Math.max(keepFrom, windowRows.length - Math.min(maxRows, windowRows.length));
+  }
+  // A kept head must never open on an orphan result row (its call row
+  // would ride dropped); advance past tool-result rows until a full
+  // transaction row opens the kept head. The trailing row never drops.
+  if (keepFrom > 0) {
+    while (keepFrom < windowRows.length - 1 && windowRows[keepFrom]?.role === "tool") keepFrom += 1;
+  }
+  // The budget bound: the window rides inside the member's budget's
+  // REMAINING headroom — the budget less what the rest of the request
+  // (the system prefix, the active message) already measures — trimming
+  // oldest-first within the set. The trailing row (the turn's active
+  // composition) never drops.
+  if (Number.isFinite(budgetCap) && budgetCap != null && budgetCap >= 1) {
+    const cost = (row) => estimateTokensOf(typeof row?.content === "string" ? row.content : "");
+    const systemCost = estimateTokensOf(typeof system?.content === "string" ? system.content : "");
+    const windowCost = () => {
+      let sum = 0;
+      for (let at = keepFrom; at < windowRows.length; at++) sum += cost(windowRows[at]);
+      return sum;
+    };
+    const headroom = Math.max(cost(windowRows[windowRows.length - 1]), budgetCap - systemCost);
+    while (windowCost() > headroom && keepFrom < windowRows.length - 1) {
+      // Skip orphaned results first, then drop the oldest row; each
+      // dropped row's measure leaves the counted window.
+      if (windowRows[keepFrom]?.role === "tool") {
+        keepFrom += 1;
+        continue;
+      }
+      keepFrom += 1;
+      // A just-dropped call row orphans the results that followed it.
+      while (keepFrom < windowRows.length - 1 && windowRows[keepFrom]?.role === "tool") {
+        keepFrom += 1;
+      }
+    }
+  }
+  if (keepFrom <= 0) return { messages, droppedRows: 0 };
+  return { messages: [system, ...windowRows.slice(keepFrom)], droppedRows: keepFrom };
+}
+
+/**
+ * PORCH-283 (pair 15 amendment): the current-topic trailing-run count of
+ * record — how many of the session's trailing store rows ride the
+ * session's active topic (the window's tail rows and the store's tail
+ * rows align, so this count scopes the assembled window's keep). The
+ * assembled payload itself carries the session + active-topic scope —
+ * the runtime's [Memory] segment names both — and the one store resolves
+ * the rows.
+ * @param {Array<{ topic?: string }>} rows the session's store rows (chronological)
+ * @param {string} activeTopic the session's active topic of record
+ * @returns {number}
+ */
+export function trailingTopicRowCount(rows, activeTopic) {
+  if (!Array.isArray(rows) || typeof activeTopic !== "string" || activeTopic.length === 0) return 0;
+  let count = 0;
+  for (let at = rows.length - 1; at >= 0 && rows[at]?.topic === activeTopic; at--) count += 1;
+  return count;
+}
+
+/**
+ * PORCH-283 (pair 15 amendment): the scope of record the assembled
+ * system prompt carries — the runtime's [Memory] segment names the
+ * session id and the active topic of the turn's composition. The
+ * segment is a runtime-composed line of fixed shape; anything else
+ * composes no scope (the clip then falls through — the graceful pattern
+ * every seam option carries).
+ * @param {string} system
+ * @returns {{ session: string, topic: string } | null}
+ */
+export function assembledScopeOf(system) {
+  if (typeof system !== "string") return null;
+  const head = "Current conversation: session ";
+  const at = system.indexOf(head);
+  if (at === -1) return null;
+  const scopeStart = at + head.length;
+  const marker = system.indexOf(", current topic ", scopeStart);
+  if (marker === -1) return null;
+  const session = system.slice(scopeStart, marker).trim();
+  if (!session) return null;
+  const rest = system.slice(marker + ", current topic ".length);
+  // The engine's line ends with a sentence-final dot; a topic whose own
+  // label carries dots rides inside the JSON quotes, so the LAST dot of
+  // the segment closes the sentence of record (the payload line's shape).
+  const endOf = rest.lastIndexOf(".");
+  if (endOf === -1) return null;
+  try {
+    const topic = JSON.parse(rest.slice(0, endOf));
+    return typeof topic === "string" && topic ? { session, topic } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * The context budget service: one instance per assembled agent module.
  * Holds the per-member composition plan (the module-side block measures,
  * set at the composition seam) and the per-member turn measurement (the
@@ -195,6 +358,29 @@ export class ContextBudgetService {
   }
 
   /**
+   * PORCH-283 (pair 15, December 2026): the per-profile caps table of
+   * record — the platform defaults merged with the member agent entity's
+   * stored `contextAllotments` (the owner's advanced-mode per-part
+   * allotments). An unset allotment rides the platform default; a stored
+   * whole-number allotment overrides it live (the freshness law — read
+   * per composition, no restart); a stored null composes the default.
+   * @param {{ contextAllotments?: object }} agentRow
+   * @returns {Record<string, number|null>} block id → cap (null = uncapped, runtime blocks)
+   */
+  capsFor(agentRow) {
+    const caps = {};
+    for (const block of CONTEXT_BLOCKS) caps[block.id] = block.cap;
+    const overrides = agentRow?.contextAllotments;
+    if (overrides && typeof overrides === "object" && !Array.isArray(overrides)) {
+      for (const [id, value] of Object.entries(overrides)) {
+        if (!(id in caps)) continue;
+        if (typeof value === "number" && Number.isFinite(value) && value >= 1) caps[id] = Math.min(Math.floor(value), CONTEXT_ALLOTMENT_MAX);
+      }
+    }
+    return caps;
+  }
+
+  /**
    * The composition-time fit pass of record. Measures each standing
    * block with the shared estimator, clamps overflow (machinery truncate
    * with an honest bound line; member-authored truncate and flag), and —
@@ -206,18 +392,20 @@ export class ContextBudgetService {
    *   budget: number,
    *   soul: string,
    *   blocks: Array<{ id: string, text: string }>,
+   *   caps?: Record<string, number> | null,
    *   triggerNote?: string | null,
    * }} input
    * @returns {{
    *   budget: number,
    *   copies: string[],
    *   ids: string[],
+   *   caps: Record<string, number|null>,
    *   soulText: string,
    *   moduleRows: Array<{ id: string, label: string, tokens: number, cap: number|null, posture: string, flagged: boolean }>,
    *   triggerTokens: number,
    * }}
    */
-  planTurn({ budget, soul, blocks, triggerNote = null }) {
+  planTurn({ budget, soul, blocks, caps = null, triggerNote = null }) {
     if (!Number.isFinite(budget) || budget < 1) budget = DEFAULT_CONTEXT_BUDGET;
     const specs = new Map(CONTEXT_BLOCKS.filter((block) => block.posture !== "runtime").map((block) => [block.id, block]));
     const measured = blocks.map((block) => {
@@ -225,7 +413,10 @@ export class ContextBudgetService {
       if (!spec) {
         fail("E_INTERNAL", `Context budget: an unlabeled standing block composed (${block.id}) — the cap table names every block.`);
       }
-      return { ...spec, source: normalizeBlockMarkers(block.text ?? "") };
+      // PORCH-283: the per-profile caps table of record — an owner-set
+      // allotment overrides the platform default live (the freshness law).
+      const cap = caps && typeof caps === "object" && typeof caps[spec.id] === "number" ? caps[spec.id] : spec.cap;
+      return { ...spec, cap, source: normalizeBlockMarkers(block.text ?? "") };
     });
     const rows = [];
     const copies = [];
@@ -235,9 +426,19 @@ export class ContextBudgetService {
         rows.push(rowOfRecord(spec(block.id), 0, false));
         continue;
       }
-      const clipped = clipBlockCopy({ text: block.source, cap: block.cap });
-      rows.push(mkRow(block, clipped.text, clipped.clipped));
-      copies.push(clipped.text);
+      if (block.posture === "member") {
+        // The never-overwrite law (Brian's December 2026 amendment):
+        // member-authored material composes WHOLE and flags in the gauge
+        // rather than truncate — the allotment governs composition only;
+        // the stored persona, profile, and important-info source renders
+        // byte-identical, and the modal flags the over-cap block.
+        rows.push(mkRow(block, block.source, false));
+        copies.push(block.source);
+      } else {
+        const clipped = clipBlockCopy({ text: block.source, cap: block.cap });
+        rows.push(mkRow(block, clipped.text, clipped.clipped));
+        copies.push(clipped.text);
+      }
       ids.push(block.id);
     }
     // Budget-level shed (stage two): a standing side larger than the
@@ -263,17 +464,19 @@ export class ContextBudgetService {
     const triggerTokens = triggerNote ? estimateTokensOf(triggerNote) : 0;
     // The SOUL injection (the runtime composes it from its own store —
     // untouched, no module clamp): the personality block measures at this
-    // seam over the entity's rendered soul, fit-then-FLAG (a soul past
-    // its cap composes in full under the runtime's injection and the
-    // modal flags the block — the member-authored posture's honest form;
-    // the store byte-identical).
+    // seam over the entity's rendered soul, compose-WHOLE-and-FLAG (a
+    // soul past its allotment composes in full under the runtime's
+    // injection and the modal flags the block — the never-overwrite law's
+    // honest form; the store byte-identical).
     const soulText = typeof soul === "string" ? normalizeBlockMarkers(soul) : "";
     const soulTokens = estimateTokensOf(soulText);
-    const soulClip = soulText && soulTokens > spec("soul").cap;
+    const soulCap = caps && typeof caps === "object" && typeof caps.soul === "number" ? caps.soul : spec("soul").cap;
+    const soulClip = soulText && soulTokens > soulCap;
     return {
       budget,
       copies,
       ids,
+      caps: caps && typeof caps === "object" ? caps : null,
       soulTokens,
       soulFlagged: soulClip,
       moduleRows: rows.map(({ _text, ...rest }) => rest),
@@ -363,25 +566,37 @@ export class ContextBudgetService {
     if (!measured) return null;
     this.#requests.delete(did);
     const moduleRows = plan?.moduleRows ?? [];
+    // PORCH-283: the caps of record ride the profile's stored allotments
+    // (advanced mode) wherever the owner set them; unset blocks ride the
+    // platform defaults. The rows carry THIS profile's table, so the modal
+    // reads shares against the profile of record.
+    const caps = plan?.caps;
+    const capFor = (id) => (caps && typeof caps === "object" && typeof caps[id] === "number" ? caps[id] : spec(id).cap);
     // Multiple same-id groups compose (the identity family rides as
-    // several labeled blocks); the row SUMS them and flags when any
-    // member-authored block's copy clipped (the fit-then-flag posture).
+    // several labeled blocks); the row SUMS them and flags any
+    // member-authored block over its allotment (compose-whole, never
+    // clipped) or any flagged plan row.
     const moduleTokens = (id) => moduleRows.filter((row) => row.id === id).reduce((sum, row) => sum + row.tokens, 0);
     const moduleFlagged = (id) => moduleRows.some((row) => row.id === id && row.flagged === true);
+    // The active message composes whole (member-authored, the
+    // never-overwrite law): an allotment set on it flags the over-cap
+    // block, never truncates.
+    const activeMessageCap = capFor("activeMessage");
+    const activeMessageFlagged = activeMessageCap != null && measured.activeMessageTokens > 0 && measured.activeMessageTokens > activeMessageCap;
     const rows = [
-      rowOfRecord(spec("identity"), moduleTokens("identity") + (plan?.triggerTokens ?? 0) + measured.directiveTokens + measured.capLawTokens, false),
-      rowOfRecord(spec("soul"), plan?.soulTokens ?? 0, plan?.soulFlagged === true),
-      rowOfRecord(spec("profile"), moduleTokens("profile"), moduleFlagged("profile")),
-      rowOfRecord(spec("importantInfo"), moduleTokens("importantInfo"), moduleFlagged("importantInfo")),
+      rowOfRecord({ ...spec("identity"), cap: capFor("identity") }, moduleTokens("identity") + (plan?.triggerTokens ?? 0) + measured.directiveTokens + measured.capLawTokens, false),
+      rowOfRecord({ ...spec("soul"), cap: capFor("soul") }, plan?.soulTokens ?? 0, plan?.soulFlagged === true),
+      rowOfRecord({ ...spec("profile"), cap: capFor("profile") }, moduleTokens("profile"), moduleFlagged("profile")),
+      rowOfRecord({ ...spec("importantInfo"), cap: capFor("importantInfo") }, moduleTokens("importantInfo"), moduleFlagged("importantInfo")),
       // topic summaries: the module's project-context summaries row plus
       // the runtime's [Memory] carry (the remembered set's bounded
       // summaries) plus the [Notes] working-notes ride — one memory-side
       // share of record.
-      rowOfRecord(spec("summaries"), moduleTokens("summaries") + measured.memoryTokens + measured.notesRideTokens, false),
-      rowOfRecord(spec("backbone"), moduleTokens("backbone"), moduleFlagged("backbone")),
-      rowOfRecord(spec("skills"), moduleTokens("skills"), moduleFlagged("skills")),
-      rowOfRecord(spec("window"), measured.windowTokensExclActive, false),
-      rowOfRecord(spec("activeMessage"), measured.activeMessageTokens, false),
+      rowOfRecord({ ...spec("summaries"), cap: capFor("summaries") }, moduleTokens("summaries") + measured.memoryTokens + measured.notesRideTokens, false),
+      rowOfRecord({ ...spec("backbone"), cap: capFor("backbone") }, moduleTokens("backbone"), moduleFlagged("backbone")),
+      rowOfRecord({ ...spec("skills"), cap: capFor("skills") }, moduleTokens("skills"), moduleFlagged("skills")),
+      rowOfRecord({ ...spec("window"), cap: capFor("window") }, measured.windowTokensExclActive, false),
+      rowOfRecord({ ...spec("activeMessage"), cap: activeMessageCap }, measured.activeMessageTokens, activeMessageFlagged),
     ];
     // The measured total of record (one pass over the whole request); the
     // rows are the per-block attributions (each block measures alone —
@@ -432,13 +647,17 @@ function spec(id) {
 
 /** A fit-pass row (with the composed copy's measure attached). */
 function mkRow(block, text) {
+  const tokens = estimateTokensOf(text);
   return {
     id: block.id,
     label: block.label,
-    tokens: estimateTokensOf(text),
+    tokens,
     cap: block.cap,
     posture: block.posture,
-    flagged: block.posture === "member" && text.length > 0 ? text.includes("context cap — ") : false,
+    // The never-overwrite law: a member-authored block flags when its
+    // composed whole exceeds its allotment (it composes whole regardless);
+    // machinery clips flag the clamped copy's bound line only as clipped.
+    flagged: block.posture === "member" && block.cap != null && tokens > block.cap,
     clipped: text.includes("context cap — "),
     _text: text,
   };

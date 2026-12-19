@@ -98,6 +98,11 @@ export function createAgentRouter({ governance, member }) {
   // assembled prompt or any context content), admin-gated, audited,
   // applying from the member's next turn with no restart.
   router.put("/roster/:memberId/context-budget", governance.setMemberContextBudget);
+  // PORCH-283 (pair 15, December 2026): the owner's per-part context
+  // allotments write — the caps-table NUMBERS only (same owner-scoped,
+  // audited, live-apply class as the budget write; no member context
+  // content ever rides the owner path).
+  router.put("/roster/:memberId/context-allotments", governance.setMemberContextAllotments);
   router.post("/roster/:memberId/migrate", governance.migrateRosterAgent);
 
   // Migration (PORCH-151): the explicit per-member import of a nanobot-class

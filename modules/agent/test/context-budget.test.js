@@ -42,7 +42,7 @@ function recordingProviders() {
 }
 
 /** A hub with the full conversation wiring: backend, fan-out capture, stub providers. */
-function makeBudgetHub() {
+function makeBudgetHub(options = {}) {
   const emits = [];
   const { calls, providers } = recordingProviders();
   const { mod, store, sign } = makeAgentHub({
@@ -50,6 +50,7 @@ function makeBudgetHub() {
     memberBackend: new MapBackend(),
     conversationEmit: (did, event) => emits.push({ did, event }),
     inferenceProviders: providers,
+    ...options,
   });
   const ready = (async () => {
     const profile = await mod.profileService.define({ actorDid: ADMIN, isAdmin: true, name: "Family GLM", providerClass: "local-server", modelId: "glm-5.3", endpointRef: "endpoint_secret_ref" });
@@ -98,7 +99,7 @@ test("ac-1: a member under the owner-set budget composes inside it — the assem
   assert.ok(next.total > context.total, "the later turn's richer composition measures larger (fresh per settle)");
 });
 
-test("ac-1: a tuned-low budget composes standing blocks at their caps — the honest bound line rides the copy and the red band rides the gauge", async () => {
+test("ac-1: a tuned-low budget composes machinery blocks at their caps — member-authored material rides whole (the never-overwrite law) and the red band rides the gauge", async () => {
   const { mod, calls, emits, ready } = makeBudgetHub();
   await ready;
   await mod.memberAgentService.create({ actorDid: MEMBER, name: AGENT_NAME });
@@ -113,16 +114,18 @@ test("ac-1: a tuned-low budget composes standing blocks at their caps — the ho
   const context = contextOf(emits);
   assert.ok(context, "the pressured turn settles with its measurement summary");
   assert.equal(context.budget, 700);
-  assert.ok(context.total <= 800, "the measured standing side composes within the member's budget");
   const profileRow = context.rows.find((row) => row.id === "profile");
-  assert.ok(profileRow.tokens <= 500, "the member-authored profile block composes inside its 500-token cap");
-  assert.match(systemOf(calls.at(-1)), /held at the 500-token context cap/, "the fit-then-flag copy composes its honest bound line — never a silent cut");
+  // PORCH-283 (the never-overwrite law): member-authored material composes
+  // WHOLE and flags — never clipped into the budget, never silently cut.
+  assert.ok(profileRow.tokens > 500, "the member-authored profile block composes whole past its allotment");
+  assert.equal(profileRow.flagged, true, "the over-allotment block renders flagged in the breakdown");
+  assert.ok(!systemOf(calls.at(-1)).includes("held at the 500-token context cap"), "no silent clip rides the member-authored copy — composition-side clamping never touches it");
   assert.equal(context.band, "red", "the pressured turn's gauge rides the red band");
 });
 
 /* ---- ac-2: the per-block caps with byte-identity -------------------------- */
 
-test("ac-2: a source past its cap composes fit-then-flag — the composed block stays within its cap, the modal flags the block, and the stored profile renders byte-identical", async () => {
+test("ac-2: a source past its cap composes whole and flags — the modal flags the over-allotment block, nothing was silently cut into the composed prompt, and the stored profile renders byte-identical", async () => {
   const { mod, calls, emits, ready } = makeBudgetHub();
   await ready;
   await mod.memberAgentService.create({ actorDid: MEMBER, name: AGENT_NAME });
@@ -133,8 +136,11 @@ test("ac-2: a source past its cap composes fit-then-flag — the composed block 
   const context = contextOf(emits);
   const profileRow = context.rows.find((row) => row.id === "profile");
   assert.ok(profileRow.flagged === true, "the over-cap member-authored block renders flagged in the breakdown");
-  assert.ok(profileRow.tokens <= 500, "the composed block stays within its cap");
-  assert.match(systemOf(calls.at(-1)), /held at the 500-token context cap/, "the composed copy names its bound");
+  // PORCH-283 (the never-overwrite law): the block composes WHOLE — the
+  // stored value's every word rides the composed prompt fit-then-flagged,
+  // never truncated to the allotment.
+  assert.ok(profileRow.tokens >= estimateTokensOf("about me: ".repeat(180)), "the composed block carries the stored member material WHOLE");
+  assert.ok(!systemOf(calls.at(-1)).includes("held at the 500-token context cap"), "no clip line rides the member-authored copy");
   const storedAfter = JSON.parse(JSON.stringify((await mod.memberAgentService.forMember(MEMBER)).profileKeys));
   assert.deepEqual(storedAfter, storedBefore, "the stored profile is byte-identical through composition");
 });
@@ -150,7 +156,7 @@ test("ac-2: a soul past its 500-token cap composes in full under the runtime's i
   const context = contextOf(emits);
   const soulRow = context.rows.find((row) => row.id === "soul");
   assert.ok(soulRow.tokens > 500, "the runtime's soul injection composes in full (the runtime's own injection, untouched)");
-  assert.ok(soulRow.flagged === true, "the over-cap personality block renders flagged (the fit-then-flag posture)");
+  assert.ok(soulRow.flagged === true, "the over-cap personality block renders flagged (the compose-whole posture)");
   const rowAfter = JSON.parse(JSON.stringify((await mod.memberAgentService.forMember(MEMBER)).personalityKeys));
   assert.deepEqual(rowAfter, rowBefore, "the stored personality is byte-identical");
 });
@@ -185,7 +191,11 @@ test("ac-4: the owner sets a member's budget over the real vertical — it appli
     const trail = await mod.auditService.list({ limit: 50 });
     const budgetRows = trail.rows.filter((entry) => entry.type === "agent-context-budget");
     assert.equal(budgetRows.length, 1, "the write lands its audited owner row");
-    assert.deepEqual(budgetRows[0].detail, { agentId: row._id, memberId: MEMBER, from: null, to: 5000, ownerAction: true });
+    // PORCH-283 (per-profile, corrected): the audit detail carries the
+    // owner and the target profile by RESOLVED NAME, never a DID — the
+    // member-name resolver unwired on this hub composes the agent's own
+    // name only (ownerName null; never a DID substitute).
+    assert.deepEqual(budgetRows[0].detail, { agentId: row._id, agentName: AGENT_NAME, ownerName: null, from: null, to: 5000, ownerAction: true });
 
     // Live-apply: the SAME process, NO restart — the member's very next
     // turn composes under the new value.
@@ -198,10 +208,12 @@ test("ac-4: the owner sets a member's budget over the real vertical — it appli
     assert.equal(includeContext.status, 403, "an owner read attempt through the roster surface refuses plainly");
     assert.match(String(includeContext.body?.error ?? includeContext.body?.message ?? ""), /never readable by the owner/, "the refusal names the owner boundary");
 
-    // An unset member composes under the platform default.
+    // An unset member composes under the platform default (32,000, the
+    // December 19, 2026 ruling of record — superseding the 20,000 build
+    // default of PORCH-280 PR #373).
     await mod.memberAgentService.create({ actorDid: OTHER, name: "Jeeves" });
     await mod.conversationService.send({ did: OTHER, text: "hi from the unset member" });
-    assert.equal(contextOf(emits).budget, DEFAULT_CONTEXT_BUDGET, "an unset member composes under the default of 20,000");
+    assert.equal(contextOf(emits).budget, DEFAULT_CONTEXT_BUDGET, "an unset member composes under the default of 32,000");
   } finally {
     listener.close();
   }
@@ -303,4 +315,159 @@ test("ac-6: under pressure a member-retired or member-demoted topic never re-ent
     JSON.parse(flagsBefore),
     "the member-curation flags of record are byte-identical under pressure",
   );
+});
+
+/* ---- PORCH-283 (pair 15, December 2026): the owner's advanced-mode
+   ---- allotments, the live caps table, and the active-window bound ---- */
+
+test("porch-283: the owner's per-part allotments write over the real vertical — a non-owner refuses with the audited denial, the owner write lands audited with resolved names, validation refuses unknown ids and bad values, and the caps table composes live from the profile's next turn", async () => {
+  const { mod, sign, calls, emits, ready } = makeBudgetHub({
+    memberNames: async (dids) => dids.map((did) => ({ did, displayName: did === ADMIN ? "Ada Owner" : "Alice Member" })),
+  });
+  await ready;
+  await mod.memberAgentService.create({ actorDid: MEMBER, name: AGENT_NAME });
+  const app = express();
+  app.use(express.json());
+  app.use("/agent", mod.api);
+  const listener = app.listen(0);
+  await new Promise((resolve) => listener.once("listening", resolve));
+  const port = listener.address().port;
+  const call = async (path, { method = "GET", token = null, body = null } = {}) => {
+    const response = await fetch(`http://127.0.0.1:${port}/agent${path}`, {
+      method,
+      headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    return { status: response.status, body: await response.json().catch(() => null) };
+  };
+  try {
+    // The non-owner write refuses — with the audited plain-language
+    // denial (the refusal trail the owner boundary keeps).
+    const refused = await call(`/roster/${MEMBER}/context-allotments`, { method: "PUT", token: sign(OTHER), body: { allotments: { identity: 25 } } });
+    assert.equal(refused.status, 403, "a non-owner's caps-table write refuses");
+    const trail0 = await mod.auditService.list({ limit: 50 });
+    const refusalRows = trail0.rows.filter((entry) => entry.type === "agent-context-allotments-refusal");
+    assert.equal(refusalRows.length, 1, "the refusal lands its audited denial row");
+    assert.equal(refusalRows[0].outcome, "refused", "the refusal row carries its outcome");
+    assert.deepEqual(refusalRows[0].detail, { ownerName: "Alice Member", refusal: "a non-owner attempt to tune another member's context controls" }, "the refusal names the boundary, never the target identity");
+
+    // Validation: an unknown block id and a bad value refuse without
+    // touching the stored table.
+    const unknownId = await call(`/roster/${MEMBER}/context-allotments`, { method: "PUT", token: sign(ADMIN), body: { allotments: { noSuchBlock: 5 } } });
+    assert.equal(unknownId.status, 400, "an unknown caps-table id refuses plainly");
+    const badValue = await call(`/roster/${MEMBER}/context-allotments`, { method: "PUT", token: sign(ADMIN), body: { allotments: { identity: -3 } } });
+    assert.equal(badValue.status, 400, "a value below 1 refuses plainly");
+
+    // The owner write succeeds: the caps table lands on the member agent
+    // entity of record, audited with the owner and target profile by
+    // resolved name, never a DID.
+    const written = await call(`/roster/${MEMBER}/context-allotments`, { method: "PUT", token: sign(ADMIN), body: { allotments: { identity: 25, soul: 1500 } } });
+    assert.equal(written.status, 200, "the owner's caps-table write succeeds");
+    const row = await mod.memberAgentService.forMember(MEMBER);
+    assert.deepEqual(row.contextAllotments, { identity: 25, soul: 1500 }, "the caps table lands on the entity of record");
+    const trail = await mod.auditService.list({ limit: 50 });
+    const allotmentRows = trail.rows.filter((entry) => entry.type === "agent-context-allotments");
+    assert.equal(allotmentRows.length, 1, "the write lands its audited owner row");
+    assert.deepEqual(allotmentRows[0].detail, { agentId: row._id, agentName: AGENT_NAME, ownerName: "Ada Owner", from: {}, to: { identity: 25, soul: 1500 }, ownerAction: true }, "the audit row carries the owner and the target profile by resolved name");
+
+    // Live-apply: the SAME process, NO restart — the profile's next turn
+    // composes against the stored table (the identity allotment clamps
+    // its machinery copy; the summary rows read the profile's table).
+    await mod.conversationService.send({ did: MEMBER, text: "hello there" });
+    const context = contextOf(emits);
+    assert.ok(context, "the next turn settles with its measurement summary");
+    const identityRow = context.rows.find((entry) => entry.id === "identity");
+    assert.equal(identityRow.cap, 25, "the summary row reads the profile's stored allotment, not the platform default");
+    assert.ok(!context.rows.find((entry) => entry.id === "identity").flagged, "the machinery block never renders a member flag — the clamp composes its copy inside the allotment");
+    assert.match(systemOf(calls.at(-1)), /held at the 25-token context cap/, "the machinery copy composes its honest bound line against the owner's allotment");
+    const soulRow = context.rows.find((entry) => entry.id === "soul");
+    assert.equal(soulRow.cap, 1500, "the unchanged blocks keep the profile's table where set");
+
+    // The unset blocks ride the platform defaults of record.
+    const windowRow = context.rows.find((entry) => entry.id === "window");
+    assert.equal(windowRow.cap, null, "the active window stays uncapped without an owner-set allotment");
+  } finally {
+    listener.close();
+  }
+});
+
+test("porch-283: the active-window bound composes the current topic's trailing messages only — prior topics ride as summaries, the window trims oldest-first under a tight budget, and the store renders byte-identical", async () => {
+  const { mod, calls, ready } = makeBudgetHub();
+  await ready;
+  await mod.memberAgentService.create({ actorDid: MEMBER, name: AGENT_NAME });
+  const entity = mod.conversationService.memberEntity(MEMBER);
+  // A deep session: 26 prior-topic rows, then the current topic's rows.
+  // The seeded rows ride the member's ONE store (the same stream the
+  // engine's window slices) with their topics of record.
+  for (let i = 0; i < 26; i++) {
+    await entity.memory.append({ role: i % 2 === 0 ? "user" : "agent", text: `fence repairs exchange ${i}: the latch and the gate. `, topic: "fence repairs", session: "default" });
+  }
+  for (let i = 0; i < 6; i++) {
+    await entity.memory.append({ role: "user", text: `garden plan exchange ${i}: the beds and the trellis. `, topic: "garden plan", session: "default" });
+  }
+  const rowsBefore = JSON.parse(JSON.stringify(await entity.memory.all()));
+
+  await mod.conversationService.send({ did: MEMBER, text: "what are we planting?" });
+  // The turn's CHAT calls only — the drift machinery's evaluator rides
+  // (a system+user payload with no chat window) and never clips.
+  const chatCalls = calls.filter((ride) => (ride?.messages ?? []).length > 2);
+  const system = systemOf(chatCalls.at(-1));
+  // The scope of record rides the system's own [Memory] line (the parse
+  // the seam consumes — the current topic of record).
+  assert.match(system, /Current conversation: session default, current topic "garden plan"\./, "the assembled scope line names the session and the current topic");
+  // The window: the current topic's trailing messages only — the prior
+  // topic's rows compose nowhere in the window (they ride as summaries).
+  const windowRows = chatCalls.at(-1).messages.slice(1);
+  assert.ok(windowRows.length <= 20, "the composed window holds at most the bound of 20 messages");
+  assert.ok(windowRows.every((row) => String(row.content).includes("garden plan") || String(row.content).includes("what are we planting?")), "every window row rides the current topic's set (tool rows and results ride inside that set)");
+  assert.ok(!windowRows.some((row) => String(row.content).includes("fence repairs")), "the prior topic's rows compose nowhere in the window (they ride as summaries only)");
+
+  // Budget-bounded trim: a tight budget trims the window oldest-first
+  // within the set — the active message stays whole.
+  await mod.memberAgentService.setContextBudget({ actorDid: ADMIN, isAdmin: true, memberId: MEMBER, budget: 350 });
+  await mod.conversationService.send({ did: MEMBER, text: "what about the beds?" });
+  const tightCalls = calls.filter((ride) => (ride?.messages ?? []).length > 2);
+  const tightCall = tightCalls.at(-1);
+  // The window rides inside the budget's remaining headroom (the budget
+  // less the system prefix) — the window share measures inside the member's
+  // budget cap (the window-bound e2e's provider payload inspection).
+  const windowShare = payloadTokens(tightCall) - estimateTokensOf(systemOf(tightCall));
+  assert.ok(windowShare <= 350, "the clipped window's share composes inside the member's budget cap");
+  assert.ok(String(tightCall.messages.at(-1).content).includes("what about the beds?"), "the turn's active message never drops");
+
+  // Store integrity: the clip composes copies — the one store keeps every
+  // row; the turn's own rows appended, every prior row byte-identical.
+  const rowsAfter = JSON.parse(JSON.stringify(await entity.memory.all()));
+  assert.deepEqual(rowsAfter.slice(0, rowsBefore.length), rowsBefore, "existing store rows render byte-identical through the clipped turns");
+  assert.ok(rowsAfter.length > rowsBefore.length, "the turns append their own rows — the store keeps every word (nothing deleted, nothing clamped in place)");
+});
+
+/* ---- PORCH-283: the display-state law ------------------------------------- */
+
+test("porch-283: the display-state law holds — the composition seam reads no band or gauge state (counts never alter what the model receives beyond the fit pass's own clamp), and the allotments ride composition only at the fit seam", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const { join, dirname } = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const moduleRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "src");
+  const conversationSource = await readFile(join(moduleRoot, "services", "conversation.service.js"), "utf8");
+  // The composition carries counts NOWHERE: the source BEFORE the settle
+  // block (everything that composes the turn) never reads the band law,
+  // the measurement summary, or the entity's cached gauge state — what
+  // the model receives is the fit pass's own clamping, never the display
+  // state. (The settle itself composes the summary FROM the plan's counts
+  // — the read-only accounting direction of record.)
+  const compositionSource = conversationSource.slice(0, conversationSource.indexOf("let contextSummary"));
+  assert.ok(compositionSource.length > 0, "the settle's read-only accounting block opens after the whole composition");
+  assert.ok(!compositionSource.includes("bandOf"), "the composition seam never reads the gauge's band law");
+  assert.ok(!compositionSource.includes("takeSummary"), "the composition seam never reads the settle's measurement summary");
+  assert.ok(!compositionSource.includes("contextSummary"), "the composition seam never reads the entity's cached gauge summary");
+  // The allotments ride composition ONLY through the fit pass's caps
+  // table (capsFor → planTurn / the recomposition clamp) — the gauge
+  // family never feeds composition.
+  const capsUses = [...conversationSource.matchAll(/capsFor\(/g)].length;
+  assert.equal(capsUses, 2, "the entity's caps table reads exactly twice on the composition seam (the fit pass and the recomposition clamp)");
+  const budgetSource = await readFile(join(moduleRoot, "services", "context-budget.service.js"), "utf8");
+  // The gauge's summary composes counts, labels, and shares ONLY — no
+  // prompt content string ever rides the shape (the family's source pin).
+  assert.ok(budgetSource.includes("no prompt content string ever"), "the gauge family's source pin stands on the measurement of record");
 });

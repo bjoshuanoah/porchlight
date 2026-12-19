@@ -17,6 +17,26 @@ import { quotaUsageLine, quotaByteValue, localNetworkStateLine } from "./agent-w
 
 const surface = { p: 2, mb: 1.5, borderRadius: 3, bgcolor: "var(--porch-surface)", border: "1px solid", borderColor: "var(--porch-border)" };
 
+/**
+ * PORCH-283: the owner context-controls of record. The per-part
+ * projection renders the platform's caps table of record (the module's
+ * single source — same ids, same labels, same platform defaults); the
+ * writes carry the caps-table numbers only and land audited, owner-
+ * scoped, and live from the profile's next turn.
+ */
+export const DEFAULT_CONTEXT_BUDGET = 32000;
+export const CONTEXT_PARTS = [
+  { id: "identity", label: "Identity & standing context", defaultValue: 1500 },
+  { id: "soul", label: "Agent personality", defaultValue: 500 },
+  { id: "profile", label: "User profile", defaultValue: 500 },
+  { id: "importantInfo", label: "Important info", defaultValue: 500 },
+  { id: "summaries", label: "Topic summaries", defaultValue: 5000 },
+  { id: "backbone", label: "Todos & goals", defaultValue: 400 },
+  { id: "skills", label: "Skills & tools", defaultValue: 400 },
+  { id: "window", label: "Active conversation window", defaultValue: null },
+  { id: "activeMessage", label: "Active message", defaultValue: null },
+];
+
 function migrationStateCopy(state) {
   if (state?.state === "migrated") {
     // PORCH-282: the row's one-line family-language state of record — the
@@ -28,8 +48,115 @@ function migrationStateCopy(state) {
   return "Not migrated yet";
 }
 
+/**
+ * PORCH-283: the owner's context controls of record — simple mode carries
+ * the per-profile budget field alone (default 32,000, Brian-pinned);
+ * advanced mode renders the per-part allotments editor over the nine
+ * assembled parts, every field pre-filled with the profile's stored
+ * allotment or the platform default of record. The writes land audited,
+ * owner-scoped, and apply from this profile's next turn with no restart;
+ * they carry the caps-table numbers ONLY (the numbers the owner sets —
+ * never a member's context content).
+ */
+export function ContextControls({ row, busy = false, onSetContextBudget, onSetContextAllotments, initialMode = "simple" }) {
+  const [mode, setMode] = useState(initialMode);
+  const [budgetDraft, setBudgetDraft] = useState("");
+  const [budgetError, setBudgetError] = useState("");
+  const [allotmentDrafts, setAllotmentDrafts] = useState({});
+  const [allotmentError, setAllotmentError] = useState({});
+  const storedAllotments = row.contextAllotments ?? {};
+  const allotmentDraftOf = (part) => {
+    if (allotmentDrafts[part.id] !== undefined) return allotmentDrafts[part.id];
+    return storedAllotments[part.id] ?? (part.defaultValue == null ? "" : String(part.defaultValue));
+  };
+  const setAllotmentDraft = (partId, value) => {
+    setAllotmentDrafts((current) => ({ ...current, [partId]: value }));
+    setAllotmentError((current) => ({ ...current, [partId]: "" }));
+  };
+  const commitBudget = (value) => {
+    const trimmed = String(value ?? "").trim();
+    if (trimmed.length === 0 || !/^\d+$/.test(trimmed) || Number(trimmed) < 1) {
+      setBudgetError("The context budget is a whole number of tokens (1 or more).");
+      return;
+    }
+    setBudgetError("");
+    setBudgetDraft("");
+    onSetContextBudget?.(row, Number(trimmed));
+  };
+  const commitAllotments = () => {
+    const table = {};
+    for (const part of CONTEXT_PARTS) {
+      const raw = String(allotmentDraftOf(part) ?? "").trim();
+      if (raw.length === 0) {
+        table[part.id] = null;
+        continue;
+      }
+      if (!/^\d+$/.test(raw) || Number(raw) < 1) {
+        setAllotmentError((current) => ({ ...current, [part.id]: `The “${part.label}” allotment is a whole number of tokens, or empty to ride the platform default.` }));
+        return;
+      }
+      table[part.id] = Number(raw);
+    }
+    setAllotmentError({});
+    setAllotmentDrafts({});
+    onSetContextAllotments?.(row, table);
+  };
+  return (
+    <Box data-testid="context-controls" sx={{ mt: 0.75 }}>
+      <Stack direction={{ xs: "column", md: "row" }} spacing={1} alignItems={{ md: "center" }}>
+        <Typography variant="body2" color="text.secondary" sx={{ minWidth: { md: 220 }, flex: 1 }}>
+          Context controls: set how much context this profile's agent composes per turn. Simple carries one budget; advanced sets an allotment per part.
+        </Typography>
+        <Button size="small" data-testid="context-mode-toggle" disabled={busy}
+          onClick={() => setMode((current) => (current === "simple" ? "advanced" : "simple"))}>
+          {mode === "simple" ? "Advanced mode" : "Simple mode"}
+        </Button>
+      </Stack>
+      {mode === "simple" ? (
+        <Stack direction={{ xs: "column", md: "row" }} spacing={1} alignItems={{ md: "center" }} sx={{ mt: 0.75 }}>
+          <TextField size="small" data-testid="context-budget-input" label="Context budget (tokens)"
+            placeholder="32,000 (default)"
+            value={budgetDraft}
+            onChange={(event) => setBudgetDraft(event.target.value)} />
+          <Button variant="outlined" size="small" data-testid="context-budget-save" disabled={busy || typeof onSetContextBudget !== "function" || budgetDraft.trim().length === 0}
+            onClick={() => commitBudget(budgetDraft)}>Save budget</Button>
+          <Button size="small" data-testid="context-budget-reset" disabled={busy || typeof onSetContextBudget !== "function" || row.contextBudget == null || row.contextBudget === DEFAULT_CONTEXT_BUDGET}
+            onClick={() => { setBudgetDraft(""); onSetContextBudget?.(row, DEFAULT_CONTEXT_BUDGET); }}>Reset to 32,000</Button>
+        </Stack>
+      ) : (
+        <Box data-testid="context-allotments-editor" sx={{ mt: 0.75 }}>
+          <Stack spacing={0.75}>
+            {CONTEXT_PARTS.map((part) => (
+              <Stack key={part.id} direction={{ xs: "column", md: "row" }} spacing={1} alignItems={{ md: "center" }}>
+                <Typography variant="body2" color="text.secondary" sx={{ minWidth: { md: 220 }, flex: 1 }}>{part.label}</Typography>
+                <TextField size="small" data-testid={`context-allotment-${part.id}`}
+                  label={`${part.label} (tokens)`}
+                  placeholder={part.defaultValue == null ? "No limit" : `${part.defaultValue.toLocaleString("en")} (default)`}
+                  value={allotmentDraftOf(part)}
+                  onChange={(event) => setAllotmentDraft(part.id, event.target.value)}
+                  sx={{ minWidth: 240 }} />
+              </Stack>
+            ))}
+          </Stack>
+          <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
+            <Button variant="outlined" size="small" data-testid="context-allotments-save" disabled={busy || typeof onSetContextAllotments !== "function"}
+              onClick={commitAllotments}>Save allotments</Button>
+            <Typography variant="body2" color="text.secondary" sx={{ alignSelf: "center" }}>
+              An empty field rides the platform default; the allotments govern composition only — stored material is never cut to fit.
+            </Typography>
+          </Stack>
+        </Box>
+      )}
+      {budgetError && <Alert severity="warning" sx={{ mt: 1 }}>{budgetError}</Alert>}
+      {Object.entries(allotmentError).filter(([, message]) => message).map(([partId, message]) => (
+        <Alert key={partId} severity="warning" sx={{ mt: 1 }}>{message}</Alert>
+      ))}
+    </Box>
+  );
+}
+
 /** Owner-only roster projection and its per-agent actions. IDs stay in state and request paths; family copy renders names only. */
-export function OwnerAgentRoster({ rows = [], profiles = [], error = "", migrationErrors = {}, busy = false, onRefresh, onCreate, onAssign, onRename, onMigrate, onViewMigration, onSetQuota, onSetLocalNetwork }) {
+export function OwnerAgentRoster({ rows = [], profiles = [], error = "", migrationErrors = {}, busy = false, onRefresh, onCreate, onAssign, onRename, onMigrate, onViewMigration, onSetQuota, onSetLocalNetwork, onSetContextBudget, onSetContextAllotments }) {
   const [names, setNames] = useState({});
   const [selected, setSelected] = useState({});
   const [quotas, setQuotas] = useState({});
@@ -144,6 +271,9 @@ export function OwnerAgentRoster({ rows = [], profiles = [], error = "", migrati
                 </Box>
               );
             })()}
+            {row.agentId && (
+              <ContextControls row={row} busy={busy} onSetContextBudget={onSetContextBudget} onSetContextAllotments={onSetContextAllotments} />
+            )}
             <Stack direction={{ xs: "column", md: "row" }} spacing={1} sx={{ mt: 1.25 }}>
               <TextField size="small" label={row.agentName ? "Agent name" : "New agent name"} value={draftName}
                 onChange={(event) => setNames((current) => ({ ...current, [row.memberId]: event.target.value }))} />
