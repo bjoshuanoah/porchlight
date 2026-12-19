@@ -4,14 +4,18 @@
 // curation icon of record (the brain icon's color states: gray = not
 // remembered, teal = remembered, red = retired; one click advances one
 // state, and the member-only fourth click resets a retired topic). The
-// icon's tooltips are the copy of record verbatim; a curation click never
-// navigates the row (stopPropagation). NO New Topic affordance renders
+// demote path of record (PORCH-270) rides beside it on the remembered
+// rows: the member's protected gray landing straight from the remembered
+// state, never through retirement. The icon's tooltips are the copy of
+// record verbatim; a curation click never navigates the row
+// (stopPropagation). NO New Topic affordance renders
 // anywhere — the Dec 13 ruling keeps topic drift LLM-determined and topic
 // creation member-invisible.
 import React from "react";
 import { Box, Button, IconButton, Menu, Stack, Tooltip, Typography } from "@mui/material";
 import Psychology from "@mui/icons-material/Psychology";
 import PsychologyAlt from "@mui/icons-material/PsychologyAlt";
+import DoNotDisturbOnOutlined from "@mui/icons-material/DoNotDisturbOnOutlined";
 // The ruled color-to-state map of record lives as contract data
 // (agent-chat-curation.js — the same discipline the group palette rides);
 // this file only renders it.
@@ -55,6 +59,25 @@ function CurationIcon({ row, busy, onCurate }) {
         onClick={(event) => { event.stopPropagation(); onCurate?.(row); }}
         sx={{ color, flexShrink: 0 }} aria-disabled={busy}>
         <Icon fontSize="small" />
+      </IconButton>
+    </Tooltip>
+  );
+}
+
+/** The demote path of record (PORCH-270): the member's demote on a
+ * REMEMBERED (teal) topic. One small control beside the curation icon,
+ * riding the ONE runtime curation path (the same wire the icon's advance
+ * rides) — the member's protected gray landing straight from the
+ * remembered state, never the recorded advance through retirement. The
+ * landing state is the family label of record (pair 7); the click never
+ * navigates the row. */
+function DemoteControl({ row, busy, onDemote }) {
+  return (
+    <Tooltip title="Not remembered">
+      <IconButton size="small" data-testid="topic-demote" aria-label="Not remembered" disabled={busy}
+        onClick={(event) => { event.stopPropagation(); onDemote?.(row); }}
+        sx={{ color: "text.disabled", flexShrink: 0 }} aria-disabled={busy}>
+        <DoNotDisturbOnOutlined fontSize="small" />
       </IconButton>
     </Tooltip>
   );
@@ -129,6 +152,7 @@ export function TopicMenuBody({ topics, busy = false, onPick, onCurate }) {
         // string never renders as the row's label.
         const label = hasRealTitle(row.title) ? row.title : hasRealTitle(row.topic) ? row.topic : "New topic";
         if (!label) return null;
+        const state = curationStateOf(row);
         return (
           <Stack key={row.topic} data-testid="topic-row" direction="row" alignItems="center" spacing={1}
             onClick={() => onPick?.(row.topic)}
@@ -139,6 +163,9 @@ export function TopicMenuBody({ topics, busy = false, onPick, onCurate }) {
                 <Typography variant="caption" color="text.secondary" noWrap sx={{ display: "block" }}>{row.summary}</Typography>
               )}
             </Box>
+            {state === "remembered" && (
+              <DemoteControl row={row} busy={busy} onDemote={(picked) => { onCurate?.(picked, true); }} />
+            )}
             <CurationIcon row={row} busy={busy} onCurate={(picked) => { onCurate?.(picked); }} />
           </Stack>
         );

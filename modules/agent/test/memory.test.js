@@ -137,7 +137,8 @@ test("ac-2: set down stops the carry while the full history keeps every word", a
   const view = await mod.memberMemoryService.view(MEMBER);
   assert.equal(view.history.entries.some((e) => e.text?.includes?.("We are repainting the shed")), true);
   const dropped = view.topics.find((t) => t.topic === "weekend");
-  assert.deepEqual([dropped.remembered, dropped.state, dropped.setBy], [true, "set-down", "member"], "the set-down choice of record stays visible on the honest view");
+  assert.deepEqual([dropped.remembered, dropped.state, dropped.setBy], [false, "set-down", "member"],
+    "the carried state reads the runtime's real flags (PORCH-270: the remembered set is TS 7's read path — keepInMemory true and deprecated false); the set-down choice of record stays visible on the honest view as its attribution (state, setBy)");
 });
 
 test("ac-1 (PORCH-176): the member-visible topics render named from the one store — the same projection the honest view carries", async () => {
@@ -327,4 +328,39 @@ test("fail-closed posture: the honest view without the store seam names the stat
   assertDenied(await mod.memberMemoryService.view("did:porch:nobody").catch((e) => e), "E_AGENT_REQUIRED");
   assertDenied(await mod.memberMemoryService.topics("did:porch:nobody").catch((e) => e), "E_AGENT_REQUIRED");
   assertDenied(await mod.memberMemoryService.remember(MEMBER, "   ").catch((e) => e), "E_VALIDATION");
+});
+
+test("ac-1 (PORCH-270): the member's tri-state read rides the runtime's real carried flags — the demote lands the protected gray without retirement, and the reset lands the gray the member's trail could never re-render", async () => {
+  const { mod } = await setupHub();
+  const backend = mod.conversationService.backend;
+  await seedTopic(backend, MEMBER, "weekend", [["user", "Shed weekend"]]);
+  const rowOf = async () => (await mod.memberMemoryService.topics(MEMBER)).topics.find((t) => t.topic === "weekend");
+
+  // Gray → teal: the member remembers; the row carries the real flag.
+  await mod.memberMemoryService.memberCurate(MEMBER, "weekend", "remember");
+  const kept = await rowOf();
+  assert.deepEqual([kept.remembered, kept.state, kept.setBy], [true, "remember", "member"]);
+
+  // Teal → gray through the demote path of record (the set-down write):
+  // the protected gray landing — no deprecated trace lands on the store,
+  // the manual-set guard holds with the write, and the choice carries
+  // its attribution (state, setBy) while the carried state reads gray.
+  await mod.memberMemoryService.memberCurate(MEMBER, "weekend", "set-down");
+  const demoted = await rowOf();
+  assert.deepEqual([demoted.remembered, demoted.deprecated, demoted.state, demoted.setBy], [false, false, "set-down", "member"],
+    "the demote lands gray directly — never through retirement");
+  assert.equal(demoted.keepInMemoryManuallySet, true, "the demote rides the member's protected manual-set guard");
+
+  // The recorded cycle: retire lands the red, the member-only reset lands
+  // the gray — the live defect is retired here: a reset topic renders the
+  // not-remembered gray from its real carried flags, never remembered
+  // again from its own curation trail.
+  await mod.memberMemoryService.memberCurate(MEMBER, "weekend", "remember");
+  await mod.memberMemoryService.memberCurate(MEMBER, "weekend", "retire");
+  const retired = await rowOf();
+  assert.deepEqual([retired.remembered, retired.deprecated, retired.state], [false, true, "retire"]);
+  await mod.memberMemoryService.memberCurate(MEMBER, "weekend", "un-retire");
+  const reset = await rowOf();
+  assert.deepEqual([reset.remembered, reset.deprecated, reset.state], [false, false, "un-retire"],
+    "the member-only reset lands the honest gray from the real flags — the trail's un-retire action never re-renders the state");
 });
