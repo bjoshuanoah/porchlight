@@ -75,13 +75,24 @@ const unescaped = (html) => html.replaceAll("&#x27;", "'").replaceAll("<!-- -->"
 
 /* ---- the two modes and the pre-fill --------------------------------------- */
 
-test("PORCH-283: the roster row's context controls render in simple mode — the per-profile budget field alone, pre-filled by the profile's stored budget, the 32,000 default named, no editor on the simple form", async () => {
+test("PORCH-283: the roster row's context controls render in simple mode — the profile's ACTUAL stored budget displays (field and current line), the 32,000 default named as the unset fallback, no editor on the simple form", async () => {
   const html = unescaped(await renderRoster(ROW));
   assert.ok(html.includes('data-testid="context-controls"'), "the roster row carries the context controls");
   assert.ok(html.includes('data-testid="context-budget-input"'), "the simple-mode budget field renders");
-  assert.ok(html.includes("32,000 (default)"), "the default of 32,000 (Brian-pinned) renders beside the field");
+  assert.ok(html.includes('data-testid="context-budget-current"'), "the current-budget line renders beside the field");
+  assert.ok(html.includes("Budget: 24,000 tokens"), "the profile's ACTUAL stored budget displays (Brian's live report: the UI never showed the real value — retired)");
+  assert.ok(html.includes('value="24000"'), "the budget field pre-fills the profile's stored budget of record");
+  assert.ok(html.includes("32,000 (default)"), "the default of 32,000 (Brian-pinned) renders beside the field as the unset fallback — never a cap");
   assert.ok(!html.includes('data-testid="context-allotments-editor"'), "simple mode renders no caps-table editor (the editor hides away from the simple form)");
   assert.ok(/Context budget \(tokens\)/.test(html), "the field labels the budget in family wording");
+});
+
+test("PORCH-283: an unset profile's budget control names the 32,000 platform default as its current display — the default of record, never a cap on the field", async () => {
+  const { contextBudget: _omitted, ...unsetRow } = ROW;
+  const html = unescaped(await renderRoster(unsetRow));
+  assert.ok(html.includes("32,000 tokens (the platform default"), "the unset profile displays the 32,000 default of record");
+  assert.ok(!html.includes('value="24000"'), "no stored budget renders for the unset profile");
+  assert.ok(html.includes("32,000 (default)"), "the field's placeholder names the 32,000 default (Brian-pinned)");
 });
 
 test("PORCH-283: advanced mode renders one allotment field per assembled part — stored allotments pre-fill their fields, every unset part pre-fills the platform default, and the whole table commits on save", async () => {

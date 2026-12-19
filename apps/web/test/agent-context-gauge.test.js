@@ -134,6 +134,22 @@ test("PORCH-280 ac-3: the rendered percentage and band match the measured turn s
   assert.doesNotMatch(gaugeSource, /entry\.text|row\.text|provenance/, "the gauge family renders counts and labels only (the source pin)");
 });
 
+test("PORCH-283 rework: the modal's flag of record is honest — an over-cap member block renders its true over-cap numbers, a clamped copy renders held-at-cap", async () => {
+  await gaugeSuite();
+  const summary = {
+    ...SUMMARY,
+    rows: SUMMARY.rows.map((row) => (
+      row.id === "profile" ? { ...row, flagged: true, tokens: 693, cap: 500 }
+        : row.id === "importantInfo" ? { ...row, flagged: true, tokens: 500, cap: 500 }
+          : row
+    )),
+  };
+  const html = renderToString(React.createElement(Built.BreakdownBody, { summary }));
+  assert.match(html, /over cap \(693\/500\)/, "the member-authored block composed WHOLE past its allotment renders OVER CAP with its true numbers (it was never held)");
+  const held = (html.match(/held at its cap/g) ?? []).length;
+  assert.equal(held, 1, "a clamped copy at its cap renders the held-at-cap line exactly once — the over-cap composition never reads as held");
+});
+
 test("PORCH-280 ac-3: the breakdown modal lists every component of record with its token count and cap or budget share, over-cap blocks flagged", async () => {
   await gaugeSuite();
   const html = renderToString(React.createElement(Built.BreakdownBody, { summary: SUMMARY }));

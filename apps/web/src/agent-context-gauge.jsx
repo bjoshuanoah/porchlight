@@ -72,7 +72,13 @@ export function BreakdownBody({ summary }) {
               <Typography variant="body2" sx={{ flex: 1, minWidth: 0 }}>{row.label}</Typography>
               {row.flagged === true && (
                 <Typography variant="caption" data-testid="context-breakdown-flag" sx={{ color: "warning.main" }}>
-                  held at its cap
+                  {/* The honest flag of record: a member-authored block composed
+                      WHOLE past its allotment renders OVER CAP with its true
+                      numbers (nothing was held); a clamped copy renders its
+                      honest held-at-cap line. */}
+                  {row.cap != null && Number(row.tokens) > Number(row.cap)
+                    ? `over cap (${Number(row.tokens).toLocaleString("en")}/${Number(row.cap).toLocaleString("en")})`
+                    : "held at its cap"}
                 </Typography>
               )}
               <Typography variant="body2" data-testid="context-breakdown-tokens" sx={{ fontVariantNumeric: "tabular-nums" }}>
