@@ -700,6 +700,32 @@ test("pane ac (PORCH-274): the roster rows carry the merged governance columns f
   assert.doesNotMatch(rosterSource, /workspaceFileBytes|workspace-file-row|mirror/i, "no file browsing exists owner-side on the roster");
 });
 
+/* ---- the roster migration status cell (PORCH-282) -------------------------- */
+
+test("pane ac (PORCH-282): the migration status cell carries the one-line state of record plus a single \"Migration info\" affordance — the giant summary renders only behind it", async () => {
+  const { OwnerAgentRoster } = await workspaceSurface();
+  const html = renderToString(React.createElement(OwnerAgentRoster, {
+    rows: [
+      { memberId: "m1", memberName: "Ada", agentId: "agx", agentName: "Nova", profileName: "Family model", migrationState: { state: "migrated", sourceRuntime: "nanobot", counts: { sessions: 12, topics: 45, entries: 201, personaKeys: 2, profileKeys: 3, skills: 5 }, flags: [{ subject: "old session", reason: "carried only the old agent's machinery" }] } },
+      { memberId: "m2", memberName: "Grace", agentId: null, agentName: null, profileName: null, migrationState: { state: "not-migrated" } },
+      { memberId: "m3", memberName: "Lin", agentId: "agy", agentName: "Comet", profileName: "Family model", migrationState: { state: "failed", reason: "the zip could not be read as a known agent workspace" } },
+    ],
+    profiles: [],
+    onViewMigration: () => {},
+    onRefresh: () => {},
+  }));
+  assert.match(html, /Migrated from nanobot/, "the migrated row renders the one-line family-language state");
+  assert.match(html, /Migration failed: the zip could not be read as a known agent workspace/, "the failed row renders the plain reason as its one-line state");
+  assert.match(html, /Not migrated yet/, "the not-migrated row renders the plain state");
+  const affordances = [...html.matchAll(/data-testid="migration-info-open"/g)].length;
+  assert.equal(affordances, 2, "exactly one 'Migration info' affordance on the migrated row and one on the failed row");
+  assert.ok(html.includes("Migration info"), "the affordance carries Brian's label of record");
+  assert.doesNotMatch(html, /12 sessions|45 topics|201 entries|persona keys|profile keys|5 skills/, "no migration detail list renders on the row itself");
+  assert.doesNotMatch(html, /carried only the old agent's machinery/, "the flagged-item ledger renders only inside the view");
+  // The privacy sweep posture carries on the row: zero endpoint, key, token, or DID strings.
+  assert.doesNotMatch(html, /did:|Bearer |sk-|endpoint|token|apiKey/i, "no endpoint, key, token, or DID strings render on the row");
+});
+
 /* ---- the workspace live transport (PORCH-202) ----------------------------- */
 
 test("wire ac: the workspace stream — the workspace:subscribe family carries the change envelopes to the member's own channels; another member's fan-out drops", async () => {
