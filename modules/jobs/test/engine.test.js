@@ -541,6 +541,48 @@ test("ac-3: a delay timer past its fire grace is a missed run — it skips forwa
 	assert.equal((await engine.runs.find({})).filter((run) => run.outcome === "skipped-forward").length, 1);
 });
 
+// PORCH-261: the jobs read's delay-timer face derives from the row's
+// own materialized truth — a pending timer reads the time still to run
+// (recomputed live from the stored nextRunAt), a consumed one-shot
+// reads the consumed fact plainly, and no row ever renders a frozen
+// "in ~N minutes" countdown to a moment already past (the bug of
+// record: the probe timer kept rendering "in ~5 minutes" on Jobs).
+test("the jobs read renders the delay timer from its materialized truth — live pending, consumed, and settled faces", async () => {
+	const { engine } = await fakeEngine({ now: () => NOW, fire: async () => ({ toolsUsed: [] }) });
+	await seedJob(engine, { schedule: { spec: { class: "once", delayMs: 300_000 }, tz: null } });
+	// Pending: the face is the spec's duration — the write just
+	// materialized, the remainder IS the duration.
+	let read = (await engine.listJobs("did:porch:alice"))[0];
+	assert.equal(read.scheduleReadback, "Fires in ~5 minutes");
+	// The same pending life read later renders the smaller remainder —
+	// one source, the stored nextRunAt, recomputed live per read.
+	engine.now = () => "2026-12-15T17:02:45.000Z";
+	read = (await engine.listJobs("did:porch:alice"))[0];
+	assert.equal(read.scheduleReadback, "Fires in ~2 minutes");
+	// The fire consumes the one-shot: the row's face reads the consumed
+	// fact plainly — never a countdown to a moment already past.
+	const due = new Date(read.nextRunAt).getTime() + 10_000;
+	const beat = await engine.tick(new Date(due).toISOString());
+	assert.deepEqual(beat, { fired: 1, skipped: 0, deferred: 0, held: null });
+	read = (await engine.listJobs("did:porch:alice"))[0];
+	assert.ok(read.consumedAt);
+	assert.equal(read.scheduleReadback, "Ran once");
+	assert.equal(read.schedule.readback, "Ran once", "the nested schedule block rides the same consumed face");
+});
+
+test("a settled (missed-skip) delay timer never renders a future countdown on the jobs read", async () => {
+	const { engine } = await fakeEngine({ now: () => NOW });
+	await seedJob(engine, { schedule: { spec: { class: "once", delayMs: 300_000 }, tz: null } });
+	const tick = await engine.tick("2026-12-15T17:10:00.000Z");
+	assert.equal(tick.skipped, 1);
+	const read = (await engine.listJobs("did:porch:alice"))[0];
+	assert.equal(read.status, "paused");
+	assert.equal(read.consumedAt, null);
+	// No materialized moment and no consumption: the readback reads the
+	// timer's spec plainly — never "Fires in" with nothing pending.
+	assert.equal(read.scheduleReadback, "One-time timer ~5 minutes");
+});
+
 // PORCH-241: the in-flight verification-pass law. A job that fired within
 // the fire grace and is still settling is handled evidence — the ~60s
 // verification pass reads it pending/deferred, never "the moment passed",

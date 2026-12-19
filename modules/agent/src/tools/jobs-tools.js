@@ -107,7 +107,7 @@ export function createJobsTools({ jobs }) {
 						via: "schedule-job",
 						createdAgentRefs: authority?.memberId ? [authority.memberId] : [],
 					});
-					return { job: jobProjection(created.job) };
+					return { job: created.projection };
 				} catch (error) {
 					// An unresolvable schedule (a missing field, a past one-time
 					// moment) refuses the write with the missing field named — the

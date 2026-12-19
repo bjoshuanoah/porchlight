@@ -1,5 +1,4 @@
 import { delegate } from "./transport.js";
-import { jobProjection } from "../services/projection.js";
 
 /**
  * The jobs module's controllers: transport-specific translation between
@@ -73,7 +72,7 @@ export class JobsController {
 				conversationId: null,
 				via: "jobs-surface",
 			});
-			return { job: jobProjection(created.job) };
+			return { job: created.projection };
 		});
 	};
 
@@ -83,7 +82,7 @@ export class JobsController {
 			const did = await this.#memberDid(req);
 			this.#requireEngine();
 			const read = await this.engine.getJob({ actorDid: did, jobId: req.params?.jobId });
-			return { job: jobProjection(read.job) };
+			return { job: read.projection };
 		});
 	};
 
@@ -103,7 +102,7 @@ export class JobsController {
 				delivery: body.delivery ?? null,
 				active: typeof body.active === "boolean" ? body.active : null,
 			});
-			return { job: jobProjection(updated.job) };
+			return { job: updated.projection };
 		});
 	};
 

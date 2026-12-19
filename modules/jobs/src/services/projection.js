@@ -11,6 +11,25 @@ import { describeSchedule } from "./schedule.js";
 export function jobProjection(row, { now = Date.now() } = {}) {
 	if (!row || typeof row !== "object") return null;
 	const spec = row.schedule?.spec ?? null;
+	// PORCH-261: the readback of record derives from the spec AND the
+	// row's own materialized truth — a pending timer reads the time
+	// still to run (recomputed live from the stored nextRunAt), and a
+	// consumed one-shot reads the consumed fact plainly. No row ever
+	// renders a frozen countdown to a moment already past.
+	const readback = row.schedule
+		? spec?.class === "once" && spec.delayMs != null && row.consumedAt
+			? "Ran once"
+			: describeSchedule(row.schedule.spec, {
+				timezone: row.schedule.tz,
+				now,
+				// The row-level due stamp is the live truth of record; the
+				// schedule block's copy only backs it (a settled row's row
+				// stamp is null and a stale future copy there never counts
+				// down — the schedule of record stays in step going
+				// forward: the skip and post-fire writes clear it).
+				nextRunAt: row.nextRunAt ?? row.schedule?.nextRunAt ?? null,
+			})
+		: null;
 	return {
 		jobId: row._id,
 		networkId: row.networkId ?? null,
@@ -24,11 +43,11 @@ export function jobProjection(row, { now = Date.now() } = {}) {
 			? {
 				tz: row.schedule.tz ?? null,
 				spec,
-				readback: describeSchedule(row.schedule.spec, { timezone: row.schedule.tz, now }),
+				readback,
 				nextRunAt: row.schedule.nextRunAt ?? null,
 			}
 			: null,
-		scheduleReadback: row.schedule ? describeSchedule(row.schedule.spec, { timezone: row.schedule.tz, now }) : null,
+		scheduleReadback: readback,
 		timezone: row.schedule?.tz ?? null,
 		delivery: row.delivery ?? null,
 		trigger: row.trigger ?? null,

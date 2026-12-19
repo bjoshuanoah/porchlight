@@ -303,7 +303,7 @@ export class JobEngineService {
 	previewSchedule({ schedule = null, timezone = null } = {}) {
 		const nowMs = new Date(this.now()).getTime();
 		const resolved = this.#resolveSchedule({ schedule, timezone }, nowMs);
-		const readback = describeSchedule(resolved.spec, { timezone: resolved.tz, now: nowMs });
+		const readback = describeSchedule(resolved.spec, { timezone: resolved.tz, now: nowMs, nextRunAt: resolved.nextRunAt });
 		return { tz: resolved.tz, spec: resolved.spec, readback, nextRunAt: resolved.nextRunAt };
 	}
 
@@ -386,7 +386,11 @@ export class JobEngineService {
 			outcome: "recorded",
 		});
 		this.#emitted({ type: "jobs.job.created", jobId: row._id, ownerId: row.ownerId, houseId: row.houseId, job: jobProjection(row, { now: nowMs }) });
-		return { job: row };
+		// The created readback of record rides the engine's own clock
+		// (PORCH-261): a pending delay timer's "Fires in ..." face is
+		// computed against the write moment, never a re-projection on a
+		// stray clock — the tool and any consumer read `projection`.
+		return { job: row, projection: jobProjection(row, { now: nowMs }) };
 	}
 
 	/** One member-scoped job of record; a cross-member reference resolves NOTHING. */
@@ -493,7 +497,7 @@ export class JobEngineService {
 			outcome: "recorded",
 		});
 		this.#emitted({ type: "jobs.job.updated", jobId: row._id, ownerId: row.ownerId, houseId: row.houseId, job: jobProjection(updated, { now: nowMs }) });
-		return { job: updated };
+		return { job: updated, projection: jobProjection(updated, { now: nowMs }) };
 	}
 
 	/** The delete of record: one owner-scoped row, audited, gone for good. */
@@ -690,8 +694,18 @@ export class JobEngineService {
 				$set: { nextRunAt: next != null ? new Date(next).toISOString() : null, missedAt: at, updatedAt: at },
 			});
 		} else {
+			// The schedule of record's copy stays in step with the row's
+			// settled truth (PORCH-261): a stamped copy there would read
+			// a future moment the engine settled — a stale countdown
+			// never re-materializes.
 			await this.jobs.updateOne({ _id: row._id }, {
-				$set: { status: "paused", nextRunAt: null, missedAt: at, updatedAt: at },
+				$set: {
+					status: "paused",
+					nextRunAt: null,
+					schedule: { ...(row.schedule ?? {}), nextRunAt: null },
+					missedAt: at,
+					updatedAt: at,
+				},
 			});
 		}
 		await this.runs.insertOne({
@@ -872,7 +886,17 @@ export class JobEngineService {
 	async #postFireTruth(row, runId, outcome, nowMs) {
 		const at = isoAt(nowMs);
 		if (row.schedule?.spec?.class === "once") {
-			await this.jobs.updateOne({ _id: row._id }, { $set: { nextRunAt: null, consumedAt: at, updatedAt: at } });
+			// The schedule of record's copy stays in step with the row's
+			// settled truth (PORCH-261): the consumed one-shot carries no
+			// occurrence at either level.
+			await this.jobs.updateOne({ _id: row._id }, {
+				$set: {
+					nextRunAt: null,
+					schedule: { ...(row.schedule ?? {}), nextRunAt: null },
+					consumedAt: at,
+					updatedAt: at,
+				},
+			});
 			return;
 		}
 		const failures = outcome === "failure" ? (row.backoff?.consecutiveFailures ?? 0) + 1 : 0;
