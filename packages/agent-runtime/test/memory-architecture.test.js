@@ -23,7 +23,7 @@ import { AgentRuntime, MapBackend, SESSION_DEFAULT } from "../src/index.js";
  */
 function inferenceDouble({ script = null } = {}) {
 	const calls = [];
-	const state = { driftVerdict: "continue" };
+	const state = { driftVerdict: "continue", keepVerdicts: {} };
 	const provider = {
 		name: "stub",
 		providerClass: "local-server",
@@ -32,7 +32,9 @@ function inferenceDouble({ script = null } = {}) {
 			const system = call.messages?.[0]?.content ?? "";
 			if (system.startsWith("You write a topic's title and running summary")) {
 				const refreshed = /the fresh summary content/.test(call.messages.at(-1).content) ? " (refreshed)" : "";
-				return { text: `TITLE: Weekend Plans${refreshed}\nSUMMARY: The member plans to repaint the shed this weekend.${refreshed}` };
+				const topic = /Topic name: "([^"]+)"/.exec(call.messages.at(-1).content)?.[1];
+				const keep = state.keepVerdicts[topic] ?? "yes";
+				return { text: `TITLE: Weekend Plans${refreshed}\nSUMMARY: The member plans to repaint the shed this weekend.${refreshed}\nKEEP: ${keep}` };
 			}
 			if (system.startsWith("You are a conversation topic drift detector.")) return { text: `{"verdict": "${state.driftVerdict}"}` };
 			if (system.startsWith("You are a conversation topic titler.")) return { text: "Thermostat Plans" };
@@ -473,4 +475,56 @@ test("ac-8: curation change invalidates the carry cache — the next turn re-fet
 	const laterCall = inf.calls.find((c) => c.messages.some((m) => m.content === "new turn after the change"));
 	const ride = laterCall.messages[0].content.split("\n").filter((l) => l.startsWith("- ["));
 	assert.ok(ride.some((l) => l.includes("[DEPRECATED]") && l.includes("Weekend Plans") && !l.includes("Shed repainting.")), "the fresh carry-forward rides the new state — no stale-cache turn");
+});
+
+test("PORCH-269: the keep-in-memory analysis decides per topic — durable promotes, transient lands not-remembered, the member's guards win", async () => {
+	const inf = inferenceDouble();
+	inf.state.keepVerdicts = { "family trip": "yes", "printer reset": "no", chores: "yes", "chat log": "" };
+	const runtime = buildRuntime({ inference: inf.provider });
+	const entity = runtime.agentFor("alice");
+
+	// A mixed-topic store: one durable topic, one one-off topic, and one
+	// the member already demoted by hand.
+	for (let i = 0; i < 5; i++) await entity.memory.append({ role: "user", text: `trip planning note ${i}`, topic: "family trip", session: SESSION_DEFAULT });
+	for (let i = 0; i < 5; i++) await entity.memory.append({ role: "user", text: `printer reset step ${i}`, topic: "printer reset", session: SESSION_DEFAULT });
+	for (let i = 0; i < 5; i++) await entity.memory.append({ role: "user", text: `chore number ${i}`, topic: "chores", session: SESSION_DEFAULT });
+	for (let i = 0; i < 5; i++) await entity.memory.append({ role: "user", text: `chat line ${i}`, topic: "chat log", session: SESSION_DEFAULT });
+	await entity.memberCurate({ action: "set-down", topic: "chores" });
+	const before = (await entity.memory.all()).filter((e) => e.role !== "curation").map((e) => [e.id, e.role, e.text]);
+
+	// The summarization pass runs the analysis per topic and lands each verdict.
+	await entity.engine.scheduleSummarize({ topic: "family trip", reason: "session-exit" });
+	await entity.engine.scheduleSummarize({ topic: "printer reset", reason: "session-exit" });
+	await entity.engine.scheduleSummarize({ topic: "chores", reason: "session-exit" });
+	await entity.engine.scheduleSummarize({ topic: "chat log", reason: "session-exit" });
+
+	const durable = await entity.topics.byName("family trip");
+	assert.deepEqual([durable.keepInMemory, durable.keepInMemoryManuallySet], [true, false], "the durably-useful topic promoted");
+	const transient = await entity.topics.byName("printer reset");
+	assert.deepEqual([transient.keepInMemory, transient.keepInMemoryManuallySet], [false, false], "the one-off topic landed not-remembered");
+	const unanswered = await entity.topics.byName("chat log");
+	assert.deepEqual([unanswered.keepInMemory, unanswered.keepInMemoryManuallySet], [false, false], "a no-verdict response never moves the flag of record");
+	assert.ok(unanswered.title, "the no-verdict topic's summarization still landed its title");
+	const guarded = await entity.topics.byName("chores");
+	assert.deepEqual([guarded.keepInMemory, guarded.keepInMemoryManuallySet], [false, true], "the member's demote held through the analysis write");
+	assert.ok(runtime.refusals().some((r) => r.kind === "curation" && r.topic === "chores"), "the guard trailed its refusal on the touched topic");
+
+	// ac-2 regression: the all-topics-promoted state fails.
+	const topics = await Promise.all(["family trip", "printer reset", "chores", "chat log"].map((t) => entity.topics.byName(t)));
+	assert.ok(topics.some((t) => t.keepInMemory === false), "not every topic lands keepInMemory=true");
+
+	// Store byte-identity: every pre-existing row untouched — the store
+	// carries only the appended curation records and the topics' own
+	// summarization fields.
+	const after = await entity.memory.all();
+	assert.ok(
+		before.every(([id, role, text]) => {
+			const row = after.find((e) => e.id === id);
+			return row && row.role === role && row.text === text;
+		}),
+		"the store is byte-identical apart from the appended curation records",
+	);
+	assert.ok(after.some((e) => e.role === "curation" && e.actor === "agent" && e.action === "remember" && e.topic === "family trip"), "the promote landing carries its attributed record");
+	assert.ok(after.some((e) => e.role === "curation" && e.actor === "agent" && e.action === "set-down" && e.topic === "printer reset"), "the not-remembered landing carries its attributed record");
+	assert.ok(!after.some((e) => e.role === "curation" && e.actor === "agent" && e.topic === "chores"), "the guarded topic carries no agent curation record — nothing wrote");
 });

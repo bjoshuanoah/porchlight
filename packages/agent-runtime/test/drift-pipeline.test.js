@@ -56,7 +56,7 @@ function scriptedProvider({ verdicts = [], boundary = 0, forkTitle = "Weekend Aw
 			if (system.startsWith("You are a conversation topic boundary detector.")) return { text: `{"boundary": ${boundary}}` };
 			if (system.startsWith("You are a conversation topic titler.")) return { text: forkTitle };
 			if (system.startsWith("You are a whole-topic conversation auditor.")) return { text: '{"outcome": "continue"}' };
-			if (system.startsWith("You write a topic's title and running summary")) return { text: `TITLE: ${summaryTitle}\nSUMMARY: Repairs and errands around the house, decided.` };
+			if (system.startsWith("You write a topic's title and running summary")) return { text: `TITLE: ${summaryTitle}\nSUMMARY: Repairs and errands around the house, decided.\nKEEP: yes` };
 			return { text: "settled answer", modelId: "stub-model" };
 		},
 	};
@@ -253,7 +253,7 @@ test("ac-1: checkpoint audits fire at their milestones and reuse the fork machin
 		script.calls.push(call);
 		if (system.startsWith("You are a whole-topic conversation auditor.")) return { text: '{"outcome": "fork"}' };
 		if (system.startsWith("You are a conversation topic titler.")) return { text: "Later Subject" };
-		if (system.startsWith("You write a topic's title and running summary")) return { text: "TITLE: Long Topic Final State\nSUMMARY: the arc closed." };
+		if (system.startsWith("You write a topic's title and running summary")) return { text: "TITLE: Long Topic Final State\nSUMMARY: the arc closed.\nKEEP: yes" };
 		return { text: "answer" };
 	};
 	await entity.engine.driftCycle({ session: SESSION_DEFAULT });
