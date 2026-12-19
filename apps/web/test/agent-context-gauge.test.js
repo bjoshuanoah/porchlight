@@ -1,13 +1,17 @@
 // PORCH-280 (pair 15): the context gauge's surface proof — the 24px donut
 // renders in the composer chrome immediately before the attachments icon on
-// BOTH forms (the composer is the one shared render site; one DOM order
-// everywhere), the rendered percentage and band match the cached last-turn
-// measurement summary, and its click opens the breakdown modal with one
-// row per component of record, counts and cap/budget shares matching the
-// measured values. No prompt content string renders in the modal (the
-// source pin; the sweep family extends). The pure surfaces bundle with
-// esbuild and render with react-dom/server (the agent-chrome.test.js
-// render pattern).
+// BOTH forms while the composer is EMPTY (the composer is the one shared
+// render site; one DOM order everywhere), the rendered percentage and band
+// match the cached last-turn measurement summary, and its click opens the
+// breakdown modal with one row per component of record, counts and
+// cap/budget shares matching the measured values. No prompt content string
+// renders in the modal (the source pin; the sweep family extends). The
+// pure surfaces bundle with esbuild and render with react-dom/server (the
+// agent-chrome.test.js render pattern). PORCH-290 (pair 1's composer
+// toolbar of record, Brian live use Dec 19, 2026) adds the second site:
+// while the composer carries text, the donut + attach affordance ride the
+// toolbar row above the input; these tests prove both states and the live
+// flip between them.
 
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
@@ -25,6 +29,9 @@ const webRoot = fileURLToPath(new URL("../", import.meta.url));
 const composerSource = await readFile(join(webRoot, "src", "agent-chat-composer.jsx"), "utf8");
 const surfaceSource = await readFile(join(webRoot, "src", "agent-chat-surface.jsx"), "utf8");
 const gaugeSource = await readFile(join(webRoot, "src", "agent-context-gauge.jsx"), "utf8");
+// The comment-free code view of the composer family — source pins run
+// against it so the family's own law comments never trip them.
+const composerCode = composerSource.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
 
 const EXTERNALS = ["react", "react-dom", "@mui/*", "@emotion/*", "@noble/*"];
 const tmpRoot = join(here, `.tmp280-${process.pid}`);
@@ -77,19 +84,20 @@ const CONTENT_OF_RECORD = [
   "the agent's answer with its own private phrasing",
 ];
 
-function composerWith(summary) {
+function composerWith(summary, extra = {}) {
   return renderToString(React.createElement(Built.ChatComposer, {
     agent: { agentId: "member-agent_1", name: "Rosie" },
     contextSummary: summary,
     onSend: () => {}, onStop: () => {},
+    ...extra,
   }));
 }
 
 /* ---- ac-3: the 24px donut, both forms, the modal, the source pin --------- */
 
-test("PORCH-280 ac-3: the 24px donut renders immediately before the attachments icon in the composer chrome — one shared render site, one DOM order, both forms", async () => {
+test("PORCH-280 ac-3 (PORCH-290 bound to the EMPTY composer): the 24px donut renders immediately before the attachments icon in the composer chrome — one shared render site, one DOM order, both forms", async () => {
   await gaugeSuite();
-  const html = composerWith(SUMMARY);
+  const html = composerWith(SUMMARY, { draft: "" });
   const gaugeAt = html.indexOf('data-testid="context-gauge"');
   const attachAt = html.indexOf('data-testid="workspace-intake"');
   assert.ok(gaugeAt > -1, "the context gauge renders in the composer chrome");
@@ -237,4 +245,98 @@ test("PORCH-289 ac-2: the 100% clamp retires by source pin — the label compose
   // no Math.min(100 clamp.
   assert.doesNotMatch(gaugeSource, /Math\.min\(\s*100/, "the gauge composes no 100% ceiling");
   assert.match(gaugeSource, /\{percent \? `\$\{percent\}%` : ""\}/, "the label renders the summary's measured percent untouched");
+});
+
+/* ---- PORCH-290 (pair 1's composer toolbar of record + pair 15's
+   conditional donut site, Brian live use Dec 19, 2026): while the composer
+   carries text, the attach affordance + gauge donut ride a toolbar row
+   ABOVE the input; the empty composer keeps the shipped inline
+   composition; the flip is live in both directions. ---------------------- */
+
+test("PORCH-290 ac-1: while the composer carries text, the attach affordance and gauge donut render in a toolbar row ABOVE the input — donut immediately before attach, no icon beside the input, input at full width, both forms", async () => {
+  await gaugeSuite();
+  const html = composerWith(SUMMARY, { draft: "thinking about the garage" });
+  // The toolbar row renders above the input row.
+  const toolbarAt = html.indexOf('data-testid="chat-composer-toolbar"');
+  assert.ok(toolbarAt > -1, "the composer toolbar renders while the composer carries text");
+  const gaugeAt = html.indexOf('data-testid="context-gauge"');
+  const attachAt = html.indexOf('data-testid="workspace-intake"');
+  const inputAt = html.indexOf('data-testid="chat-input"');
+  assert.ok(toolbarAt < gaugeAt && toolbarAt < attachAt, "the toolbar row sits entirely ABOVE the input row's controls");
+  assert.ok(attachAt > gaugeAt, "the donut renders immediately BEFORE the attach affordance (pair 15's adjacency inside the toolbar)");
+  const between = [...html.slice(gaugeAt, attachAt).matchAll(/data-testid="([^"]+)"/g)].map((mark) => mark[1]);
+  assert.ok(between.every((id) => id === "context-gauge" || id === "context-gauge-donut"), "the gauge is the attach affordance's immediate neighbor — no control between");
+  // Each control renders exactly once; both live above the input.
+  assert.equal((html.match(/data-testid="context-gauge"/g) ?? []).length, 1, "exactly one gauge render site in the typing state");
+  assert.equal((html.match(/data-testid="workspace-intake"/g) ?? []).length, 1, "exactly one attach render site in the typing state");
+  // No icon beside the input: the form row carries only the field and the
+  // labeled action controls — no gauge, no attach affordance inline.
+  const formAt = html.lastIndexOf('component="form"', inputAt);
+  const inlineRow = html.slice(formAt, inputAt);
+  assert.doesNotMatch(inlineRow, /data-testid="context-gauge"|data-testid="workspace-intake"/, "no icon renders inline beside the input while typing — the input keeps its full available width");
+  // Both forms: the composer is still the ONE shared render site (the
+  // mobile drawer swaps the left panel, never the composer), so this DOM
+  // order is the order on both forms by construction.
+  const renderSites = surfaceSource.match(/<ChatComposer\b/g) ?? [];
+  assert.equal(renderSites.length, 1, "exactly one composer render site (both forms ride the same DOM order)");
+});
+
+test("PORCH-290 ac-2: an empty composer keeps the shipped inline composition — no toolbar row renders above the input", async () => {
+  await gaugeSuite();
+  const html = composerWith(SUMMARY, { draft: "" });
+  assert.ok(!html.includes('data-testid="chat-composer-toolbar"'), "no toolbar row renders above the input on the empty composer");
+  const gaugeAt = html.indexOf('data-testid="context-gauge"');
+  const attachAt = html.indexOf('data-testid="workspace-intake"');
+  const inputAt = html.indexOf('data-testid="chat-input"');
+  assert.ok(gaugeAt > -1 && attachAt > -1, "the gauge and attach affordance render in the composer chrome");
+  assert.ok(gaugeAt < attachAt && attachAt < inputAt, "the shipped inline order holds: donut, attach icon, then the input");
+  // A whitespace-only draft holds the idle composition too (a stray space
+  // never flinches the chrome).
+  const spaced = composerWith(SUMMARY, { draft: "  " });
+  assert.ok(!spaced.includes('data-testid="chat-composer-toolbar"'), "a whitespace-only draft keeps the idle composition");
+});
+
+test("PORCH-290 ac-3: the flip is live in both directions with no stuck state — the same chrome elements render at both sites, so modal and attach behavior are identical from each", async () => {
+  await gaugeSuite();
+  // Gaining text: the chrome relocates from the inline site to the
+  // toolbar; losing text: it relocates back. Each render is the same
+  // component with only the draft changed.
+  const idle = composerWith(SUMMARY, { draft: "" });
+  const typing = composerWith(SUMMARY, { draft: "a real note" });
+  assert.ok(idle.includes('data-testid="chat-composer"') && !idle.includes('data-testid="chat-composer-toolbar"'), "the empty composer carries no toolbar");
+  assert.ok(typing.includes('data-testid="chat-composer-toolbar"'), "the typing composer carries the toolbar");
+  assert.ok(!typing.match(/data-testid="context-gauge".*data-testid="chat-input"[\s\S]*data-testid="workspace-intake"/), "no inline chrome survives the flip to typing — no stuck state");
+  const back = composerWith(SUMMARY, { draft: "" });
+  assert.equal(back, idle, "losing text lands the exact shipped idle composition again — the flip back is live");
+  // The SAME two chrome elements feed both sites: one gauge element, one
+  // attach element — the breakdown modal and the attach behaviors are
+  // identical from both sites by construction.
+  assert.match(composerSource, /const toolbarVisible = draft\.trim\(\)\.length > 0;/, "the render site resolves from ONE derivation on the draft");
+  const gaugeSites = [...composerSource.matchAll(/gaugeChrome/g)].length;
+  const attachSites = [...composerSource.matchAll(/attachChrome/g)].length;
+  assert.equal(gaugeSites, 3, "one gauge element definition + one render site per state (empty, typing) — the same element renders at whichever site resolves");
+  assert.equal(attachSites, 3, "one attach element definition + one render site per state (empty, typing) — same element, one seam");
+  // No duplicated chrome JSX: the attach affordance and gauge are composed
+  // once in the whole composer family.
+  assert.equal((composerSource.match(/data-testid="workspace-intake"/g) ?? []).length, 1, "the attach affordance is composed exactly once in the family (no duplicated attach copy; the rendered form carries button + hidden input as one element)");
+  assert.equal((composerSource.match(/<ContextGauge\b/g) ?? []).length, 1, "exactly one gauge invocation in the composer family");
+  // The gauge's own internals are untouched by the relocation: the modal's
+  // open state rides the ContextGauge component itself, identical at both
+  // sites (PORCH-280's modal proof carries unchanged below).
+});
+
+test("PORCH-290 ac-4: the relocation is render-layer only — no store seam, no gauge data-path change, and the surface laws' source pins stand", () => {
+  // The composer imports no store, no conversation-state module, no
+  // transport: the chrome flip composes nothing into the store — the
+  // conversation records render byte-identical through rendering.
+  assert.doesNotMatch(composerSource, /from "\.\/(agent-conversation|store|api|live|realtime)/, "the composer family imports no store or transport module");
+  assert.equal((composerSource.match(/^import /gm) ?? []).length, 10, "the composer's import set is unchanged beside the conditional render (render-layer only)");
+  // The gauge data path rides unchanged: the same cached last-turn summary
+  // feeds the chrome at either site (the composer renders the same
+  // gaugeChrome element from contextSummary in both states — proven by
+  // ac-1/ac-2 renders); the gauge source is untouched by this task.
+  assert.match(gaugeSource, /export function ContextGauge\(\{ summary = null \}\)/, "the gauge component's contract (summary in, modal out) is unchanged");
+  // The surface laws' pins stand in the composer family, all states: one
+  // thinking status (the composer-attached indicator retired by PORCH-228).
+  assert.ok(!composerCode.includes('data-testid="composer-activity"'), "no second thinking indicator renders beside the composer (PORCH-228's pin)");
 });
