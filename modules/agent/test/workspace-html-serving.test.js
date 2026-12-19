@@ -1,14 +1,18 @@
-// PORCH-240: the workspace html viewer + virtual directory — the member's
+// PORCH-240 (amended of record Dec 18/19, Brian: "needs to have userid in
+// the URL"): the workspace html viewer + virtual directory — the member's
 // agent-made pages render live in a new browser tab at their member-scoped
-// URL (the html-link's grant cookie is the family's ambient session
-// credential), the page references sibling/parent-directory/child-directory/
-// from-root workspace assets natively against the document's URL base through
-// the SAME member-scoped serving family (no resolver built), and the
-// isolation matrix refuses: no grant (anonymous), a forged grant, a second
-// member's grant, escapes, and dot-segment tricks — every one lands on the
-// trail. The mount order mirrors the hub app factory: the hub's own surface
-// (SPA assets, client routes) stands FIRST, the serving family mounts LAST,
-// extension-carrying paths only.
+// URL of record `/<member id>/<workspace path>` (the html-link's grant
+// cookie is the family's ambient session credential, and the URL's member
+// id names the workspace the page belongs to — a grant for another member
+// refuses outright), the page references sibling/parent-directory/
+// child-directory/from-root workspace assets natively against the
+// document's URL base through the SAME member-scoped serving family (no
+// resolver built), and the isolation matrix refuses: no grant (anonymous),
+// a forged grant, a second member's grant on any route of the family,
+// escapes, and dot-segment tricks — every one lands on the trail. The mount
+// order mirrors the hub app factory: the hub's own surface (SPA assets,
+// client routes) stands FIRST, the serving family mounts LAST,
+// member-scoped extension-carrying paths only.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
@@ -23,6 +27,12 @@ import { makeAgentHub } from "./helpers/fixture.js";
 
 const MEMBER = "did:porch:member-a";
 const MEMBER_B = "did:porch:member-b";
+
+/** The member-scoped virtual-directory URL of record: the member id leads
+ * the namespace (Brian's correction: "needs to have userid in the URL"),
+ * then the workspace path — the browser's own resolution classes run
+ * against the document's URL base under the member's segment. */
+const memberUrl = (memberDid, path) => `/${encodeURIComponent(memberDid)}/${path.split("/").map(encodeURIComponent).join("/")}`;
 
 function freshRoots() {
 	const root = join(tmpdir(), "porch-workspace-html-serving-test", randomUUID());
@@ -114,7 +124,7 @@ test("an html file's click mints the member-bound link: the served page renders 
 	assert.equal(link.status, 200, JSON.stringify(link.body));
 	assert.ok(typeof link.body?.url === "string", "the reply carries the page's member-scoped URL");
 	const { url, cookie, setCookie } = await grantFor(hub, token, "snek/castles/report.html");
-	assert.match(url, /^\/snek\/castles\/report\.html$/, "the URL IS the workspace path (the virtual directory namespace)");
+	assert.equal(url, `/${encodeURIComponent(MEMBER)}/snek/castles/report.html`, "the URL carries the member id — the virtual-directory namespace is /<member id>/<workspace path> (Brian's correction of record: 'needs to have userid in the URL')");
 	assert.match(setCookie, /HttpOnly/, "the grant cookie never renders to scripts");
 	assert.match(setCookie, /SameSite=Lax/, "the same-origin family rides the ambient lane");
 	assert.match(setCookie, /Path=\//, "the grant rides the virtual directory namespace");
@@ -138,11 +148,12 @@ test("the serving family is session-authenticated: no grant refuses with the fam
 	const store = hub.hub.mod.workspaceService;
 	await store.write(MEMBER, { path: "snek/castles/report.html", content: "<html></html>", via: "agent-tool" });
 	const { url } = await grantFor(hub, token, "snek/castles/report.html");
+	const siblingUrl = url.replace(/report\.html$/, "report.css");
 
 	const anonymous = await hub.serve(url, { cookie: null });
 	assert.equal(anonymous.status, 401, "an anonymous page load refuses");
 	assert.match(anonymous.body, /open only for you/, "the refusal speaks the family's plain language");
-	const anonymousAsset = await hub.serve("/snek/castles/report.css");
+	const anonymousAsset = await hub.serve(siblingUrl, { cookie: null });
 	assert.equal(anonymousAsset.status, 401, "an anonymous reference fetch refuses on the same family");
 	const forged = await hub.serve(url, { cookie: "porchlight_workspace_view=forged-unknown-token" });
 	assert.equal(forged.status, 401, "a forged grant token resolves nothing");
@@ -193,23 +204,25 @@ test("the page's references resolve natively through the same member-scoped fami
 
 	const { cookie } = await grantFor(hub, token, "snek/castles/report.html");
 	// Sibling: report.html references report.css.
-	const sibling = await hub.serve("/snek/castles/report.css", { cookie });
+	const sibling = await hub.serve(memberUrl(MEMBER, "snek/castles/report.css"), { cookie });
 	assert.equal(sibling.status, 200, "the sibling reference resolves natively against the document's URL base");
 	assert.ok(sibling.body.includes("green"), "the sibling's bytes serve");
 	assert.match(sibling.type ?? "", /text\/css/, "the family is content-type aware");
 	// Parent-directory: castles/report.html references ../pandy.py.
-	const parent = await hub.serve("/snek/pandy.py", { cookie });
+	const parent = await hub.serve(memberUrl(MEMBER, "snek/pandy.py"), { cookie });
 	assert.equal(parent.status, 200, "the parent-directory reference resolves");
 	assert.ok(parent.body.includes("print(1)"));
 	// Child-directory: castles/report.html references data/castle-data.json.
-	const child = await hub.serve("/snek/castles/data/castle-data.json", { cookie });
+	const child = await hub.serve(memberUrl(MEMBER, "snek/castles/data/castle-data.json"), { cookie });
 	assert.equal(child.status, 200, "the child-directory reference resolves");
-	// From-root: the page references /snek/castles/next.html.
-	const fromRoot = await hub.serve("/snek/castles/next.html", { cookie });
+	// From-root: the page references the workspace-rooted path carrying the
+	// member segment (from-root against the document's URL base composes
+	// with the member id — the virtual directory of record).
+	const fromRoot = await hub.serve(memberUrl(MEMBER, "snek/castles/next.html"), { cookie });
 	assert.equal(fromRoot.status, 200, "the from-root reference resolves through the same family");
 	// A percent-encoded sibling (the browser's own encoding resolves before
 	// the family ever sees the request) serves the same file.
-	const encoded = await hub.serve("/snek/castles/hex.json", { cookie });
+	const encoded = await hub.serve(memberUrl(MEMBER, "snek/castles/hex.json"), { cookie });
 	assert.equal(encoded.status, 200);
 	assert.match(encoded.type ?? "", /application\/json/, "the family is content-type aware for data files");
 
@@ -230,29 +243,33 @@ test("encoded and dot-segment escapes refuse at the jail; a missing reference an
 	// resolves as the browser itself would resolve a "../" reference — the
 	// jail normalizes it and the resolved reference serves or answers
 	// not-found honestly, never an escape.
-	const upOne = await hub.rawServe("/snek/castles/%2e%2e/report.css", { cookie: null });
+	const upOne = await hub.rawServe(`${memberUrl(MEMBER, "snek/castles")}/%2e%2e/report.css`, { cookie: null });
 	assert.equal(upOne.status, 401, "no cookie, no serve — the encoded class is no bypass");
 	const { cookie } = await grantFor(hub, token, "snek/castles/report.html");
-	const upOneInner = await hub.rawServe("/snek/castles/%2e%2e/pandy.py", { cookie });
+	const upOneInner = await hub.rawServe(`${memberUrl(MEMBER, "snek/castles")}/%2e%2e/pandy.py`, { cookie });
 	assert.equal(upOneInner.status, 200, "an intra-root dot segment resolves to snek/pandy.py — the browser's own ../ resolution, never an invented block");
-	const missingUp = await hub.rawServe("/snek/castles/%2e%2e/hub-secret.txt", { cookie });
+	const missingUp = await hub.rawServe(`${memberUrl(MEMBER, "snek/castles")}/%2e%2e/hub-secret.txt`, { cookie });
 	assert.equal(missingUp.status, 404, "the resolved reference stays inside the member root and is missing — the family's not-found, never the hub's content");
 	// The traversal BEYOND the root (the escape class: ups resolved from the
 	// member root itself) refuses closed — the containment check refuses
 	// before anything resolves.
-	const dots = await hub.rawServe("/%2e%2e/%2e%2e/hub-secret.txt", { cookie });
+	const dots = await hub.rawServe(`/${encodeURIComponent(MEMBER)}/%2e%2e/%2e%2e/hub-secret.txt`, { cookie });
 	assert.equal(dots.status, 400, "the encoded dot-segment traversal beyond the root refuses at the jail");
 	// The double-encoded shape carries non-dot bytes to the URL parser — the
 	// family decodes one level and the jail's percent-decoded variant still
 	// catches the traversal.
-	const doubleRaw = await hub.rawServe("/%252e%252e/%252e%252e/hub-secret.txt", { cookie });
+	const doubleRaw = await hub.rawServe(`/${encodeURIComponent(MEMBER)}/%252e%252e/%252e%252e/hub-secret.txt`, { cookie });
 	assert.equal(doubleRaw.status, 400, "the double-encoded traversal refuses at the jail");
+	// A member-less shape names no member: the family's namespace starts at
+	// the member id, so an unprefixed extension path never serves.
+	const memberless = await hub.serve("/snek/pandy.py", { cookie });
+	assert.equal(memberless.status, 401, "a URL without the member id segment names no workspace — refused");
 	// An absolute-looking from-root path the workspace never holds resolves
 	// nothing (never the hub's own filesystem).
-	const outside = await hub.serve("/etc/passwd.json", { cookie });
+	const outside = await hub.serve(`${memberUrl(MEMBER, "etc")}/passwd.json`, { cookie });
 	assert.equal(outside.status, 404, "the out-of-root reference resolves nothing of the hub's");
 	// A missing reference answers the family's not-found.
-	const missing = await hub.serve("/snek/castles/ghost.css", { cookie });
+	const missing = await hub.serve(memberUrl(MEMBER, "snek/castles/ghost.css"), { cookie });
 	assert.equal(missing.status, 404);
 	assert.match(missing.body, /not in this workspace/, "the body is the family's plain not-found response");
 
@@ -278,16 +295,27 @@ test("a second member's grant reaches only their own workspace — the served pa
 	assert.ok(pageB.body.includes("B OWN"), "member B's page serves B's own bytes — the grant resolves ONE member");
 	assert.ok(!pageB.body.includes("A<"), "member A's bytes never ride B's fetch");
 
-	// B names A's asset path: B's grant resolves B's own root — the asset is
-	// not THERE, the family answers not-found (never A's bytes).
+	// The URL names the member it belongs to: an asset URL carrying A's
+	// member id refuses B's valid grant outright (401, the cross-member
+	// refusal class) — A's bytes never ride, whatever the path shape.
 	const storeAB = await hub.hub.mod.workspaceService;
 	await storeAB.write(MEMBER, { path: "snek/castles/report.css", content: "A { secret: yes }", via: "agent-tool" });
-	const crossAsset = await hub.serve("/snek/castles/report.css", { cookie: grantB.cookie });
-	assert.equal(crossAsset.status, 404, "the forged cross-member reference resolves nothing");
+	const crossPage = await hub.serve(grantA.url, { cookie: grantB.cookie });
+	assert.equal(crossPage.status, 401, "the URL naming another member refuses the other member's grant");
+	assert.match(crossPage.body, /opens only for its own member/, "the refusal speaks the family's plain language");
+	const crossAsset = await hub.serve(memberUrl(MEMBER, "snek/castles/report.css"), { cookie: grantB.cookie });
+	assert.equal(crossAsset.status, 401, "the forged cross-member asset reference refuses outright");
 	assert.ok(!crossAsset.body.includes("secret"), "never A's content");
 
+	// B under his OWN member segment resolves his own root: an asset he does
+	// not hold answers the family's not-found (never A's bytes, never a
+	// silent fall-through to another member's root).
+	const ownMissing = await hub.serve(memberUrl(MEMBER_B, "snek/castles/report.css"), { cookie: grantB.cookie });
+	assert.equal(ownMissing.status, 404, "B's own-namespace miss answers the family's not-found");
+	assert.ok(!ownMissing.body.includes("secret"), "never A's content");
+
 	// A's grant never serves through B's namespace; the scopes are the
-	// grant-bound roots, one per member.
+	// grant-bound roots, one per member, named at the URL's first segment.
 	const pageA = await hub.serve(grantA.url, { cookie: grantA.cookie });
 	assert.ok(pageA.body.includes("A<"), "A's page serves A's own bytes");
 
@@ -307,6 +335,8 @@ test("the hub's own namespace is never claimed by the family: reserved prefixes,
 
 	const icon = await hub.serve("/icon-192.png", { cookie });
 	assert.equal(icon.body, "SPA-ICON", "the SPA's static asset namespace wins — the member's same-named file never shadows the hub's own surface");
+	const memberIcon = await hub.serve(memberUrl(MEMBER, "icon-192.png"), { cookie });
+	assert.ok(memberIcon.body && memberIcon.body.includes("MEMBER-ICON"), "the member-scoped URL of record claims the member's namespace: the hub's own asset namespace (one leading segment, unnamed member) and the member's virtual directory stay distinct");
 	const clientRoute = await hub.serve("/some/client-route", { cookie });
 	assert.equal(clientRoute.body, "SPA-DOC", "the extension-less namespace (the SPA's client routes) is never claimed");
 	const agentRoute = await hub.api("/agent/me/workspace/tree", { token });
@@ -325,9 +355,9 @@ test("no share-grant surface exists: no route, control, or payload field grants 
 	// The mint binds the verified member — a caller naming another member
 	// (or any audience field) is payload the seam ignores: the grant is
 	// the verified session's member, never a request-shaped decision.
-	const { cookie } = await grantFor(hub, token, "a.html");
-	const page = await hub.serve("/a.html", { cookie });
-	assert.equal(page.status, 200, "the mint serves its own member");
+	const { cookie, url } = await grantFor(hub, token, "a.html");
+	const page = await hub.serve(url, { cookie });
+	assert.equal(page.status, 200, "the mint serves its own member at the member-scoped URL");
 	// The agent module's routes carry no share route: the workspace family's
 	// registration list is the pin.
 	const routes = (hub.hub.mod.api.stack ?? [])

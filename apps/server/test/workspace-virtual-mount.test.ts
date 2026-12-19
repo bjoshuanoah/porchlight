@@ -10,13 +10,15 @@ import { createServer } from "../src/router.js";
 import type { Probe } from "../src/dependencies.js";
 
 /**
- * PORCH-240 (mount law, live HTTP): the workspace virtual directory mounts
- * through the REAL hub app factory — the serving family claims the member's
- * own URL namespace (workspace paths with a file extension) after every hub
- * surface, refuses every anonymous request with the family's 401, and never
- * claims the SPA's own namespace (its client routes and static assets).
- * The family's member-scoped behavior itself is pinned in the agent module's
- * serving suite (grant, jail, isolation matrix — one seam).
+ * PORCH-240 (mount law, live HTTP; amended of record Dec 18/19 — the URL
+ * carries the member id): the workspace virtual directory mounts through
+ * the REAL hub app factory — the serving family claims the member-scoped
+ * URL namespace of record `/<member id>/<workspace path>` (extension-
+ * carrying paths naming their member) after every hub surface, refuses
+ * every anonymous request with the family's 401, and never claims the
+ * SPA's own namespace (its client routes and static assets). The family's
+ * member-scoped behavior itself is pinned in the agent module's serving
+ * suite (grant, member match, jail, isolation matrix — one seam).
  */
 
 function mutableConfig(): PorchlightConfig {
@@ -53,9 +55,9 @@ test("the workspace virtual directory mounts last: the family claims workspace p
   t.after(() => listener.close());
   const port = await promise;
 
-  // The family claims a workspace-shaped path and refuses the anonymous
-  // request (no grant): never a serve, never a leak-through.
-  const anonymousPage = await fetch(`http://127.0.0.1:${port}/snek/castles/report.html`);
+  // The family claims a member-scoped workspace path and refuses the
+  // anonymous request (no grant): never a serve, never a leak-through.
+  const anonymousPage = await fetch(`http://127.0.0.1:${port}/did%3Aporch%3Aany-member/snek/castles/report.html`);
   assert.equal(anonymousPage.status, 401, "the anonymous page load refuses through the family");
   const anonymousBody = (await anonymousPage.json()) as { code?: string };
   assert.match(String(anonymousBody?.code ?? ""), /E_MUST_SIGN_IN/, "the refusal is the family's own vocabulary");
