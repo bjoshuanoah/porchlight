@@ -42,7 +42,26 @@ function topicsLine(landing, counts) {
   const titled = landing?.topics?.titled;
   const summarized = landing?.topics?.summarized;
   if (titled === undefined) return `Organized into topics: ${count}.`;
-  return `Organized into ${count} topic${count === 1 ? "" : "s"} — ${titled} with a title, ${summarized} with a short summary.`;
+  // PORCH-285: the landed remembered set rides beside the titles and
+  // summaries — the counts of record the curation pass set at landing.
+  const remembered = landing?.topics?.remembered;
+  const rememberedPart = typeof remembered === "number" ? `, ${remembered} carried into their agent's keep-in-memory` : "";
+  return `Organized into ${count} topic${count === 1 ? "" : "s"} — ${titled} with a title, ${summarized} with a short summary${rememberedPart}.`;
+}
+
+/** PORCH-285: the loop-grade memory pass counts — rendered beside the topic counts (never silent: the state renders even at its honest zero or unavailability). */
+export function topicMemoryPassLine(landing) {
+  const pass = landing?.topics?.pass ?? null;
+  if (!pass) return null;
+  if (pass.unavailable > 0 && !pass.windowsRun) {
+    return `Their conversations' memory pass could not run — no model profile was available at migration, so the topics keep their landed summaries. (${pass.unavailable} conversation${pass.unavailable === 1 ? "" : "s"} skipped; the move can be retried.)`;
+  }
+  const parts = [
+    `${pass.summariesDerived ?? 0} ${(pass.summariesDerived ?? 0) === 1 ? "summary" : "summaries"} written from the conversations' own words`,
+    `${pass.topicsRemembered ?? 0} topic${(pass.topicsRemembered ?? 0) === 1 ? "" : "s"} marked keep-in-memory`,
+    `${pass.windowsRun ?? 0} windowed pass call${(pass.windowsRun ?? 0) === 1 ? "" : "s"}`,
+  ];
+  return `Their conversations' memory pass: ${parts.join(", ")}${pass.failed ? `; ${pass.failed} window${pass.failed === 1 ? "" : "s"} could not ride the assigned profile` : ""}.`;
 }
 
 /** LandedLine — one "what landed" row of the view. */
@@ -78,6 +97,10 @@ export function WhatLanded({ row }) {
         <LandedLine>From their old agent{landing?.runtime || row.sourceRuntime ? ` (${landing?.runtime ?? row.sourceRuntime})` : ""}:</LandedLine>
         <LandedLine>{conversationsLine(landing, counts)}</LandedLine>
         <LandedLine>{topicsLine(landing, counts)}</LandedLine>
+        {/* PORCH-285: the loop-grade summarization + keep-in-memory pass
+            counts, beside the topic counts — the honest zero and the
+            unavailable state render as such, never silence. */}
+        {topicMemoryPassLine(landing) ? <LandedLine data-testid="migration-topic-memory-pass">{topicMemoryPassLine(landing)}</LandedLine> : null}
         <LandedLine>Messages carried into their memory: {landing?.entries ?? counts?.entries ?? 0}.</LandedLine>
         {machineryLine(landing) ? <LandedLine>{machineryLine(landing)}</LandedLine> : null}
         <LandedLine>Their agent's profile keys now carry: {agentKeys.length ? agentKeys.join(", ") : "nothing needed converting"}.</LandedLine>

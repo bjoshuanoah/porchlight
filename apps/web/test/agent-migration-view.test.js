@@ -113,6 +113,25 @@ test("ac-2: the migrated view carries the runtime, session mapping, topics, entr
   assert.match(html, /3 with a title/);
   assert.match(html, /2 with a short summary/);
   assert.match(html, /Messages carried into their memory: 12/);
+  // PORCH-285: the loop-grade pass counts ride beside the topic counts —
+  // absent detail (a row predating the pass) renders no pass line, and a
+  // row that carries the pass renders its counts beside the topic counts.
+  assert.doesNotMatch(html, /memory pass/);
+  const passedRow = {
+    ...MIGRATED_ROW,
+    detail: {
+      ...MIGRATED_ROW.detail,
+      landing: {
+        ...MIGRATED_ROW.detail.landing,
+        topics: { count: 3, titled: 3, summarized: 2, remembered: 1, pass: { sessions: 1, summariesDerived: 2, topicsRemembered: 1, windowsRun: 3, unavailable: 0, failed: 0 } },
+      },
+      flags: [...MIGRATED_ROW.detail.flags, { subject: "New conversation", reason: "2 topic summaries derived from the exchanges, 1 topic rides the member's keep-in-memory curation, 3 windowed pass calls ran over the landed topics, 3 topics carry the summary pass's keep-in-memory verdict", class: "topic-memory-pass", disposition: "by-design" }],
+    },
+  };
+  const passedHtml = await render({ memberName: "Sarah", agentName: "Luna", rows: [passedRow] });
+  assert.match(passedHtml, /1 carried into their agent(&#x27;|')s keep-in-memory/);
+  assert.match(passedHtml, /Their conversations(&#x27;|') memory pass: 2 summaries written from the conversations(&#x27;|') own words, 1 topic marked keep-in-memory, 3 windowed pass calls\./);
+  assert.match(passedHtml, /topic summaries derived from the exchanges/);
   // The converted profile keys — key names only.
   assert.match(html, /Persona notes/);
   assert.match(html, /About me, Interests/);

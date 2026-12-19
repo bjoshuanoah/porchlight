@@ -38,7 +38,9 @@ function mapDetail(detail) {
 /** The analyze-and-land phase's completion copy — the landed counts of record. */
 function landingDetail(detail) {
   if (!detail) return null;
-  const topics = `topics: ${detail.topics ?? 0}${(detail.topicsTitled ?? 0) > 0 ? ` (${detail.topicsTitled} with a title)` : ""}`;
+  // PORCH-285: the loop-grade pass counts ride the stage detail — the
+  // keep-in-memory marks land beside the titled counts, never silence.
+  const topics = `topics: ${detail.topics ?? 0}${(detail.topicsTitled ?? 0) > 0 ? ` (${detail.topicsTitled} with a title)` : ""}${(detail.topicsRemembered ?? 0) > 0 ? `, ${detail.topicsRemembered} carry keep-in-memory` : ""}`;
   // PORCH-267: both conversions ride the landed counts (the honest zeros
   // in the compact line, never an invented total).
   const memory = `${detail.importantInfo ?? 0} important-info ${((detail.importantInfo ?? 0) === 1 ? "entry" : "entries")}, ${detail.jobs ?? 0} job${(detail.jobs ?? 0) === 1 ? "" : "s"}`;

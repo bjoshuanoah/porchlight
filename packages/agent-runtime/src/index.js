@@ -33,7 +33,7 @@ export { TopicsStore } from "./topics.js";
 export { SessionsStore } from "./sessions.js";
 export { KeysetStore } from "./keyset.js";
 export { MemberStore, MapBackend, createMemberStores, STORE_SCOPES } from "./store.js";
-export { MemoryEngine, ENGINE_DEFAULTS } from "./engine.js";
+export { MemoryEngine, ENGINE_DEFAULTS, SUMMARIZER_LAW, clampSummary, parseTopicSummaryLines } from "./engine.js";
 export {
 	// PORCH-183: the four-way drift verdict pipeline's public constants —
 	// the verdict family (fork | tangent | continue | regenerate_label),

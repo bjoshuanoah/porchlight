@@ -38,11 +38,16 @@ import {
   topicSegmentPrompt,
   parseTopicSegments,
   dateTopicSegments,
+  topicSummaryWindows,
+  topicMemoryPrompt,
+  composeTopicSummary,
+  composeTopicKeep,
   TOPIC_SEGMENT_ENTRY_LIMIT,
   TOPIC_SEGMENT_CHAR_LIMIT,
+  TOPIC_SUMMARY_LIMIT,
 } from "./migration-composition.js";
 import { PROFILE_ABOUT_KEY } from "./agents.service.js";
-import { MemoryStream, TopicsStore, KeysetStore, SessionsStore, createMemberStores, normalizeSoul, SESSION_DEFAULT } from "@porchlight/agent-runtime";
+import { MemoryStream, TopicsStore, KeysetStore, SessionsStore, createMemberStores, normalizeSoul, SESSION_DEFAULT, SUMMARIZER_LAW, parseTopicSummaryLines } from "@porchlight/agent-runtime";
 import { WORKSPACE_FILE_LIMIT_BYTES, migrationInferable } from "./workspace-parse.js";
 
 /** The one export schema of record this import accepts. */
@@ -516,6 +521,15 @@ export class MigrationService {
      the assembly's seam — zero new credentials: the pass rides the
      member's assigned profile, never a provider key of its own); it also
      carries the PORCH-265 machinery-classification pass.
+   *   entity?: (memberId: string) => { engine: { agentCurate(input): Promise<object> } } | null,
+     PORCH-285 (Brian, Dec 19, 2026: loop-grade summarization + keep-in-
+     memory on migrated topics): the lazy wire onto the member's own
+     AgentEntity — the curation pass writes keepInMemory through the
+     runtime's AGENT curation machinery (`engine.agentCurate`: the tri-
+     state guard, the attributed curation record, the carry
+     invalidation), never a parallel write path of its own. Absent → the
+     summarization pass still rides, and the curation pass records its
+     unavailability on the ledger (never silent).
    *   now?: () => string,
    *   report?: ((actorDid: string, envelope: object) => void) | null,
    *     PORCH-264: the import's own live stage reporting (the migration
@@ -527,7 +541,7 @@ export class MigrationService {
    *     import runs exactly as before (no second path, nothing invented).
    * }} deps
    */
-  constructor({ backend, migrations, audit, workspace = null, agents = null, skills = null, personality = null, resolution = null, inference = null, jobs = null, report = null, now = defaultNow }) {
+  constructor({ backend, migrations, audit, workspace = null, agents = null, skills = null, personality = null, resolution = null, inference = null, entity = null, jobs = null, report = null, now = defaultNow }) {
     this.backend = backend ?? null;
     this.migrations = migrations;
     this.audit = audit;
@@ -537,6 +551,10 @@ export class MigrationService {
     this.personality = typeof personality === "function" ? personality : null;
     this.resolution = resolution ?? null;
     this.inference = typeof inference === "function" ? inference : null;
+    // PORCH-285: the lazy wire onto the member's own AgentEntity (the
+    // runtime curation machinery's carrier). Absent → the curation pass
+    // records its unavailability on the ledger, never silence.
+    this.entity = typeof entity === "function" ? entity : null;
     // PORCH-267: the ONE shared jobs engine of record (the @porchlight/jobs
     // surface's engine) — the crons' converts ride its own creation path,
     // never a parallel job store, never a parallel write path.
@@ -1010,10 +1028,29 @@ export class MigrationService {
     // The converted state read back inside the composition; a conversion
     // failure never reaches this block (it rolls the import back).
 
+    // PORCH-285 (Brian, Dec 19, 2026, the loop-grade landing passes): the
+    // summarization and keep-in-memory curation over the LANDED topics, on
+    // every topic path alike. The landing has committed past its
+    // rollback plan, so a pass failure never fails the import — every
+    // pass state trails on the ledger instead (never silent).
+    let topicMemoryPass = null;
+    try {
+      topicMemoryPass = await this.#topicMemoryPass({ memberId: shape.memberId, topics, memory, sessions });
+    } catch (error) {
+      // The pass itself could not run (a store seam failing) — the honest
+      // ledger row and the honest zero counts, never an invented pass.
+      topicMemoryPass = {
+        ledger: [{ subject: "the landed topics", reason: `the loop-grade summarization and keep-in-memory pass could not run (${String(error?.message ?? error)}) — the landed topics keep their landed state`, class: "topic-memory-unavailable", disposition: "by-design" }],
+        analysis: { sessions: 0, summariesDerived: 0, topicsRemembered: 0, windowsRun: 0, unavailable: 0, failed: 0, errored: String(error?.message ?? error) },
+      };
+    }
+
     // The imported-state read-back the admin surface renders (ac-2): the
-    // member's own stores, read through the runtime's own views.
+    // member's own stores, read through the runtime's own views. Curation
+    // rows are memory-management records, never conversation turns — the
+    // entries count reads the conversation entries only.
     const landedTopics = await topics.list();
-    const landedEntries = await memory.all();
+    const landedEntries = (await memory.all()).filter((entry) => entry?.role !== "curation");
     const landedSessions = await sessions.list();
     const counts = {
       ...(shape.hasSessions ? { sessions: landedSessions.length } : {}),
@@ -1069,6 +1106,10 @@ export class MigrationService {
       // the one clarified retry, the date fallback end-state), each with
       // its failure class and the affected session (never silent).
       ...(landedAnalysis?.ledger ?? []),
+      // PORCH-285: the loop-grade passes' own ledger rows — the per-session
+      // {summaries derived, topics remembered, windows run} accounting of
+      // record beside the per-topic failure rows (never silent).
+      ...(topicMemoryPass?.ledger ?? []),
     ];
     const detail = {
       landing: {
@@ -1078,6 +1119,11 @@ export class MigrationService {
           count: landedTopics.length,
           titled: landedTopics.filter((topic) => landingTopics.get(topic.name)?.title).length,
           summarized: landedTopics.filter((topic) => landingTopics.get(topic.name)?.summary).length,
+          // PORCH-285: the topics carrying a keep-in-memory mark at landing
+          // (the landed remembered set — the member's starting curation
+          // state) ride beside the titles+summaries-present counts.
+          remembered: landedTopics.filter((topic) => topic.keepInMemory).length,
+          pass: topicMemoryPass ? { ...topicMemoryPass.analysis } : null,
         },
         entries: landedEntries.length,
         profileKeys: {
@@ -1155,6 +1201,10 @@ export class MigrationService {
         topics: counts.topics ?? 0,
         topicsTitled: detail.landing.topics.titled,
         topicsSummarized: detail.landing.topics.summarized,
+        // PORCH-285: the loop-grade passes' counts ride the stage report
+        // beside the landed counts (the wizard's analysis phase state).
+        topicsRemembered: detail.landing.topics.remembered,
+        topicPass: detail.landing.topics.pass,
         entries: counts.entries ?? 0,
         skills: counts.skills ?? 0,
         // PORCH-267: the wizard's landed counts carry both conversions.
@@ -1880,6 +1930,211 @@ export class MigrationService {
       }),
       ...derivedRows,
     ];
+    return { ledger, analysis };
+  }
+
+  /**
+   * PORCH-285 (Brian, Dec 19, 2026: "we need to use the same topic
+   * summarization and 'keep in memory' logic as the loop"): the two
+   * loop-grade passes over the LANDED topics, on every topic path
+   * (segmented, direct-split, date-fallback, clarified-retry, and the
+   * carried source organization alike). Runs after the landing commit —
+   * the topic records and their entries are the landed store's own — so
+   * a pass failure never rolls the import back; every pass state lands
+   * on the ledger instead (never silent).
+   *
+   * - Summarization pass: per landed topic, the loop's own JIT
+   *   summarization machinery — the runtime's SUMMARIZER_LAW verbatim,
+   *   the loop's own transcript composition ("the member said:" / "a
+   *   tool answered:" / "you answered:"), the one parse of record —
+   *   windowed so each window rides inside the segment pass's
+   *   bounded-read class. The content summary is written to the topic
+   *   record (date-derived fallback summaries superseded; titles carry
+   *   unchanged — the loop's TITLE line is read but never applied).
+   * - Curation pass: the loop's OWN inference judgment lands as
+   *   keepInMemory through the runtime's agent curation machinery
+   *   (engine.agentCurate — the tri-state guard, the attributed
+   *   curation record, the carry invalidation), per topic, riding the
+   *   member's assigned profile inference. The landed remembered set is
+   *   the member's starting curation state; a member's later manual-set
+   *   choice is never overwritten afterwards (the guard IS the
+   *   machinery — its refusal trails on the ledger, never a failure).
+   * - Ledger: per session {summaries derived, topics remembered, windows
+   *   run} beside per-topic failure rows; no pass runs without its
+   *   ledger row.
+   *
+   * @param {object} input
+   * @param {string} input.memberId
+   * @param {import("@porchlight/agent-runtime").TopicsStore} input.topics
+   * @param {import("@porchlight/agent-runtime").MemoryStream} input.memory
+   * @param {import("@porchlight/agent-runtime").SessionsStore} input.sessions
+   * @returns {Promise<{ ledger: object[], analysis: object }>}
+   */
+  async #topicMemoryPass({ memberId, topics, memory, sessions }) {
+    const analysis = { sessions: 0, summariesDerived: 0, topicsRemembered: 0, windowsRun: 0, unavailable: 0, failed: 0 };
+    const ledger = [];
+    const entries = (await memory.all()).filter((entry) => entry?.role !== "curation");
+    const topicRows = await topics.list();
+    const byName = new Map(topicRows.map((row) => [row.name, row]));
+    const sessionRows = await sessions.list();
+    const labelOf = (id) => {
+      const row = sessionRows.find((candidate) => candidate?.id === id);
+      const label = typeof row?.label === "string" && row.label.trim() && !topicNameMachinery(row.label) ? row.label.trim() : null;
+      return label || id;
+    };
+    // Group the landed entries by session, then by topic name (the runtime
+    // default topic name for entries that carried none).
+    const groupsBySession = new Map();
+    for (const entry of entries) {
+      const sid = entry?.session ?? SESSION_DEFAULT;
+      if (!groupsBySession.has(sid)) groupsBySession.set(sid, new Map());
+      const topics_ = groupsBySession.get(sid);
+      const name = entry?.topic ?? "general";
+      if (!topics_.has(name)) topics_.set(name, []);
+      topics_.get(name).push(entry);
+    }
+    // One resolution of the seam over the member's ASSIGNED profile,
+    // shared by every window (unavailable → honest ledger rows, the
+    // landed summaries and default marks stand; no invented memory).
+    const seam = this.inference ? this.inference() : null;
+    const resolver = this.resolution ? (typeof this.resolution === "function" ? this.resolution : this.resolution.resolve?.bind(this.resolution)) : null;
+    let resolution = null;
+    if (seam && typeof seam.complete === "function" && typeof resolver === "function") {
+      try {
+        resolution = await resolver({ memberId, agentType: "household-member" });
+      } catch {
+        resolution = null;
+      }
+    }
+    const unavailableReason = !seam || typeof seam.complete !== "function" || typeof resolver !== "function" || !resolution || resolution.state !== "resolved"
+      ? (!resolution || resolution.state !== "resolved"
+        ? `no model profile was assigned to this member (${resolution?.state ?? "unresolvable"})`
+        : "the hub's inference seam is not wired")
+      : null;
+    // The curation seam of record: the member's own AgentEntity — the
+    // runtime's agent curation machinery carries the tri-state guard, the
+    // attributed record, and the carry invalidation. Absent → the mark
+    // never lands through a parallel path; the ledger names the state.
+    let entity = null;
+    try {
+      entity = typeof this.entity === "function" ? this.entity(memberId) : null;
+    } catch {
+      entity = null;
+    }
+    const curationReady = Boolean(entity?.engine && typeof entity.engine.agentCurate === "function");
+    const curationNote = curationReady ? null : "the runtime's curation seam is not wired, so no keep-in-memory mark could land";
+
+    for (const [sid, topics_] of groupsBySession) {
+      const subject = labelOf(sid);
+      const turns = [...topics_.values()].reduce((sum, list) => sum + list.length, 0);
+      analysis.sessions += 1;
+      if (!curationReady) {
+        // Never silent: the curation half is named as not riding, per
+        // session, BEFORE anything else is counted for it.
+        ledger.push({ subject, reason: `the keep-in-memory curation pass could not ride the landed topics — ${curationNote}`, class: "topic-memory-unavailable", disposition: "by-design", turns });
+      }
+      if (unavailableReason) {
+        analysis.unavailable += 1;
+        ledger.push({
+          subject,
+          reason: `the loop-grade summarization pass could not ride the member's assigned profile — ${unavailableReason}; the landed topics keep their landed summaries and unset marks`,
+          class: "topic-memory-unavailable",
+          disposition: "by-design",
+          turns,
+        });
+        continue;
+      }
+      let summariesDerived = 0;
+      let topicsRemembered = 0;
+      let windowsRun = 0;
+      let topicsWithVerdicts = 0;
+      for (const [name, topicEntries] of topics_) {
+        const topicRow = byName.get(name);
+        if (!topicRow || !topicEntries.length) continue;
+        const windows = topicSummaryWindows(topicEntries);
+        const windowSummaries = [];
+        const windowKeeps = [];
+        for (const window of windows) {
+          windowsRun += 1;
+          try {
+            const response = await seam.complete({
+              memberId,
+              sessionId: null,
+              messages: [
+                { role: "system", content: SUMMARIZER_LAW },
+                { role: "user", content: topicMemoryPrompt(name, window) },
+              ],
+            });
+            const parsed = parseTopicSummaryLines(String(response?.text ?? ""), { maxChars: TOPIC_SUMMARY_LIMIT });
+            if (parsed) {
+              if (parsed.summary) windowSummaries.push(parsed.summary);
+              if (parsed.keep !== null) windowKeeps.push(parsed.keep);
+            }
+          } catch (error) {
+            analysis.failed += 1;
+            ledger.push({
+              subject: name,
+              reason: `the summarization pass could not ride the member's assigned profile over this topic (${String(error?.message ?? error)}) — its landed summary stands`,
+              class: "summarization-error",
+            });
+          }
+        }
+        if (windowSummaries.length) {
+          try {
+            const lastEntry = topicEntries[topicEntries.length - 1];
+            await topics.setFields(topicRow.id, {
+              summary: composeTopicSummary(windowSummaries),
+              summarizedAt: this.now(),
+              ...(lastEntry?.id ? { summarizedSeq: lastEntry.id } : {}),
+            });
+            summariesDerived += 1;
+          } catch (error) {
+            analysis.failed += 1;
+            ledger.push({
+              subject: name,
+              reason: `the derived content summary could not be written to its topic record (${String(error?.message ?? error)}) — its landed summary stands`,
+              class: "summarization-error",
+            });
+          }
+        }
+        // The curation verdict — the loop's own inference judgment, per
+        // topic, composed across the windows (any window judging durable
+        // material remembers the topic; no no-verdict window ever moves
+        // the flag alone).
+        const keep = composeTopicKeep(windowKeeps);
+        if (curationReady && keep.verdict !== null) {
+          topicsWithVerdicts += 1;
+          try {
+            await entity.engine.agentCurate({ action: keep.verdict ? "remember" : "set-down", topic: name });
+            if (keep.verdict) topicsRemembered += 1;
+          } catch (error) {
+            // The manual-set guard's refusal IS the guard working (the
+            // member's choice of record holds — a fresh landing carries
+            // none, the law still carries verbatim); a curation error
+            // trails its reason, never silence.
+            ledger.push({
+              subject: name,
+              reason: `the keep-in-memory curation did not land on this topic (${String(error?.message ?? error)}) — the topic's flag of record stands`,
+              class: "curation-refused",
+            });
+          }
+        }
+      }
+      ledger.push({
+        subject,
+        reason: `${summariesDerived} topic ${summariesDerived === 1 ? "summary" : "summaries"} derived from the exchanges, ${topicsRemembered} ${topicsRemembered === 1 ? "topic rides" : "topics ride"} the member's keep-in-memory curation, ${windowsRun} windowed pass ${windowsRun === 1 ? "call" : "calls"} ran over the landed topics${topicsWithVerdicts ? `, ${topicsWithVerdicts} ${topicsWithVerdicts === 1 ? "topic carries" : "topics carry"} the summary pass's keep-in-memory verdict` : ""}`,
+        class: "topic-memory-pass",
+        disposition: "by-design",
+        turns,
+        summaries: summariesDerived,
+        remembered: topicsRemembered,
+        windows: windowsRun,
+        verdicts: topicsWithVerdicts,
+      });
+      analysis.summariesDerived += summariesDerived;
+      analysis.topicsRemembered += topicsRemembered;
+      analysis.windowsRun += windowsRun;
+    }
     return { ledger, analysis };
   }
 
