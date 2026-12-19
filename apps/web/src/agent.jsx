@@ -40,8 +40,8 @@ import { AddUserPicker } from "./picker.jsx";
 // PORCH-172: the conversations list helpers and the page-bounded history
 // reads ride the same pure module — no parallel state, no second store.
 import {
-  applyConversationEvent, conversationFromEntriesPage, conversationRowsAfterActivity,
-  conversationRowsAfterLabel, conversationsFromList, echoMessage, dropEcho, emptyConversationState, foldConversationPage, isProviderDegraded, prependConversationPage,
+  applyConversationEvent, conversationFallbackAfterDelete, conversationFromEntriesPage, conversationRowsAfterActivity,
+  conversationRowsAfterDelete, conversationRowsAfterLabel, conversationsFromList, echoMessage, dropEcho, emptyConversationState, foldConversationPage, isProviderDegraded, prependConversationPage,
   upsertConversationRow,
 } from "./agent-conversation.js";
 // PORCH-190: the workspace's pure half — the mirror projection, the
@@ -1094,6 +1094,19 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
   const [selectedId, setSelectedId] = useState(null);
   const selectedIdRef = useRef(null);
   selectedIdRef.current = selectedId;
+  // PORCH-288: the member delete of record. The confirm dialog's own state
+  // ({ id, label, busy, error }) lives in the pane's home base beside the
+  // conversation stream — the hub's refusal renders verbatim in the
+  // dialog, and the in-flight refusal's ONE retry arms here (consumed by
+  // the session's next conversation.state arrival; never a loop). The
+  // rows list rides a ref so the live entry law (landing the pane on the
+  // most-recent remaining conversation) reads the member's current list.
+  const [deleteIntent, setDeleteIntent] = useState(null);
+  const deleteIntentRef = useRef(null);
+  deleteIntentRef.current = deleteIntent;
+  const deleteRetryRef = useRef(null);
+  const conversationRowsRef = useRef(null);
+  useEffect(() => { conversationRowsRef.current = conversations; }, [conversations]);
   // PORCH-235: the deep link's topic pointer pending its scoped read (set
   // by the seed consumption; consumed exactly once by the entries read —
   // later member navigations are the member's own). The landed topic of
@@ -1699,7 +1712,18 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
       try {
         await reloadEntries(conversationId);
       } catch (failure) {
-        setPaneError(messageOf(failure));
+        // PORCH-288: a deep link to a DELETED session reads the hub's own
+        // refusal (E_CONVERSATION_NOT_FOUND — the same code the foreign-id
+        // perimeter returns) and falls through to the no-position entry
+        // surface: the member's pane re-lands without a reading position,
+        // never a blank pane, never an error state.
+        if (failure?.code === "E_CONVERSATION_NOT_FOUND") {
+          setSelectedId(null);
+          setConversation(emptyConversationState());
+          setPaneError("");
+        } else {
+          setPaneError(messageOf(failure));
+        }
       }
     })();
   };
@@ -1824,6 +1848,26 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
         if (envelope?.type === "conversation.label") {
           setConversations((rows) => conversationRowsAfterLabel(rows ?? [], sid, envelope.label));
           return;
+        }
+        // PORCH-288: the delete of record fans out live — the row leaves
+        // the conversations list and the projects panel re-renders without
+        // it from the SAME envelope (no reload needed); if the deleted
+        // conversation was open, the entry law lands this surface on the
+        // member's most-recent remaining conversation. (The state machine
+        // composes nothing: a delete is a lifecycle fact, not pane state.)
+        if (envelope?.type === "conversation.delete") {
+          dropConversationEverywhere(sid);
+          landAfterDelete(sid);
+          return;
+        }
+        // PORCH-288: the in-flight refusal's armed retry re-fires once on
+        // THIS session's next settle (conversation.state) — the ref is
+        // spent here, so a further refusal never re-arms (no loop).
+        if (envelope?.type === "conversation.state" && deleteRetryRef.current?.id === sid) {
+          const retryingId = deleteRetryRef.current.id;
+          deleteRetryRef.current = null;
+          void retryDeleteAfterSettle(retryingId);
+          // The settle itself proceeds normally below.
         }
         setConversations((rows) => conversationRowsAfterActivity(rows ?? [], sid,
           envelope?.entry?.at ?? new Date().toISOString()));
@@ -1966,6 +2010,90 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
     setConversations((rows) => upsertConversationRow(rows ?? [], renamed));
     if (renamed?.label !== undefined) {
       setConversation((state) => state.sessionId === renamed?.id ? { ...state, label: renamed.label ?? null } : state);
+    }
+  };
+
+  // ─────────────── PORCH-288: the member delete of record ───────────────
+  // The act of record: a bare click never deletes. The row menu's Delete
+  // item only OPENS the confirm dialog; the DELETE rides the hub's audited
+  // route ({ confirm: true }) through the confirm button alone, and the
+  // hub's refusal (the family copy) renders verbatim in the dialog. The
+  // landed delete removes the row everywhere from the same fact and — the
+  // entry law — lands the open pane on the member's most-recent remaining
+  // conversation, never a blank pane, never detached.
+
+  // The list/panel removal of a deleted conversation: the actor applies
+  // its own act, and the same delete's fan-out envelope re-applies it
+  // (the row helper is idempotent; member_projects rides the hub's strip).
+  const dropConversationEverywhere = (deletedId) => {
+    setConversations((rows) => conversationRowsAfterDelete(rows ?? [], deletedId));
+    setProjectsRows((rows) => (rows ?? []).map((row) => ({
+      ...row,
+      conversations: (Array.isArray(row?.conversations) ? row.conversations : []).filter((member) => member?.id !== deletedId),
+    })));
+    // The one re-read reconciles the hub's own projection of record (the
+    // same law the projects.change arrival rides).
+    void reloadProjects().catch(() => {});
+  };
+
+  // Never detached: the deleted row's open pane picks the member's other
+  // live conversation (most-recent remaining); none remain → the
+  // no-position entry surface, the plain read cleared.
+  const landAfterDelete = (deletedId) => {
+    if (selectedIdRef.current !== deletedId) return;
+    const remaining = conversationFallbackAfterDelete(conversationRowsRef.current ?? [], deletedId);
+    if (remaining) {
+      selectConversation(remaining);
+      return;
+    }
+    setSelectedId(null);
+    setConversation(emptyConversationState());
+    setPaneError("");
+  };
+
+  const openDeleteIntent = (conversationId) => {
+    if (!conversationId) return;
+    deleteRetryRef.current = null;
+    const row = (conversationRowsRef.current ?? []).find((candidate) => candidate?.id === conversationId) ?? null;
+    setDeleteIntent({ id: conversationId, label: row?.label ?? null, busy: false, error: "" });
+  };
+
+  const closeDeleteIntent = () => {
+    deleteRetryRef.current = null; // the member withdrew: nothing retries
+    setDeleteIntent(null);
+  };
+
+  const submitConversationDelete = async () => {
+    const intent = deleteIntentRef.current;
+    if (!intent?.id || intent.busy) return;
+    setDeleteIntent((current) => current && { ...current, busy: true, error: "" });
+    try {
+      await actions.deleteConversation(intent.id);
+      dropConversationEverywhere(intent.id);
+      landAfterDelete(intent.id);
+      deleteRetryRef.current = null;
+      setDeleteIntent(null);
+      setPaneError("");
+    } catch (failure) {
+      if (failure?.code === "E_CONVERSATION_TURN_IN_FLIGHT") {
+        // ONE retry, armed for the settle — the session's next
+        // conversation.state re-fires it once; never a loop, never a poll.
+        deleteRetryRef.current = { id: intent.id };
+      }
+      setDeleteIntent((current) => current && { ...current, busy: false, error: messageOf(failure) });
+    }
+  };
+
+  const retryDeleteAfterSettle = async (conversationId) => {
+    try {
+      await actions.deleteConversation(conversationId);
+      dropConversationEverywhere(conversationId);
+      landAfterDelete(conversationId);
+      setDeleteIntent(null);
+      setPaneError("");
+    } catch (failure) {
+      // The single retry is spent: the dialog keeps the hub's family copy.
+      setDeleteIntent((current) => current && { ...current, busy: false, error: messageOf(failure) });
     }
   };
 
@@ -2178,6 +2306,7 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
   );
 
   return agent ? (
+    <>
     <AgentChatSurface
       agent={agent}
       conversation={conversation}
@@ -2203,6 +2332,7 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
       onSelect={selectConversation}
       onStart={() => void startConversation()}
       onRename={(conversationId, label) => renameSelected(conversationId, label)}
+      onDelete={(conversationId) => openDeleteIntent(conversationId)}
       onSend={(text, quote, payload) => void sendConversation(text, quote, payload)}
       onStop={stopConversation}
       onLoadEarlier={() => void loadEarlier()}
@@ -2230,6 +2360,32 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
       topicFocus={topicFocus}
       onExit={() => navigate?.("/timeline")}
     />
+    {/* PORCH-288: the delete of record's plain-language confirm dialog —
+        the row menu's Delete item only opens it; the confirm button here is
+        the sole path to the hub's audited DELETE ({ confirm: true }). The
+        hub's refusal (the in-flight family copy among them) renders
+        verbatim in the error slot. */}
+    <Dialog data-testid="conversation-delete-dialog" open={Boolean(deleteIntent)} onClose={closeDeleteIntent}>
+      <DialogTitle>Delete “{deleteIntent?.label ?? "this conversation"}”?</DialogTitle>
+      <DialogContent>
+        <Typography variant="body2" color="text.secondary">
+          This removes the conversation and its messages — for you and your agent.
+        </Typography>
+        <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+          This cannot be undone — the conversation does not come back.
+        </Typography>
+        {deleteIntent?.error && (
+          <Typography data-testid="conversation-delete-error" variant="caption" color="error" sx={{ display: "block", mt: 1 }}>
+            {deleteIntent.error}
+          </Typography>
+        )}
+      </DialogContent>
+      <DialogActions>
+        <Button size="small" onClick={closeDeleteIntent} sx={{ textTransform: "none" }}>Cancel</Button>
+        <Button size="small" color="error" data-testid="conversation-delete-confirm" onClick={submitConversationDelete} disabled={deleteIntent?.busy} sx={{ textTransform: "none" }}>Delete</Button>
+      </DialogActions>
+    </Dialog>
+    </>
   ) : (
     <Paper elevation={0} sx={surface}>
       <Typography variant="h5" sx={{ fontWeight: 600 }}>Create your agent</Typography>

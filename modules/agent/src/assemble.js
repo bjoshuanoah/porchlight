@@ -774,6 +774,11 @@ export function assembleAgentModule(store, options = {}) {
     // the provider-seam measure, and the settle's additive measurement
     // summary ride the one shared service.
     budget: contextBudget,
+    // PORCH-288: the module's audit family — the conversation delete's row
+    // carrier (the acting member and the conversation deleted, resolved
+    // names, no member-authored content in the row) and the cross-member /
+    // foreign-id refusals' denied rows.
+    audit,
   });
   // PORCH-285: the late-bound member entity resolver of record — the
   // migration curation pass's carrier, set once the conversation service

@@ -431,3 +431,33 @@ test("PORCH-254 ac-4: conversation rows render indented beneath their section he
   assert.match(projectsSource, /aria-current=\{active/, "the row carries the current-conversation semantics");
   assert.match(projectsSource, /fontWeight: 600.*color: active \? "primary\.main"/s, "the active row styles bold in the primary color");
 });
+
+/* ---- PORCH-288: the delete fan-out lands the projects panel live ---------- */
+
+test("PORCH-288: a conversation.delete envelope re-renders the projects panel without the deleted id — the same envelope moves the conversations list and the panel view, no reload needed; the deleted row's open pane lands on the member's remaining conversation", async () => {
+  // The projects panel view of record: the app strips the deleted id from
+  // every project's member rows from the SAME delete fact (the hub's own
+  // member_projects write already carried it), then reconciles with the
+  // one re-read (the projects.change law).
+  assert.match(agentSource, /conversationRowsAfterDelete\(rows \?\? \[\], deletedId\)\);\s*\n\s*setProjectsRows\(\(rows\) => \(rows \?\? \[\]\)\.map\(\(row\) => \(\{\s*\.\.\.row,/,
+    "the delete strips the panel's rows in place — the same envelope, no reload gate");
+  assert.match(agentSource, /reloadProjects\(\)\.catch\(\(\) => \{\}\)/, "the one re-read reconciles the hub's own projection after the strip");
+  // The wire: the fan-out branch rides the ONE conversation stream beside
+  // the label law, before any pane activity stamping could resurrect a row.
+  const deleteAt = agentSource.indexOf('envelope?.type === "conversation.delete"');
+  const labelAt = agentSource.indexOf('envelope?.type === "conversation.label"');
+  const stampAt = agentSource.indexOf("conversationRowsAfterActivity(rows ?? [], sid,");
+  assert.ok(deleteAt > -1, "the conversation.delete fan-out branch exists");
+  assert.ok(labelAt > -1 && deleteAt > labelAt, "the delete branch rides beside the label law");
+  assert.ok(stampAt > -1 && deleteAt < stampAt, "the delete branch precedes any row stamping — a deleted row is never re-stamped");
+  // The pane of record: the deleted conversation's open surface lands on
+  // the member's most-recent remaining conversation (never blank, never
+  // detached) — the DOM proves the surface renders the standing chat.
+  const { AgentChatSurface } = await projectsSurface();
+  const html = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: conversationWith("s1"), topics: [], streamState: STREAM,
+    projects: { rows: [{ id: "memberproject_1", name: "Lakeside reno", conversations: [{ id: "s1", label: "Deck quote" }] }], conversations: [], loading: false, error: "" },
+    conversations: [], onSend: () => {}, onExit: () => {}, onPanelSelect: () => {},
+  }));
+  assert.match(html, /data-testid="chat-agent-name"/, "the landed pane renders live (never a blank pane, never detached)");
+});

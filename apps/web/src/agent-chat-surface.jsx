@@ -306,7 +306,7 @@ export function SurfaceHeader({ agent, topicRows, busy, contextProject = null, l
  * bottom edge. The whole height is the real viewport (dvh): the composer
  * is never scrolled out of view.
  */
-export function AgentChatSurface({ agent, conversation, conversations, topics = [], streamState, degraded = null, paneError = "", profilesCount = null, sendBusy = false, pendingSteers = [], unreadIds = null, respondingIds = null, curateBusy = false, contextProject = null, projectByConversation = null, workspace = null, jobs = null, projects = null, panel = "projects", onPanelSelect = null, onDraftAction = null, onSelect, onStart, onRename, onSend, onStop, onLoadEarlier, onManageTopic, onExit, topicFocus = null, onTopicFocus = null }) {
+export function AgentChatSurface({ agent, conversation, conversations, topics = [], streamState, degraded = null, paneError = "", profilesCount = null, sendBusy = false, pendingSteers = [], unreadIds = null, respondingIds = null, curateBusy = false, contextProject = null, projectByConversation = null, workspace = null, jobs = null, projects = null, panel = "projects", onPanelSelect = null, onDraftAction = null, onSelect, onStart, onRename, onDelete, onSend, onStop, onLoadEarlier, onManageTopic, onExit, topicFocus = null, onTopicFocus = null }) {
   const mobile = useMediaQuery("(max-width:768px)");
   const [replyTo, setReplyTo] = useState(null);
   const [scrollToTopicId, setScrollToTopicId] = useState(null);
@@ -392,7 +392,8 @@ export function AgentChatSurface({ agent, conversation, conversations, topics = 
 
   // The conversations sidebar is the panel's home-base content in BOTH
   // forms: opening a conversation clears the drawer; the member's own
-  // rename rides unchanged.
+  // rename rides unchanged, and the row-menu Delete (PORCH-288) opens the
+  // pane's confirm dialog — the affordance never deletes on its own.
   const conversationsProps = {
     conversations,
     selectedId: conversation?.sessionId ?? null,
@@ -402,6 +403,7 @@ export function AgentChatSurface({ agent, conversation, conversations, topics = 
     onOpen: (conversationId) => { onSelect?.(conversationId); setDrawerOpen(false); },
     onStart,
     onRename,
+    onDelete,
   };
 
   // The hamburger of record: opens the left panel as the drawer on mobile

@@ -186,6 +186,11 @@ export function createAgentRouter({ governance, member }) {
   router.get("/me/conversations/:id/entries", member.readConversationEntries);
   router.post("/me/conversations", member.createMemberConversation);
   router.put("/me/conversations/:id", member.renameMemberConversation);
+  // PORCH-288 (pair 6, Dec 20, 2026): the member deletes their own
+  // conversation — confirm-then-delete (the {confirm:true} act is the only
+  // path that lands the write; a bare call never deletes), member-only,
+  // audited, live fan-out, idempotent.
+  router.delete("/me/conversations/:id", member.deleteMemberConversation);
   router.post("/me/conversations/:id/fork", member.retiredFork);
 
   // PORCH-212: the member's projects — the ruled projects concept served

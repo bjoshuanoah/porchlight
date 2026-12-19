@@ -39,6 +39,13 @@
  *     a remember/set-down landing anywhere): topic identity beside session
  *     identity; the member surfaces re-read their topics of record from the
  *     one store on arrival.
+ *   - `conversation.delete` {did, session} (PORCH-288) — the member deleted
+ *     the conversation (confirm-then-delete, member-only, complete removal):
+ *     every subscribed surface of the member drops the row live (the
+ *     conversation list, the projects panel) with no reload; the open pane
+ *     follows its entry law (it picks up the member's other live
+ *     conversation — never a blank pane), and the deleted id resolves
+ *     nowhere after (deep links included).
  *   - `agent.renamed` (PORCH-184) — the member renamed their agent (the
  *     entity of record moved): the member's surfaces render the new name
  *     live (nav item, header) and the agent's standing context carries it
@@ -47,7 +54,7 @@
  * members' keys.
  */
 import { randomUUID } from "node:crypto";
-import { AgentRuntime, SESSION_DEFAULT, WAKE_TRIGGER_KIND, triggerEnvelopeNote } from "@porchlight/agent-runtime";
+import { AgentRuntime, MemberStore, SESSION_DEFAULT, WAKE_TRIGGER_KIND, triggerEnvelopeNote } from "@porchlight/agent-runtime";
 import { isMachineryTitle } from "@porchlight/shared/title-hygiene";
 import { fail } from "./errors.js";
 import { agentProjection } from "./agents.service.js";
@@ -393,9 +400,15 @@ export class ConversationService {
   *     request, and the settle carries the additive measurement summary.
   *     Absent → the composition rides unclamped and no context frame
   *     rides (the graceful pattern every seam option carries).
+  *   audit?: import("./audit.service.js").AgentAuditService | null,
+  *     PORCH-288: the module's append-only audit family — the conversation
+  *     delete's row carrier (the acting member and the conversation
+  *     deleted, no member-authored content in the row; cross-member and
+  *     foreign-id refusals land their denied rows). Absent → the delete
+  *     still runs (the graceful pattern every seam option carries).
   * }} deps
   */
-  constructor({ inference, backend, agents, resolution, provenance, tools = null, authority = null, emit = null, curate = null, loopCap = null, memberNames = null, memberTimezones = null, now = null, attachmentNotes = null, household = null, migrated = null, backbone = null, notifyAgentEntry = null, vision = null, projects = null, skills = null, budget = null }) {
+  constructor({ inference, backend, agents, resolution, provenance, tools = null, authority = null, emit = null, curate = null, loopCap = null, memberNames = null, memberTimezones = null, now = null, attachmentNotes = null, household = null, migrated = null, backbone = null, notifyAgentEntry = null, vision = null, projects = null, skills = null, budget = null, audit = null }) {
     if (!agents || typeof agents.forMember !== "function") {
       throw new TypeError("ConversationService: the member agent entity service is required — creation gates the conversation");
     }
@@ -456,6 +469,9 @@ export class ConversationService {
     // measurement summary all ride it. Absent → the composition rides
     // unclamped (the graceful pattern every seam option carries).
     this.#budget = typeof budget?.planTurn === "function" && typeof budget?.budgetFor === "function" ? budget : null;
+    // PORCH-288: the module's audit family — the delete's row carrier.
+    // Absent → the write still runs; nothing audits.
+    this.#audit = audit && typeof audit.record === "function" ? audit : null;
     // PORCH-207: the settled agent-entry notification seam (the general
     // agent-message law) — one emission point per settled reply.
     this.#notifyAgentEntry = typeof notifyAgentEntry === "function" ? notifyAgentEntry : null;
@@ -547,6 +563,9 @@ export class ConversationService {
 
   /** PORCH-205 (pair 10): the todo/goal backbone service (absent → nothing rides). */
   #backbone;
+
+  /** PORCH-288: the module's append-only audit family (absent → the write runs un-audited). */
+  #audit;
 
   /** PORCH-229 (pair 9): the agent's skill library service (absent → no block, no load). */
   #skills;
@@ -1186,6 +1205,208 @@ export class ConversationService {
     const renamed = await this.#runtime.agentFor(did).sessions.rename(sessionId, label);
     this.#emit(did, sessionId, { type: "conversation.label", did, session: sessionId, label: renamed.label, namedBy: "member" });
     return { agent: agentProjection(agent), conversation: sessionProjection(renamed) };
+  }
+
+  /**
+   * The member's conversation deletion of record (PORCH-288, pair 6 amended
+   * Dec 20, 2026: "I need to be able to delete a conversation."). Member-only
+   * and member-scoped: the acting member's identity gates the write and the
+   * read rides their OWN store — a foreign id resolves nothing there, never
+   * deletes, never leaks (the pair-1 identity-perimeter class carries; the
+   * denial audits). Confirm-then-delete: `confirm === true` is the only
+   * path that lands the write — a bare call never deletes (the surface's
+   * confirm dialog is the one act of record); no bulk, no auto-cleanup.
+   * Bounded in-flight: a delete while a turn is actively running in THAT
+   * conversation refuses with the plain family reason and retries clean
+   * after settle — no delete ever interrupts or abandons a mid-turn loop
+   * (the work-continuity law carries; hub-initiated turns ride the same
+   * live map, so one guard covers member sends and the agent's own turns).
+   * Complete removal, nothing orphaned: the session's record, every memory
+   * entry carrying its tag (messages, tool rows, automation deliveries),
+   * topics referenced nowhere else on the member's stream (their titles,
+   * summaries, curation trails going with them — a topic another live
+   * conversation still carries is untouched, byte-identical), and the
+   * topic-scoped notes of the removed topics. Profiles, identity, persona
+   * instances, important-info entries, cross-session backbone todos and
+   * goals, skills, and every other conversation's memories ride untouched.
+   * The session-scoped backbone records expire through the backbone
+   * service's own session-close law; the project memberships land the
+   * member_projects strip. Idempotent: a retry reads the deletion marker
+   * and re-deletes clean; the write never half-lands (the session record
+   * goes LAST — any failure before it leaves every read resolvable and the
+   * retry completes).
+   * @returns {Promise<{ deleted: boolean, alreadyGone?: boolean }>}
+   */
+  async deleteConversation(did, sessionId, { confirm = false } = {}) {
+    if (typeof did !== "string" || did.length === 0) {
+      return fail("E_VALIDATION", "Every conversation deletion names its member.");
+    }
+    if (typeof sessionId !== "string" || sessionId.trim().length === 0) {
+      return fail("E_CONVERSATION_NOT_FOUND", "That conversation is not on your agent's stream.");
+    }
+    const sid = sessionId.trim();
+    this.#requireStore();
+    const agent = await this.agents.forMember(did);
+    if (!agent) {
+      return fail("E_AGENT_REQUIRED", "Name your agent first — the conversations open once it exists.");
+    }
+    const entity = this.#runtime.agentFor(did);
+    const stores = this.#removalStores(did);
+    // The member's own store is the only resolution: a session record
+    // absent there is a foreign id, a junk id, or a conversation the
+    // member already deleted (the marker of record disambiguates — the
+    // idempotent retry re-deletes clean, the foreign id refuses).
+    const record = sid === SESSION_DEFAULT ? await entity.sessions.get(SESSION_DEFAULT) : await entity.sessions.get(sid);
+    if (!record) {
+      const marker = await stores.sessions.get(`deleted:${sid}`);
+      if (marker) return { deleted: false, alreadyGone: true };
+      // The audited plain-language denial of record (AC-4): the attempt
+      // resolved nothing on the acting member's store — names, never DIDs,
+      // and no existence fact about anyone else's stream leaks.
+      if (this.#audit) {
+        await this.#audit.record({
+          type: "conversation-delete-refused",
+          actorIdentityRef: did,
+          detail: { conversationId: sid, ...(await this.#memberDetailName(did)) },
+          outcome: "refused",
+        });
+      }
+      return fail("E_CONVERSATION_NOT_FOUND", "That conversation is not on your agent's stream.");
+    }
+    if (confirm !== true) {
+      return fail(
+        "E_CONVERSATION_DELETE_UNCONFIRMED",
+        "Deleting a conversation takes your explicit confirmation — nothing was deleted.",
+      );
+    }
+    // The in-flight guard of record (AC-4): a turn actively running in THAT
+    // conversation (a member send or a hub-initiated turn — the live map is
+    // the one truth) names the refusal plainly and never interrupts it.
+    if (this.#active.get(this.#turnKey(did, sid))) {
+      return fail(
+        "E_CONVERSATION_TURN_IN_FLIGHT",
+        "Your agent is mid-turn in that conversation — try again once it finishes.",
+      );
+    }
+    // The complete-removal plan: the session's own entries, and the topics
+    // those entries carried that no OTHER live stream region references.
+    // Curation rides its topics: a removed topic's trail rows go with it; a
+    // surviving topic's state never moves.
+    const allEntries = (await entity.memory.all()) ?? [];
+    const deletedEntries = allEntries.filter(
+      (e) => e && e.role !== "curation" && (e.session ?? SESSION_DEFAULT) === sid && typeof e.id === "string",
+    );
+    const deletedIds = new Set(deletedEntries.map((e) => e.id));
+    const deletedTopicNames = [...new Set(deletedEntries.map((e) => e?.topic).filter((t) => typeof t === "string" && t))];
+    const survivingTopicNames = new Set(
+      allEntries
+        .filter((e) => e && e.role !== "curation" && !deletedIds.has(e.id))
+        .map((e) => e?.topic)
+        .filter((t) => typeof t === "string" && t),
+    );
+    const topicRows = (await entity.topics.list()) ?? [];
+    const topicsToDelete = topicRows.filter(
+      (t) => t && deletedTopicNames.includes(t.name) && !survivingTopicNames.has(t.name),
+    );
+    const topicIdsToDelete = new Set(topicsToDelete.map((t) => t.id));
+    // Curation rides its topics: a removed topic's trail rows (the member's
+    // remember/set-down records for it) go with the topic — nothing
+    // orphaned; a surviving topic's trail never moves.
+    const topicNameToId = new Map(topicRows.map((t) => [t.name, t.id]));
+    const trailRows = allEntries.filter(
+      (e) => e && e.role === "curation" && typeof e.id === "string" && topicIdsToDelete.has(topicNameToId.get(e.topic)),
+    );
+    // The project memberships strip FIRST (fail-closed): a failure here
+    // refuses the whole delete with nothing moved — never a half-landed
+    // conversation id left dangling in a project row.
+    const projects = typeof this.#projects === "function" ? this.#projects() : null;
+    if (projects && typeof projects.retireConversation === "function") {
+      await projects.retireConversation({ memberId: did, conversationId: sid });
+    }
+    // The store removals — per-key writes, each idempotent, the session
+    // record last so a mid-write failure leaves every read resolvable and
+    // the retry completes (never half-lands).
+    for (const e of [...deletedEntries, ...trailRows]) {
+      await stores.memory.delete(`entry:${e.id}`);
+    }
+    for (const t of topicsToDelete) {
+      await stores.topics.delete(`topic:${t.id}`);
+      // The notes and working context scoped to a removed topic ride its
+      // namespace (the runtime's topic-scoped notes seam) and go with it.
+      const noteRows = (await stores.notes.list(`note:${t.name}:`)) ?? [];
+      for (const row of noteRows) {
+        await stores.notes.delete(row.key);
+      }
+    }
+    await stores.sessions.delete(`session:${sid}`);
+    await stores.sessions.set(`deleted:${sid}`, { deletedAt: this.#now() });
+    // The session-scoped backbone records expire through the backbone
+    // service's own session-close law (never a second delete path; the
+    // cross-session records are never touched here).
+    if (this.#backbone) {
+      try {
+        await this.#backbone.expireSession({ memberId: did, sessionId: sid });
+      } catch (failure) {
+        this.#runtime.logLine(did, `backbone session expiry skipped: ${failure?.message ?? "unknown failure"}`);
+      }
+    }
+    // The carry cache composes topic summaries from the one store — the
+    // removed topics leave it stale; invalidation is the cache's own law
+    // (the next turn re-fetches fresh).
+    entity.engine?.invalidateCarry?.();
+    // The steering left a queue only under a live turn (guarded above); the
+    // guided flow keyed to this conversation never rides again.
+    this.#steering.delete(`${did}:${sid}`);
+    this.#guidedFlows.delete(`${did}:${sid}`);
+    // The audited row of record (AC-1): acting member and conversation
+    // deleted — no member-authored content renders in the row.
+    if (this.#audit) {
+      await this.#audit.record({
+        type: "conversation-deleted",
+        actorIdentityRef: did,
+        detail: {
+          conversationId: sid,
+          ...(await this.#memberDetailName(did)),
+          entriesRemoved: deletedEntries.length,
+          topicsRemoved: topicsToDelete.length,
+        },
+        outcome: "recorded",
+      });
+    }
+    // The live fan-out of record (AC-2): every subscribed surface of the
+    // member drops the row without a reload; the id resolves nowhere after.
+    this.#emit(did, sid, { type: "conversation.delete", did, session: sid });
+    return { deleted: true };
+  }
+
+  /**
+   * PORCH-288: the member-scoped removal stores over the SAME backend the
+   * runtime's own stores jail on — the module-side delete family of record
+   * (a member-scoped vertical over the member session store; no second
+   * backend, no parallel store). Every key stays inside the member's own
+   * namespace (the runtime's isolation jail carries; an escaping key
+   * refuses on the runtime's refusal trail).
+   */
+  #removalStores(did) {
+    const refuse = (attempt) => this.#runtime.logRefusal({ kind: "isolation", ...attempt });
+    const store = (scope) => new MemberStore({ memberId: did, scope, backend: this.backend, refuse });
+    return { sessions: store("sessions"), memory: store("memory"), topics: store("topics"), notes: store("notes") };
+  }
+
+  /**
+   * PORCH-288: the audit attribution of record — the acting member's
+   * resolved display name beside the ids (names, never DIDs). Nothing
+   * resolvable renders nothing (never an invented name).
+   */
+  async #memberDetailName(did) {
+    if (typeof this.#memberNames !== "function") return { member: null };
+    try {
+      const rows = await this.#memberNames([did]);
+      const row = Array.isArray(rows) ? rows.find((r) => r?.did === did) : null;
+      return { member: row?.displayName ?? null };
+    } catch {
+      return { member: null };
+    }
   }
 
   /**

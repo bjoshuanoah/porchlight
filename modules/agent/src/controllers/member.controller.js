@@ -254,6 +254,15 @@ export class MemberController {
     });
   };
 
+  /** DELETE /me/conversations/:id {confirm:true} (PORCH-288, pair 6, Dec 20, 2026) — the member deletes their own conversation, permanently: confirm-then-delete (the {confirm:true} act is the only path that lands the write — a bare call never deletes), member-only over the member's own store (a foreign id resolves nothing, never deletes, never leaks — the audited plain denial), audited with resolved names, live fan-out, idempotent. Transport only: the acting member's identity and the confirm act translate here; every rule lives in the service. */
+  deleteMemberConversation = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#memberDid(req);
+      const body = typeof req.body === "object" && req.body !== null ? req.body : {};
+      return this.conversations.deleteConversation(did, req.params?.id, { confirm: body.confirm === true });
+    });
+  };
+
   /** POST /me/conversations/:id/fork (PORCH-176 retirement) — the fork left the product per Brian's Nov 30 ruling ("I don't find forked conversations to be useful or beneficial. That's what topics are for."). The device-bound identity perimeter holds first (unsigned → 401, like every member vertical); a signed call fails closed in plain language, creates nothing, and touches no store: topics and a fresh conversation are the split of record; historical origin rows render in place, never rewritten. */
   retiredFork = async (req, res) => {
     return delegate(res, async () => {

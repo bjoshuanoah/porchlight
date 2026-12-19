@@ -2074,3 +2074,116 @@ test("one-renderer ac (PORCH-233 ac-3): the same record measures identical spaci
   assert.ok(wideHtml.indexOf('data-testid="chat-table"') > wideHtml.indexOf('data-testid="agent-message-row"'),
     "the table composes inside the message block — the column law rides unchanged");
 });
+
+/* ---- PORCH-288: the member conversation delete of record ----------------- */
+
+test("delete affordance ac (PORCH-288): the row menu gains a Delete item that only OPENS the confirm dialog — a bare click never deletes and never calls the hub; confirming composes the audited DELETE with its confirm body", async () => {
+  const sidebarSourceText = await src("agent-chat-sidebar.jsx");
+  assert.match(sidebarSourceText, /data-testid="delete-conversation-menu-item"/,
+    "the rostered row menu carries the Delete item");
+  // PORCH-288's UI contract: the menu item closes the menu and opens the
+  // pane's confirm intent — the hub's delete rides ONLY the confirm button.
+  assert.match(sidebarSourceText, /onClick=\{\(\) => \{ onClose\(\); onDelete\?\.\(\); \}\}/,
+    "the item is an opener, never a deleter");
+  assert.doesNotMatch(sidebarSourceText, /deleteConversation|method:\s*"DELETE"/,
+    "the sidebar composes no hub delete of its own");
+  assert.match(agentSource, /onDelete=\{\(conversationId\) => openDeleteIntent\(conversationId\)\}/,
+    "the surface's affordance opens the pane's confirm intent (the dialog of record)");
+  assert.match(actionsSource, /deleteConversation: \(conversationId\) => request\(connection\(\), `agent\/me\/conversations\/\$\{enc\(conversationId\)\}`, \{\s*method: "DELETE", body: JSON\.stringify\(\{ confirm: true \}\),\s*\}\)/,
+    "the confirm composes the audited route with { confirm: true } — the bare path does not exist");
+  // The confirm dialog (modeled on the workspace delete confirm): the
+  // plain-language shape, the hub's refusal rendered verbatim, the confirm
+  // busy-gated, and cancel doing nothing else.
+  assert.match(agentSource, /data-testid="conversation-delete-dialog"/);
+  assert.match(agentSource, /data-testid="conversation-delete-confirm"/);
+  assert.match(agentSource, /data-testid="conversation-delete-error"/, "the refusal slot renders the hub's own copy verbatim");
+  assert.match(agentSource, /This cannot be undone/, "the confirm names the irreversible shape plainly");
+  assert.match(agentSource, /disabled=\{deleteIntent\?\.busy\}/, "the confirm is busy-gated");
+  assert.match(agentSource, /\{deleteIntent\?\.error && \(/, "no refusal renders when the hub refused nothing");
+});
+
+test("delete fan-out ac (PORCH-288): the conversation.delete envelope removes the row live — the list and the projects panel re-renders from the same envelope — and the open pane lands on the member's most-recent remaining conversation", async () => {
+  const { conversationRowsAfterDelete, conversationFallbackAfterDelete } = await import("../src/agent-conversation.js");
+  const rows = conversationsFromList(LIST_READ);
+  // The row of record leaves the list projection; the rest ride untouched.
+  const next = conversationRowsAfterDelete(rows, "default");
+  assert.deepEqual(next.map((row) => row.id), ["s000047-def", "s000042-abc"], "the deleted row is gone, recent-first holds");
+  // Same-copy law: unknown id and repeat application return the SAME list.
+  assert.equal(conversationRowsAfterDelete(rows, "s000099-zzz"), rows, "an unknown id changes nothing");
+  assert.equal(conversationRowsAfterDelete(next, "default"), next,
+    "idempotent — the actor's own application and the same delete's fan-out envelope compose (no reload needed)");
+  // The entry law: the deleted row's open pane lands on the most-recent
+  // remaining row; none remain → no position (never blank, never detached).
+  assert.equal(conversationFallbackAfterDelete(rows, "default"), "s000047-def",
+    "the pane picks the most-recent remaining conversation");
+  assert.equal(conversationFallbackAfterDelete(next, "s000047-def"), "s000042-abc",
+    "the second delete lands its own pane on the next remaining row");
+  assert.equal(conversationFallbackAfterDelete(next.filter((row) => row.id !== "s000042-abc"), "s000047-def"), null,
+    "no remaining conversation carries no position — the no-position entry surface");
+  // The wire: the fan-out branch rides the subscribe seam beside the label
+  // law (the envelope moves BOTH surfaces; the machine composes nothing).
+  assert.match(agentSource, /envelope\?\.type === "conversation\.delete"/,
+    "the fan-out route of record exists on the one conversation stream");
+  assert.match(agentSource, /dropConversationEverywhere\(sid\);\s*\n\s*landAfterDelete\(sid\);/,
+    "the same envelope strips the list, the projects panel, and lands the open pane");
+  assert.match(agentSource, /conversations: \(Array\.isArray\(row\?\.conversations\) \? row\.conversations : \[\]\)\.filter\(\(member\) => member\?\.id !== deletedId\)/,
+    "the projects panel view re-renders without the deleted id from the same fact");
+  assert.match(agentSource, /selectConversation\(remaining\);/,
+    "the landing rides the member's own selection choreography");
+  assert.match(agentSource, /setSelectedId\(null\);\s*setConversation\(emptyConversationState\(\)\);\s*setPaneError\(""\);/,
+    "no remaining conversation lands the no-position entry surface — never a detached pane");
+});
+
+test("delete in-flight ac (PORCH-288): the 409 refusal renders the hub's family copy verbatim and retries ONCE on that session's settle — the ref is spent, never a loop", () => {
+  assert.match(agentSource, /failure\?\.code === "E_CONVERSATION_TURN_IN_FLIGHT"/,
+    "the in-flight refusal is recognized by its code");
+  assert.match(agentSource, /deleteRetryRef\.current = \{ id: intent\.id \};/,
+    "the refusal arms exactly one retry");
+  assert.match(agentSource, /envelope\?\.type === "conversation\.state" && deleteRetryRef\.current\?\.id === sid/,
+    "the retry re-fires on THIS session's next conversation.state (the settle)");
+  assert.match(agentSource, /const retryingId = deleteRetryRef\.current\.id;\s*\n\s*deleteRetryRef\.current = null;\s*\n\s*void retryDeleteAfterSettle\(retryingId\);/,
+    "the ref is consumed on the re-fire — one retry, never a loop, never a poll");
+  assert.match(agentSource, /retryDeleteAfterSettle = async \(conversationId\) => \{/,
+    "the retried delete rides the same audited action");
+  assert.match(agentSource, /const closeDeleteIntent = \(\) => \{\s*\n\s*deleteRetryRef\.current = null;/,
+    "the member's cancel disarms the armed retry — the withdrawn act deletes nothing");
+  assert.match(agentSource, /selectedIdRef\.current !== deletedId\) return;/,
+    "a delete of another conversation never moves this surface's selection");
+});
+
+test("deep-link ac (PORCH-288): a deep link to a deleted session falls through to the no-position entry surface — the pane re-lands, never a blank pane, never an error state", async () => {
+  // The pane's no-position entry surface (the standing empty entry) renders
+  // the creation affordance — the same surface a junk deep link lands.
+  const { AgentChatSurface } = await paneSurface();
+  const html = renderToString(React.createElement(AgentChatSurface, {
+    agent: AGENT, conversation: emptyConversationState(), conversations: [], degraded: null, onSend: () => {},
+  }));
+  assert.match(html, /data-testid="chat-empty-state"/, "the no-position entry renders the standing surface");
+  // The fall-through of record: the entries read's E_CONVERSATION_NOT_FOUND
+  // clears the position (never a pane error, never a blank pane).
+  assert.match(agentSource, /failure\?\.code === "E_CONVERSATION_NOT_FOUND"/,
+    "the deep link's read refusal is recognized by the hub's own code");
+  assert.match(agentSource, /deep link to a DELETED session/,
+    "the fall-through is the documented deleted-session law (the junk-session fall-through reused)");
+});
+
+test("delete fan-out transport ac (PORCH-288): the conversation.delete envelope rides the SAME member fan-out to every subscribed session's handler — nothing filters or reshapes it", async (t) => {
+  t.after(() => closeConversationStreams());
+  const hub = await spawnConversationHub({ validTokens: ["t1"] });
+  closeConversationStreams();
+  const events = [];
+  const stream = openConversationStream({
+    url: `http://127.0.0.1:${hub.port}`,
+    getAuth: () => ({ token: "t1" }),
+    onEvent: (envelope) => events.push(envelope),
+  });
+  await waitUntil(() => hub.subscribes.length === 1, 15000, "first subscribe");
+  const deleteEnvelope = { type: "conversation.delete", did: "did:porchlight:member", session: "s000042-abc" };
+  hub.emitTo("t1", deleteEnvelope);
+  await waitUntil(() => events.length === 1, 15000, "delete envelope delivered");
+  assert.deepEqual(events[0], deleteEnvelope, "the delete envelope arrives unchanged (the surface owns the entry law)");
+  assert.equal(applyConversationEvent(emptyConversationState(), deleteEnvelope).sessionId ?? null, null,
+    "the state machine composes nothing from a delete — the lifecycle fact never becomes pane state");
+  stream.close();
+  await hub.close();
+});

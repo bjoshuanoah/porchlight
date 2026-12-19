@@ -5,8 +5,10 @@
 // floor on mobile (the hamburger drawer of record: New conversation first,
 // then every conversation), recent-first rows with last-message previews,
 // timestamps, unread dots, the background-turn spinner, and the per-row
-// Edit-Title affordance (the member rename of record). No delete renders
-// anywhere (the ruled V1 exclusion — nothing here deletes member history).
+// Edit-Title affordance (the member rename of record). PORCH-288 adds the
+// per-row Delete affordance: the 3-dot menu item opens the pane's
+// plain-language confirm dialog (a bare click never deletes — the hub's
+// audited delete rides only the explicit confirm act, PORCH-288).
 import React, { useState } from "react";
 import {
   Box, Button, Divider, Drawer, IconButton, List, ListItem, ListItemButton, ListItemText, Menu, MenuItem,
@@ -16,6 +18,7 @@ import AddCommentOutlined from "@mui/icons-material/AddCommentOutlined";
 import ChevronLeft from "@mui/icons-material/ChevronLeft";
 import ChevronRight from "@mui/icons-material/ChevronRight";
 import Close from "@mui/icons-material/Close";
+import DeleteOutlined from "@mui/icons-material/DeleteOutlined";
 import EditOutlined from "@mui/icons-material/EditOutlined";
 import ForumOutlined from "@mui/icons-material/ForumOutlined";
 import MenuRounded from "@mui/icons-material/MenuRounded";
@@ -58,13 +61,14 @@ function rowTitle(row) {
  * One conversation row: title, last-message preview, local-day stamp; the
  * unread dot at its leading edge, the background-turn spinner in its
  * actions, and the hover-gated 3-dot menu (Edit Title — the member rename;
- * no delete renders, the V1 rule). PORCH-222 (pair 1, the Dec 16 reshape):
+ * Delete — the confirm-gated delete of record, the menu item only OPENS
+ * the pane's confirm dialog, never deleting on a bare click). PORCH-222 (pair 1, the Dec 16 reshape):
  * a conversation belonging to a project carries the small project-name
  * pill under the chat title ("conversation tab list should have a project
  * name pill under the chat title"); unfiled rows carry no pill; display
  * only — never a control.
  */
-function ConversationRow({ row, active, unread, responding, project = null, onOpen, menuOpen, onMenuOpen, onMenuClose, onEditTitle }) {
+function ConversationRow({ row, active, unread, responding, project = null, onOpen, menuOpen, onMenuOpen, onMenuClose, onEditTitle, onDelete }) {
   return (
     <ListItem
       disablePadding
@@ -109,20 +113,25 @@ function ConversationRow({ row, active, unread, responding, project = null, onOp
         />
       </ListItemButton>
       {menuOpen && (
-        <ConversationRowMenu row={row} anchorEl={menuOpen} onClose={onMenuClose} onEditTitle={onEditTitle} />
+        <ConversationRowMenu row={row} anchorEl={menuOpen} onClose={onMenuClose} onEditTitle={onEditTitle} onDelete={onDelete} />
       )}
     </ListItem>
   );
 }
 
-/** The 3-dot menu: Edit Title (the member rename of record) — nothing
- * else. */
-function ConversationRowMenu({ anchorEl, onClose, onEditTitle }) {
+/** The 3-dot menu: Edit Title (the member rename of record) and Delete
+ * (PORCH-288: the confirm-gated delete — the item OPENS the pane's
+ * confirm dialog; the bare click never deletes, never calls the hub). */
+function ConversationRowMenu({ anchorEl, onClose, onEditTitle, onDelete }) {
   return (
     <Menu data-testid="conversation-row-menu-paper" anchorEl={anchorEl} open onClose={onClose} anchorOrigin={{ vertical: "bottom", horizontal: "right" }}>
       <MenuItem data-testid="edit-title-menu-item" onClick={() => { onClose(); onEditTitle?.(); }}
         disableRipple>
         <EditOutlined fontSize="small" sx={{ mr: 1.5, color: "text.secondary" }} /> Edit Title
+      </MenuItem>
+      <MenuItem data-testid="delete-conversation-menu-item" onClick={() => { onClose(); onDelete?.(); }}
+        disableRipple>
+        <DeleteOutlined fontSize="small" sx={{ mr: 1.5, color: "text.secondary" }} /> Delete
       </MenuItem>
     </Menu>
   );
@@ -190,7 +199,7 @@ function TitleEditor({ initial, busy, onCommit, onCancel }) {
  * maximizes to the full width of the opened panel/drawer, the tabs are the
  * panel's only nav.
  */
-export function ConversationSidebar({ conversations, selectedId = null, unreadIds = null, respondingIds = null, projectByConversation = null, onOpen, onStart, onRename, mobileOpen = undefined, onMobileClose = null, panel = false }) {
+export function ConversationSidebar({ conversations, selectedId = null, unreadIds = null, respondingIds = null, projectByConversation = null, onOpen, onStart, onRename, onDelete, mobileOpen = undefined, onMobileClose = null, panel = false }) {
   const [collapsed, setCollapsed] = useState(false);
   const [mobileAnchor, setMobileAnchor] = useState(null); // {id, anchorEl}
   const [menuAnchor, setMenuAnchor] = useState(null); // collapsed strip's floating menu
@@ -309,7 +318,8 @@ export function ConversationSidebar({ conversations, selectedId = null, unreadId
                   menuOpen={mobileAnchor?.id === row.id ? mobileAnchor.anchorEl : null}
                   onMenuOpen={(id, anchorEl) => setMobileAnchor({ id, anchorEl })}
                   onMenuClose={() => setMobileAnchor(null)}
-                  onEditTitle={() => setEditing(row.id)} />
+                  onEditTitle={() => setEditing(row.id)}
+                  onDelete={() => onDelete?.(row.id)} />
               ))}
             </List>
           )}
