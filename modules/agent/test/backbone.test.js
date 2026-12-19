@@ -40,7 +40,15 @@ function makeBackboneHub({ queue = [], store = null } = {}) {
     providerClass: "local-server",
     complete: async (call) => {
       calls.push(call);
-      if (script.length > 0) return { ...script.shift(), modelId: call?.modelId };
+      if (script.length > 0) {
+        // A script entry may itself be an async factory: the loop re-enters
+        // earlier rounds' tool results before the next round is built, so a
+        // later round can resolve its args against what the loop just
+        // carried in (PORCH-273's driving create-then-close turn).
+        const entry = script.shift();
+        const round = typeof entry === "function" ? await entry(call) : entry;
+        return { ...round, modelId: call?.modelId };
+      }
       return { text: "All set — your records stand.", toolCalls: [] };
     },
   };
@@ -494,4 +502,103 @@ test("PORCH-257 ac-4: the refusal stays plain-language, member-scoped, audited, 
   assert.ok(rows.length === 2, "each refused update landed its audit row");
   assert.ok(rows.every((r) => r.actorIdentityRef === MEMBER && r.outcome === "refused" && r.detail.todoId), "the refusal rows name the acting member, the probed id, and the refused outcome");
   assert.ok(rows.some((r) => r.detail.todoId === "1") && rows.some((r) => r.detail.todoId === theirs.id), "both probed ids are on the refusal trail");
+});
+
+/* ---- PORCH-273: the filed member diagnostic — the backbone addresses
+ * beyond create. The member's report (filed Dec 18, 2026, from the bobby
+ * workspace diagnostic): todo_create worked, but every update/close refused
+ * every identifier shape (numeric 1–11, "todo_1", slugs). The mechanism fix
+ * of record is PORCH-257 (create echoes the machine todoId; todo_list reads
+ * the ids of record); these tests pin its law under this report's own
+ * scenario so the refused-every-shape state cannot silently regress:
+ * the driving create-then-close turn, and the full create → probe → refuse
+ * → close diagnostic as the regression fixture. ---- */
+
+test("PORCH-273 ac-2: the driving turn creates then closes through the real tools — both executions honest, audited, and the close addresses exactly the echoed id", async () => {
+  const hub = makeBackboneHub();
+  await ready(hub);
+  await hub.mod.memberAgentService.create({ actorDid: MEMBER, name: "Luna" });
+
+  hub.script.push(
+    { text: "", toolCalls: [{ name: "todo_create", args: { title: "watch the porch plants", scope: "cross-session" } }] },
+    // The loop re-enters the create result before the next round is built;
+    // the factory resolves the close against the record the create just
+    // wrote, so the driving turn addresses the real echoed id.
+    async () => {
+      const rows = await hub.store.collection("agent_todos").find({});
+      return { text: "", toolCalls: [{ name: "todo_update", args: { todoId: rows[0]._id, status: "done" } }] };
+    },
+    { text: "Watching the plants — and the watch is recorded, done of record.", toolCalls: [] },
+  );
+  const settled = await hub.mod.conversationService.send({ did: MEMBER, text: "watch the porch plants for me until the frost passes" });
+
+  const entries = toolEntriesOf(settled);
+  assert.deepEqual(settled.toolsUsed, ["todo_create", "todo_update"], "both executions ran through the registry within the one turn");
+  const echoed = entries.find((e) => e.ok && e.result?.todoId);
+  assert.ok(echoed, "the create carried its machine todoId in the loop read-back");
+  assert.match(echoed.result.todoId, /^bbtodo_/, "the echo is the record's machine id of record");
+  const closeEntry = entries.find((e) => e.ok && typeof e.result === "string");
+  assert.match(closeEntry?.result ?? "", /is now done/, "the close echoed its plain-language read-back");
+  const storeRecord = await hub.store.collection("agent_todos").findOne({ _id: echoed.result.todoId });
+  assert.ok(storeRecord, "exactly the echoed record answers on the store");
+  assert.equal(storeRecord.status, "done", "the close landed on the created record");
+
+  const audit = await hub.mod.auditService.list({ limit: 10 });
+  const createRow = audit.rows.find((r) => r.type === "backbone.todo.create");
+  const updateRow = audit.rows.find((r) => r.type === "backbone.todo.update");
+  assert.ok(createRow && updateRow, "both executions landed their audit rows");
+  assert.ok(createRow.actorIdentityRef === MEMBER && createRow.outcome === "recorded" && createRow.detail.todoId === storeRecord._id, "the create audit row names the acting member and the id of record");
+  assert.ok(updateRow.actorIdentityRef === MEMBER && updateRow.outcome === "recorded" && updateRow.detail.todoId === storeRecord._id && updateRow.detail.status === "done", "the close audit row names the acting member, the id of record, and the done transition");
+
+  // The standing-block law of record: the block composes once at turn
+  // start, and nothing was recorded then — no block rode this driving
+  // turn's compositions (nothing invented, never a stale one); the record
+  // was addressable within the turn through its echo, and the closed
+  // record never rides any later standing composition.
+  assert.ok(!systemOf(hub.calls[0]).includes("watch the porch plants"), "the driving turn composed with no record on the block yet (created mid-turn)");
+  assert.ok(!systemOf(hub.calls[2]).includes("watch the porch plants"), "no later round of the turn rode stale block content");
+  assert.ok((await hub.mod.backboneService.standingNotes({ memberId: MEMBER })).every((line) => !line.includes("watch the porch plants")), "the closed record stopped riding the standing composition entirely");
+});
+
+test("PORCH-273 ac-1: the member report's diagnostic cannot recur — create echoes the addressable id, every guessed shape the member tried refuses honestly, and the real id closes it", async () => {
+  const hub = makeBackboneHub();
+  await ready(hub);
+  await hub.mod.memberAgentService.create({ actorDid: MEMBER, name: "Luna" });
+  const { conversation } = await hub.mod.conversationService.createConversation(MEMBER);
+
+  // The diagnostic's first step: create works.
+  hub.script.push({ text: "", toolCalls: [{ name: "todo_create", args: { title: "watch the garden for new people", scope: "cross-session" } }] }, { text: "Watching the garden.", toolCalls: [] });
+  const created = await hub.mod.conversationService.send({ did: MEMBER, text: "watch the garden for me", session: conversation.id });
+  const echo = toolEntriesOf(created).find((e) => e.ok && e.result?.todoId);
+  assert.ok(echo, "create echoes the machine todoId (the reachable identifier form of record)");
+  const todoId = echo.result.todoId;
+  assert.equal(todoId, (await hub.store.collection("agent_todos").findOne({ memberId: MEMBER }))._id, "the echo is the stored record's own id");
+  assert.ok(
+    (await hub.mod.backboneService.standingNotes({ memberId: MEMBER, sessionId: conversation.id })).some((line) => line.includes("watch the garden for new people")),
+    "the created record rides the next turn's standing composition (open, cross-session)",
+  );
+
+  // The member-reported probe set — numeric ids 1–11 as the diagnostic ran
+  // them, the "todo_1" shape, and a slug — through the exact seam the loop
+  // uses, so every refusal and audit row is deterministic per shape.
+  const authority = { memberId: MEMBER, scopes: [] };
+  const probed = [...Array.from({ length: 11 }, (_, i) => String(i + 1)), "todo_1", "watch-the-garden"];
+  for (const invented of probed) {
+    const refusal = await hub.mod.toolRegistry.execute("todo_update", { todoId: invented, status: "done" }, authority).then(() => null, (err) => err);
+    assert.ok(refusal instanceof Error, `the probed shape ${JSON.stringify(invented)} refused — nothing addresses by guess`);
+    assert.ok(String(refusal.message).startsWith("No todo of that id is on your backbone"), `the ${JSON.stringify(invented)} refusal stays plain language`);
+    assert.ok(String(refusal.message).includes("todo_list"), "the refusal names the real read path every time");
+    assert.equal((await hub.store.collection("agent_todos").findOne({ memberId: MEMBER })).status, "open", "the created record was never touched by a guess");
+  }
+  const refusedRows = (await hub.mod.auditService.list({ limit: 20 })).rows.filter((r) => r.type === "backbone.todo.update-refused");
+  assert.deepEqual(refusedRows.map((r) => r.detail.todoId).sort(), [...probed].sort(), "every guessed shape landed its refused audit row");
+
+  // And the real echoed id closes it in the same conversation: the one-way
+  // backbone the report filed is gone.
+  hub.script.push({ text: "", toolCalls: [{ name: "todo_update", args: { todoId, status: "done" } }] }, { text: "Closed of record.", toolCalls: [] });
+  const closed = await hub.mod.conversationService.send({ did: MEMBER, text: "the garden watch is done now", session: conversation.id });
+  assert.ok(closed.toolsUsed.includes("todo_update"), "the close executed through the loop");
+  const closeEntry = toolEntriesOf(closed).find((e) => e.ok && typeof e.result === "string");
+  assert.match(closeEntry?.result ?? "", /is now done/, "the close echoed its honest read-back");
+  assert.equal((await hub.store.collection("agent_todos").findOne({ _id: todoId })).status, "done", "the conversation closes the todo it created");
 });
