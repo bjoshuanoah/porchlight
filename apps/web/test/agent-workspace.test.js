@@ -321,6 +321,33 @@ test("pane ac (PORCH-277): no chevron anywhere, the folder icon stays as the ope
   assert.doesNotMatch(panelSource, /aria-label=\{open \? "Collapse folder" : "Expand folder"\}/, "no second toggle control renders beside the row");
 });
 
+test("pane ac (PORCH-277 follow-up): directory rows carry their 5px left padding, the browser rows have no bottom borders, and the hover triggers carry no bounding box", async () => {
+  // Brian's user-testing notes (Dec 19): "Padding is now off. Let's make
+  // sure there's a 5px left padding on directories. Also get rid of all
+  // bottom borders — they're unnecessary for file browsing. Also when
+  // hovering over items that have ... and [eye] they jump in size because
+  // the bounding boxes for those images are too big — get rid of the
+  // hovering bounding boxes so the size of the file browser doesn't jump."
+  const { WorkspaceBrowser } = await workspaceSurface();
+  const storage = { getItem: () => null, setItem: () => {} };
+  const html = renderToString(React.createElement(WorkspaceBrowser, { entries: TREE_READ, storage }));
+  assert.match(html, /data-testid="workspace-folder"/, "the browser renders (SSR holds no styles; the row laws are asserted on the source of record)");
+  // The 5px left padding on directories: the folder row's pl composes the
+  // 5px base plus the 14px-per-depth indent; file rows keep their own base.
+  assert.match(panelSource, /pl: `\$\{depth \* 14 \+ 5\}px`/, "directory rows carry the 5px left padding");
+  assert.match(panelSource, /pl: `\$\{8 \+ depth \* 14\}px`/, "file rows carry their own left padding");
+  // No bottom borders on the browser rows: the row sx composes py/pr/pl
+  // WITHOUT any borderBottom/borderColor divider material.
+  assert.match(panelSource, /pl: `\$\{depth \* 14 \+ 5\}px`, minWidth: 0, cursor: "pointer"/, "the folder row's spacing lands borderless");
+  assert.match(panelSource, /pl: `\$\{8 \+ depth \* 14\}px`, minWidth: 0, cursor: "pointer"/, "the file row's spacing lands borderless");
+  assert.doesNotMatch(panelSource, /.{0,80}pl: `\$\{(8 \+ )?depth \* 14\+? ?5?\}px`, borderBottom/s, "no row spacing line carries a bottom border");
+  // The hover triggers carry NO bounding box: fixed 20x20, zero padding,
+  // transparent at rest AND on hover, ripple disabled (no MUI hover circle).
+  assert.match(panelSource, /const boxSx = \{\s*\n\s*width: 20, height: 20, p: 0, borderRadius: 1,\s*\n\s*color: "text\.secondary", bgcolor: "transparent",\s*\n\s*"&:hover": \{ bgcolor: "transparent", color: "text\.primary" \}/, "the trigger box is the fixed transparent one");
+  assert.equal((panelSource.match(/disableRipple data-testid="workspace-row-(eye|kebab)"/g) ?? []).length, 2, "both triggers kill the ripple circle");
+  assert.doesNotMatch(panelSource, /sx=\{\{ p: 0\.25 \}\}/, "the old unpinned paddings are gone — no theme-sized button box can reappear");
+});
+
 test("pane ac (PORCH-278): the row-hover affordance of record — exactly the eye + kebab inline on files and folders, the kebab expands the ops IN-ROW overlaying the name, collapse on outside click/Escape/second kebab click, the retired hover card renders nowhere, and the pointer cursor law holds", async () => {
   const { WorkspaceBrowser } = await workspaceSurface();
   const storage = { getItem: () => null, setItem: () => {} };
