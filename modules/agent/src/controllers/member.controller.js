@@ -420,20 +420,23 @@ export class MemberController {
 
   /**
    * GET * — the virtual-directory serving family (PORCH-240, origin-root
-   * mount, module-owned router): the served page rides its workspace path
-   * under the member-scoped serving family, so the browser resolves the
-   * page's sibling, parent-directory, child-directory, and from-root
-   * references natively against the document's URL base — the browser's own
-   * resolution, no resolver built. The grant cookie is the family's session
-   * credential: no grant, unknown, or expired is the anonymous refusal
-   * (401, never a serve); the grant resolves to ONE member and the path
-   * re-resolves through the jail against THAT member's own root every
-   * fetch (a second member's grant reaches only their own workspace — the
-   * forged cross-member reference resolves nothing). An escape refuses at
+   * mount, module-owned router, amended of record Dec 18/19 per Brian's
+   * correction "needs to have userid in the URL"): the served page rides
+   * `/<member id>/<workspace path>` under the member-scoped serving family,
+   * so the browser resolves the page's sibling, parent-directory,
+   * child-directory, and from-root references natively against the
+   * document's URL base — the browser's own resolution, no resolver built.
+   * The grant cookie is the family's session credential: no grant, unknown,
+   * or expired is the anonymous refusal (401, never a serve); the grant
+   * resolves to ONE member and every fetch must name THAT member at the
+   * URL's first segment — a URL naming another member's id refuses the
+   * serving member outright (401, the cross-member refusal class, the other
+   * member's bytes never ride), and the path re-resolves through the jail
+   * against the grant member's own root every fetch. An escape refuses at
    * the jail (400), a missing reference answers the family's not-found
    * (404). Claim rules ride the router transport: the hub-reserved
-   * prefixes and extension-less paths are never claimed (the SPA's surface
-   * lives there).
+   * prefixes, extension-less paths, and member-less paths are never
+   * claimed (the SPA's surface lives there).
    */
   workspaceVirtualFile = async (req, res) => {
     const cookieHeader = typeof req.headers?.cookie === "string" ? req.headers.cookie : "";
@@ -453,19 +456,27 @@ export class MemberController {
       error.code = "E_MUST_SIGN_IN";
       return memberError(res, error);
     }
+    // req.path rides percent-encoded; the browser's own resolution decoded
+    // each reference against the document's URL base. One segment decode
+    // recovers the member id and the workspace path — anything still
+    // carrying encoded dot-segment material refuses exactly as the raw
+    // shape would (the jail re-checks both variants).
+    const decoded = req.path.split("/").map((segment) => {
+      try {
+        return decodeURIComponent(segment);
+      } catch {
+        return segment;
+      }
+    });
+    while (decoded.length > 0 && decoded[0].length === 0) decoded.shift();
+    const urlMember = decoded.length > 0 ? decoded[0] : null;
+    if (urlMember !== grant) {
+      const error = new Error("That page belongs to another member's workspace — it opens only for its own member.");
+      error.code = "E_MUST_SIGN_IN";
+      return memberError(res, error);
+    }
+    const path = decoded.slice(1).join("/");
     try {
-      // req.path rides percent-encoded; the browser's own resolution decoded
-      // each reference against the document's URL base. One segment decode
-      // recovers the workspace path — anything still carrying encoded
-      // dot-segment material refuses exactly as the raw shape would (the
-      // jail re-checks both variants).
-      const path = req.path.split("/").map((segment) => {
-        try {
-          return decodeURIComponent(segment);
-        } catch {
-          return segment;
-        }
-      }).join("/").replace(/^\/+/, "");
       const served = this.workspace.fileForServing(grant, path);
       const mime = served.mime || "application/octet-stream";
       const name = (served.row?.path ?? "").split("/").pop() ?? "file";

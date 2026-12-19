@@ -218,19 +218,23 @@ export function createAgentRouter({ governance, member }) {
 
 /**
  * The virtual-directory serving family's transport of record (PORCH-240, the
- * member-scoped origin-root mount): every GET whose final segment carries a
- * file extension claims the member workspace's own URL namespace — the page
- * is served at its workspace path, so the browser resolves its references
- * (sibling, parent-directory, child-directory, from-root) natively against
- * the document's URL base through THIS family, no resolver built.
+ * member-scoped origin-root mount; amended of record Dec 18/19 per Brian's
+ * correction "needs to have userid in the URL"): every GET shaped like
+ * `/<member id>/<workspace path>` whose final segment carries a file
+ * extension claims the member workspace's own URL namespace — the page is
+ * served at its workspace path under the member's id segment, so the browser
+ * resolves its references (sibling, parent-directory, child-directory,
+ * from-root) natively against the document's URL base through THIS family,
+ * no resolver built.
  *
- * Claim law: the hub-reserved prefixes (/api, /.well-known, /bootstrap) and
- * extension-less paths NEVER claim (they are the hub's own surface — the
- * SPA's static asset namespace and client routes live there); the family is
- * the last mount on the hub app, so anything the hub serves itself wins
- * ahead of it. Every claimed GET rides the member controller's grant-keyed
- * serving (anonymous refusal, jail, not-found — the isolation matrix lives
- * in the controller, the one serving seam).
+ * Claim law: the hub-reserved prefixes (/api, /.well-known, /bootstrap),
+ * extension-less paths, and member-less paths (a single segment or any
+ * shape with no member id leading it — they are the hub's own surface; the
+ * SPA's static asset namespace and client routes live there) NEVER claim;
+ * the family is the last mount on the hub app, so anything the hub serves
+ * itself wins ahead of it. Every claimed GET rides the member controller's
+ * grant-keyed serving (anonymous refusal, member match, jail, not-found —
+ * the isolation matrix lives in the controller, the one serving seam).
  *
  * @param {{ member: import("./controllers/member.controller.js").MemberController }} controllers
  */
@@ -241,6 +245,8 @@ export function createWorkspaceServingRouter({ member }) {
     if (req.path === "/" || RESERVED.test(req.path)) return next();
     const last = req.path.slice(req.path.lastIndexOf("/") + 1);
     if (!last.includes(".")) return next();
+    const segments = req.path.replace(/^\/+/, "").split("/");
+    if (segments.length < 2) return next();
     return member.workspaceVirtualFile(req, res);
   });
   return router;

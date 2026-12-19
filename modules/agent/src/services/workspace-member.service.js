@@ -437,12 +437,17 @@ export class MemberWorkspaceService {
   }
 
   /**
-   * The html view-link of record (PORCH-240, the member's click): the file
-   * resolves through the JAILED serving seam first (an escape refuses, a
-   * missing file answers the family's not-found), the html family alone
-   * composes the link, and ONE serving grant mints — bound to the verified
-   * member the bearer session resolved, never to a caller-supplied
-   * identity (a member grants nobody: the no-share-grant law carries).
+   * The html view-link of record (PORCH-240, the member's click, amended of
+   * record Dec 18/19: the URL carries the member id — "needs to have userid
+   * in the URL"): the file resolves through the JAILED serving seam first
+   * (an escape refuses, a missing file answers the family's not-found), the
+   * html family alone composes the link, and ONE serving grant mints —
+   * bound to the verified member the bearer session resolved, never to a
+   * caller-supplied identity (a member grants nobody: the no-share-grant
+   * law carries). The URL is the member-scoped virtual-directory shape:
+   * `/<member id>/<workspace path>` — the member names whose workspace the
+   * page lives in, and the serving family refuses any grant that does not
+   * belong to that member.
    *
    * @returns {{ url: string, cookie: { name: string, value: string, maxAgeSeconds: number } }}
    */
@@ -458,7 +463,7 @@ export class MemberWorkspaceService {
     this.#pruneGrants();
     this.#grants.set(token, { did, expiresAt: Date.now() + WORKSPACE_SERVING_TTL_MS });
     return {
-      url: `/${served.row.path.split("/").map(encodeURIComponent).join("/")}`,
+      url: `/${encodeURIComponent(did)}/${served.row.path.split("/").map(encodeURIComponent).join("/")}`,
       cookie: { name: WORKSPACE_SERVING_COOKIE, value: token, maxAgeSeconds: Math.round(WORKSPACE_SERVING_TTL_MS / 1000) },
     };
   }
