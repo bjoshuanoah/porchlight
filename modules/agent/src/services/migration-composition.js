@@ -25,7 +25,11 @@
 // PORCH-267: the pure schedule helpers of the shared jobs engine of record
 // (its published surface): the spec classes of record and the instant →
 // once-wall-clock conversion the structural cron mapping composes onto.
+// PORCH-285: the runtime's clamp of record — the summarization pass's
+// window-composition clamp IS the loop's own summary clamp law, never a
+// second clamp.
 import { SPEC_CLASSES, instantToWallClock } from "@porchlight/jobs";
+import { clampSummary as clampTopicSummaryText } from "@porchlight/agent-runtime";
 
 /** The custom key of record the agent persona's unmappable prose lands in (never dropped). */
 export const PERSONA_NOTES_KEY = "Persona notes";
@@ -1083,4 +1087,97 @@ function dayMs(day) {
 /** The day key of an epoch-day ms. */
 function toDayKey(ms) {
 	return new Date(ms).toISOString().slice(0, 10);
+}
+
+// ── PORCH-285 (loop-grade summarization + keep-in-memory on migrated
+// topics, Brian, Dec 19, 2026: "we need to use the same topic
+// summarization and 'keep in memory' logic as the loop"). The windowing
+// and prompt helpers of the migration's two landing passes: the
+// summarization pass composes the SAME transcript shape the loop's JIT
+// summarizer composes over windows, each window inside the segment
+// pass's bounded-read class (an oversized session stops the single-pass
+// attempt, never summarization itself), and the curation pass lands the
+// loop's KEEP verdict through the runtime's curation machinery. Pure:
+// no stores, no audit, no inference calls.
+
+/**
+ * The summarization pass's windowing of record: one row per entry in the
+ * SAME shape as the segment pass's bounded read, split into as many
+ * windows as the bounded-read class requires — each window carries at
+ * most entryLimit rows and at most charLimit characters (accounted on
+ * the raw entry text exactly like topicAnalysisRead counts), and every
+ * window carries at least one row (a single entry over the char cap is
+ * still read, excerpted — the bounded read never empties).
+ * @param {Array<{at: string, text: string, role: string}>} entries
+ * @param {{ entryLimit?: number, charLimit?: number, excerptLimit?: number }} [options]
+ * @returns {Array<Array<{index: number, role: string, date: string, text: string}>>}
+ */
+export function topicSummaryWindows(entries, { entryLimit = TOPIC_SEGMENT_ENTRY_LIMIT, charLimit = TOPIC_SEGMENT_CHAR_LIMIT, excerptLimit = TOPIC_INPUT_EXCERPT_LIMIT } = {}) {
+	const list = Array.isArray(entries) ? entries : [];
+	const rows = list.map((entry, index) => ({
+		index,
+		role: entry?.role ?? "user",
+		date: utcDayOf(entry?.at) ?? "",
+		text: String(entry?.text ?? "").replace(/\s+/g, " ").trim().slice(0, excerptLimit),
+	}));
+	const windows = [];
+	let window = [];
+	let chars = 0;
+	for (const row of list.length ? rows : []) {
+		const cost = String(list[row.index]?.text ?? "").length;
+		if (window.length && (window.length >= entryLimit || chars + cost > charLimit)) {
+			windows.push(window);
+			window = [];
+			chars = 0;
+		}
+		window.push(row);
+		chars += cost;
+	}
+	if (window.length) windows.push(window);
+	return windows;
+}
+
+/**
+ * The summarization pass's prompt of record for one window: the SAME
+ * transcription the loop composes over a live topic's rows (migration
+ * service asks the member's assigned profile with the runtime's own
+ * SUMMARIZER_LAW verbatim), no dates, no indices, no machinery framing.
+ * @param {string} topicName the landed topic's name
+ * @param {Array<{role: string, text: string}>} rows one window's rows
+ * @returns {string} the user message content
+ */
+export function topicMemoryPrompt(topicName, rows) {
+	const transcript = (Array.isArray(rows) ? rows : [])
+		.map((row) => (row.role === "user" ? `the member said: ${row.text}` : row.role === "tool" ? `a tool answered: ${row.text}` : `you answered: ${row.text}`))
+		.join("\n");
+	return `Topic name: ${JSON.stringify(topicName)}\n\nTranscript:\n${transcript}`;
+}
+
+/**
+ * The windowed topic summary's composition of record: the windows'
+ * summaries joined (the loop's own two-to-four-sentence shape per
+ * window), clamped to the summary bound of record — the same word-
+ * boundary clamp the runtime's PORCH-271 law carries, at the migration
+ * composition's TOPIC_SUMMARY_LIMIT.
+ * @param {string[]} windowSummaries
+ * @returns {string} the composed summary ("" when nothing was derived)
+ */
+export function composeTopicSummary(windowSummaries) {
+	return clampTopicSummaryText((Array.isArray(windowSummaries) ? windowSummaries : []).filter((s) => typeof s === "string" && s.trim()).join(" "), TOPIC_SUMMARY_LIMIT);
+}
+
+/**
+ * The windowed KEEP verdict's composition of record: the window verdicts
+ * ride the loop's own inference judgment — the topic carries material
+ * worth remembering when ANY window's analysis says yes (the inference
+ * decides per window slice; this is the aggregation of the verdicts, not
+ * a recency or default heuristic, which the mechanism ruling retires).
+ * @param {(boolean | null)[]} windowKeeps
+ * @returns {{ verdict: boolean | null, verdicts: number }} the composed
+ *   verdict (null when no window carried a KEEP line) and how many
+ *   windows returned a readable verdict at all
+ */
+export function composeTopicKeep(windowKeeps) {
+	const verdicts = (Array.isArray(windowKeeps) ? windowKeeps : []).filter((keep) => keep === true || keep === false);
+	return { verdict: verdicts.includes(true) ? true : verdicts.length ? false : null, verdicts: verdicts.length };
 }

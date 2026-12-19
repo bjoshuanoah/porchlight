@@ -401,6 +401,13 @@ export function assembleAgentModule(store, options = {}) {
   // adapter; otherwise the module auto-provisions the same member_kv
   // collection through the domain store, so owners never need CLI setup.
   const migrationBackend = options.migrationBackend ?? createMemberKvBackend(store);
+  // PORCH-285: the lazy wire onto the member's own AgentEntity (the
+  // conversation runtime's entity of record over the SAME per-member
+  // storage seam the import writes) — the keep-in-memory curation pass
+  // writes through the runtime's agent curation machinery, never a
+  // parallel write path. Late-bound: the conversation service composes a
+  // few blocks below (the import runs long after assembly).
+  let conversationEntityFor = null;
   const migration = new MigrationService({
     backend: migrationBackend,
     migrations: collection("agent_migrations"),
@@ -427,6 +434,9 @@ export function assembleAgentModule(store, options = {}) {
     personality: () => memberPersonality,
     resolution,
     inference: () => profileInferenceSeam,
+    // PORCH-285: the curation pass rides the runtime's agent curation
+    // machinery through the member's own entity (late-bound below).
+    entity: (memberId) => (conversationEntityFor ? conversationEntityFor(memberId) : null),
     // PORCH-267: the crons' conversion rides the ONE shared jobs engine's
     // own creation path — the same assembled surface the job_schedule tool
     // rides, never a parallel job store. Absent → the conversion refuses
@@ -761,6 +771,14 @@ export function assembleAgentModule(store, options = {}) {
     // summary ride the one shared service.
     budget: contextBudget,
   });
+  // PORCH-285: the late-bound member entity resolver of record — the
+  // migration curation pass's carrier, set once the conversation service
+  // exists (the import runs long after assembly). Bound only when the
+  // member storage seam is configured: without it the conversation
+  // runtime rides a scratch backend, and the curation marks of a landing
+  // would vanish — the ledger records the unwired seam instead (never
+  // silent, never a parallel store).
+  conversationEntityFor = options.memberBackend ? (memberId) => conversationService.memberEntity(memberId) : null;
 
   // PORCH-173: member memory management — the history and topic view plus
   // the member's own remember/set-down writes over the conversation's ONE

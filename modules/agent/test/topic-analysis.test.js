@@ -106,6 +106,14 @@ const landedTopicRows = async (backend, memberId) =>
   (await backend.list(`member:${memberId}:topics:`)).map((row) => row.value).filter((row) => row && typeof row === "object");
 
 /** The one prompt text of a recorded pass call — the seam composes the member's message into a content-parts array. */
+/**
+ * PORCH-285: the memory pass rides the same seam beside these tests' own
+ * boundary calls — the two are told apart by their first message (the
+ * boundary calls open with the segment prompt; the memory pass opens with
+ * the runtime's SUMMARIZER_LAW system message).
+ */
+const segmentCallsOf = (calls) => calls.filter((call) => /You organize a family member's/.test(promptTextOf(call)));
+
 const promptTextOf = (call) => {
   const content = call?.messages?.[0]?.content;
   return Array.isArray(content) ? content.join("\n") : String(content ?? "");
@@ -192,7 +200,7 @@ test("ac-3/ac-2: the single machinery-titled months session lands multiple conte
 
   // The main session carries multiple topics with real titles and
   // summaries and drift boundaries — never one blob.
-  assert.equal(provider.calls.length, 1, "the segment pass rode the assigned profile exactly once for the session");
+  assert.equal(segmentCallsOf(provider.calls).length, 1, "the segment pass rode the assigned profile exactly once for the session");
   assert.ok(landed.counts.topics >= 3, `expected multiple topics, got ${landed.counts.topics}`);
   const rows = await landedTopicRows(backend, MEMBER);
   assert.deepEqual(rows.filter((row) => row.title).map((row) => row.title).sort(), ["Piano recital plans", "Planter care", "Porch gate"]);
@@ -221,7 +229,7 @@ test("ac-5: a multi-day session the pass derives nothing for splits via date dir
   const artifact = ingestWorkspaceZip(monthsWorkspace().toBuffer(), { memberId: MEMBER });
   const landed = await mod.migrationService.importOne({ actorDid: ADMIN, isAdmin: true, export: artifact });
   assert.equal(landed.state, "imported");
-  assert.equal(provider.calls.length, 1, "the direct split spends no clarified retry on the multi-day shape");
+  assert.equal(segmentCallsOf(provider.calls).length, 1, "the direct split spends no clarified retry on the multi-day shape");
   // The session lands organized by date ranges: plain date titles, multiple topics, never a blob.
   assert.ok(landed.counts.topics > 3, `expected date-split topics, got ${landed.counts.topics}`);
   const rows = await landedTopicRows(backend, MEMBER);
@@ -242,8 +250,9 @@ test("ac-5: a one-date session the pass derives nothing for receives exactly ONE
   const artifact = ingestWorkspaceZip(monthsWorkspace({ messages: monthEntries({ count: 2, hoursOfDay: [9, 11, 13], dayStep: 0 }) }).toBuffer(), { memberId: MEMBER });
   const landed = await mod.migrationService.importOne({ actorDid: ADMIN, isAdmin: true, export: artifact });
   assert.equal(landed.state, "imported");
-  assert.equal(provider.calls.length, 2, "exactly one clarified retry (two calls total)");
-  assert.match(promptTextOf(provider.calls[1]), /A TOPIC is a stretch/, "the retry carries the clarified instructions");
+  const boundaryCalls = segmentCallsOf(provider.calls);
+  assert.equal(boundaryCalls.length, 2, "exactly one clarified retry (two boundary calls total)");
+  assert.match(promptTextOf(boundaryCalls[1]), /A TOPIC is a stretch/, "the retry carries the clarified instructions");
   // The end-state: one date-range group with a date title, ordered and readable — never a blob.
   const rows = await landedTopicRows(backend, MEMBER);
   assert.equal(rows.length, 1);
@@ -298,7 +307,7 @@ test("ac-5: an oversized session skips the pass entirely (zero calls) and lands 
   assert.ok(artifact.memory.entries.length > TOPIC_SEGMENT_ENTRY_LIMIT);
   const landed = await mod.migrationService.importOne({ actorDid: ADMIN, isAdmin: true, export: artifact });
   assert.equal(landed.state, "imported");
-  assert.equal(provider.calls.length, 0, "the oversized class never reads a dump");
+  assert.equal(segmentCallsOf(provider.calls).length, 0, "the oversized class never reads a dump — the single-pass attempt stops (the loop-grade memory pass still rides the date topics, windowed)");
   assert.ok(landed.counts.topics > 3, "the date split organized it");
   const oversized = (landed.detail.flags ?? []).find((flag) => flag.class === "oversized-history");
   assert.equal(oversized.path, "direct-split");
@@ -323,7 +332,7 @@ test("a session whose source carried two or more topic names keeps its content-d
   assert.deepEqual(carriedNames, ["gate", "planter", "porch lights"]);
   const landed = await mod.migrationService.importOne({ actorDid: ADMIN, isAdmin: true, export: artifact });
   assert.equal(landed.state, "imported");
-  assert.equal(provider.calls.length, 0, "a carried-organized session is already organized — no pass, no retry");
+  assert.equal(segmentCallsOf(provider.calls).length, 0, "a carried-organized session is already organized — no boundary pass, no retry");
   assert.deepEqual(landed.detail.landing.analysis, null, "no session needed the pass — the accounting rides the honest zero");
   assert.deepEqual([...new Set(artifact.memory.entries.map((entry) => entry.topic))].sort(), ["gate", "planter", "porch lights"]);
 });

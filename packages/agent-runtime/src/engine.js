@@ -90,7 +90,8 @@ export const ENGINE_DEFAULTS = Object.freeze({
 	minMemoryTurns: MIN_MEMORY_TURNS,
 });
 
-const SUMMARIZER_LAW =
+/** The loop's summarizer law of record, exported verbatim (PORCH-285): migration's windowed summarization pass asks the member's assigned profile the SAME three-line judgment the loop asks a live topic — the same law text, the same parse, never a second prompt of record. */
+export const SUMMARIZER_LAW =
 	"You write a topic's title and running summary for a family agent's memory, and you decide what belongs in that memory. " +
 	"Reply with exactly three labeled lines and nothing else. " +
 	"TITLE: a plain-language title of three to six everyday words. " +
@@ -126,13 +127,40 @@ export function assertNoteTextFreeOfPixels(text) {
  * @param {number} maxChars the configured bound
  * @returns {string} the clamped summary
  */
-function clampSummary(text, maxChars) {
+export function clampSummary(text, maxChars) {
 	if (typeof text !== "string") return "";
 	if (text.length <= maxChars) return text;
 	const cut = text.slice(0, maxChars);
 	const lastSpace = cut.lastIndexOf(" ");
 	const head = lastSpace > Math.floor(cut.length * 0.6) ? cut.slice(0, lastSpace) : cut;
 	return `${head.trimEnd()}…`;
+}
+
+/**
+ * The three-line summary verdict's parser of record (PORCH-285): exports
+ * the loop's own TITLE/SUMMARY/KEEP parse so the migration pass reads the
+ * verdict EXACTLY as the loop reads a live topic's — one parse of record,
+ * never a divergent second parser.
+ * @param {unknown} text the model response
+ * @param {{ maxChars?: number }} [options] the SUMMARY clamp bound (the
+ *   caller's configured summary clamp; the engine passes its own)
+ * @returns {{ title: string, summary: string, keep: boolean | null } | null}
+ *   null when the response carries no TITLE/SUMMARY lines (no verdict); a
+ *   KEEP line missing or unparseable leaves keep null (the flag of record
+ *   stays untouched — the loop's no-verdict law).
+ */
+export function parseTopicSummaryLines(text, { maxChars = ENGINE_DEFAULTS.summaryCarryMaxChars } = {}) {
+	if (typeof text !== "string") return null;
+	const title = /^\s*TITLE:\s*(.+)$/im.exec(text);
+	const summary = /^\s*SUMMARY:\s*(.+)$/im.exec(text);
+	if (!title || !summary) return null;
+	const keep = /^\s*KEEP:\s*(yes|no)\s*$/im.exec(text);
+	return {
+		title: title[1].trim().slice(0, 120),
+		// PORCH-271: the stored summary of record is itself terse — the generation write clamps to the configured bound, never the raw 2000-char narrative.
+		summary: clampSummary(summary[1].trim(), maxChars),
+		keep: keep ? keep[1] === "yes" : null,
+	};
 }
 
 // The single-shot STAY-or-DRIFT drift law of the shipped port is retired
@@ -1081,16 +1109,9 @@ export class MemoryEngine {
 	}
 
 	#parseSummary(text) {
-		const title = /^\s*TITLE:\s*(.+)$/im.exec(text);
-		const summary = /^\s*SUMMARY:\s*(.+)$/im.exec(text);
-		if (!title || !summary) return null;
-		const keep = /^\s*KEEP:\s*(yes|no)\s*$/im.exec(text);
-		return {
-			title: title[1].trim().slice(0, 120),
-			// PORCH-271: the stored summary of record is itself terse — the generation write clamps to the configured bound, never the raw 2000-char narrative.
-			summary: clampSummary(summary[1].trim(), this.#config.summaryCarryMaxChars),
-			keep: keep ? keep[1] === "yes" : null,
-		};
+		// PORCH-285: one parse of record — the loop and the migration pass
+		// read the SAME three-line verdict through the same parser.
+		return parseTopicSummaryLines(text, { maxChars: this.#config.summaryCarryMaxChars });
 	}
 
 	// ——— the curation write paths (ac-1, ac-5) ————————————————————————

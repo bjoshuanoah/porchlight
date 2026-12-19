@@ -269,7 +269,7 @@ test("ac-3: skill material converts into ACTIVE library records; an unparseable 
   const landedFree = await mod.migrationService.importOne({ actorDid: ADMIN, isAdmin: true, export: free });
   assert.equal(landedFree.state, "imported");
   assert.equal(landedFree.counts.skills, 0, "the honest zero rides the counts");
-  assert.ok(landedFree.flags?.every((flag) => flag.class === "analysis-unavailable" || flag.path), "no conversion flag rides the honest zero — only the composition's own topic-analysis ledger rows do");
+  assert.ok(landedFree.flags?.every((flag) => flag.class === "analysis-unavailable" || flag.class === "topic-memory-unavailable" || flag.path), "no conversion flag rides the honest zero — only the composition's own ledger rows do (PORCH-276 boundary paths, PORCH-285 memory-pass states)");
 });
 
 test("ac-4: a conversion failure rolls the landing back whole; the retry updates in place rather than duplicating; attribution carries resolved names", async () => {
