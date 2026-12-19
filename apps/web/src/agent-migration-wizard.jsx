@@ -39,7 +39,10 @@ function mapDetail(detail) {
 function landingDetail(detail) {
   if (!detail) return null;
   const topics = `topics: ${detail.topics ?? 0}${(detail.topicsTitled ?? 0) > 0 ? ` (${detail.topicsTitled} with a title)` : ""}`;
-  return `Landed: ${detail.sessions ?? 0} conversation${(detail.sessions ?? 0) === 1 ? "" : "s"}, ${topics}, ${detail.entries ?? 0} messages in their memory, ${detail.skills ?? 0} skills.`;
+  // PORCH-267: both conversions ride the landed counts (the honest zeros
+  // in the compact line, never an invented total).
+  const memory = `${detail.importantInfo ?? 0} important-info ${((detail.importantInfo ?? 0) === 1 ? "entry" : "entries")}, ${detail.jobs ?? 0} job${(detail.jobs ?? 0) === 1 ? "" : "s"}`;
+  return `Landed: ${detail.sessions ?? 0} conversation${(detail.sessions ?? 0) === 1 ? "" : "s"}, ${topics}, ${detail.entries ?? 0} messages in their memory, ${detail.skills ?? 0} skills, ${memory}.`;
 }
 
 /** The one-word state of record per phase, in the row's single line. */

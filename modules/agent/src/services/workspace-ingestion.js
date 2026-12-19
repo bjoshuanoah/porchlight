@@ -2,7 +2,7 @@ import AdmZip from "adm-zip";
 
 import { isMachineryTitle, isMachineryVocabulary } from "@porchlight/shared/title-hygiene";
 
-import { composeSkillsFromWorkspace } from "./migration-composition.js";
+import { composeJobsFromWorkspace, composeSkillsFromWorkspace, composeImportantInfoFromWorkspace } from "./migration-composition.js";
 import { migrationAdmittedFormat } from "./workspace-parse.js";
 
 const RUNTIMES = ["nanobot", "hermes", "openclaw"];
@@ -637,6 +637,11 @@ function buildArtifactFromZip({ memberId, files, parsed, fileMaterial, fileExclu
   // their plain reason and never guess into a skill (the never-a-lossy-
   // guess law). The zip bytes themselves are never returned or stored.
   const { skills, flags: skillFlags } = composeSkillsFromWorkspace(files);
+  // PORCH-267: the memory→important-info entries and the crons→jobs
+  // conversion compose beside the skills conversion, at the ingestion
+  // head, before any landing write.
+  const importantInfo = composeImportantInfoFromWorkspace(files);
+  const { jobRows, exclusions: cronExclusions, flags: cronFlags } = composeJobsFromWorkspace(parsed, files);
   const sources = sourceSessions(parsed);
   if (!sources.length) throw new Error(`The ${runtime} workspace contains no recognizable conversation sessions; nothing was imported.`);
   // PORCH-263 (the landed-history composition): EXCLUSION RUNS FIRST.
@@ -733,6 +738,21 @@ function buildArtifactFromZip({ memberId, files, parsed, fileMaterial, fileExclu
     // landing. Absent → the key never rides (unattributable material
     // blocks nothing).
     ...(userDescriptionOf(rawFiles, parsed) ? { userDescription: userDescriptionOf(rawFiles, parsed) } : {}),
+    // PORCH-267 (the memory→important-info conversion): the memory
+    // material's entries converted at the ingestion head — the MEMORY.md
+    // class and per-runtime equivalents parsed structurally with the
+    // bracket tags and the digest tail stripped. Absent → the key never
+    // rides (the honest zero, no invented placeholder entries).
+    ...(importantInfo.length ? { importantInfo } : {}),
+    // PORCH-267 (crons → jobs): the member-authored scheduled items —
+    // each converted to the structural job row the landing writes through
+    // the ONE shared jobs engine's own creation path; the dream class and
+    // the runtime's machinery crons excluded and ledger-recorded, never
+    // adopted; shapes no scheduler class carries flagged, never guessed.
+    // Absent → the keys never ride (the honest zero rides at the landing).
+    ...(jobRows.length ? { cronJobs: jobRows } : {}),
+    ...(cronExclusions.length ? { cronExclusions } : {}),
+    ...(cronFlags.length ? { cronFlags } : {}),
   };
 }
 

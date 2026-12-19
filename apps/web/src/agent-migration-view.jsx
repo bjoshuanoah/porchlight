@@ -46,9 +46,9 @@ function topicsLine(landing, counts) {
 }
 
 /** LandedLine — one "what landed" row of the view. */
-function LandedLine({ children }) {
+function LandedLine({ children, ...props }) {
   return (
-    <ListItem dense disableGutters sx={{ alignItems: "flex-start" }}>
+    <ListItem dense disableGutters sx={{ alignItems: "flex-start" }} {...props}>
       <Typography variant="body2" sx={{ color: "text.secondary" }}>{children}</Typography>
     </ListItem>
   );
@@ -67,6 +67,10 @@ export function WhatLanded({ row }) {
   const flags = row.detail?.flags ?? [];
   const agentKeys = landing?.profileKeys?.agent ?? [];
   const memberKeys = landing?.profileKeys?.member ?? [];
+  // PORCH-267: the conversions of record the detail carries (absent →
+  // the lines do not render; a row without them predates the pair).
+  const importantInfo = landing?.importantInfo ?? null;
+  const jobs = landing?.jobs ?? null;
   return (
     <Box data-testid="migration-what-landed" sx={{ mt: 1 }}>
       <Typography variant="subtitle2">What landed</Typography>
@@ -79,6 +83,24 @@ export function WhatLanded({ row }) {
         <LandedLine>Their agent's profile keys now carry: {agentKeys.length ? agentKeys.join(", ") : "nothing needed converting"}.</LandedLine>
         <LandedLine>Their own profile keys now carry: {memberKeys.length ? memberKeys.join(", ") : "nothing needed converting"}.</LandedLine>
         <LandedLine>Skills moved into their library: {landing?.skills ?? counts?.skills ?? 0}.</LandedLine>
+        {/* PORCH-267: both conversions render in the what-landed detail —
+            the important-info entries (count and labels) and the landed
+            jobs (count and titles); the honest zero renders as explicit
+            wording, never silence, never an invented placeholder. */}
+        {importantInfo && (
+          <LandedLine data-testid="migration-landed-entries">
+            {importantInfo.count
+              ? `Important info their old agent kept, saved into their agent's settings: ${importantInfo.count} entr${importantInfo.count === 1 ? "y" : "ies"} — ${importantInfo.labels.join(", ")}.`
+              : "Important info their old agent kept saved into their agent's settings: nothing needed converting — their memory carried none."}
+          </LandedLine>
+        )}
+        {jobs && (
+          <LandedLine data-testid="migration-landed-jobs">
+            {jobs.count
+              ? `Scheduled jobs from their old agent's regulars: ${jobs.count} — ${jobs.titles.join(", ")}.`
+              : "Scheduled jobs from their old agent's regulars: none carried in — nothing was invented."}
+          </LandedLine>
+        )}
         <LandedLine data-testid="migration-honest-zero">
           Keys, passwords, or sign-in details brought over: {landing?.credentials ?? 0} — credential material is excluded by design, never silently.
         </LandedLine>
@@ -97,9 +119,15 @@ export function WhatLanded({ row }) {
           </List>
           <Typography variant="body2" sx={{ color: "text.secondary" }}>
             {flags.some((flag) => flag.disposition === "by-design")
-              ? "The conversations listed here were skipped by design: they carried only the old agent's own machinery, never the member's history — nothing of theirs was lost."
+              ? "The conversations listed here were skipped by design: they carried only the old agent's own machinery, never the member's history (the old agent's dream kind and machine-maintenance jobs included — nothing of theirs was lost)."
               : ""}
-            {flags.some((flag) => flag.disposition !== "by-design")
+            {flags.some((flag) => flag.disposition === "protected")
+              ? "The entries listed here were not overwritten: their important info already holds something under the same name, and their own words stand."
+              : ""}
+            {flags.some((flag) => flag.disposition === "source-shape")
+              ? "The schedules listed here were not guessed into a different shape: the old agent's schedule carried a form this hub's job scheduler has no matching form for, so the item was left out rather than turned into something different."
+              : ""}
+            {flags.some((flag) => flag.disposition !== "by-design" && flag.disposition !== "protected" && flag.disposition !== "source-shape")
               ? "These are the hub's own fix work: the items were seen and skipped by the hub's moving machinery, and no re-zip of this workspace changes them. The fix happens on the hub's side, then a retry brings them over."
               : ""}
           </Typography>

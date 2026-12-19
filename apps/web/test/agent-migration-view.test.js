@@ -315,3 +315,54 @@ test("porch-266: no reset affordance exists on the roster, migration view, or wi
 		assert.ok(!/full[- ]agent reset|fullAgentReset|reset this agent|reset the agent|wipe/i.test(source), `${file} carries no reset or wipe affordance — the one-time reset run is verification tooling, never a surface action`);
 	}
 });
+
+/* ---- PORCH-267: both conversions render in the landing detail ----------- */
+// The conversion-ledger hook of record: the view's what-landed carries the
+// converted important-info entries (count and labels) and the landed jobs
+// (count and titles), the dream-class and machinery exclusions render on
+// the flagged ledger with their reasons, and a memory-free, cron-free
+// landing renders both conversions as the honest zero.
+
+const CONVERSION_ROW = {
+	...MIGRATED_ROW,
+	detail: {
+		...MIGRATED_ROW.detail,
+		landing: {
+			...MIGRATED_ROW.detail.landing,
+			importantInfo: { count: 3, labels: ["sister's birthday", "nov2026 decision", "replace the porch bulb"] },
+			jobs: { count: 1, titles: ["Water the planter"] },
+		},
+		flags: [
+			{ subject: "Dream", reason: "their old scheduled item “Dream” is the old agent's dream kind — the hub has no dream job (no driftless equivalent), so nothing of it moved.", disposition: "by-design", class: "dream" },
+			{ subject: "Memory Consolidation", reason: "their old scheduled item “Memory Consolidation” was the old agent's own maintenance machinery — its internal plumbing never migrates, so nothing of it moved.", disposition: "by-design", class: "machinery" },
+			{ subject: "Digest check (0 12 15 * *)", reason: "their old scheduled item “Digest check” has a schedule this hub's scheduler has no matching form for.", disposition: "source-shape" },
+			{ subject: "important info: sister's birthday", reason: "their important info already holds an entry under that label — their own words stand.", disposition: "protected" },
+		],
+	},
+};
+
+test("porch-267: the landing detail renders the converted important-info entries (count and labels) and the landed jobs (count and titles)", async () => {
+	const html = await render({ memberName: "Sarah", rows: [CONVERSION_ROW] });
+	assert.match(html, /migration-landed-entries/);
+	assert.match(html.replaceAll("&#x27;", "'"), /3 entries — sister's birthday, nov2026 decision, replace the porch bulb/);
+	assert.match(html, /migration-landed-jobs/);
+	assert.match(html.replaceAll("&#x27;", "'"), /Scheduled jobs from their old agent's regulars: 1 — Water the planter/);
+});
+
+test("porch-267: the dream-class and machinery exclusions render on the flagged ledger with their reasons, and a memory-free, cron-free landing renders both conversions as the honest zero", async () => {
+	const html = await render({ memberName: "Sarah", rows: [CONVERSION_ROW] });
+	assert.match(html, /no dream job \(no driftless equivalent\)/);
+	assert.match(html, /its internal plumbing never migrates/);
+	assert.match(html, /skipped by design/);
+	// The clean-workspace honest zero: no inventing entries or jobs.
+	const cleanRow = {
+		...MIGRATED_ROW,
+		detail: {
+			...MIGRATED_ROW.detail,
+			landing: { ...MIGRATED_ROW.detail.landing, importantInfo: { count: 0, labels: [] }, jobs: { count: 0, titles: [] } },
+		},
+	};
+	const cleanHtml = await render({ memberName: "Sarah", rows: [cleanRow] });
+	assert.match(cleanHtml, /nothing needed converting — their memory carried none/);
+	assert.match(cleanHtml, /none carried in — nothing was invented/);
+});
