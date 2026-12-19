@@ -390,6 +390,49 @@ export class MemberProjectsService {
   }
 
   /**
+   * PORCH-288 (pair 6, Dec 20, 2026): a deleted conversation leaves every
+   * project's membership — the projects panel vanishes the row live through
+   * the conversation.delete fan-out, and the stored membership ids hold no
+   * dangling reference (nothing orphaned: the deleted session's ids strip
+   * from every project row that carries them; every other id never moves).
+   * Idempotent: ids already absent write nothing. The carrying delete lands
+   * its own audited row; this strip's row is the family's own law (every
+   * projects mutation is audited).
+   * @returns {Promise<{ projects: number }>}
+   */
+  async retireConversation({ memberId, conversationId }) {
+    if (typeof conversationId !== "string" || !conversationId.trim()) {
+      throw new TypeError("MemberProjectsService.retireConversation: the deleted conversation must be named");
+    }
+    const agent = await this.#agentOf(memberId);
+    const rows = (await this.projects.find({ memberId, agentId: agent._id }) ?? []);
+    const retired = [];
+    for (const row of rows) {
+      const ids = Array.isArray(row.conversationIds) ? row.conversationIds : [];
+      if (!ids.includes(conversationId)) continue;
+      await this.projects.updateOne(
+        { _id: row._id },
+        { $set: { conversationIds: ids.filter((id) => id !== conversationId), updatedAt: this.now() } },
+      );
+      retired.push(row.name);
+    }
+    await this.audit.record({
+      type: "member-project.conversation.retired",
+      actorIdentityRef: memberId,
+      // The audited attribution of record: the owning member's resolved
+      // display name beside the ids (PORCH-238) — names, never DIDs.
+      detail: {
+        agentId: agent._id,
+        ...(await this.#attribution(memberId, agent)),
+        conversationId,
+        projects: retired,
+      },
+      outcome: "recorded",
+    });
+    return { projects: retired.length };
+  }
+
+  /**
    * Open a conversation's project of record: one project per conversation
    * at a time, so the resolution is a read; the unfiled group (no
    * membership anywhere) resolves null. Reads the projects records ONLY —

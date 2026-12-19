@@ -46,6 +46,12 @@ const STATUS_BY_CODE = {
   // PORCH-176: the fork retired from the surface — the path refuses
   // fail-closed (a gone state, nothing created, the parent untouched).
   E_FORK_RETIRED: 410,
+  // PORCH-288: the conversation-deletion vocabulary — a bare call without
+  // the member's confirmation act is a 400 (nothing moved), a foreign id is
+  // a 404 (the identity perimeter, audited), and an in-flight-turn refusal
+  // is a 409 (retry after settle).
+  E_CONVERSATION_DELETE_UNCONFIRMED: 400,
+  E_CONVERSATION_TURN_IN_FLIGHT: 409,
   // PORCH-164: the LLM Settings endpoint-management vocabulary.
   E_ENDPOINT_NOT_FOUND: 404,
   E_ENDPOINT_DELETE_REFERENCED: 409,

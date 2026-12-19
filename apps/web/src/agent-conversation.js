@@ -28,6 +28,11 @@ export const CONVERSATION_EVENT_TYPES = [
   // agent's audited description write announces itself in the pane the
   // turn it happens.
   "conversation.notice",
+  // PORCH-288: the member's delete of record announces itself on the SAME
+  // fan-out channel (both subscribed sessions' handlers receive it). It is
+  // a lifecycle fact — rows, projects panel, the open pane's entry law —
+  // so the state machine composes nothing from it (no branch below).
+  "conversation.delete",
 ];
 
 /** The closed family of activity events the hub relays live (PORCH-181). */
@@ -137,6 +142,22 @@ export function conversationRowsAfterActivity(conversations, sessionId, at) {
     return { ...row, updatedAt: at };
   });
   return touched ? sortConversations(next) : conversations;
+}
+
+/** PORCH-288: a member delete of record removes the row — copy-on-write,
+ * idempotent (a row already gone returns the SAME list; the actor's own
+ * application and the fan-out envelope of the same delete compose). */
+export function conversationRowsAfterDelete(conversations, sessionId) {
+  if (!Array.isArray(conversations) || typeof sessionId !== "string" || !sessionId) return conversations;
+  const next = conversations.filter((row) => row.id !== sessionId);
+  return next.length === conversations.length ? conversations : next;
+}
+
+/** PORCH-288: the entry law when the deleted conversation was the open
+ * one — the member lands on their most-recent remaining conversation (the
+ * list is recent-first), never a blank pane, never detached. */
+export function conversationFallbackAfterDelete(conversations, sessionId) {
+  return (Array.isArray(conversations) ? conversations : []).find((row) => row?.id && row.id !== sessionId)?.id ?? null;
 }
 
 

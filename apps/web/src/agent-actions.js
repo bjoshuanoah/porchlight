@@ -152,6 +152,13 @@ export function createAgentActions({ active } = {}) {
     renameConversation: (conversationId, label) => request(connection(), `agent/me/conversations/${enc(conversationId)}`, {
       method: "PUT", body: JSON.stringify({ label: String(label ?? "") }),
     }),
+    // PORCH-288: the member delete of record — the hub's audited delete,
+    // the confirm riding the body ({ confirm: true }); there is no bare
+    // unconfirmed delete path, so the UI contract (an explicit confirm act
+    // behind the dialog) is the only way this action composes.
+    deleteConversation: (conversationId) => request(connection(), `agent/me/conversations/${enc(conversationId)}`, {
+      method: "DELETE", body: JSON.stringify({ confirm: true }),
+    }),
     loadTopics: () => request(connection(), "agent/me/topics"),
     // PORCH-212: the member projects vertical — the panel's list of
     // record, the create, and the membership writes (the conversations
