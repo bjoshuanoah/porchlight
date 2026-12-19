@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, Stack, TextField, Typography } from "@mui/material";
+import { Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress, Stack, TextField, Typography } from "@mui/material";
 
 // The failure-class model and the landed-detail rendering ride the
 // migration view's shipped seams, verbatim — the wizard is presentation
@@ -17,7 +17,7 @@ import {
 
 const messageOf = (error) => error?.message || "That did not work. Please try again.";
 
-const zipCopy = "Zip the member's entire nanobot, hermes, or openclaw workspace folder. Either zip the folder itself or zip everything inside it; both layouts are accepted. The zip is used once and is not retained.";
+const zipCopy = "Zip their whole workspace folder (the folder or everything inside it — both work). Used once, never kept.";
 
 /** Phase 1's live detail copy — what detection actually found (never an invented total). */
 function detectDetail(detail) {
@@ -42,33 +42,76 @@ function landingDetail(detail) {
   return `Landed: ${detail.sessions ?? 0} conversation${(detail.sessions ?? 0) === 1 ? "" : "s"}, ${topics}, ${detail.entries ?? 0} messages in their memory, ${detail.skills ?? 0} skills.`;
 }
 
-/** One wizard phase row: its label with its live state — active, done, failed (the resolution class beside it), or pending. */
+/** The one-word state of record per phase, in the row's single line. */
+const PHASE_STATE_WORD = { pending: "", active: "Working…", done: "Done", failed: "Failed" };
+
+/**
+ * One wizard phase row — one line per item happening (Dec 18 review): the
+ * label, its own progress bar, and a one-word state, delineated in its own
+ * bordered row. The completed detail rides one compact line at most; a
+ * failure renders its plain reason and the resolution class compactly
+ * inside the same row, never a text blob.
+ */
 function PhaseRow({ phaseKey, label, phase, children }) {
-  const doneLine = phase?.state === "done" ? children : null;
-  const active = phase?.state === "active";
-  const failed = phase?.state === "failed";
+  const state = phase?.state ?? "pending";
+  const failed = state === "failed";
   const resolution = MIGRATION_RESOLUTION[failed ? phase.failureClass ?? "hub-other" : "hub-other"];
   return (
     <Box
       data-testid={`wizard-phase-${phaseKey}`}
-      data-phase-state={phase?.state ?? "pending"}
-      sx={{ py: 0.75 }}
+      data-phase-state={state}
+      sx={{
+        px: 1.5, py: 1,
+        border: 1,
+        borderColor: failed ? "warning.light" : "divider",
+        borderRadius: 1.5,
+        bgcolor: failed ? "action.hover" : "background.paper",
+      }}
     >
-      <Stack direction="row" spacing={1} alignItems="baseline">
+      <Stack direction="row" spacing={1.5} alignItems="center">
         <Typography variant="body2" sx={{ fontWeight: 600, minWidth: 150 }}>{label}</Typography>
-        <Typography variant="body2" sx={{ color: "text.secondary", flex: 1 }}>
-          {active ? "Working…" : ""}
+        <LinearProgress
+          data-testid={`wizard-progress-${phaseKey}`}
+          variant={failed || state === "active" ? "indeterminate" : "determinate"}
+          color={failed ? "warning" : state === "active" ? "primary" : "inherit"}
+          value={failed || state === "active" ? undefined : state === "done" ? 100 : 0}
+          sx={{ flex: 1, height: 6, borderRadius: 3 }}
+        />
+        <Typography variant="body2" sx={{ minWidth: 88, textAlign: "right", color: failed ? "warning.dark" : state === "done" ? "success.main" : "text.secondary", fontWeight: state === "pending" ? 400 : 600 }}>
+          {PHASE_STATE_WORD[state]}
         </Typography>
       </Stack>
-      {doneLine && <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.25 }}>{doneLine}</Typography>}
+      {state === "done" && children && (
+        <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>{children}</Typography>
+      )}
       {failed && (
-        <Alert severity="warning" icon={false} sx={{ mt: 0.5, borderRadius: 2 }} data-testid="wizard-phase-failure">
-          <Typography variant="body2" sx={{ fontWeight: 600 }}>{resolution?.heading}</Typography>
-          <Typography variant="body2">{String(phase.reason ?? "")}</Typography>
-          <Typography variant="body2" sx={{ mt: 0.5 }}>{resolution?.body}</Typography>
-        </Alert>
+        <Box sx={{ mt: 0.75 }} data-testid="wizard-phase-failure">
+          <Typography variant="body2" sx={{ fontWeight: 600 }}>{String(phase.reason ?? "")}</Typography>
+          <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.25 }}>{resolution?.heading} {resolution?.body}</Typography>
+        </Box>
       )}
     </Box>
+  );
+}
+
+/**
+ * The wizard's overall progress line: one wide bar with the done-count of
+ * record (only what the import actually reported, never invented).
+ */
+function OverallProgress({ row, wizard }) {
+  const done = MIGRATION_PHASES.filter((phase) => wizard.phases[phase.key]?.state === "done").length;
+  return (
+    <Stack direction="row" spacing={1.5} alignItems="center" data-testid="wizard-status-header" sx={{ py: 0.5 }}>
+      <Typography variant="body2" sx={{ fontWeight: 600, whiteSpace: "nowrap" }}>
+        {row.agentName ? `${row.agentName}'s` : `${row.memberName}'s`} migration — {done} of {MIGRATION_PHASES.length} phases done
+      </Typography>
+      <LinearProgress
+        variant="determinate"
+        value={(done / MIGRATION_PHASES.length) * 100}
+        data-testid="wizard-overall-progress"
+        sx={{ flex: 1, height: 8, borderRadius: 4 }}
+      />
+    </Stack>
   );
 }
 
@@ -200,7 +243,7 @@ export default function MigrationWizardDialog({ row = null, busy = false, onClos
   const rejectedRow = rows.find((r) => r.state === "failed" && r.detail?.rejection?.checklist?.length) ?? null;
   const closing = Boolean(landed || already);
   return (
-    <Dialog open onClose={onClose} fullWidth maxWidth="sm" aria-label="Migration wizard">
+    <Dialog open onClose={onClose} fullWidth maxWidth="md" aria-label="Migration wizard">
       <DialogTitle>Migrate {row.agentName ? `${row.agentName}'s` : `${row.memberName}'s`} workspace</DialogTitle>
       <DialogContent>
         <MigrationWizardContent
@@ -255,9 +298,6 @@ export function MigrationWizardContent({ row, busy = false, wizard, draftName, o
   }
   return (
     <Box data-testid="migration-wizard" sx={{ mt: 0.5 }}>
-      <Typography variant="body2" sx={{ color: "text.secondary" }}>
-        Moving {row.agentName ? `${row.agentName}'s` : `${row.memberName}'s`} workspace over, phase by phase.
-      </Typography>
       {loadError && <Alert severity="warning" sx={{ mb: 1 }}>{loadError}</Alert>}
       {nameError && <Alert severity="warning" sx={{ mb: 1 }} data-testid="wizard-name-error">{nameError}</Alert>}
       {named && (
@@ -265,7 +305,9 @@ export function MigrationWizardContent({ row, busy = false, wizard, draftName, o
           Their agent is named {named} — every surface shows it from here forward.
         </Alert>
       )}
-      <Stack spacing={0}>
+      <OverallProgress row={row} wizard={wizard} />
+      <Typography variant="subtitle2">Migration status</Typography>
+      <Stack spacing={0.75} sx={{ mt: 0.5 }}>
         {MIGRATION_PHASES.map(({ key, label }) => (
           <PhaseRow
             key={key}
@@ -303,11 +345,6 @@ export function MigrationWizardContent({ row, busy = false, wizard, draftName, o
             </Alert>
           )}
           <RejectionChecklist checklist={rejectedRow?.detail?.rejection?.checklist ?? []} />
-          {!running && landed === null && wizard.phases["analyze-and-land"]?.state === "pending" && (
-            <Typography variant="body2" sx={{ color: "text.secondary", mt: 1 }}>
-              Each phase reports as the import runs it, live — nothing moves until you choose the zip.
-            </Typography>
-          )}
         </Box>
       )}
       {landed && (

@@ -202,6 +202,30 @@ test("ac-4: the row state of record drives the read-only refusal at open", () =>
   assert.equal(wizardAlreadyMigrated(null), false);
 });
 
+/* ---- presentation amendment (Dec 18 review): a wide, delineated status ---- */
+
+test("status design: one line per phase with its own progress bar, an overall bar, and delineated rows", async () => {
+  let state = initialWizardState();
+  state = wizardAfterStageEvent(state, { type: "migration.stage", memberId: MEMBER, phase: "upload-and-detect", state: "started" }, MEMBER);
+  state = wizardAfterStageEvent(state, { type: "migration.stage", memberId: MEMBER, phase: "upload-and-detect", state: "complete", detail: { sourceRuntime: "nanobot", sessionsFound: 3, entries: 9 } }, MEMBER);
+  state = wizardAfterStageEvent(state, { type: "migration.stage", memberId: MEMBER, phase: "map", state: "started" }, MEMBER);
+  const html = await render(baseProps({ wizard: state }));
+  // One progress bar per phase plus the overall bar — never a text blob alone.
+  assert.equal((html.match(/role="progressbar"/g) ?? []).length, MIGRATION_PHASES.length + 1, "one bar per phase plus the overall bar");
+  assert.ok(html.includes("1 of 4 phases done"), "the overall count renders from the import's own reports");
+  // Each phase owns a delineated row: its line, its bar, its state slot.
+  for (const { key } of MIGRATION_PHASES) {
+    assert.ok(html.includes(`data-testid="wizard-phase-${key}"`), `the ${key} row renders`);
+    assert.ok(html.includes(`data-testid="wizard-progress-${key}"`), `the ${key} progress bar renders`);
+    assert.ok(html.includes(`data-phase-state="`), `the ${key} row carries its delineated state`);
+  }
+  assert.ok(html.includes("Working…"), "an active phase's one-word state renders");
+  assert.ok(html.includes("Done"), "a completed phase's one-word state renders");
+  // The wide status rides the dialog shape of record.
+  assert.ok(wizardSource.includes('maxWidth="md"'), "the wizard's status renders wide (md, not sm)");
+  assert.ok(wizardSource.includes("border: 1"), "each phase row is delineated in a bordered box");
+});
+
 /* ---- privacy sweep ---------------------------------------------------------- */
 
 test("privacy: the wizard carries no endpoint, key, token, or DID strings even on leaky fixtures — member ids are routing keys only", async () => {
