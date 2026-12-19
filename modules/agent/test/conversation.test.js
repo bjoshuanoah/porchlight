@@ -11,6 +11,8 @@ import assert from "node:assert/strict";
 import { MapBackend, createMemberStores, MemoryStream, TopicsStore } from "@porchlight/agent-runtime";
 
 import { makeAgentHub, assertDenied } from "./helpers/fixture.js";
+// PORCH-286: the migrated-session probe lands a Pepper-class export artifact.
+import { MIGRATION_FORMAT } from "../src/index.js";
 
 import { ConversationService } from "../src/services/conversation.service.js";
 
@@ -1198,6 +1200,84 @@ test("PORCH-284: every entries read carries the session's complete topic index �
   // The index is a read: the topic records ride untouched — the on-demand
   // load state is pane-rendering state only.
   assert.equal(await storeSnapshot(), before, "the read never mutates the topic records");
+});
+
+// ─── PORCH-286: the migrated conversation's FIRST read carries the complete index ───
+
+test("PORCH-286: a freshly migrated conversation's first entries read carries the complete topic index — the October topics render from first open with zero scroll load, and show-previous never narrows the selector", async () => {
+  // One shared member backend: the migration writes the member's own
+  // namespace and the conversation service reads the same one store (the
+  // Pepper-class re-migration ride; the report of record Dec 20, 2026).
+  const shared = new MapBackend();
+  const hub = makeAgentHub({ admins: [ADMIN], memberBackend: shared, migrationBackend: shared });
+  const { mod } = hub;
+  const PEPPER = "did:porch:pepper";
+  const artifact = {
+    format: MIGRATION_FORMAT,
+    source: "nanobot-class",
+    memberId: PEPPER,
+    exportId: "exp_pepper_286",
+    exportedAt: "2026-12-19T19:00:00.000Z",
+    config: {
+      soul: { identity: "Pepper's agent", voice: "warm, concise" },
+      keyset: {},
+    },
+    memory: {
+      entries: [
+        { role: "user", text: "let's plan the halloween decor", topic: "halloween-decor", at: "2026-10-18T14:00:00.000Z" },
+        { role: "agent", text: "spiderwebs over the rail, lanterns on the steps.", topic: "halloween-decor", at: "2026-10-18T14:00:01.000Z" },
+        { role: "user", text: "the furnace needs a tuneup", topic: "furnace-tuneup", at: "2026-10-22T09:00:00.000Z" },
+        { role: "agent", text: "booked the tech for Tuesday.", topic: "furnace-tuneup", at: "2026-10-22T09:00:01.000Z" },
+        { role: "user", text: "the leaves are everywhere", topic: "leaf-cleanup", at: "2026-10-28T11:00:00.000Z" },
+        { role: "agent", text: "rake Saturday morning; bags are in the shed.", topic: "leaf-cleanup", at: "2026-10-28T11:00:01.000Z" },
+        { role: "user", text: "the boiler is knocking", topic: "boiler-knock", at: "2026-10-30T08:30:00.000Z" },
+        { role: "agent", text: "I will take a look at the boiler.", topic: "boiler-knock", at: "2026-10-30T08:30:01.000Z" },
+        { role: "user", text: "thanksgiving menu?", topic: "thanksgiving-plan", at: "2026-11-25T12:00:00.000Z" },
+        { role: "agent", text: "turkey at 2, pie after.", topic: "thanksgiving-plan", at: "2026-11-25T12:00:01.000Z" },
+        { role: "user", text: "turn on the porch lights", topic: "porch-lights", at: "2026-12-15T17:00:00.000Z" },
+        { role: "tool", text: '{"ok":true}', topic: "porch-lights", at: "2026-12-15T17:00:02.000Z", tool: "run_scene" },
+        { role: "agent", text: "porch lights on.", topic: "porch-lights", at: "2026-12-15T17:00:03.000Z" },
+        { role: "user", text: "and the garage", topic: "porch-lights", at: "2026-12-15T17:05:00.000Z" },
+        { role: "agent", text: "garage light on too.", topic: "porch-lights", at: "2026-12-15T17:05:01.000Z" },
+      ],
+    },
+    topics: [
+      { name: "halloween-decor", createdAt: "2026-10-18T14:00:00.000Z" },
+      { name: "furnace-tuneup", createdAt: "2026-10-22T09:00:00.000Z" },
+      { name: "leaf-cleanup", createdAt: "2026-10-28T11:00:00.000Z" },
+      { name: "boiler-knock", createdAt: "2026-10-30T08:30:00.000Z" },
+      { name: "thanksgiving-plan", createdAt: "2026-11-25T12:00:00.000Z" },
+      { name: "porch-lights", createdAt: "2026-12-15T17:00:00.000Z" },
+    ],
+  };
+  const imported = await mod.migrationService.importOne({ actorDid: ADMIN, isAdmin: true, export: artifact });
+  assert.equal(imported.state, "imported", JSON.stringify(imported.reason ?? ""));
+  await mod.memberAgentService.create({ actorDid: PEPPER, name: "Maple" });
+
+  const read = await mod.conversationService.conversations(PEPPER);
+  const sessionId = read.conversations[0].id;
+  const COMPLETE = ["halloween-decor", "furnace-tuneup", "leaf-cleanup", "boiler-knock", "thanksgiving-plan", "porch-lights"];
+
+  // First open: the window bounded to two rows reaches one topic only —
+  // the index still names every October topic back (never a show-previous
+  // prerequisite for the selector's membership).
+  const first = await mod.conversationService.conversationEntries(PEPPER, sessionId, { limit: 2 });
+  assert.equal(first.entries.length, 2, "the served window stays its bounded size");
+  assert.equal(first.hasMore, true, "the loaded window is narrower than the landed history");
+  assert.deepEqual(first.topics.map((row) => row.topic), COMPLETE,
+    "the first open's index carries EVERY landed topic — the October topics back, no scroll load needed");
+
+  // show-previous: the older page read loads the October messages and
+  // carries the same complete index — loading prior messages never
+  // changes which topics the selector carries.
+  const older = await mod.conversationService.conversationEntries(
+    PEPPER, sessionId, { before: first.entries[0].id, limit: 13 },
+  );
+  assert.ok(older.entries.length === 13
+    && older.entries.some((entry) => entry.topic === "halloween-decor")
+    && older.entries.every((entry) => entry.id < first.entries[0].id),
+    "the show-previous page loads the October-back messages the first window excluded");
+  assert.deepEqual(older.topics.map((row) => row.topic), COMPLETE, "the older page's index stays complete — selector-independent");
 });
 
 test("PORCH-235 ac-4: the pointer is a pointer — every read renders the store's current state, connection-independent", async () => {
