@@ -467,3 +467,17 @@ export function quotaByteValue(text) {
   if (!Number.isFinite(value) || value <= 0) return undefined;
   return Math.floor(value);
 }
+
+/** The local-network grant line of record for one member row: plain
+ * language naming the state and its attribution (resolved names, never
+ * DIDs); an unset grant says the default plainly. PORCH-274: the helper
+ * rides the merged roster's governance columns. Pure. */
+export function localNetworkStateLine(row) {
+  const grant = row?.localNetwork ?? null;
+  if (grant?.granted) {
+    return grant.updatedByName
+      ? `Granted${grant.updatedAt ? ` — by ${grant.updatedByName}${grant.updatedAt ? `, ${new Date(grant.updatedAt).toLocaleString()}` : ""}` : ""}`
+      : "Granted";
+  }
+  return "Off — the default; local addresses refuse for this member's agent until the owner grants access.";
+}

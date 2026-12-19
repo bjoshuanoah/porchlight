@@ -5,23 +5,43 @@ import { requireAdmin } from "./profiles.service.js";
  * callback; the agent module joins services, never another module's models.
  */
 export class RosterService {
-  constructor({ memberRoster, agents, resolution, migration, audit }) {
+  constructor({ memberRoster, agents, resolution, migration, audit, workspace, networkGrants }) {
     this.memberRoster = typeof memberRoster === "function" ? memberRoster : async () => [];
     this.agents = agents;
     this.resolution = resolution;
     this.migration = migration;
     this.audit = audit;
+    // PORCH-274: the merged per-member governance columns — the workspace
+    // storage seam's owner quota/usage read and the grant documents' state
+    // read ride THIS projection; the roster is the governance surface of
+    // record (one per-member list, no second list in the AI settings
+    // family). Counts and state only, never file or context contents.
+    this.workspace = workspace ?? null;
+    this.networkGrants = networkGrants ?? null;
   }
 
   async list({ actorDid, isAdmin } = {}) {
     await requireAdmin({ actorDid, isAdmin, audit: this.audit, action: "agent-roster-read" });
     const members = await this.memberRoster();
+    const memberIds = (members ?? [])
+      .map((member) => member?.memberId ?? member?.did ?? null)
+      .filter((id) => typeof id === "string" && id.length > 0);
+    // The governance joins ride the verticals' own owner reads — the
+    // workspace seam's quota+usage read and the grant documents' state
+    // read, batched per member of the roster (agentless members included:
+    // governance is per-member regardless of agent state).
+    const governanceRows = this.workspace ? await this.workspace.usageForMany(memberIds) : [];
+    const usageByMember = new Map(governanceRows.map((row) => [row.memberId, row]));
+    const grantRows = this.networkGrants ? await this.networkGrants.rowsFor(memberIds) : [];
+    const grantByMember = new Map(grantRows.map((row) => [row.memberId, row]));
     const rows = await Promise.all((members ?? []).map(async (member) => {
       const memberId = member?.memberId ?? member?.did ?? null;
       if (!memberId) return null;
       const agent = await this.agents.forMember(memberId);
       const model = await this.resolution.memberModelView({ memberId, agentType: "household-member" });
       const migration = await this.migration.stateFor(memberId);
+      const usage = usageByMember.get(memberId) ?? null;
+      const grant = grantByMember.get(memberId) ?? null;
       return {
         memberId,
         memberName: member?.memberName ?? member?.displayName ?? member?.name ?? "Family member",
@@ -32,6 +52,14 @@ export class RosterService {
         providerClass: model?.model?.providerClass ?? null,
         profileState: model?.state === "running" || model?.state === "degraded" ? "assigned" : "unassigned",
         migrationState: migration,
+        workspaceQuota: usage?.quotaBytes ?? null,
+        workspaceUsage: usage?.usedBytes ?? null,
+        localNetworkAccess: grant?.granted === true ? "granted" : "not granted",
+        localNetwork: {
+          granted: grant?.granted === true,
+          updatedAt: grant?.updatedAt ?? null,
+          updatedByName: grant?.updatedByName ?? null,
+        },
       };
     }));
     return { rows: rows.filter(Boolean) };

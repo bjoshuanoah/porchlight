@@ -58,7 +58,6 @@ import { browserTimezone, jobsRowsFromRead, jobsRowsAfterEnvelope } from "./agen
 // entry renders as a handoff row, and the live arrival opens the member's
 // compose surface pre-populated (the same pure derivation both ride).
 import { SOCIAL_DRAFT_TOOL, draftHandoff } from "./agent-social.js";
-import { AgentWorkspaceGovernance } from "./agent-workspace-governance.jsx";
 // PORCH-182: the rebuilt member agent chat surface — the driftless parity
 // surface and its sidebar/streams/composer/topics components. PORCH-212:
 // the ruled panel tabs (the left panel's chrome) ride the surface's own
@@ -2883,11 +2882,10 @@ export function Agent({ data = null, actions, scope = "all" }) {
   // walk (choose and name, upload and detect, map, analyze and land) is on
   // screen. The wizard drives the ONE existing import run.
   const [wizardRow, setWizardRow] = useState(null);
-  // PORCH-190: the owner's workspace governance numbers — the per-member
-  // usage-against-quota rows of record (GET workspace-governance) and the
-  // ONE quota write.
-  const [workspaceGovernance, setWorkspaceGovernance] = useState(null);
-  const [workspaceGovernanceError, setWorkspaceGovernanceError] = useState("");
+  // PORCH-274: the workspace governance columns ride the merged roster
+  // projection (GET /agent/roster); the quotas and grant states below ride
+  // the ONE quota write and the ONE grant flip, their errors landing in
+  // the roster's inline error slot.
   // PORCH-164: LLM Settings endpoint management state — the endpoints of
   // record with their live state, the add/edit/delete acts riding the SAME
   // endpoint vertical hub-side.
@@ -2921,31 +2919,19 @@ export function Agent({ data = null, actions, scope = "all" }) {
     }
   };
 
-  // PORCH-190: the governance numbers of record — the non-admin's refusal
-  // lands in the section's inline error slot (the roster pattern).
-  const reloadWorkspaceGovernance = async () => {
-    if (typeof actions?.loadWorkspaceGovernance !== "function") return;
-    setWorkspaceGovernanceError("");
-    try {
-      const read = await actions.loadWorkspaceGovernance();
-      setWorkspaceGovernance(Array.isArray(read?.members) ? read.members : []);
-    } catch (failure) {
-      setWorkspaceGovernance(null);
-      setWorkspaceGovernanceError(messageOf(failure));
-    }
-  };
-
+  // PORCH-190 → PORCH-274: the governance writes ride their own verticals
+  // from the roster rows — the quota write through the workspace seam's
+  // owner quota path, the grant flip through the grant-document path; the
+  // merged roster read re-renders the row's columns with the landed values.
   const setMemberWorkspaceQuota = async (row, quotaBytes) => {
     setAdminBusy(true);
-    setWorkspaceGovernanceError("");
+    setRosterError("");
     try {
       await actions.setWorkspaceQuota(row.memberId, quotaBytes);
-      await reloadWorkspaceGovernance();
       await reloadRoster();
     } catch (failure) {
-      setWorkspaceGovernanceError(messageOf(failure));
-      setWorkspaceGovernance(null);
-      await reloadWorkspaceGovernance();
+      setRosterError(messageOf(failure));
+      await reloadRoster();
     } finally {
       setAdminBusy(false);
     }
@@ -2957,13 +2943,13 @@ export function Agent({ data = null, actions, scope = "all" }) {
   // refusal copy of the member's agent follows from the member's next call.
   const setMemberLocalNetwork = async (row, granted) => {
     setAdminBusy(true);
-    setWorkspaceGovernanceError("");
+    setRosterError("");
     try {
       await actions.setLocalNetworkGrant(row.memberId, granted);
-      await reloadWorkspaceGovernance();
+      await reloadRoster();
     } catch (failure) {
-      setWorkspaceGovernanceError(messageOf(failure));
-      await reloadWorkspaceGovernance();
+      setRosterError(messageOf(failure));
+      await reloadRoster();
     } finally {
       setAdminBusy(false);
     }
@@ -3023,7 +3009,6 @@ export function Agent({ data = null, actions, scope = "all" }) {
         }
       }
       if (!stale) void reloadRoster();
-      if (!stale) void reloadWorkspaceGovernance();
     })();
     return () => { stale = true; };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps — one mount pass
@@ -3306,6 +3291,8 @@ export function Agent({ data = null, actions, scope = "all" }) {
             onRename={renameRosterAgent}
             onMigrate={(row) => setWizardRow(row)}
             onViewMigration={(row) => setViewRow(row)}
+            onSetQuota={(row, quotaBytes) => void setMemberWorkspaceQuota(row, quotaBytes)}
+            onSetLocalNetwork={(row, granted) => void setMemberLocalNetwork(row, granted)}
           />
           {/* PORCH-258: the migration view — opened from the roster row's
               clickable migration state; the retry affordance and the
@@ -3335,16 +3322,6 @@ export function Agent({ data = null, actions, scope = "all" }) {
             loadRows={typeof actions?.loadMigrationRows === "function" ? actions.loadMigrationRows : null}
             subscribeRoster={typeof actions?.subscribeRoster === "function" ? actions.subscribeRoster : null}
             onViewMigration={(row) => setViewRow(row)}
-          />
-          {/* PORCH-190: the workspace governance beside the agent roster —
-              numbers only, no member file contents render anywhere. */}
-          <AgentWorkspaceGovernance
-            rows={workspaceGovernance}
-            error={workspaceGovernanceError}
-            busy={adminBusy}
-            onRefresh={reloadWorkspaceGovernance}
-            onSetQuota={(row, quotaBytes) => void setMemberWorkspaceQuota(row, quotaBytes)}
-            onSetLocalNetwork={(row, granted) => void setMemberLocalNetwork(row, granted)}
           />
           <MyAgentCard
             agentName={model?.agent?.name ?? null}

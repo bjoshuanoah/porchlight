@@ -444,6 +444,11 @@ export function assembleAgentModule(store, options = {}) {
     resolution,
     migration,
     audit,
+    // PORCH-274: the merged governance columns ride the verticals' own
+    // reads — the roster renders them, the writes stay on the workspace
+    // quota path and the grant-document path.
+    workspace,
+    networkGrants,
   });
 
   // PORCH-149: the MCP-for-the-home tool registry. When the home module's

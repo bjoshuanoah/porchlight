@@ -1,5 +1,19 @@
 import React, { useState } from "react";
 import { Alert, Box, Button, FormControl, InputLabel, MenuItem, Paper, Select, Stack, TextField, Typography } from "@mui/material";
+import { quotaUsageLine, quotaByteValue, localNetworkStateLine } from "./agent-workspace.js";
+
+/**
+ * PORCH-274 (the merged per-member governance roster): the row's
+ * governance columns ride the merged projection — workspace quota and
+ * usage against it, and the local-network access state — beside the
+ * member, agent, profile, and migration columns. Governance is
+ * per-member regardless of agent state: the columns render real values
+ * for agentless members while the agent columns keep the explained
+ * empty-state law. The quota edit and the grant flip write through the
+ * workspace quota path and the grant-document path — the roster is the
+ * rendering home, never a second control path. Numbers and state only:
+ * no member file contents or context content render anywhere here.
+ */
 
 const surface = { p: 2, mb: 1.5, borderRadius: 3, bgcolor: "var(--porch-surface)", border: "1px solid", borderColor: "var(--porch-border)" };
 
@@ -22,15 +36,20 @@ function migrationCopy(state) {
 }
 
 /** Owner-only roster projection and its per-agent actions. IDs stay in state and request paths; family copy renders names only. */
-export function OwnerAgentRoster({ rows = [], profiles = [], error = "", migrationErrors = {}, busy = false, onRefresh, onCreate, onAssign, onRename, onMigrate, onViewMigration }) {
+export function OwnerAgentRoster({ rows = [], profiles = [], error = "", migrationErrors = {}, busy = false, onRefresh, onCreate, onAssign, onRename, onMigrate, onViewMigration, onSetQuota, onSetLocalNetwork }) {
   const [names, setNames] = useState({});
   const [selected, setSelected] = useState({});
+  const [quotas, setQuotas] = useState({});
+  const [quotaErrors, setQuotaErrors] = useState({});
   return (
     <Paper elevation={0} sx={surface}>
       <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 1.5 }}>
         <Typography variant="h6" sx={{ flex: 1 }}>Personal agents</Typography>
         <Button size="small" onClick={onRefresh} disabled={busy}>Refresh</Button>
       </Stack>
+      <Typography variant="body2" sx={{ color: "text.secondary", mb: 1.5 }}>
+        Every member rides one row here: their agent (name, running profile, migration state) and their workspace governance — the storage quota and usage against it, and their local-network access state. Governance writes ride the hub's own quota and grant paths directly from the row.
+      </Typography>
       <Typography variant="body2" sx={{ color: "text.secondary", mb: 1.5 }}>
         Zip the member's entire nanobot, hermes, or openclaw workspace folder and drop it here. Either zip the folder itself or zip everything inside it; both layouts are accepted. The zip is used once and is not retained.
       </Typography>
@@ -73,6 +92,62 @@ export function OwnerAgentRoster({ rows = [], profiles = [], error = "", migrati
                 {migrationErrors[row.memberId]} Choose the zip again with Retry migration.
               </Alert>
             )}
+            {(() => {
+              // The merged governance columns (PORCH-274): quota + usage
+              // numbers and the grant state render for every member —
+              // agentless members included — beside the agent columns.
+              const usageRow = { usedBytes: row.workspaceUsage, quotaBytes: row.workspaceQuota };
+              const grant = row.localNetwork ?? { granted: false };
+              const granted = grant.granted === true;
+              const commit = (value) => {
+                const parsed = quotaByteValue(value);
+                if (parsed === undefined) {
+                  setQuotaErrors((current) => ({ ...current, [row.memberId]: "A storage quota is a positive number of bytes (or clear it)." }));
+                  return;
+                }
+                setQuotaErrors((current) => ({ ...current, [row.memberId]: "" }));
+                setQuotas((current) => ({ ...current, [row.memberId]: "" }));
+                onSetQuota?.(row, parsed);
+              };
+              const draftQuota = quotas[row.memberId] ?? "";
+              const quotaError = quotaErrors[row.memberId] ?? "";
+              return (
+                <Box data-testid="governance-columns" sx={{ mt: 1 }}>
+                  <Stack direction={{ xs: "column", md: "row" }} spacing={{ xs: 1, md: 2 }} alignItems={{ md: "center" }}>
+                    <Typography variant="body2" color="text.secondary" data-testid="governance-usage" sx={{ minWidth: { md: 220 }, flex: 1 }}>
+                      {row.workspaceUsage == null
+                        ? "Workspace storage is not set up on this hub yet."
+                        : quotaUsageLine(usageRow)}
+                    </Typography>
+                    <TextField size="small" data-testid="workspace-quota-input" label="Storage quota (bytes)"
+                      placeholder={row.workspaceQuota != null ? String(row.workspaceQuota) : "No quota"}
+                      value={draftQuota}
+                      onChange={(event) => {
+                        setQuotas((current) => ({ ...current, [row.memberId]: event.target.value }));
+                        setQuotaErrors((current) => ({ ...current, [row.memberId]: "" }));
+                      }} />
+                    <Button variant="outlined" size="small" data-testid="workspace-quota-save" disabled={busy || typeof onSetQuota !== "function" || draftQuota.trim().length === 0}
+                      onClick={() => commit(draftQuota)}>Save</Button>
+                    <Button size="small" data-testid="workspace-quota-clear" disabled={busy || typeof onSetQuota !== "function" || row.workspaceQuota == null}
+                      onClick={() => { setQuotas((current) => ({ ...current, [row.memberId]: "" })); onSetQuota?.(row, null); }}>Clear</Button>
+                  </Stack>
+                  <Stack direction={{ xs: "column", md: "row" }} spacing={{ xs: 1, md: 2 }} alignItems={{ md: "center" }} sx={{ mt: 0.75 }}>
+                    <Typography variant="body2" color="text.secondary" data-testid="local-network-state" sx={{ minWidth: { md: 220 }, flex: 1 }}>
+                      {localNetworkStateLine(row)}
+                    </Typography>
+                    {!granted && (
+                      <Button variant="outlined" size="small" data-testid="local-network-grant" disabled={busy || typeof onSetLocalNetwork !== "function"}
+                        onClick={() => onSetLocalNetwork?.(row, true)}>Grant local network access</Button>
+                    )}
+                    {granted && (
+                      <Button size="small" data-testid="local-network-revoke" disabled={busy || typeof onSetLocalNetwork !== "function"}
+                        onClick={() => onSetLocalNetwork?.(row, false)}>Revoke</Button>
+                    )}
+                  </Stack>
+                  {quotaError && <Alert severity="warning" sx={{ mt: 1 }}>{quotaError}</Alert>}
+                </Box>
+              );
+            })()}
             <Stack direction={{ xs: "column", md: "row" }} spacing={1} sx={{ mt: 1.25 }}>
               <TextField size="small" label={row.agentName ? "Agent name" : "New agent name"} value={draftName}
                 onChange={(event) => setNames((current) => ({ ...current, [row.memberId]: event.target.value }))} />

@@ -180,7 +180,7 @@ test("intake lands a supported file with its parse and refuses oversized or unsu
 	assert.equal((again.body.file as Json).path, "todo-2.csv");
 });
 
-test("the owner sets per-member quotas and usage renders against them on the governance surface", async (t) => {
+test("the owner sets per-member quotas and usage renders against them on the merged roster projection", async (t) => {
 	const world = await setupWorld(t);
 	const set = await world.callAsJson(
 		`/api/agent/workspace-governance/${encodeURIComponent(world.owner.did)}/quota`,
@@ -196,13 +196,15 @@ test("the owner sets per-member quotas and usage renders against them on the gov
 	assert.equal(refused.status, 413);
 	assert.equal(refused.body.code, "E_WORKSPACE_QUOTA_EXCEEDED");
 	assert.match(refused.body.error as string, /quota/);
-	// The owner's governance surface renders the usage against the quota.
-	const govern = await world.callAsJson("/api/agent/workspace-governance");
-	assert.equal(govern.status, 200);
-	const rows = (govern.body.members ?? []) as Json[];
+	// The owner's merged roster projection renders the usage against the
+	// quota (PORCH-274: the governance columns ride GET /agent/roster —
+	// no second per-member governance read exists).
+	const govern = await world.callAsJson("/api/agent/roster");
+	assert.equal(govern.status, 200, govern.text);
+	const rows = (govern.body.rows ?? []) as Json[];
 	const ownRow = (rows.find((row) => row.memberId === world.owner.did) ?? {}) as Json;
-	assert.equal(ownRow.quotaBytes, 200);
-	assert.ok((ownRow.usedBytes as number) >= 7, "usage renders from the jailed store");
+	assert.equal(ownRow.workspaceQuota, 200);
+	assert.ok((ownRow.workspaceUsage as number) >= 7, "usage renders from the jailed store");
 	// Clearing works (null = unrestricted of record) — the next big intake lands.
 	const clear = await world.callAsJson(
 		`/api/agent/workspace-governance/${encodeURIComponent(world.owner.did)}/quota`,

@@ -4,6 +4,7 @@ import express from "express";
 import AdmZip from "adm-zip";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { AgentRuntime, MapBackend, PROVIDER_CLASSES } from "@porchlight/agent-runtime";
 import { makeAgentHub } from "./helpers/fixture.js";
 
@@ -270,5 +271,80 @@ test("binary roster uploads use a separate cap and return an earned JSON refusal
     assert.match(body.error, /larger than.*upload limit|nothing was imported/i);
   } finally {
     server.close();
+  }
+});
+test("merged per-member governance (PORCH-274): the roster projection carries quota, usage, and grant state for every member — agentless included — and the writes ride the verticals' single paths", async () => {
+  const workspaceRoot = await mkdtemp(join(tmpdir(), "roster-governance-"));
+  const hub = makeAgentHub({
+    admins: [ADMIN],
+    memberRoster: async () => [
+      { memberId: ALICE, memberName: "Alice" },
+      { memberId: BOB, memberName: "Bob" },
+    ],
+    memberNames: async (dids) => (dids ?? []).map((did) => ({ did, displayName: did === ADMIN ? "The Owner" : null })),
+    workspaceRoot,
+  });
+  const { server, port } = await serverFor(hub);
+  try {
+    // The merged projection: governance columns carry real values for both
+    // members while Bob renders the agentless empty state.
+    const before = await call(port, hub.sign(ADMIN), "/roster");
+    assert.equal(before.status, 200);
+    const bob = before.body.rows.find((row) => row.memberId === BOB);
+    assert.equal(bob.agentName, null, "the agentless member keeps the explained empty state values");
+    assert.equal(bob.workspaceQuota, null, "governance is per-member regardless of agent state: no quota yet");
+    assert.equal(bob.workspaceUsage, 0, "the usage read rides the workspace seam's owner read");
+    assert.equal(bob.localNetworkAccess, "not granted", "the grant default renders on the row");
+    const rowKeys = Object.keys(bob);
+    assert.deepEqual(rowKeys, [
+      "memberId", "memberName", "agentId", "agentName", "profileName", "modelId", "providerClass",
+      "profileState", "migrationState", "workspaceQuota", "workspaceUsage", "localNetworkAccess", "localNetwork",
+    ], "the row carries quota/usage/grant state only — no file, context, profile-ref, or tool-gate fields");
+
+    // The quota write rides the workspace seam's owner quota path (the ONE
+    // write path) and applies live on the next roster read.
+    const quota = await call(port, hub.sign(ADMIN), `/workspace-governance/${encodeURIComponent(BOB)}/quota`, { method: "PUT", body: JSON.stringify({ quotaBytes: 2048 }) });
+    assert.equal(quota.status, 200, JSON.stringify(quota.body));
+    assert.equal(quota.body.quotaBytes, 2048);
+    const memberQuota = await call(port, hub.sign(BOB), `/workspace-governance/${encodeURIComponent(BOB)}/quota`, { method: "PUT", body: JSON.stringify({ quotaBytes: 1 }) });
+    assert.equal(memberQuota.status, 403, "the quota write stays owner-gated");
+    const afterQuota = await call(port, hub.sign(ADMIN), "/roster");
+    assert.equal(afterQuota.status, 200);
+    assert.equal(afterQuota.body.rows.find((row) => row.memberId === BOB).workspaceQuota, 2048, "the quota applies live on the merged read");
+
+    // The grant flip rides the grant-document path and its attributed state
+    // renders on the same row (resolved names, never DIDs).
+    const flip = await call(port, hub.sign(ADMIN), `/workspace-governance/${encodeURIComponent(BOB)}/local-network`, { method: "PUT", body: JSON.stringify({ granted: true }) });
+    assert.equal(flip.status, 200, JSON.stringify(flip.body));
+    assert.equal(flip.body.granted, true);
+    const afterFlip = await call(port, hub.sign(ADMIN), "/roster");
+    const bobAfter = afterFlip.body.rows.find((row) => row.memberId === BOB);
+    assert.equal(bobAfter.localNetworkAccess, "granted", "the flip applies live with no restart");
+    assert.equal(bobAfter.localNetwork.updatedByName, "The Owner", "the attribution resolves the owner's display name");
+
+    // The audit family: one owner-attributed row per governance write.
+    const trail = (await hub.mod.auditService.list({ actorDid: ADMIN, isAdmin: true })).rows;
+    const quotaRows = trail.filter((row) => row.type === "workspace-quota");
+    assert.equal(quotaRows.length, 1, "the quota write lands exactly one audited row");
+    assert.deepEqual(quotaRows[0].detail, { memberId: BOB, quotaBytes: 2048 });
+    const grantRows = trail.filter((row) => row.type === "network-grant-flip");
+    assert.equal(grantRows.length, 1, "the grant flip lands exactly one audited row");
+    assert.deepEqual(grantRows[0].detail, { memberId: BOB, from: false, to: true });
+
+    // The privacy posture: a deep-read attempt through the roster route
+    // returns the projection alone — no member file material, no member
+    // context content, no endpoint/token strings anywhere.
+    const deep = await call(port, hub.sign(ADMIN), `/roster?include=profile&memberId=${encodeURIComponent(BOB)}&path=secret.txt`);
+    assert.equal(deep.status, 403, "an owner read attempt for a member profile refuses plainly");
+    const read = await call(port, hub.sign(ADMIN), "/roster?path=secret.txt&context=1");
+    assert.equal(read.status, 200);
+    assert.ok(!JSON.stringify(read.body).includes("secret.txt"), "no member file material rides the projection");
+    // The identity law: ids stay in the id coordinates (state and request
+    // paths); the rendered name fields carry resolved names, never a DID.
+    const stripped = JSON.stringify(read.body, (key, value) => (key === "memberId" ? "<id>" : value));
+    assert.ok(!stripped.includes("did:porch:"), "no DID string rides a name field of the projection");
+  } finally {
+    server.close();
+    await rm(workspaceRoot, { recursive: true, force: true });
   }
 });

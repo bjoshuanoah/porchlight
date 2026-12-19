@@ -222,14 +222,16 @@ export function createAgentActions({ active } = {}) {
       method: "POST", body: JSON.stringify({ path }),
     }),
 
-    // The owner workspace governance: the per-member numbers of record and
-    // the ONE quota write (positive bytes or a clear with null).
-    loadWorkspaceGovernance: () => request(connection(), "agent/workspace-governance"),
+    // PORCH-190 → PORCH-274: the quotas and grant states ride the merged
+    // roster projection (loadAgentRoster → GET agent/roster); no second
+    // per-member governance list exists. The ONE quota write (positive
+    // bytes or a clear with null) and the one grant flip stay — the
+    // verticals' single write paths, called from the roster rows.
     setWorkspaceQuota: (memberId, quotaBytes) => request(connection(), `agent/workspace-governance/${enc(memberId)}/quota`, {
       method: "PUT", body: JSON.stringify({ quotaBytes }),
     }),
     // PORCH-252: the owner's per-member local-network grant/revoke write —
-    // the flip the governance row's Grant/Revoke controls call.
+    // the flip the roster row's Grant/Revoke controls call.
     setLocalNetworkGrant: (memberId, granted) => request(connection(), `agent/workspace-governance/${enc(memberId)}/local-network`, {
       method: "PUT", body: JSON.stringify({ granted }),
     }),

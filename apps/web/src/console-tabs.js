@@ -109,11 +109,12 @@ export const consoleCapabilities = {
 	// User management's identity reveal (PORCH-159): the audited per-member
 	// ask-to-see action lives on the Members item.
  revealIdentity: 'social/members',
-	// ai/agents (PORCH-190): the member workspace's owner governance rides
-	// the same AI settings item as the agent roster it sits beside —
-	// per-member numbers (usage against quota) and the quota write.
-	readWorkspaceGovernance: 'ai/agents',
+	// ai/agents (PORCH-190 → PORCH-274): workspace governance rides the
+	// merged roster on this AI settings item — the per-member governance
+	// columns are the roster's own; the quota write and the grant flip
+	// call the verticals' single write paths from the rows.
 	setWorkspaceQuota: 'ai/agents',
+	setLocalNetworkGrant: 'ai/agents',
 	// ai/llm-settings (PORCH-164): the LLM endpoints management of record.
 	readLlmEndpoints: 'ai/llm-settings',
 	addLlmEndpoint: 'ai/llm-settings',
