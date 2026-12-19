@@ -74,6 +74,8 @@ export const ENGINE_DEFAULTS = Object.freeze({
 	driftBatchSize: DRIFT_BATCH_SIZE,
 	/** Wall-clock debounce window coalescing summarization jobs (ms). */
 	summarizeDebounceMs: 5_000,
+	/** The summary bound of record (PORCH-271): every topic summary — at generation and wherever it composes into standing context — clamps to this many characters. */
+	summaryCarryMaxChars: 400,
 	/** The identity scope's org segment when the hub injects none. */
 	orgId: "porchlight",
 	/** The always-on drift cycle — the per-settled-turn check. */
@@ -88,9 +90,28 @@ const SUMMARIZER_LAW =
 	"You write a topic's title and running summary for a family agent's memory, and you decide what belongs in that memory. " +
 	"Reply with exactly three labeled lines and nothing else. " +
 	"TITLE: a plain-language title of three to six everyday words. " +
-	"SUMMARY: one short plain-language paragraph capturing where the conversation stands — its final state, decisions, and open threads — never a running narration. " +
+	"SUMMARY: two to four short plain-language sentences — what the topic is about, where it stands now, and what is still open — never a running narration of the exchanges, never tool-by-tool detail, never transcript text or stray artifacts. " +
 	"KEEP: yes or no — the keep-in-memory analysis. Answer yes only when this topic carries durable material worth carrying into every later conversation (standing preferences, household facts, ongoing plans, commitments, open decisions); " +
 	"answer no for one-off or transient exchanges (a question that was answered and done, chit-chat, a single errand with nothing still open).";
+
+/**
+ * The summary bound of record (PORCH-271): a topic summary clamps to the
+ * configured bound — truncated at a word boundary with the marker, never
+ * cut mid-word. Copies only: the compose-side clamps never rewrite the
+ * store's record; the generation-side clamp keeps the stored summary of
+ * record itself terse.
+ * @param {unknown} text the summary text
+ * @param {number} maxChars the configured bound
+ * @returns {string} the clamped summary
+ */
+function clampSummary(text, maxChars) {
+	if (typeof text !== "string") return "";
+	if (text.length <= maxChars) return text;
+	const cut = text.slice(0, maxChars);
+	const lastSpace = cut.lastIndexOf(" ");
+	const head = lastSpace > Math.floor(cut.length * 0.6) ? cut.slice(0, lastSpace) : cut;
+	return `${head.trimEnd()}…`;
+}
 
 // The single-shot STAY-or-DRIFT drift law of the shipped port is retired
 // (PORCH-183): the four-way verdict pipeline (drift.js) is the engine of
@@ -197,7 +218,7 @@ export class MemoryEngine {
 		if (remembered.length > 0) {
 			lines.push("Topics you remember — their summaries ride with you across every conversation:");
 			for (const topic of remembered.sort((a, b) => a.name.localeCompare(b.name))) {
-				lines.push(`- [${topic.id}] ${topic.title ?? topic.name} — ${topic.summary ?? "(no summary yet)"}`);
+				lines.push(`- [${topic.id}] ${topic.title ?? topic.name} — ${clampSummary(topic.summary ?? "(no summary yet)", this.#config.summaryCarryMaxChars)}`);
 			}
 		}
 		if (retired.length > 0) {
@@ -282,7 +303,7 @@ export class MemoryEngine {
 			if (name === activeName) continue;
 			const topic = await this.#topics.byName(name);
 			if (!topic) continue;
-			prior.push(`- [${topic.id}] ${topic.title ?? topic.name} — ${topic.summary ?? "(no summary yet)"}`);
+			prior.push(`- [${topic.id}] ${topic.title ?? topic.name} — ${clampSummary(topic.summary ?? "(no summary yet)", this.#config.summaryCarryMaxChars)}`);
 		}
 		return prior.sort();
 	}
@@ -947,7 +968,8 @@ export class MemoryEngine {
 		const keep = /^\s*KEEP:\s*(yes|no)\s*$/im.exec(text);
 		return {
 			title: title[1].trim().slice(0, 120),
-			summary: summary[1].trim().slice(0, 2000),
+			// PORCH-271: the stored summary of record is itself terse — the generation write clamps to the configured bound, never the raw 2000-char narrative.
+			summary: clampSummary(summary[1].trim(), this.#config.summaryCarryMaxChars),
 			keep: keep ? keep[1] === "yes" : null,
 		};
 	}
