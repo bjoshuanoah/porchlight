@@ -44,6 +44,20 @@ export const POST_REFERENCE_PATTERN = new RegExp(`post_${POST_UUID_TAIL}`, "gi")
 export const MAX_TURN_MEDIA_ITEMS = 12;
 
 /**
+ * The image-memory law's notes duty (PORCH-279, PRD 13 amended
+ * 6b21b7b6f2d942c3d2fd94ac / TS 13 6b21b7b6f2d942c3d2fd94ab): a turn whose
+ * pixels actually ride records what it saw through the runtime's notes
+ * seam within the turn — the image's file identity and path plus what it
+ * shows, text only; later turns recall from the notes record with zero
+ * image bytes, and fresh pixels ride one on-demand re-read (the
+ * workspace-read promotion arm) when the member asks to look again. The
+ * law rides the turn's composition only when media rides it; the notes
+ * seam's pixel guard keeps the record text-only.
+ */
+export const IMAGE_MEMORY_NOTES_LAW =
+	"The images in this turn ride it only — they never ride again on any later turn, and they are never carried or cached between turns. While you can still see them, use the notes tool (mode: set, on this topic) to record one line per image: its file name or path (or the post it came from) and what the image shows, text only — never the image's bytes. On later turns, answer questions about these images from your notes; never ask the member to re-attach, and never re-send the bytes. If the member asks you to look again and fresh pixels genuinely matter, read the file again with workspace_read inside that newer turn — pixels ride their own turn only, so your notes are your image memory.";
+
+/**
  * The post references one turn message carries, deduplicated in first-
  * mention order (cross-post composition: one entry per referenced post,
  * however many times it is mentioned).

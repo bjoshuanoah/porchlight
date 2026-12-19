@@ -78,6 +78,8 @@ export const ENGINE_DEFAULTS = Object.freeze({
 	summaryCarryMaxChars: 400,
 	/** The bounded-prefix budget of record (PORCH-272, the MC-I-064 law): the remembered set's carried rows compose within this many characters, filling from the newest topics first (copy only); the older topics' summaries truncate FIFO from the prefix and ride by id for lookup. Assembly-side only — the store's records never change to fit. */
 	carryBudgetChars: 20_000,
+	/** The notes ride budget of record (PORCH-279, the image-memory law): the active topic's working notes — text only, pixel bytes never — compose into standing context within this many characters, filling from the newest notes first (copy only); the older notes stay retrievable through the notes tool's read. Assembly-side only — the store's records never change to fit. */
+	notesRideBudgetChars: 4_000,
 	/** The identity scope's org segment when the hub injects none. */
 	orgId: "porchlight",
 	/** The always-on drift cycle — the per-settled-turn check. */
@@ -95,6 +97,24 @@ const SUMMARIZER_LAW =
 	"SUMMARY: two to four short plain-language sentences — what the topic is about, where it stands now, and what is still open — never a running narration of the exchanges, never tool-by-tool detail, never transcript text or stray artifacts. " +
 	"KEEP: yes or no — the keep-in-memory analysis. Answer yes only when this topic carries durable material worth carrying into every later conversation (standing preferences, household facts, ongoing plans, commitments, open decisions); " +
 	"answer no for one-off or transient exchanges (a question that was answered and done, chit-chat, a single errand with nothing still open).";
+
+/**
+ * The store law at the notes seam (PORCH-279, the image-memory law): a
+ * note records text, never pixel bytes — zero base64 pixel payloads ride
+ * any note record, any store record, or any summary (the store law
+ * extends to the notes path). A write whose text carries a long
+ * contiguous base64 run refuses plainly and stores nothing; the model
+ * rewrites what it saw in words.
+ * @param {unknown} text the note text (set and update writes)
+ * @returns {void}
+ */
+export function assertNoteTextFreeOfPixels(text) {
+	if (typeof text === "string" && /[A-Za-z0-9+/]{512}/.test(text)) {
+		throw new TypeError(
+			"notes: a note records text, never pixel bytes — that text carries a base64 payload (an image's bytes). Write what the image shows in words instead: its file name or path and what it shows.",
+		);
+	}
+}
 
 /**
  * The summary bound of record (PORCH-271): a topic summary clamps to the
@@ -281,6 +301,47 @@ export class MemoryEngine {
 		this.#carryCache = null;
 	}
 
+	/**
+	 * The active topic's notes ride (PORCH-279, pair 13's image-memory
+	 * law PRD 6b21b7b6f2d942c3d2fd94ac / TS 6b21b7b6f2d942c3d2fd94ab): the
+	 * topic's working notes — text only; the notes seam refuses pixel
+	 * bytes by construction — compose into the turn's standing context so
+	 * a later turn recalls what an earlier turn's pixels showed from the
+	 * notes record with zero image bytes on the request. Bounded by the
+	 * notes ride budget of record, filling from the newest notes until the
+	 * budget is spent (a single note always rides); the older notes stay
+	 * retrievable through the notes tool's read. Copy-only composition:
+	 * the store's note records never change to fit.
+	 * @param {string | null | undefined} topicName the active topic's name
+	 * @returns {Promise<string[]>} the composed lines (empty when nothing rides)
+	 */
+	async #activeNotesRide(topicName) {
+		if (!topicName) return [];
+		const rows = (await this.#notes.list(`note:${topicName}:`)).map((r) => r.value);
+		if (!Array.isArray(rows) || rows.length === 0) return [];
+		const line = (note) => `- ${note.text}`;
+		const budget = Number(this.#config.notesRideBudgetChars);
+		let used = 0;
+		let take = 0;
+		for (let i = rows.length - 1; i >= 0; i--) {
+			const cost = line(rows[i]).length;
+			if (take > 0 && used + cost > budget) break;
+			used += cost;
+			take++;
+		}
+		const kept = rows.slice(rows.length - take);
+		const dropped = rows.slice(0, rows.length - take);
+		const lines = [
+			"[Notes]",
+			"Your working notes on this topic (yours alone — set, read, and update them with the notes tool):",
+			...kept.map(line),
+		];
+		if (dropped.length > 0) {
+			lines.push(`Older notes (${dropped.length}) sit beyond the notes ride budget — read them in full with the notes tool (mode read).`);
+		}
+		return lines;
+	}
+
 	// ——— context assembly (ac-3, ac-7) —————————————————————————————————
 
 	/**
@@ -316,6 +377,14 @@ export class MemoryEngine {
 			}
 			blocks.push(memoryLines.join("\n"));
 		}
+
+		// PORCH-279 (pair 13, the image-memory law): the active topic's
+		// working notes ride the standing context as text — a later turn
+		// recalls what an earlier turn's pixels showed from the notes
+		// record, never from re-sent bytes. Bounded, copy-only; nothing to
+		// ride composes nothing.
+		const notesRide = await this.#activeNotesRide(active);
+		if (notesRide.length > 0) blocks.push(notesRide.join("\n"));
 
 		const system = [soul, ...blocks].join("\n\n");
 		return {
@@ -1227,12 +1296,14 @@ export class MemoryEngine {
 		await this.#topics.ensure(topicName);
 		if (args.mode === "set") {
 			assertArgs(args, { text: "string" });
+			assertNoteTextFreeOfPixels(args.text);
 			const note = { id: `n-${randomUUID().slice(0, 8)}`, topic: topicName, text: args.text, at: new Date().toISOString() };
 			await this.#notes.set(`note:${topicName}:${note.id}`, note);
 			return { set: note };
 		}
 		if (args.mode === "update") {
 			assertArgs(args, { noteId: "string", text: "string" });
+			assertNoteTextFreeOfPixels(args.text);
 			const key = `note:${topicName}:${args.noteId}`;
 			const existing = await this.#notes.get(key);
 			if (!existing) throw new Error(`No note carries id ${JSON.stringify(args.noteId)} on topic ${JSON.stringify(topicName)} — read first to list the notes of record.`);

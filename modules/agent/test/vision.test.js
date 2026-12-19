@@ -309,9 +309,13 @@ async function wireCapture() {
       captures.push({ url: String(req.url), contentType: String(req.headers["content-type"] ?? ""), raw, parsed, byteLength: raw.length });
       const messages = Array.isArray(parsed?.messages) ? parsed.messages : [];
       const isNaming = messages.some((m) => typeof m.content === "string" && m.content.includes("Name this conversation"));
-      const postTool = messages.some((m) => m.role === "tool");
       let contentType = "application/x-ndjson";
       let chunks;
+      const streamedText = () => {
+        const utf8 = Buffer.from(`${JSON.stringify({ message: { content: "a rowboat ⚓ dock 🛊", role: "assistant" }, done: false })}\n`, "utf8");
+        const at = utf8.indexOf(Buffer.from("🛊", "utf8"));
+        return [utf8.subarray(0, at + 2), utf8.subarray(at + 2), Buffer.from(`${JSON.stringify({ done: true })}\n`, "utf8")]; // first ends mid-emoji (2 of its 4 bytes)
+      };
       if (req.url.includes("/chat/completions")) {
         contentType = "text/event-stream";
         chunks = [
@@ -324,16 +328,26 @@ async function wireCapture() {
         // JSON document the Ollama-class endpoint returns for stream:false.
         contentType = "application/json";
         chunks = [`${JSON.stringify({ message: { content: "dock visit", role: "assistant" }, done: true })}\n`];
-      } else if (!postTool && toolOnce && !toolFired) {
-        toolFired = true;
-        chunks = [`\n${JSON.stringify({ message: { role: "assistant", content: "", tool_calls: toolOnce }, done: true })}\n`, "\n"];
+      } else if (toolOnce && !toolFired) {
+        // PORCH-279: one-shot tool-call rounds fire only when the request
+        // does not ALREADY re-enter the driven call — later turns of one
+        // conversation carry earlier turns' tool rows in their window, so
+        // the driver never mistook history for the round it drives.
+        const driven = toolOnce.map((c) => c?.function?.name ?? c?.name ?? "").join("|");
+        const alreadyCalled = messages.some(
+          (m) => (m.role === "assistant" ? JSON.stringify(m.tool_calls ?? "") : "").includes(driven),
+        );
+        if (!alreadyCalled) {
+          toolFired = true;
+          chunks = [`\n${JSON.stringify({ message: { role: "assistant", content: "", tool_calls: toolOnce }, done: true })}\n`, "\n"];
+        } else {
+          chunks = streamedText();
+        }
       } else {
         // The streamed text answer: the body splits at a BYTE INSIDE the
         // four-byte anchor emoji (mid-UTF-8), so the TextDecoder's reassembly
         // is exercised on real socket chunks, never on pre-chunked strings.
-        const utf8 = Buffer.from(`${JSON.stringify({ message: { content: "a rowboat ⚓ dock 🛊", role: "assistant" }, done: false })}\n`, "utf8");
-        const at = utf8.indexOf(Buffer.from("🛊", "utf8"));
-        chunks = [utf8.subarray(0, at + 2), utf8.subarray(at + 2), Buffer.from(`${JSON.stringify({ done: true })}\n`, "utf8")]; // first ends mid-emoji (2 of its 4 bytes)
+        chunks = streamedText();
       }
       res.writeHead(200, { "content-type": contentType });
       void (async () => {
@@ -695,4 +709,210 @@ test("tool-sight: a non-vision profile's workspace image read hands no pixels an
   assert.doesNotMatch(toolRow.content, /pixels are attached/, "the read's note never claims attached pixels the gate strips");
   assert.match(toolRow.content, /only when your model accepts images/, "the note's conditional claim is exactly the fact the gate decides");
   assert.match(toolRow.content, /cannot receive images|cannot take a look/, "the note's fallback line matches the directive's plain family-facing language");
+});
+
+/* ---- PORCH-279 (pair 13 amended): the image-memory law — the agent remembers in notes, never byte re-sends ---- */
+
+/** The notes record the ac-1 turn drives through the models' notes seam. */
+const IMAGE_NOTE_TEXT = "Image library.png (photos/library.png): two people on a couch holding a prince-of-peace embroidery hoop with a small manger scene.";
+
+test("PORCH-279 ac-1: a pixel turn records what it saw in the agent's notes — identity and path plus what it shows, text only, zero pixel bytes on any note, store record, or composition", async (t) => {
+  const root = attachmentRoot();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const surface = visionSurface();
+  const notes = { round: 0, lawRode: false, provider: null };
+  notes.provider = {
+    name: "stub-local",
+    providerClass: "local-server",
+    complete: async (call) => {
+      notes.round += 1;
+      if (String(call.messages?.[0]?.content ?? "").includes("your notes are your image memory")) notes.lawRode = true;
+      if (notes.round === 1) return { text: "", toolCalls: [{ name: "notes", args: { mode: "set", text: IMAGE_NOTE_TEXT } }] };
+      return { text: "a woman and a young girl with an embroidery hoop" };
+    },
+  };
+  const { mod } = await hubWith({ providers: notes.provider, surface, visionInput: true, workspaceRoot: root });
+  const intake = await mod.memberWorkspaceService.intake(MEMBER, { fileName: "library.png", mime: "image/png", bytes: TINY_PNG, session: "default" });
+  const result = await mod.conversationService.send({ did: MEMBER, text: "who is in this photo?", session: "default", attachment: { path: intake.file.path } });
+  assert.equal(result.answer.text, "a woman and a young girl with an embroidery hoop");
+
+  // The notes seam carries the record: file identity + path + what it shows.
+  const entity = mod.conversationService.memberEntity(MEMBER);
+  const noteRows = (await entity.engine.executeMemoryTool("notes", { mode: "read" }, { session: "default" })).notes;
+  assert.equal(noteRows.length, 1, "the turn's pixels landed one image note");
+  assert.match(noteRows[0].text, /library\.png \(photos\/library\.png\)/, "the note records the identity and path");
+  assert.match(noteRows[0].text, /prince-of-peace embroidery hoop/, "the note records what the image shows");
+  assert.doesNotMatch(noteRows[0].text, /iVBORw0KGgo/, "zero pixel bytes ride the note record");
+
+  // The store law extends to the notes path: every settled record — the
+  // notes tool row included — carries no base64 pixel payload.
+  const entries = await entity.memory.all();
+  for (const entry of entries) {
+    assert.equal(/iVBORw0KGgo/.test(String(entry.text ?? "")), false, "no pixel payload on any store record");
+    assert.equal("media" in entry, false, "media rows never enter the memory stream");
+  }
+
+  // The image-memory law rode the turn's composition (the notes duty beside the pixels).
+  assert.equal(notes.lawRode, true, "the image-memory notes duty rode the pixel turn's composition");
+});
+
+test("PORCH-279 ac-1: the image-memory notes law rides every pixel turn's composition — attachment, referenced post, and workspace-read promotion arms", async (t) => {
+  const root = attachmentRoot();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const surface = visionSurface();
+
+  // Attach arm.
+  const attach = { round: 0, provider: null };
+  attach.provider = {
+    name: "stub-local", providerClass: "local-server",
+    complete: async (call) => {
+      attach.round += 1;
+      assert.match(String(call.messages?.[0]?.content ?? ""), /your notes are your image memory/, `the image-memory law rides the round ${attach.round} composition`);
+      return { text: "a rowboat at the dock" };
+    },
+  };
+  const hubA = await hubWith({ providers: attach.provider, surface, visionInput: true, workspaceRoot: root });
+  const intake = await hubA.mod.memberWorkspaceService.intake(MEMBER, { fileName: "library.png", mime: "image/png", bytes: TINY_PNG, session: "default" });
+  await hubA.mod.conversationService.send({ did: MEMBER, text: "who is in this photo?", session: "default", attachment: { path: intake.file.path } });
+
+  // Referenced-post arm.
+  const reference = { round: 0, provider: null };
+  reference.provider = {
+    name: "stub-local", providerClass: "local-server",
+    complete: async (call) => {
+      reference.round += 1;
+      assert.match(String(call.messages?.[0]?.content ?? ""), /your notes are your image memory/, `the image-memory law rides the referenced-post round ${reference.round}`);
+      return { text: "a rowboat at the dock" };
+    },
+  };
+  const hubB = await hubWith({ providers: reference.provider, surface, visionInput: true });
+  await hubB.mod.conversationService.send({ did: MEMBER, text: `what's going on in this one — https://porchlight.family/posts/${POST_ID}`, session: "default" });
+
+  // Workspace-read promotion arm (the duty rides inside the read's outcome note).
+  const promotion = toolStub("the picture shows a dock at sunset");
+  const hubC = await hubWith({ providers: promotion.provider, surface: visionSurface(), visionInput: true, workspaceRoot: root });
+  const read = await hubC.mod.memberWorkspaceService.intake(MEMBER, { fileName: "library.png", mime: "image/png", bytes: TINY_PNG, session: "default" });
+  promotion.calls.length = 0;
+  promotion.args = { path: read.file.path };
+  await hubC.mod.conversationService.send({ did: MEMBER, text: `open ${read.file.path} and tell me what it shows`, session: "default" });
+  const toolRow = turnCalls(promotion.calls)[1].messages.find((row) => row.role === "tool");
+  assert.match(toolRow.content, /record what this image shows.*in your notes/, "the promotion arm's outcome note carries the notes duty");
+});
+
+test("PORCH-279 ac-2: a later turn referencing the earlier image answers from the notes record with ZERO image bytes on the provider request (real loopback capture of the turn's full request)", async (t) => {
+  const wire = await wireCapture();
+  t.after(wire.close);
+  const root = attachmentRoot();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const providers = realProviders(wire.serviceAddress);
+  const { mod } = await hubWith({ providers: providers["local-server"], surface: visionSurface(), visionInput: true, workspaceRoot: root });
+  const intake = await mod.memberWorkspaceService.intake(MEMBER, { fileName: "library.png", mime: "image/png", bytes: TINY_PNG, session: "default" });
+  wire.driveToolOnce([{ function: { name: "notes", arguments: { mode: "set", text: IMAGE_NOTE_TEXT } } }]);
+  const attach = await mod.conversationService.send({ did: MEMBER, text: "who is in this photo?", session: "default", attachment: { path: intake.file.path } });
+  assert.ok(attach.answer?.text, "the pixel turn settled");
+
+  // The intake matrix's earlier-attach/later-reference row, re-verified: the
+  // later turn rides the notes record, never the bytes.
+  const before = wire.captures.length;
+  const naming = (c) => JSON.stringify(c.parsed).includes("Name this conversation");
+  const recall = await mod.conversationService.send({ did: MEMBER, text: "what did you say was in that photo?", session: "default" });
+  assert.ok(recall.answer?.text, "the recall turn settled");
+  const bodies = wire.captures.slice(before).filter((c) => !naming(c)); // the recall turn's own rounds
+  assert.equal(bodies.length >= 1, true, "the recall turn re-entered the real endpoint");
+  for (const capture of bodies) {
+    assert.match(capture.raw.toString("utf8"), /prince-of-peace embroidery hoop/, "the notes record rides the composition — the agent answers from its notes");
+    assert.doesNotMatch(capture.raw.toString("utf8"), /iVBORw0KGgo/, "zero pixel payload bytes anywhere on the recall request");
+    assert.equal(capture.raw.toString("utf8").includes('"images"'), false, "no images field composes on the recall request at all");
+  }
+});
+
+test("PORCH-279 ac-3/ac-4: a look-again turn re-reads the file once inside that turn — the pixels ride exactly that turn's post-tool rounds, and no later turn carries bytes (real loopback captures)", async (t) => {
+  const wire = await wireCapture();
+  t.after(wire.close);
+  const root = attachmentRoot();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const providers = realProviders(wire.serviceAddress);
+  const { mod } = await hubWith({ providers: providers["local-server"], surface: visionSurface(), visionInput: true, workspaceRoot: root });
+  const baseline = wire.captures.length;
+  const intake = await mod.memberWorkspaceService.intake(MEMBER, { fileName: "library.png", mime: "image/png", bytes: TINY_PNG, session: "default" });
+  wire.driveToolOnce([{ function: { name: "notes", arguments: { mode: "set", text: IMAGE_NOTE_TEXT } } }]);
+  await mod.conversationService.send({ did: MEMBER, text: "who is in this photo?", session: "default", attachment: { path: intake.file.path } });
+  const attachRounds = wire.captures.slice(baseline).filter((c) => !JSON.stringify(c.parsed).includes("Name this conversation"));
+  assert.deepEqual(attachRounds.filter((c) => JSON.stringify(c.parsed).includes('"images"')).length, attachRounds.length, "the attach turn rides its own pixels on every round");
+
+  // The look-again turn: fresh pixels ride ONE on-demand re-read inside the turn.
+  wire.driveToolOnce([{ function: { name: "workspace_read", arguments: { path: intake.file.path } } }]);
+  const beforeLook = wire.captures.length;
+  const lookAgain = await mod.conversationService.send({ did: MEMBER, text: "look again at that photo — describe it once more", session: "default" });
+  assert.ok(lookAgain.answer?.text, "the look-again turn settled");
+  const lookAll = wire.captures.slice(beforeLook);
+  assert.equal(lookAll.length >= 2, true, "the look-again turn re-entered the real endpoint post-read");
+  assert.equal(JSON.stringify(lookAll[0].parsed).includes('"images"'), false, "round one rides no pixels (the re-read has not executed)");
+  const postTool = lookAll.slice(1).filter((c) => c.parsed.messages.some((m) => m.role === "tool"));
+  assert.equal(postTool.length, 1, "the re-read executed exactly once inside the turn");
+  const postRow = postTool[0].parsed.messages.filter((m) => m.role === "user").at(-1);
+  assert.deepEqual(postRow.images, [TINY_PNG.toString("base64")], "the fresh pixels ride the look-again turn from the member's workspace");
+
+  // No later turn carries the bytes — nothing cached, nothing resurrected.
+  const beforeLater = wire.captures.length;
+  const later = await mod.conversationService.send({ did: MEMBER, text: "so what did that photo show?", session: "default" });
+  assert.ok(later.answer?.text, "the later turn settled");
+  for (const capture of wire.captures.slice(beforeLater)) {
+    assert.equal(JSON.stringify(capture.parsed).includes('"images"'), false, "no image field rides any later turn's request");
+    assert.doesNotMatch(capture.raw.toString("utf8"), /iVBORw0KGgo/, "zero pixel payload bytes on any later turn");
+    assert.match(capture.raw.toString("utf8"), /prince-of-peace embroidery hoop/, "the notes record keeps carrying the recall");
+  }
+});
+
+test("PORCH-279 ac-4: the no-cache law's source pin — no image-identity-keyed byte cache exists on any hub or runtime path", async () => {
+  const sources = [
+    new URL("../src/services/conversation.service.js", import.meta.url).pathname,
+    new URL("../src/services/vision.js", import.meta.url).pathname,
+    new URL("../src/services/media-intake.service.js", import.meta.url).pathname,
+    new URL("../../agent/src/inference/profile-provider.js", import.meta.url).pathname,
+    new URL("../../../packages/agent-runtime/src/agent.js", import.meta.url).pathname,
+    new URL("../../../packages/agent-runtime/src/engine.js", import.meta.url).pathname,
+  ];
+  for (const file of sources) {
+    const source = (await import("node:fs")).readFileSync(file, "utf8");
+    assert.doesNotMatch(source, /imageCache|mediaCache|bytesCache|pixelCache|cacheByImage/i, `no image-keyed cache artifact in ${file.split("/").pop()}`);
+    assert.doesNotMatch(source, /mediaRows\.set\(|cache\.set\(`?image/i, `no media-row resurrection store in ${file.split("/").pop()}`);
+  }
+});
+
+test("PORCH-279 ac-5: the workspace_read face discriminator — the real post-tool body rides the promoted pixels while the outcome row stores the content:null media-row receipt shape, and the later-reference row answers from the notes", async (t) => {
+  const wire = await wireCapture();
+  t.after(wire.close);
+  const root = attachmentRoot();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const providers = realProviders(wire.serviceAddress);
+  const { mod } = await hubWith({ providers: providers["local-server"], surface: visionSurface(), visionInput: true, workspaceRoot: root });
+  const intake = await mod.memberWorkspaceService.intake(MEMBER, { fileName: "library.png", mime: "image/png", bytes: TINY_PNG, session: "default" });
+  wire.driveToolOnce([{ function: { name: "workspace_read", arguments: { path: intake.file.path } } }]);
+  const result = await mod.conversationService.send({ did: MEMBER, text: `open ${intake.file.path} and tell me what it shows`, session: "default" });
+  assert.ok(result.answer?.text, "the read turn settled against the real endpoint");
+
+  assert.equal(JSON.stringify(wire.captures[0].parsed).includes('"images"'), false, "round one rides no pixels");
+  const post = wire.captures[1];
+  const postRow = post.parsed.messages.filter((m) => m.role === "user").at(-1);
+  assert.deepEqual(postRow.images, [TINY_PNG.toString("base64")], "the read's pixels REALLY ride the post-tool inference body (the PR #334 loopback-capture method)");
+
+  // The same pass reads the receipt: the tool row re-entering the window —
+  // and the stored stream record — carries the media-row receipt shape
+  // (content: null + the honest note) BESIDE riding pixels: the intake
+  // matrix's content:null-with-note row is that receipt shape, not a live
+  // wiring regression.
+  const toolRow = post.parsed.messages.find((m) => m.role === "tool");
+  assert.match(toolRow.content, /"content":null/, "the outcome row stores the content:null receipt shape");
+  assert.match(toolRow.content, /Its pixels ride this turn only when your model accepts images/, "the outcome row stores the honest conditional note");
+  assert.doesNotMatch(toolRow.content, /iVBORw0KGgo/, "the pixels ride as images, never as stored row text");
+
+  // The same pass re-verifies the earlier-attach/later-reference row of the
+  // intake matrix: a later reference rides the notes recall, zero bytes.
+  const after = wire.captures.length;
+  await mod.conversationService.send({ did: MEMBER, text: "what did you say that library.png showed?", session: "default" });
+  for (const capture of wire.captures.slice(after)) {
+    assert.equal(JSON.stringify(capture.parsed).includes('"images"'), false, "the later-reference row rides zero image bytes");
+    assert.match(capture.raw.toString("utf8"), /library\.png/, "the reference recall composes from the notes record");
+  }
 });

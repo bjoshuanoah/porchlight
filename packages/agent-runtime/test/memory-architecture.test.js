@@ -47,11 +47,11 @@ function inferenceDouble({ script = null } = {}) {
 }
 
 /** A runtime with the engine's timings made deterministic for tests. */
-function buildRuntime({ inference, backend, windowSize = 60, floor = 5, driftBatchSize = 5, summarizeDebounceMs = 0, carryBudgetChars = null } = {}) {
+function buildRuntime({ inference, backend, windowSize = 60, floor = 5, driftBatchSize = 5, summarizeDebounceMs = 0, carryBudgetChars = null, notesRideBudgetChars = null } = {}) {
 	return new AgentRuntime({
 		inference,
 		...(backend ? { backend } : {}),
-		engine: { windowSize, floor, driftBatchSize, summarizeDebounceMs, ...(carryBudgetChars !== null ? { carryBudgetChars } : {}) },
+		engine: { windowSize, floor, driftBatchSize, summarizeDebounceMs, ...(carryBudgetChars !== null ? { carryBudgetChars } : {}), ...(notesRideBudgetChars !== null ? { notesRideBudgetChars } : {}) },
 	});
 }
 
@@ -615,4 +615,75 @@ test("PORCH-269: the keep-in-memory analysis decides per topic — durable promo
 	assert.ok(after.some((e) => e.role === "curation" && e.actor === "agent" && e.action === "remember" && e.topic === "family trip"), "the promote landing carries its attributed record");
 	assert.ok(after.some((e) => e.role === "curation" && e.actor === "agent" && e.action === "set-down" && e.topic === "printer reset"), "the not-remembered landing carries its attributed record");
 	assert.ok(!after.some((e) => e.role === "curation" && e.actor === "agent" && e.topic === "chores"), "the guarded topic carries no agent curation record — nothing wrote");
+});
+
+// ——— PORCH-279 (pair 13, the image-memory law): the notes seam ———
+
+test("PORCH-279: the active topic's notes ride the standing context as the [Notes] block — later turns recall from the notes record", async () => {
+	const inf = inferenceDouble();
+	const runtime = buildRuntime({ inference: inf.provider });
+	const entity = runtime.agentFor("alice");
+
+	await entity.engine.executeMemoryTool("notes", { mode: "set", text: "Image library.png (photos/library.png): two people on a couch holding a prince-of-peace embroidery hoop." }, { session: SESSION_DEFAULT });
+	await entity.engine.executeMemoryTool("notes", { mode: "set", text: "Image Studio.png: the family dog asleep on the rug." }, { session: SESSION_DEFAULT });
+
+	const assembly = await entity.engine.assemble({ session: SESSION_DEFAULT });
+	assert.match(assembly.system, /\[Notes\]/, "the notes ride composes its own block");
+	assert.match(assembly.system, /Image library\.png \(photos\/library\.png\): two people on a couch holding a prince-of-peace embroidery hoop\./);
+	assert.match(assembly.system, /Image Studio\.png: the family dog asleep on the rug\./);
+	assert.doesNotMatch(assembly.system, /cGhvdG8=/, "no base64 pixel payload rides the prefix — the notes are text only");
+
+	// Copy-only: the store's note records never change to fit.
+	const rows = (await entity.engine.executeMemoryTool("notes", { mode: "read" }, { session: SESSION_DEFAULT })).notes;
+	assert.equal(rows.length, 2);
+	assert.equal(rows.at(-1).text, "Image Studio.png: the family dog asleep on the rug.");
+});
+
+test("PORCH-279: the notes ride sits inside its budget — the oldest notes truncate FIFO out of the prefix with the honest line, a single note always rides", async () => {
+	const inf = inferenceDouble();
+	const runtime = buildRuntime({ inference: inf.provider, notesRideBudgetChars: 120 });
+	const entity = runtime.agentFor("alice");
+
+	for (const text of ["early note about the paint shade", "middle note about the shed", "the newest image note — the couch photo showed two people sitting on the couch holding a prince-of-peace embroidery hoop with a small manger scene stitched in gold thread"]) {
+		await entity.engine.executeMemoryTool("notes", { mode: "set", text }, { session: SESSION_DEFAULT });
+	}
+
+	const assembly = await entity.engine.assemble({ session: SESSION_DEFAULT });
+	assert.match(assembly.system, /stitched in gold thread/, "the newest note always rides, however big it is");
+	assert.match(assembly.system, /Older notes \(2\) sit beyond the notes ride budget/, "the overflow lands the honest line");
+	assert.doesNotMatch(assembly.system, /early note about the paint shade/, "the oldest note truncates FIFO out of the prefix");
+	assert.doesNotMatch(assembly.system, /middle note about the shed/, "the pushed-out middle note truncates too");
+
+	// The truncation is assembly-side only: the notes tool still reads them all in full.
+	const rows = (await entity.engine.executeMemoryTool("notes", { mode: "read" }, { session: SESSION_DEFAULT })).notes;
+	assert.equal(rows.length, 3);
+
+	// A single note rides even when it alone exceeds the budget.
+	const solo = buildRuntime({ inference: inferenceDouble().provider, notesRideBudgetChars: 10 });
+	const soloEntity = solo.agentFor("alice");
+	await soloEntity.engine.executeMemoryTool("notes", { mode: "set", text: "one very long image note that alone exceeds a tiny budget" }, { session: SESSION_DEFAULT });
+	const soloAssembly = await soloEntity.engine.assemble({ session: SESSION_DEFAULT });
+	assert.match(soloAssembly.system, /one very long image note that alone exceeds a tiny budget/, "a single note never empties the notes ride to zero");
+});
+
+test("PORCH-279: the notes seam refuses pixel payloads — zero base64 bytes ride any note record (set and update)", async () => {
+	const runtime = buildRuntime({ inference: inferenceDouble().provider });
+	const entity = runtime.agentFor("alice");
+	const blob = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=".replace("=", "").repeat(30);
+
+	await assert.rejects(
+		() => entity.engine.executeMemoryTool("notes", { mode: "set", text: `saw this: ${blob}` }, { session: SESSION_DEFAULT }),
+		/notes: a note records text, never pixel bytes/,
+	);
+
+	const ok = await entity.engine.executeMemoryTool("notes", { mode: "set", text: "Image IMG_1609.jpeg: two people on a couch with an embroidery hoop." }, { session: SESSION_DEFAULT });
+	await assert.rejects(
+		() => entity.engine.executeMemoryTool("notes", { mode: "update", noteId: ok.set.id, text: blob }, { session: SESSION_DEFAULT }),
+		TypeError,
+		"the update write is guarded the same way",
+	);
+
+	const rows = (await entity.engine.executeMemoryTool("notes", { mode: "read" }, { session: SESSION_DEFAULT })).notes;
+	assert.equal(rows.length, 1, "only the honest text note is on record");
+	assert.doesNotMatch(rows[0].text, /QUJDREVGRw==/);
 });
