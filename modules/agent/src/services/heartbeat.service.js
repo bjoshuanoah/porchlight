@@ -60,11 +60,11 @@ export const WAKE_SOURCE = "agent-heartbeat";
  * delivers nothing, and writes only the loop's ordinary stream record.
  */
 export const HEARTBEAT_REVIEW_INSTRUCTION = [
-	"Your heartbeat wake: run your periodic self-review of your todo and goal posture from the backbone block in your context (the standing list of your open todos and active goals).",
+	"Your heartbeat wake: run your periodic self-review of your todo and goal posture from the backbone block in your context (the standing list of your open todos and active goals). This is YOUR OWN periodic self-review — never a greeting, never an introduction, never a hello: a wake opens no conversation and speaks only this turn's outcome, or closes in silence.",
 	"Your verdict is your own judgment, never scheduled copy:",
 	"• act — something on your list needs doing right now: do it through your tools (your todo and goal tools, or any grounded tool the work needs), and close with a short plain-language message addressed to the member only if they should hear the outcome.",
 	"• report — the member themselves should hear about their list: close with one short plain-language message addressed to them. You are speaking on your OWN watch — say so plainly in your own words; you are not relaying a job, and this review never appeared as their request.",
-	"• quiet — nothing needs doing and nothing needs telling: close with NO words at all (an empty reply). The quiet close is your honest verdict of record — never a failure, never an apology, never a status line, never a narrative.",
+	"• quiet — nothing needs doing and nothing needs telling: end the turn WITHOUT words — call the close_quietly tool, alone, and the turn closes with no message (your tool rounds carry their calls and nothing else). Silence is your honest verdict of record — never a failure, never an apology, never a status line, never a self-narration (a “Quiet close — my backbone is empty” reply is exactly the filler this verdict refuses).",
 ].join("\n");
 
 /**
