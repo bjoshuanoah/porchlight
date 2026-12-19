@@ -86,6 +86,7 @@ export class GovernanceController {
         endpointRef: body.endpointRef ?? null,
         memberSelectable: body.memberSelectable,
         safetyFields: body.safetyFields,
+        fallbackProfileRefs: body.fallbackProfileRefs,
         visionInput: body.visionInput,
         capabilitySource: body.capabilitySource,
       });
@@ -122,6 +123,19 @@ export class GovernanceController {
         isAdmin: await this.assignments.resolvesAdmin(did),
         profileId: req.params?.profileId,
         visionInput: this.#body(req).visionInput,
+      });
+    });
+  };
+
+  /** PUT /profiles/:profileId/fallback-set — the admin ordered fallback-set write (PORCH-281). */
+  updateFallbackSet = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#actor(req);
+      return this.profiles.updateFallbackSet({
+        actorDid: did,
+        isAdmin: await this.assignments.resolvesAdmin(did),
+        profileId: req.params?.profileId,
+        fallbackProfileRefs: this.#body(req).fallbackProfileRefs,
       });
     });
   };

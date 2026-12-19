@@ -43,11 +43,24 @@ export class ProvenanceService {
     return row;
   }
 
+  /**
+   * Newest first, with the tie broken by landing order (the LATER row
+   * wins): the fallback walk (PORCH-281) lands the degraded primary
+   * attempt and the serving fallback ride inside the same clock instant —
+   * the ride that ANSWERED is the member-facing state of record, never the
+   * attempt that failed a moment earlier.
+   */
+  newestFirst(rows) {
+    return rows
+      .map((row, index) => ({ row, index }))
+      .sort((a, b) => (a.row.at < b.row.at ? 1 : a.row.at > b.row.at ? -1 : b.index - a.index))
+      .map(({ row }) => row);
+  }
+
   /** The admin-visible list for a member, newest first, bounded. */
   async forMember({ memberId, limit = 50, offset = 0 } = {}) {
     const rows = await this.provenance.find({ memberId });
-    const page = [...rows]
-      .sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0))
+    const page = this.newestFirst(rows)
       .slice(offset, offset + Math.max(1, limit));
     return { rows: page, total: rows.length };
   }
@@ -55,7 +68,7 @@ export class ProvenanceService {
   /** The member's latest inference record (the session status read). */
   async latestForMember(memberId) {
     const rows = await this.provenance.find({ memberId });
-    return [...rows].sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0))[0] ?? null;
+    return this.newestFirst(rows)[0] ?? null;
   }
 }
 

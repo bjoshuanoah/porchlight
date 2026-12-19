@@ -21,7 +21,9 @@ import { renderToString } from "react-dom/server";
 
 import {
   PROVIDER_CLASSES, advancedFormReady, agentTypeLabel, assignmentPayload, assignmentTargetLabel,
-  candidatePayload, discoveryShape, learnedCapabilities, memberModelChoiceVisible, memberStateCopy, narrowingPayload, profileFormReady, providerClassLabel,
+  candidatePayload, discoveryShape, fallbackCandidates, fallbackSetPayload, learnedCapabilities,
+  memberModelChoiceVisible, memberStateCopy, moveFallbackRow, narrowingPayload, profileFormReady,
+  providerClassLabel,
 } from "../src/agent-model.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -46,7 +48,7 @@ let FamilySurface = null;
 async function screenSurface() {
   if (Surface) return Surface;
   await build({
-    stdin: { contents: 'export { Agent, MyAgentCard, ProfilesAdmin, TypeAssignmentState, AssignForm, CreateProfileDialog, AssignmentRow, MemberAgentEntry, DiscoveryCandidateList } from "./src/agent.jsx";', resolveDir: webRoot, loader: "jsx", sourcefile: "entry.jsx" },
+    stdin: { contents: 'export { Agent, MyAgentCard, ProfilesAdmin, TypeAssignmentState, AssignForm, CreateProfileDialog, FallbackSetControl, FallbackSetDialog, AssignmentRow, MemberAgentEntry, DiscoveryCandidateList } from "./src/agent.jsx";', resolveDir: webRoot, loader: "jsx", sourcefile: "entry.jsx" },
     bundle: true, format: "esm", jsx: "automatic", platform: "neutral",
     external: EXTERNALS,
     outfile: join(tmpRoot, "screen.built.mjs"), logLevel: "silent",
@@ -434,10 +436,17 @@ async function bundledActions() {
     // answers honest empty rows (the model's own tests prove the mapping).
     .replace(/import \{[^}]*\} from "\.\/jobs-editor-model\.js";/, 'const destinationCandidates = (conversationsRead, groupsRead) => ({ conversations: [], groups: [] });');
   assert.notEqual(seeded, real, "the api.js import is the stub seam");
+  // PORCH-281: the fallback payload helper rides the REAL model half — the
+  // stdin harness's resolveDir is the web root, so the in-source relative
+  // path re-points at src/agent-model.js for the bundle.
+  const withModel = seeded.replace(
+    /import \{ fallbackSetPayload \} from "\.\/agent-model\.js";/,
+    'import { fallbackSetPayload } from "./src/agent-model.js";',
+  );
   const outfile = join(tmpRoot, "actions.built.mjs");
   await build({
     stdin: {
-      contents: `${seeded}\n`,
+      contents: `${withModel}\n`,
       resolveDir: webRoot, loader: "js", sourcefile: "agent-actions.js",
     },
     bundle: true, format: "esm", platform: "neutral",
@@ -544,6 +553,9 @@ test("wiring ac: the wire file carries the full contract of routes", () => {
     ["loadAdminProfiles", /"agent\/profiles"/],
     ["defineProfile", /"agent\/profiles"/],
     ["setProfileAvailability", /`agent\/profiles\/\$\{enc\(profileId\)\}\/availability`/],
+    // PORCH-281: the fallback-set write of record rides the same governance
+    // vertical.
+    ["setProfileFallback", /`agent\/profiles\/\$\{enc\(profileId\)\}\/fallback-set`/],
     ["loadAssignments", /`agent\/assignments/],
     ["assignProfile", /"agent\/assignments"/],
     ["revokeAssignment", /`agent\/assignments\/\$\{enc\(assignmentId\)\}`/],
@@ -588,7 +600,7 @@ test("model ac: the discovery scan shapes candidates apart from degraded rows; t
   // capability ships unusable) and carrying an explicit declaration through.
   assert.deepEqual(
     candidatePayload({ name: "Ollama GLM", candidate: shaped.candidates[0], modelId: "glm-5.3", endpointRef: "endpoint_9", memberSelectable: true }),
-    { name: "Ollama GLM", providerClass: "local-server", modelId: "glm-5.3", endpointRef: "endpoint_9", memberSelectable: true, visionInput: false, capabilitySource: "hand" },
+    { name: "Ollama GLM", providerClass: "local-server", modelId: "glm-5.3", endpointRef: "endpoint_9", memberSelectable: true, visionInput: false, capabilitySource: "hand", fallbackProfileRefs: [] },
   );
   assert.equal(candidatePayload({ name: "Studio", candidate: shaped.candidates[0], modelId: "qwen4", endpointRef: "endpoint_9", visionInput: true }).visionInput, true);
   // PORCH-251: the define payload records where the declarations came from —
@@ -749,4 +761,155 @@ test("PORCH-207 ac-5: the agent surface resolves the deep-linked conversation me
   assert.match(main, /porchlight-open-agent-session/, "the focused client's worker message seeds the same state");
   assert.match(main, /openSession=\{agentSessionOpen\}/, "the deep link rides the member agent surface");
   assert.match(main, /onOpenSessionConsumed=\{\(\) => setAgentSessionOpen\(null\)\}/);
+});
+
+/* ---- PORCH-281: the ordered fallback set (backup models) ----------------- */
+
+test("PORCH-281 model ac: the fallback helpers shape the ordered rows, candidates, and payload", () => {
+  // The payload helper: ordered profile references only — strings ride as-is,
+  // profile objects reduce to their id, blanks fall out. Never a model id,
+  // never an endpoint reference (each entry resolves its own provider hub-side).
+  assert.deepEqual(fallbackSetPayload(["p_b", { _id: "p_c", name: "Gamma", endpointRef: "engine:x" }, ""]), ["p_b", "p_c"]);
+  assert.deepEqual(fallbackSetPayload(null), []);
+  // One reorder on the ordered rows; the boundaries hold.
+  assert.deepEqual(moveFallbackRow(["a", "b", "c"], "b", -1), ["b", "a", "c"]);
+  assert.deepEqual(moveFallbackRow(["a", "b", "c"], "c", 1), ["a", "b", "c"]);
+  assert.deepEqual(moveFallbackRow(["a"], "a", -1), ["a"]);
+  // Candidates: the admin profile list of record minus self — a set never
+  // names its own profile (a define flow without a stored id excludes nothing).
+  const profiles = [{ _id: "p_a", name: "Alpha" }, { _id: "p_b", name: "Beta" }];
+  assert.deepEqual(fallbackCandidates(profiles, "p_a"), [{ _id: "p_b", name: "Beta" }]);
+  assert.deepEqual(fallbackCandidates(profiles, null), profiles);
+  assert.deepEqual(fallbackCandidates(null, "p_a"), []);
+  // The picked-candidate define payload carries the ordered set (ids only).
+  const defined = candidatePayload(
+    { name: "Kids", candidate: { providerClass: "native-mlx" }, modelId: "gemma4:e2b-mlx", endpointRef: "e_1", fallbackProfileRefs: [{ _id: "p_b" }, "p_c"] },
+  );
+  assert.deepEqual(defined.fallbackProfileRefs, ["p_b", "p_c"]);
+});
+
+test("PORCH-281 wire ac: the fallback-set save rides request() with the exact PUT shape; the define payload carries the ordered set", async () => {
+  const { createAgentActions, record } = await bundledActions();
+  const active = { url: "https://hub.family", token: "device-token", identityToken: "identity-session", identity: { id: "did:porchlight:parent" } };
+  const actions = createAgentActions({ active });
+  record.length = 0;
+  // The fallback-set write of record: PUT with the ordered references in the
+  // body, riding the identity session token like every other agent action.
+  await actions.setProfileFallback("p_a", ["p_b", "p_c"]);
+  let call = record.pop();
+  assert.equal(call.url, "https://hub.family/api/agent/profiles/p_a/fallback-set");
+  assert.equal(call.method, "PUT");
+  assert.deepEqual(call.body, { fallbackProfileRefs: ["p_b", "p_c"] });
+  assert.equal(call.connection.token, "identity-session", "the fallback-set write rides the identity session token");
+  // Rows ride through the payload helper — profile objects reduce to ids.
+  await actions.setProfileFallback("p_a", [{ _id: "p_b", name: "Beta" }]);
+  assert.deepEqual(record.pop().body, { fallbackProfileRefs: ["p_b"] });
+  // The define payload carries the ordered set when the dialog holds one…
+  await actions.defineProfile({ name: "Kids", providerClass: "native-mlx", modelId: "gemma4:e2b-mlx", fallbackProfileRefs: ["p_b", "p_c"] });
+  call = record.pop();
+  assert.equal(call.method, "POST");
+  assert.equal(call.url, "https://hub.family/api/agent/profiles");
+  assert.deepEqual(call.body, {
+    name: "Kids", providerClass: "native-mlx", modelId: "gemma4:e2b-mlx", endpointRef: null,
+    memberSelectable: true, visionInput: false, capabilitySource: "hand", fallbackProfileRefs: ["p_b", "p_c"],
+  });
+  // …and the shipped define body is unchanged when it holds none (the
+  // server's own default is the empty set — the wire does not invent it).
+  await actions.defineProfile({ name: "Kids", providerClass: "native-mlx", modelId: "gemma4:e2b-mlx", endpointRef: "" });
+  assert.ok(!("fallbackProfileRefs" in record.pop().body));
+  assert.equal(record.length, 0, "each fallback write rode exactly one request");
+});
+
+test("PORCH-281 screen ac: the fallback-set control renders ordered rows with explicit reorder — self excluded, no typed model id, no endpoint picker", async () => {
+  const { FallbackSetControl } = await (await screenSurface());
+  const ALPHA = { _id: "p_a", name: "Alpha", modelId: "glm-5.3", providerClass: "local-server", endpointRef: "engine:alpha-endpoint" };
+  const BETA = { _id: "p_b", name: "Beta", modelId: "gemma4:e2b-mlx", providerClass: "native-mlx", fallbackProfileRefs: [] };
+  const GAMMA = { _id: "p_c", name: "Gamma", modelId: "qwen4", providerClass: "openai-spec", fallbackProfileRefs: [] };
+  const DELTA = { _id: "p_d", name: "Delta", modelId: "qwen3:small", providerClass: "native-mlx", fallbackProfileRefs: [] };
+  const control = renderToString(React.createElement(FallbackSetControl, {
+    candidates: [BETA, GAMMA, DELTA], rows: ["p_c", "p_b"], busy: false,
+    onAdd: () => {}, onRemove: () => {}, onMove: () => {},
+  }));
+  // The control names itself and renders the stored walk order as
+  // {name · model · provider class} rows, positional.
+  assert.match(control, /Backup models \(fallback set\)/);
+  assert.match(control, /1\. Gamma · qwen4 · OpenAI-spec endpoint/);
+  assert.match(control, /2\. Beta · gemma4:e2b-mlx · Native on-device \(MLX\)/);
+  assert.ok(control.indexOf("1. Gamma") < control.indexOf("2. Beta"), "the rows render in the stored order — the walk's order is the rows' order");
+  // Explicit order control on every row: per-row remove plus up/down.
+  assert.match(control, /aria-label="Move Gamma up"/);
+  assert.match(control, /aria-label="Move Beta down"/);
+  assert.match(control, /aria-label="Move Gamma down"/);
+  assert.match(control, /aria-label="Move Beta up"/);
+  assert.match(control, /Remove/);
+  // The add rides a select dropdown, never a typed field: profiles are
+  // picked, never typed, and already-chosen candidates are not re-offered.
+  assert.match(control, /aria-label="Add a backup model to the fallback set"/);
+  // The profile the set belongs to never renders anywhere in its own control:
+  // the caller filters with fallbackCandidates (self excluded), so the rows
+  // and the add options alike never offer it.
+  const selfHtml = renderToString(React.createElement(FallbackSetControl, {
+    candidates: fallbackCandidates([ALPHA, BETA, GAMMA], "p_a"), rows: ["p_c"], busy: false,
+    onAdd: () => {}, onRemove: () => {}, onMove: () => {},
+  }));
+  assert.ok(!selfHtml.includes("Alpha"), "a set never names its own profile — self excluded from rows and options alike");
+  // Privacy sweep on the fallback rows: names/ids/classes only — never the
+  // endpoint reference, a host string, a DID, or a token.
+  for (const needle of ["engine:", "http", "did:", "token", "Bearer"]) {
+    assert.ok(!selfHtml.includes(needle), `${needle} never rides the fallback rows`);
+  }
+  // Nothing chosen yet: the honest zero names the degraded state it implies
+  // and says when nothing can be added.
+  const empty = renderToString(React.createElement(FallbackSetControl, {
+    candidates: [], rows: [], busy: false, onAdd: () => {}, onRemove: () => {}, onMove: () => {},
+  }));
+  assert.match(empty, /No backups configured — with none, an outage lands the honest degraded state\./);
+  assert.match(empty, /No other profiles are defined yet — define one to add it as a backup\./);
+  // Source-level control law: no typed model field and no endpoint picker —
+  // candidates are picked from the profile store of record.
+  const controlSource = agentSource.slice(
+    agentSource.indexOf("export function FallbackSetControl"),
+    agentSource.indexOf("export function FallbackSetDialog"),
+  );
+  assert.doesNotMatch(controlSource, /TextField/, "candidates are picked, never typed");
+  assert.doesNotMatch(controlSource, /endpointRef|serviceAddress|credential/, "no endpoint picker — entries resolve their provider hub-side");
+});
+
+test("PORCH-281 screen ac: the define flow and the per-profile editor carry the control; the refusal renders verbatim, fail closed", () => {
+  // The define dialog carries the control on BOTH definition flows (pick and
+  // advanced) beside the capability declarations — one shared ordered state.
+  assert.match(agentSource, /export function CreateProfileDialog\(\{ open, busy, error, onClose, onSubmit, loadDiscovery, confirmDiscoveryEndpoint, profiles = \[\] \}\)/,
+    "the define dialog takes the admin profile list of record as its candidate source");
+  assert.match(agentSource, /const fallbackOptions = useMemo\(\(\) => fallbackCandidates\(profiles, null\), \[profiles\]\)/);
+  assert.equal((agentSource.match(/<FallbackSetControl/g) || []).length, 3,
+    "the control renders on the pick flow, the advanced flow, and the per-profile editor");
+  // The ordered rows ride both define payloads unchanged.
+  assert.match(agentSource, /capabilitySource: pick\.capabilitySource, fallbackProfileRefs: fallbackRows \}\)\)/,
+    "the picked-candidate define payload carries the ordered rows");
+  assert.match(agentSource, /submit\(event, \{ \.\.\.draft, fallbackProfileRefs: fallbackRows \}\)/,
+    "the advanced define payload carries the ordered rows");
+  // The per-profile editor: opened from the row's "Fallback set" affordance,
+  // pre-filled from the profile's stored set, saved through the wire.
+  assert.match(agentSource, /Fallback set\s*<\/Button>/, "every profile row renders the edit affordance");
+  assert.match(agentSource, /export function ProfilesAdmin\(\{ profiles, error, busy, deleteError, onAvailability, onVision, onOpenCreate, onDelete, onFallback \}\)/);
+  assert.match(agentSource, /onFallback=\{onFallback\}/, "the profiles card passes the affordance to its rows");
+  assert.match(agentSource, /if \(open\) setRows\(Array\.isArray\(profile\?\.fallbackProfileRefs\) \? profile\.fallbackProfileRefs : \[\]\)/,
+    "the editor pre-fills from the profile's stored ordered set");
+  assert.match(agentSource, /onSave=\{\(refs\) => saveFallbackSet\(fallbackTarget, refs\)\}/);
+  assert.match(agentSource, /await actions\.setProfileFallback\(profile\._id, refs\)/,
+    "the editor's save rides the fallback-set write of record");
+  assert.match(agentSource, /await reloadAdmin\(\);\s*return true;/,
+    "a clean save refreshes the list so the candidates (and the stored row state) stay current");
+  // The refusal renders verbatim in place and a refused save keeps the
+  // editor open — fail closed, nothing invented client-side.
+  const dialogSource = agentSource.slice(agentSource.indexOf("export function FallbackSetDialog"), agentSource.indexOf("/** PORCH-164: one endpoint row"));
+  assert.match(dialogSource, /\{error && <Alert severity="warning" sx=\{\{ m: 2, mt: 0 \}\}>\{error\}<\/Alert>\}/,
+    "the hub's refusal renders verbatim inside the editor");
+  assert.match(dialogSource, /const ok = await onSave\(fallbackSetPayload\(rows\)\);\s*if \(ok\) onClose\(\);/,
+    "a refused save never closes the editor — the refusal renders until it is resolved");
+  assert.doesNotMatch(agentSource, /cannot name itself|would create a fallback loop|appears more than once/,
+    "refusal text is the hub's — the client pins no stand-in refusal copy");
+  assert.match(agentSource, /const \[fallbackTarget, setFallbackTarget\] = useState\(null\)/);
+  assert.match(agentSource, /setFallbackError\(""\); setFallbackTarget\(profile\)/,
+    "opening a profile's editor clears any prior refusal");
 });

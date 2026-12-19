@@ -631,6 +631,10 @@ export function assembleAgentModule(store, options = {}) {
       providers,
       provenance,
       profiles,
+      // PORCH-281: the fallback walk's per-entry enforcement seam — the
+      // acting member's parental narrowing is the only gate; availability
+      // never gates an admin-configured fallback fire.
+      evaluateEntry: (input) => resolution.evaluateFallbackEntry(input),
       agentTypeFor,
       log,
       now,

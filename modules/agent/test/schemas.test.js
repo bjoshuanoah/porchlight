@@ -20,6 +20,15 @@ test("the InferenceProfile schema carries TS 2's schema of record", () => {
   assert.equal(schema.properties.memberSelectable.type, "boolean", "memberSelectable: true|false (the availability gate; admin-flippable, audited)");
   assert.deepEqual(schema.properties.safetyFields.type, "object", "safetyFields (build-defined)");
   assert.deepEqual(
+    schema.properties.fallbackProfileRefs,
+    { type: "array", items: { type: "string" } },
+    "fallbackProfileRefs (PORCH-281): the ordered fallback set of record — an up/down ordered array of InferenceProfile _id references (entries may mix provider classes), write-validated: candidates exist on the hub, no self-reference, no cross-profile cycle, no duplicate entry",
+  );
+  assert.ok(
+    !/fallbackProfileRef(?!s)/.test(JSON.stringify(agentModels)),
+    "the legacy single-ref safetyFields.fallbackProfileRef machinery is retired (PORCH-281) — the schema note never names it",
+  );
+  assert.deepEqual(
     schema.properties.capabilitySource.enum,
     ["discovered", "hand"],
     "capabilitySource (PORCH-251): the define-time declarations record where they came from — the probe's learning or the hand path",

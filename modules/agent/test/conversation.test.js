@@ -72,7 +72,7 @@ async function setupHub({ providers, withAgent = true, fallback = false } = {}) 
   const profile = await mod.profileService.define({ actorDid: ADMIN, isAdmin: true, name: "Family GLM", providerClass: "local-server", modelId: "glm-5.3", endpointRef: "endpoint_secret_ref" });
   if (fallback) {
     const fallbackProfile = await mod.profileService.define({ actorDid: ADMIN, isAdmin: true, name: "Native Gemma", providerClass: "native-mlx", modelId: "gemma4:mlx" });
-    await mod.profileService.profiles.updateOne({ _id: profile._id }, { $set: { safetyFields: { fallbackProfileRef: fallbackProfile._id } } });
+    await mod.profileService.profiles.updateOne({ _id: profile._id }, { $set: { fallbackProfileRefs: [fallbackProfile._id] } });
   }
   await mod.assignmentService.assign({ actorDid: ADMIN, isAdmin: true, target: { agentType: "household-member" }, profileId: profile._id });
   if (withAgent) {
@@ -314,7 +314,7 @@ test("ac-3: a fallback ride names the fallback profile's NAME in the model view 
   const primary = await mod.profileService.define({ actorDid: ADMIN, isAdmin: true, name: "Family GLM", providerClass: "local-server", modelId: "glm-5.3", endpointRef: "endpoint_secret_ref" });
   const fallbackProfile = await mod.profileService.define({ actorDid: ADMIN, isAdmin: true, name: "Native Gemma", providerClass: "native-mlx", modelId: "gemma4:mlx" });
   await mod.assignmentService.assign({ actorDid: ADMIN, isAdmin: true, target: { agentType: "household-member" }, profileId: primary._id });
-  await mod.profileService.profiles.updateOne({ _id: primary._id }, { $set: { safetyFields: { fallbackProfileRef: fallbackProfile._id } } });
+  await mod.profileService.profiles.updateOne({ _id: primary._id }, { $set: { fallbackProfileRefs: [fallbackProfile._id] } });
   await mod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
 
   const surface = await mod.conversationService.surface(MEMBER);

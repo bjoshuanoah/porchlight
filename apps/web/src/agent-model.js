@@ -68,10 +68,12 @@ export function learnedCapabilities(candidate, modelId) {
 
 /** A picked candidate yields the define payload: provider class and model
  * from the discovered list, endpoint REFERENCE from the confirmed endpoint
- * (never the address), the availability default, and the declaration
+ * (never the address), the availability default, the declaration
  * provenance — "discovered" when the define flow pre-filled from the probe's
- * learning, "hand" otherwise (never guessed). */
-export function candidatePayload({ name, candidate, modelId, memberSelectable = true, endpointRef, visionInput = false, capabilitySource = "hand" }) {
+ * learning, "hand" otherwise (never guessed) — and PORCH-281's ordered
+ * fallback set (profile references, never a typed model id or an endpoint
+ * reference). */
+export function candidatePayload({ name, candidate, modelId, memberSelectable = true, endpointRef, visionInput = false, capabilitySource = "hand", fallbackProfileRefs = [] }) {
   return {
     name,
     providerClass: candidate?.providerClass ?? "",
@@ -80,6 +82,7 @@ export function candidatePayload({ name, candidate, modelId, memberSelectable = 
     memberSelectable,
     visionInput: Boolean(visionInput),
     capabilitySource: capabilitySource === "discovered" ? "discovered" : "hand",
+    fallbackProfileRefs: fallbackSetPayload(fallbackProfileRefs),
   };
 }
 
@@ -209,6 +212,57 @@ export function narrowingPayload(profiles, picks) {
   const allowed = new Set((Array.isArray(profiles) ? profiles : []).map((p) => String(p?.profileId)));
   const picked = new Set((Array.isArray(picks) ? picks : []).map(String));
   return (Array.isArray(profiles) ? profiles : []).map((p) => String(p?.profileId)).filter((id) => allowed.has(id) && picked.has(id));
+}
+
+/* ---- PORCH-281: the ordered fallback set (backup models) ----------------- */
+
+/**
+ * The fallback-set control's candidate list: the admin profile list of
+ * record minus the profile the set belongs to (a set never names its own
+ * profile — self excluded; a define flow without a stored profile id
+ * excludes nothing). Presentation only: the hub validates every write.
+ */
+export function fallbackCandidates(profiles, selfId = null) {
+  return (Array.isArray(profiles) ? profiles : [])
+    .filter((profile) => Boolean(profile?._id) && profile._id !== selfId);
+}
+
+/**
+ * The payload helper: the ordered control rows shape exactly as the wire
+ * carries them — an ordered array of InferenceProfile references (ids).
+ * Never a typed model id, never an endpoint reference: each entry resolves
+ * its own provider/endpoint hub-side. Rows ride strings as-is; profile
+ * objects reduce to their id; blank entries fall out (wire shaping, never
+ * validation — duplicates and cycles refuse hub-side).
+ */
+export function fallbackSetPayload(rows) {
+  return (Array.isArray(rows) ? rows : [])
+    .map((row) => (typeof row === "string" ? row : String(row?._id ?? row?.profileId ?? "")))
+    .filter(Boolean);
+}
+
+/**
+ * One reorder on the ordered rows: the ref moves one place in the given
+ * direction, boundaries hold. Pure control mechanics — never validation.
+ */
+export function moveFallbackRow(rows, ref, delta) {
+  const list = Array.isArray(rows) ? rows : [];
+  const index = list.indexOf(ref);
+  const target = index + delta;
+  if (index === -1 || target < 0 || target >= list.length) return list;
+  const next = [...list];
+  next.splice(index, 1);
+  next.splice(target, 0, ref);
+  return next;
+}
+
+/**
+ * The ordered row's honest label: name · model · provider class. Privacy
+ * law: names/ids/classes only — never an endpoint, never a host, never a
+ * token (each entry's provider resolves hub-side).
+ */
+export function fallbackRowLabel(profile) {
+  return `${profile?.name ?? "Unknown backup"} · ${String(profile?.modelId ?? "")} · ${providerClassLabel(profile?.providerClass)}`;
 }
 
 /* ---- PORCH-164: LLM Settings endpoint management ------------------------- */

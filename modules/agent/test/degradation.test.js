@@ -1,8 +1,8 @@
 // PORCH-148 ac-5: never-silent degradation — when the assigned profile's
 // provider cannot answer, the state is NAMED: the failure is recorded on the
 // provenance trail, the session and admin surfaces carry it, and no model
-// fallback happens beyond an explicitly configured, rendered fallback
-// (safetyFields.fallbackProfileRef).
+// fallback happens beyond the primary profile's own declared fallback set
+// (fallbackProfileRefs — the ordered walk of record, PORCH-281).
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -31,7 +31,7 @@ async function setup({ fallback = false } = {}) {
       providerClass: "native-mlx",
       modelId: "gemma4:e2b-mlx",
     });
-    await mod.profileService.profiles.updateOne({ _id: primary._id }, { $set: { safetyFields: { fallbackProfileRef: fallbackProfile._id } } });
+    await mod.profileService.profiles.updateOne({ _id: primary._id }, { $set: { fallbackProfileRefs: [fallbackProfile._id] } });
   }
   const runtime = new AgentRuntime({
     inference: mod.createProfileInference({
@@ -116,16 +116,17 @@ test("an explicitly configured, rendered fallback rides when the primary is down
   assert.equal(view.fallback.profileName, "Kids MLX");
 });
 
-test("a failed or self-referential fallback preference never silently degrades the answer", async () => {
+test("a fallback set entry whose profile record is gone never silently degrades the answer — the walk names it", async () => {
   const { mod, runtime } = await setup({ fallback: true });
-  // Point the fallback at a profile that does not exist → no fallback ride.
+  // Plant a set entry that does not exist → no fallback ride.
   const resolved = await mod.resolutionService.resolve({ memberId: "did:porch:alice", agentType: "household-member" });
-  await mod.profileService.profiles.updateOne({ _id: resolved.profile._id }, { $set: { safetyFields: { fallbackProfileRef: "iprofile_missing" } } });
+  await mod.profileService.profiles.updateOne({ _id: resolved.profile._id }, { $set: { fallbackProfileRefs: ["iprofile_missing"] } });
   await assert.rejects(
     () => runtime.agentFor("did:porch:alice").runTurn({ text: "hi" }),
     (error) => {
       assert.equal(error.code, "E_PROVIDER_DEGRADED");
-      assert.match(error.message, /configured fallback profile does not exist/);
+      assert.match(error.message, /The fallback walk tried every configured backup and none could answer/);
+      assert.match(error.message, /The fallback profile does not exist/);
       return true;
     },
   );
