@@ -23,7 +23,7 @@
  */
 import { fail } from "./errors.js";
 import { requireAdmin } from "./profiles.service.js";
-import { ingestWorkspaceZip, MACHINERY_CLASSES, FILE_EXCLUSION_CLASSES } from "./workspace-ingestion.js";
+import { ingestWorkspaceZip, MACHINERY_CLASSES, FILE_EXCLUSION_CLASSES, isMachineryTopicName } from "./workspace-ingestion.js";
 import {
   composeAgentPersonaMapping,
   composeUserProfileMapping,
@@ -32,6 +32,14 @@ import {
   machineryClassifyPrompt,
   parseMachineryVerdicts,
   MACHINERY_TEXT_CLASS_LIMIT,
+} from "./migration-composition.js";
+import {
+  topicAnalysisRead,
+  topicSegmentPrompt,
+  parseTopicSegments,
+  dateTopicSegments,
+  TOPIC_SEGMENT_ENTRY_LIMIT,
+  TOPIC_SEGMENT_CHAR_LIMIT,
 } from "./migration-composition.js";
 import { PROFILE_ABOUT_KEY } from "./agents.service.js";
 import { MemoryStream, TopicsStore, KeysetStore, SessionsStore, createMemberStores, normalizeSoul, SESSION_DEFAULT } from "@porchlight/agent-runtime";
@@ -63,6 +71,8 @@ const SESSION_FLAG_KEYS = new Set(["subject", "reason"]);
 const FILE_EXCLUSION_KEYS = new Set(Object.keys(FILE_EXCLUSION_CLASSES));
 /** The machinery-classification pass's bounded batch shape (per inference call). */
 const MACHINERY_BATCH = 4;
+/** PORCH-276: the topic-name screen of record (the consolidation-prompt class beside the shared machinery-vocabulary class). */
+const topicNameMachinery = isMachineryTopicName;
 const ENTRY_ROLES = new Set(["user", "agent", "tool"]);
 const MEMORY_KEYS = new Set(["entries"]);
 const ENTRY_KEYS = new Set(["role", "text", "topic", "at", "tool", "session"]);
@@ -738,6 +748,10 @@ export class MigrationService {
     let machineryRows = [];
     let uncertainRows = [];
     let classificationNote = null;
+    // PORCH-276: the topic analysis's own ledger rows and accounting — the
+    // detail build reads them after the landing (null when no session
+    // needed the pass).
+    let landedAnalysis = null;
     /** PORCH-249: the composition conversion's before-images and its landed record — the conversion halves' own rollback input. */
     let compositionBefore = null;
     /** PORCH-249: the conversion's landing state — the mid-failure rollback restores from it. */
@@ -772,6 +786,14 @@ export class MigrationService {
       // the landing runs, through its own stages.
       reportedPhase = "analyze-and-land";
       this.#stageReport(actorDid, { memberId: shape.memberId, phase: "analyze-and-land", state: "started" });
+      // PORCH-276 (the topic and drift analysis of record): the shape-aware
+      // pass over the CLEANED landed history — the exclusion already ran at
+      // the ingestion head (the ruled composition order: exclusion first;
+      // analysis and naming run over what remains). Content-derived topics
+      // derive where the member's assigned profile serves; every analysis
+      // failure resolves through the ruled shape-aware order and lands
+      // ledger-recorded (never silent, never a blob).
+      landedAnalysis = await this.#analyzeLandedTopics(shape);
       // Topics are landed before entries, then receive the imported title and
       // summary so the first member open is organized, not an undifferentiated blob.
       const topicByName = new Map(shape.topics.map((topic) => [topic.name, topic]));
@@ -1042,6 +1064,11 @@ export class MigrationService {
       ...(machineryRows ?? []).map((row) => ({ subject: row.subject, reason: row.reason, disposition: "by-design", verdict: "inference" })),
       ...(uncertainRows ?? []).map((row) => ({ subject: row.subject, reason: row.reason, verdict: "uncertain" })),
       ...(classificationNote ? [classificationNote] : []),
+      // PORCH-276: the topic analysis's own ledger rows — every path the
+      // composition walked per session (segmented, the direct date split,
+      // the one clarified retry, the date fallback end-state), each with
+      // its failure class and the affected session (never silent).
+      ...(landedAnalysis?.ledger ?? []),
     ];
     const detail = {
       landing: {
@@ -1085,6 +1112,11 @@ export class MigrationService {
           machineryInference: machineryRows.length,
           uncertain: uncertainRows.length,
         },
+        // PORCH-276: the topic analysis's own accounting — the paths the
+        // composition walked across the landed sessions (the honest zero
+        // rides when the pass ran and the composition carried the source's
+        // own organization; null when no session needed the pass).
+        analysis: landedAnalysis?.analysis ?? null,
       },
       ...(ledger.length ? { flags: ledger } : {}),
     };
@@ -1425,7 +1457,22 @@ export class MigrationService {
     const rows = shape.importantInfo ?? [];
     if (!rows.length || !stores?.facts) return; // the honest zero: no memory material, no invented placeholders
     for (const row of rows) {
-      const existing = await stores.facts.get(`fact:${row.label}`);
+      // The facts key of record: the entry's own label. A label carrying
+      // the store's namespace-hostile characters ("/", "..") lands under a
+      // sanitized key (the character class the store's own isolation law
+      // refuses) — the entry never drops, the value rides verbatim, and
+      // the substitution ledger-records (never silent).
+      const hostile = /\/|\.\./.test(row.label);
+      const factKey = hostile ? row.label.replace(/\.{2,}/g, "…").replace(/[/]/g, "·").replace(/\s+/g, " ").trim() : row.label;
+      if (hostile) {
+        composed.flags.push({
+          file: `important info: ${row.label}`,
+          subject: row.label,
+          protection: "member-words",
+          reason: `their old agent's memory entry “${row.label}” carries path-like characters their important-info labels keep out — the entry landed verbatim under the key “${factKey}”`,
+        });
+      }
+      const existing = await stores.facts.get(`fact:${factKey}`);
       if (existing && typeof existing === "object" && typeof existing.value === "string" && existing.value.trim()) {
         composed.flags.push({
           file: `important info: ${row.label}`,
@@ -1438,9 +1485,9 @@ export class MigrationService {
       // PORCH-268: the entry's attribution of record — the migration is
       // never projected as an agent write. Retry idempotence is a fresh
       // object with the same words, so the attribution never churns.
-      const fact = { key: row.label, value: row.value, at: this.now(), addedBy: "migration" };
-      await stores.facts.set(`fact:${row.label}`, fact);
-      composed.importantInfo.push({ label: row.label, value: row.value });
+      const fact = { key: factKey, value: row.value, at: this.now(), addedBy: "migration" };
+      await stores.facts.set(`fact:${factKey}`, fact);
+      composed.importantInfo.push({ label: factKey, value: row.value });
     }
     if (composed.importantInfo.length) composed.importantInfoDone = true;
   }
@@ -1630,7 +1677,214 @@ export class MigrationService {
   }
 
   /**
-   * PORCH-249 (ac-4): the conversion's migration-attributed audit row —
+   * PORCH-276 (the topic and drift analysis at migration, Brian, Dec 18,
+   * 2026): the shape-aware pass over the cleaned landed history — the
+   * exclusion already ran at the ingestion head, so the analysis and
+   * naming run over what remains (the ruled composition order). A session
+   * whose source carried two or more machinery-clean topic names rides
+   * UNCHANGED — it is already organized (the analysis-success law: its
+   * content-derived topics keep exactly what they were). Every other
+   * session splits through the segment pass riding the member's ASSIGNED
+   * profile over the ONE profile-routed inference seam (zero new
+   * credentials; the same posture as the machinery pass and the persona
+   * pass). Every analysis failure resolves through the ruled shape-aware
+   * order: a multi-day conversation splits via date directly (the 30-turn
+   * law spends no LLM retry); a one-date conversation receives exactly
+   * ONE clarified retry (instructions stating what a topic is and what
+   * the pass must produce) before the date-driven fallback end-state (a
+   * date-range group with a date title — ordered and readable, never a
+   * blob, machinery text and a placeholder naming or titling nothing).
+   * The ledger records every path walked with its failure class and the
+   * affected session (never silent).
+   *
+   * @param {object} shape the validated artifact; `shape.topics` and the
+   *   analyzed sessions' entry topic names are updated in place
+   * @returns {Promise<{ ledger: object[], analysis: object | null }>}
+   */
+  async #analyzeLandedTopics(shape) {
+    const sessionRows = Array.isArray(shape.sessions) ? shape.sessions : [];
+    const labelOf = (id) => {
+      const row = sessionRows.find((candidate) => candidate?.id === id);
+      const label = typeof row?.label === "string" && row.label.trim() && !topicNameMachinery(row.label) ? row.label.trim() : null;
+      return label || id;
+    };
+    const groups = new Map();
+    for (const entry of shape.entries) {
+      const id = typeof entry.session === "string" && entry.session ? entry.session : (sessionRows[0]?.id ?? "default");
+      if (!groups.has(id)) groups.set(id, []);
+      groups.get(id).push(entry);
+    }
+    const carried = [];
+    const analyze = [];
+    const carriedNames = new Set();
+    for (const [id, entries] of groups) {
+      const clean = new Set(entries.map((entry) => entry.topic).filter((name) => !topicNameMachinery(name)));
+      if (clean.size >= 2) {
+        carried.push({ id, entries, rawNames: [...new Set(entries.map((entry) => entry.topic))] });
+        for (const entry of entries) carriedNames.add(String(entry.topic ?? "").toLowerCase());
+      } else {
+        analyze.push({ id, entries, rawNames: [...new Set(entries.map((entry) => entry.topic))] });
+      }
+    }
+    if (!analyze.length) return { ledger: [], analysis: null };
+    // The pass's bounded accounting of record plus the ledger rows.
+    const analysis = { sessions: analyze.length, segmented: 0, directSplit: 0, dateFallback: 0, unavailable: 0, oversized: 0 };
+    const ledger = [];
+    const derivedRows = [];
+    // Name collisions never merge topics: every derived and carried name
+    // enters one registry, same-named rows suffix (the artifact's
+    // topicPlan merges by name — the suffix keeps the groups distinct).
+    const supersededNames = new Set();
+    for (const session of analyze) for (const raw of session.rawNames) supersededNames.add(String(raw ?? "").toLowerCase());
+    const usedNames = new Set(
+      shape.topics
+        .map((row) => String(row?.name ?? ""))
+        .filter((name) => name && (!supersededNames.has(name.toLowerCase()) || carriedNames.has(name.toLowerCase())))
+        .map((name) => name.toLowerCase()),
+    );
+    const uniqueName = (base) => {
+      const clean = String(base ?? "").replace(/\s+/g, " ").trim().slice(0, 80) || "their conversation";
+      let name = clean;
+      for (let n = 2; usedNames.has(name.toLowerCase()); n += 1) name = `${clean} (${n})`;
+      usedNames.add(name.toLowerCase());
+      return name;
+    };
+    // One resolution of the seam and the member's assigned profile, shared
+    // by every session's pass (unavailable → the fallback of record runs
+    // per session with the reason, never silence).
+    const seam = this.inference ? this.inference() : null;
+    const resolver = this.resolution ? (typeof this.resolution === "function" ? this.resolution : this.resolution.resolve?.bind(this.resolution)) : null;
+    let resolution = null;
+    if (seam && typeof seam.complete === "function" && typeof resolver === "function") {
+      try {
+        resolution = await resolver({ memberId: shape.memberId, agentType: "household-member" });
+      } catch {
+        resolution = null;
+      }
+    }
+    const unavailableReason = !seam || typeof seam.complete !== "function" || typeof resolver !== "function" || !resolution || resolution.state !== "resolved"
+      ? (!resolution || resolution.state !== "resolved"
+        ? `no model profile was assigned to this member (${resolution?.state ?? "unresolvable"})`
+        : "the hub's inference seam is not wired")
+      : null;
+
+    /** Landed derived or date topics for one session: unique rows, the entries remapped by segment range, drift boundaries at every split. */
+    const landSegments = (session, segments, kind) => {
+      const nameByRange = [];
+      for (const [index, segment] of segments.entries()) {
+        const name = uniqueName(segment.title);
+        derivedRows.push({
+          name,
+          createdAt: session.entries[segment.start]?.at ?? session.entries[0]?.at,
+          title: segment.title,
+          summary: segment.summary,
+          ...(index > 0 ? { driftBoundaries: 1 } : {}),
+        });
+        nameByRange.push([segment.start, segment.end, name]);
+      }
+      for (const [index, entry] of session.entries.entries()) {
+        const match = nameByRange.find(([start, end]) => index >= start && index <= end) ?? nameByRange[nameByRange.length - 1];
+        if (match) entry.topic = match[2];
+      }
+      if (kind === "derived") analysis.segmented += 1;
+    };
+
+    for (const session of analyze) {
+      const subject = labelOf(session.id);
+      const turns = session.entries.length;
+      const multiDay = new Set(session.entries.map((entry) => String(entry.at ?? "").slice(0, 10))).size > 1;
+      const landDates = (failureClass, reason, path) => {
+        const segments = dateTopicSegments(session.entries);
+        if (segments.length) landSegments(session, segments, "dates");
+        if (path === "direct-split") analysis.directSplit += 1;
+        else analysis.dateFallback += 1;
+        ledger.push({ subject, reason, class: failureClass, path, disposition: "by-design", turns });
+      };
+      if (unavailableReason) {
+        analysis.unavailable += 1;
+        landDates(
+          "analysis-unavailable",
+          `their conversation was not re-organized by the topic pass — ${unavailableReason}; the date-driven fallback kept it organized (never a blob) instead`,
+          multiDay ? "direct-split" : "date-fallback",
+        );
+        continue;
+      }
+      const read = topicAnalysisRead(session.entries);
+      if (!read) {
+        analysis.oversized += 1;
+        landDates(
+          "oversized-history",
+          `their conversation was too large for the topic pass (over ${TOPIC_SEGMENT_ENTRY_LIMIT} turns or ${TOPIC_SEGMENT_CHAR_LIMIT} characters) — the date-driven fallback organized it (never a blob) instead`,
+          multiDay ? "direct-split" : "date-fallback",
+        );
+        continue;
+      }
+      let segments = [];
+      let firstError = null;
+      try {
+        const response = await seam.complete({
+          memberId: shape.memberId,
+          sessionId: null,
+          messages: [{ role: "user", content: topicSegmentPrompt(read) }],
+        });
+        segments = parseTopicSegments(response?.text, session.entries.length, topicNameMachinery);
+      } catch (error) {
+        firstError = String(error?.message ?? error);
+      }
+      if (segments.length) {
+        landSegments(session, segments, "derived");
+        ledger.push({ subject, reason: "their conversation's topics were derived from its own words", class: "topics-derived", path: "segmented", disposition: "by-design", turns });
+        continue;
+      }
+      const failureClass = firstError ? "inference-error" : "no-topics-derived";
+      const failureNote = firstError
+        ? `the topic pass could not ride the member's assigned profile (${firstError})`
+        : "the topic pass derived no usable topics from the conversation";
+      if (multiDay) {
+        landDates(failureClass, `${failureNote} — their conversation spans multiple days, so it split via date directly (the ruling spends no retry on that shape)`, "direct-split");
+        continue;
+      }
+      // The one-date shape: exactly ONE clarified retry before the fallback.
+      let retry = [];
+      let retryError = null;
+      try {
+        const response = await seam.complete({
+          memberId: shape.memberId,
+          sessionId: null,
+          messages: [{ role: "user", content: topicSegmentPrompt(read, { clarified: true }) }],
+        });
+        retry = parseTopicSegments(response?.text, session.entries.length, topicNameMachinery);
+      } catch (error) {
+        retryError = String(error?.message ?? error);
+      }
+      if (retry.length) {
+        landSegments(session, retry, "derived");
+        ledger.push({ subject, reason: `${failureNote}; the one clarified retry derived their topics from the conversation's own words`, class: failureClass, path: "clarified-retry", disposition: "by-design", turns });
+        continue;
+      }
+      const retryNote = retryError ? `the clarified retry could not ride the member's assigned profile (${retryError})` : "the one clarified retry derived nothing usable";
+      landDates(
+        failureClass,
+        `${failureNote}; ${retryNote}, so their conversation lands as its own date-range group — ordered and readable, never a blob`,
+        "date-fallback",
+      );
+    }
+    // Original topic rows superseded by the pass (their names rode only
+    // the re-organized sessions) never land; every other original row
+    // (the carried names — including names the analyzed sessions shared —
+    // and the entry-free topics) stands unchanged.
+    shape.topics = [
+      ...shape.topics.filter((row) => {
+        const name = String(row?.name ?? "").toLowerCase();
+        return !supersededNames.has(name) || carriedNames.has(name);
+      }),
+      ...derivedRows,
+    ];
+    return { ledger, analysis };
+  }
+
+  /**
+   * PORCH-249 (ac-4): the conversion's migration-attributed audit row — the
    * resolved display names beside the ids (the identity plane's
    * member-name seam; an unreachable seam carries nulls, never a raw DID
    * rendered as a name).

@@ -540,8 +540,13 @@ export function parseMemoryDocument(text) {
 			// label rides the leading words, the value the remainder —
 			// verbatim material paired with its own label, never doubled.
 			const bulletLabel = bulletText.match(/^\**([^*\n:]{1,60}?)\**\s*:\s*(.+)$/);
-			const text = bulletLabel ? bulletLabel[2].trim() : bulletText;
-			const labelSource = bulletLabel ? bulletLabel[1] : bulletText;
+			// A bold-headed bullet ("- **Label** (anything): the rest…")
+			// carries its label from the bold head alone — the head is the
+			// fact's own naming; the remainder rides verbatim as the value.
+			// (The Pepper workspace's real memory bullets carry this shape.)
+			const boldHead = !bulletLabel ? bulletText.match(/^\*\*([^*\n]{1,80}?)\*\*\s*([\s\S]*)$/) : null;
+			const text = bulletLabel ? bulletLabel[2].trim() : (boldHead ? (boldHead[2].trim() || boldHead[1].trim()) : bulletText);
+			const labelSource = bulletLabel ? bulletLabel[1] : (boldHead ? boldHead[1] : bulletText);
 			const label = unique(derivedLabel(labelSource) ?? heading ?? "Memory notes");
 			entries.push({ label, value: text });
 			continue;
@@ -869,4 +874,213 @@ function crontabRowsOf(text) {
 		rows.push({ cron: schedule, prompt: instruction, ...(tz ? { tz } : {}) });
 	}
 	return rows;
+}
+
+// ── PORCH-276 (the topic and drift analysis at migration, Brian,
+// Dec 18, 2026: "migrated history never lands unorganized" + the
+// fallback-order ruling: "if conversation is over 30 turns and it's over
+// multiple days, and no topics are derived via LLM, split via date" /
+// "If all in one date, try the LLM again clarifying what to do"). The
+// segment pass's bounded read, prompt, verdict parser, and the
+// date-driven fallback. Pure like everything above: no stores, no audit,
+// no inference calls — the migration service composes the pass through
+// the ONE profile-routed inference seam and resolves every failure
+// through the ruled shape-aware order.
+
+/** The shape-aware pass's bounded read: a session above either cap rides the "oversized" fallback class directly (the Dec 18 ruling names "too large" a fallback case). */
+export const TOPIC_SEGMENT_ENTRY_LIMIT = 200;
+export const TOPIC_SEGMENT_CHAR_LIMIT = 60000;
+/** The per-entry excerpt bound the pass reads (the machinery pass's bounded read, mirrored). */
+export const TOPIC_INPUT_EXCERPT_LIMIT = 240;
+/** The landed topic title and summary bounds (the runtime's summary clamp, mirrored so the artifact carries the stored shape). */
+export const TOPIC_TITLE_LIMIT = 80;
+export const TOPIC_SUMMARY_LIMIT = 400;
+
+const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/** The plain family-language date of record (UTC, from the entries' own timestamps) — "October 12, 2026"; null when the timestamp parses to nothing. */
+export function plainDateOf(iso) {
+	const date = new Date(iso);
+	if (Number.isNaN(date.getTime())) return null;
+	return `${MONTH_NAMES[date.getUTCMonth()]} ${date.getUTCDate()}, ${date.getUTCFullYear()}`;
+}
+
+/** The day key of record (UTC) — "2026-10-12"; null when the timestamp parses to nothing. */
+function utcDayOf(iso) {
+	const date = new Date(iso);
+	if (Number.isNaN(date.getTime())) return null;
+	return date.toISOString().slice(0, 10);
+}
+
+/**
+ * The date-range group title of record: one active day names that day
+ * ("October 12, 2026"); adjacent active days in one month group as one
+ * range ("October 12–14, 2026"); a range crossing months names both ends
+ * ("October 12 – November 3, 2026"). Titles derive from dates only —
+ * never from machinery text, never "new conversation".
+ */
+export function plainDateRangeOf(fromIso, toIso) {
+	const from = new Date(fromIso);
+	const to = new Date(toIso);
+	if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) return null;
+	const fromDay = `${MONTH_NAMES[from.getUTCMonth()]} ${from.getUTCDate()}`;
+	const toDay = `${MONTH_NAMES[to.getUTCMonth()]} ${to.getUTCDate()}`;
+	const fromYear = from.getUTCFullYear();
+	const toYear = to.getUTCFullYear();
+	if (fromYear !== toYear) return `${fromDay}, ${fromYear} – ${toDay}, ${toYear}`;
+	if (from.getUTCMonth() !== to.getUTCMonth()) return `${fromDay} – ${toDay}, ${toYear}`;
+	if (from.getUTCDate() === to.getUTCDate()) return `${fromDay}, ${toYear}`;
+	return `${fromDay}–${to.getUTCDate()}, ${toYear}`;
+}
+
+/**
+ * The shape-aware pass's bounded read: one row per entry (index, role,
+ * UTC date, excerpt). Returns null when the session is oversized —
+ * either cap exceeded ("too large" is the Dec 18 fallback class; the
+ * pass never reads a dump).
+ */
+export function topicAnalysisRead(entries, { entryLimit = TOPIC_SEGMENT_ENTRY_LIMIT, charLimit = TOPIC_SEGMENT_CHAR_LIMIT, excerptLimit = TOPIC_INPUT_EXCERPT_LIMIT } = {}) {
+	const list = Array.isArray(entries) ? entries : [];
+	let chars = 0;
+	for (const entry of list) chars += String(entry?.text ?? "").length;
+	if (list.length > entryLimit || chars > charLimit) return null;
+	return list.map((entry, index) => ({
+		index,
+		role: entry?.role ?? "user",
+		date: utcDayOf(entry?.at) ?? "",
+		text: String(entry?.text ?? "").replace(/\s+/g, " ").trim().slice(0, excerptLimit),
+	}));
+}
+
+/**
+ * The segment pass's prompt of record for one session's bounded read.
+ * The clarified variant (the fallback-order ruling's one retry) states
+ * what a topic is and what the pass must produce.
+ * @param {Array<{index: number, role: string, date: string, text: string}>} rows
+ * @param {{ clarified?: boolean }} [options]
+ * @returns {string}
+ */
+export function topicSegmentPrompt(rows, { clarified = false } = {}) {
+	const roster = (Array.isArray(rows) ? rows : [])
+		.map((row) => `${row.index}. [${row.date}] ${row.role}: ${row.text}`)
+		.join("\n");
+	const clarifiedBlock = clarified
+		? "\nA TOPIC is a stretch of the conversation about one distinct subject — planter care, a birthday, a troubleshooting problem — not a mechanical slice and not the whole conversation unless it truly covers one subject. The pass MUST produce at least one such topic segment. When the conversation covers one subject throughout, produce that one segment and name it from its subject — never a placeholder like \"general\" or \"new conversation\" or the conversation's date."
+		: "";
+	return [
+		"You organize a family member's migrated conversation history into topics. Below is one conversation; every numbered line is one entry.",
+		"",
+		roster,
+		"",
+		"Produce JSON ONLY — a JSON array of topic segments, each {\"start\", \"end\", \"title\", \"summary\"}:",
+		"- \"start\" and \"end\" are the numbered entries, zero-based and inclusive; segments list in order, contiguous, together covering every entry; a segment carries at least one entry.",
+		`- "title": plain family language naming that stretch's own subject, at most ${TOPIC_TITLE_LIMIT} characters, derived from what was actually said.`,
+		`- "summary": one to three sentences, at most ${TOPIC_SUMMARY_LIMIT} characters, summarizing what was said in that stretch.`,
+		"- Never invent what was not said, and never use the conversation's date as a title when its content names one.",
+		clarifiedBlock,
+	];
+}
+
+/**
+ * The segment pass's verdict parser: pulls the JSON segment rows out of
+ * the response, screens each title through the caller's machinery screen
+ * (machinery text never names or titles a topic), then repairs the
+ * surviving rows into a contiguous, order-preserving, full-coverage
+ * segmentation (an uncovered head folds into the first segment, an
+ * uncovered tail into the last; same-titled adjacent rows merge).
+ * Returns [] when nothing usable was derived.
+ * @param {unknown} text the inference response
+ * @param {number} entryCount the session's entry count
+ * @param {((candidate: string) => boolean) | null} [screen]
+ * @returns {Array<{start: number, end: number, title: string, summary: string}>}
+ */
+export function parseTopicSegments(text, entryCount, screen = null) {
+	const count = Math.max(0, Math.floor(Number(entryCount) || 0));
+	if (!count || typeof text !== "string") return [];
+	const open = text.indexOf("[");
+	const close = text.lastIndexOf("]");
+	if (open === -1 || close <= open) return [];
+	let rows;
+	try {
+		rows = JSON.parse(text.slice(open, close + 1));
+	} catch {
+		return [];
+	}
+	if (!Array.isArray(rows)) return [];
+	const candidates = [];
+	for (const row of rows) {
+		if (!row || typeof row !== "object" || Array.isArray(row)) continue;
+		const start = Number(row.start);
+		const end = Number(row.end);
+		if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start) continue;
+		const title = String(row.title ?? "").replace(/\s+/g, " ").trim().slice(0, TOPIC_TITLE_LIMIT);
+		if (!title) continue;
+		if (screen && screen(title)) continue;
+		candidates.push({ start, end, title, summary: String(row.summary ?? "").replace(/\s+/g, " ").trim().slice(0, TOPIC_SUMMARY_LIMIT) });
+	}
+	if (!candidates.length) return [];
+	candidates.sort((a, b) => a.start - b.start || a.end - b.end);
+	const segments = [];
+	let cursor = 0;
+	for (const row of candidates) {
+		if (row.end < cursor) continue;
+		// An uncovered head folds into the first segment; a covered prefix
+		// clamps forward from the cursor.
+		const start = segments.length === 0 ? 0 : Math.max(row.start, cursor);
+		const end = Math.min(row.end, count - 1);
+		if (end < start) continue;
+		const last = segments[segments.length - 1];
+		if (last && last.title.toLowerCase() === row.title.toLowerCase()) {
+			last.end = Math.max(last.end, end);
+		} else {
+			segments.push({ start, end, title: row.title, summary: row.summary });
+		}
+		cursor = segments[segments.length - 1].end + 1;
+		if (cursor >= count) break;
+	}
+	if (!segments.length) return [];
+	if (cursor < count) segments[segments.length - 1].end = count - 1;
+	return segments;
+}
+
+/**
+ * The date-driven fallback of record (Brian, Dec 18, 2026: "we should
+ * fall back to date driven topics"): entries group into date ranges —
+ * each run of consecutive active days is one topic — with plain date
+ * titles and date-derived summaries, ordered and readable. Never a blob,
+ * never machinery text, never "new conversation".
+ * @param {Array<{at: string}>} entries
+ * @returns {Array<{start: number, end: number, title: string, summary: string}>}
+ */
+export function dateTopicSegments(entries) {
+	const list = Array.isArray(entries) ? entries : [];
+	const groups = [];
+	for (const [index, entry] of list.entries()) {
+		const day = utcDayOf(entry?.at);
+		if (!day) continue;
+		const last = groups[groups.length - 1];
+		const lastDay = last ? utcDayOf(list[last.end]?.at) : null;
+		const previousDay = toDayKey(dayMs(day) - 86_400_000);
+		if (last && (lastDay === day || lastDay === previousDay)) last.end = index;
+		else groups.push({ start: index, end: index });
+	}
+	return groups.map((group) => {
+		const from = list[group.start]?.at ?? "";
+		const to = list[group.end]?.at ?? "";
+		const title = plainDateRangeOf(from, to) ?? plainDateOf(from) ?? "their conversation";
+		const span = group.end - group.start + 1;
+		const multiDay = utcDayOf(from) !== utcDayOf(to);
+		const summary = `${span} ${span === 1 ? "message" : "messages"} ${multiDay ? "from" : "on"} ${title}`;
+		return { ...group, title, summary };
+	});
+}
+
+/** The day key's epoch-day ms. */
+function dayMs(day) {
+	return new Date(`${day}T00:00:00.000Z`).getTime();
+}
+
+/** The day key of an epoch-day ms. */
+function toDayKey(ms) {
+	return new Date(ms).toISOString().slice(0, 10);
 }
