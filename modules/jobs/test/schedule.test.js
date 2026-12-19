@@ -162,18 +162,28 @@ test("ac-1: the delay timer form — exactly one of at / delayMs, a positive who
 	assert.equal(over?.field, "schedule.delayMs");
 });
 
-test("ac-1/ac-4: the delay timer's readback rides duration style and the spec carries no local anchor", () => {
+test("ac-1/ac-4: the delay timer's readback derives from the materialized moment of record", () => {
 	const spec = assertScheduleSpec({ class: "once", delayMs: 120_000 });
-	// The ruled duration-style readback of record — never a fabricated
-	// clock time ("set a timer for 2 minutes" → "Fires in ~2 minutes").
-	assert.equal(describeSchedule(spec), "Fires in ~2 minutes");
-	assert.equal(describeSchedule(assertScheduleSpec({ class: "once", delayMs: 45_000 })), "Fires in ~45 seconds");
-	assert.equal(describeSchedule(assertScheduleSpec({ class: "once", delayMs: 10_800_000 })), "Fires in ~3 hours");
-	assert.equal(describeSchedule(assertScheduleSpec({ class: "once", delayMs: 7 * 86_400_000 })), "Fires in ~7 days");
-	// The timer's face is hour-free: the readback is identical in every
-	// zone (timezone-independent) and at every pinned "now".
-	assert.equal(describeSchedule(spec, { timezone: CHICAGO, now: NOW }), "Fires in ~2 minutes");
-	assert.equal(describeSchedule(spec, { timezone: "Pacific/Kiritimati", now: NOW + 86_400_000 }), "Fires in ~2 minutes");
+	// PORCH-261: the pending timer's face is the time still to run,
+	// derived from the STORED materialized moment (write + delay), never
+	// the spec alone — the readback recomputes live from the row's stamp.
+	const materialized = "2026-12-15T18:02:00.000Z";
+	assert.equal(describeSchedule(spec, { timezone: CHICAGO, now: NOW, nextRunAt: materialized }), "Fires in ~2 minutes");
+	assert.equal(describeSchedule(spec, { timezone: "Pacific/Kiritimati", now: NOW + 86_400_000, nextRunAt: new Date(NOW + 86_400_000 + 120_000).toISOString() }), "Fires in ~2 minutes");
+	assert.equal(describeSchedule(spec, { timezone: CHICAGO, now: NOW + 55_000, nextRunAt: materialized }), "Fires in ~1 minute", "the pending read recomputes the remainder from the stored moment");
+	assert.equal(describeSchedule(assertScheduleSpec({ class: "once", delayMs: 45_000 }), { now: NOW, nextRunAt: new Date(NOW + 45_000).toISOString() }), "Fires in ~45 seconds");
+	assert.equal(describeSchedule(assertScheduleSpec({ class: "once", delayMs: 10_800_000 }), { now: NOW, nextRunAt: new Date(NOW + 10_800_000).toISOString() }), "Fires in ~3 hours");
+	assert.equal(describeSchedule(assertScheduleSpec({ class: "once", delayMs: 7 * 86_400_000 }), { now: NOW, nextRunAt: new Date(NOW + 7 * 86_400_000).toISOString() }), "Fires in ~7 days");
+	// The moment already past reads ITSELF — never a frozen future
+	// countdown after the moment has passed (the bug of record: the
+	// probe timer kept rendering "in ~5 minutes" past its fire).
+	assert.equal(describeSchedule(spec, { timezone: CHICAGO, now: NOW + 180_000, nextRunAt: materialized }), "Today at 12:02 PM");
+	assert.equal(describeSchedule(spec, { timezone: CHICAGO, now: new Date("2027-01-05T18:00:00.000Z").getTime(), nextRunAt: materialized }), "Dec 15, 2026 at 12:02 PM");
+	// A row with no materialized moment left (consumed or skipped
+	// forward) reads its spec plainly and statelessly — never a "Fires
+	// in" phrasing with nothing pending.
+	assert.equal(describeSchedule(spec), "One-time timer ~2 minutes");
+	assert.equal(describeSchedule(assertScheduleSpec({ class: "once", delayMs: 45_000 })), "One-time timer ~45 seconds");
 	// The spec alone carries NO anchor: the write seam materializes
 	// nextRunAt = write moment + delay; recomputing from the spec alone
 	// yields nothing (a recovery that consumed it would re-anchor).

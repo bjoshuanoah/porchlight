@@ -280,32 +280,53 @@ export function assertScheduleSpec(spec, { timezone = null, after = null } = {})
 }
 
 /**
+ * One absolute instant's moment copy in the job's zone ("Today at 2:38
+ * PM"; "Dec 20 at ..." / "Jan 5, 2027 at ..." for the other days).
+ */
+function momentCopy(instant, tz, now) {
+	const [year, month, day] = localYMD(instant, tz);
+	const [thisYear, thisMonth, thisDay] = localYMD(now, tz);
+	const when = new Intl.DateTimeFormat("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit", hour12: true })
+		.format(new Date(instant));
+	if (year === thisYear && month === thisMonth && day === thisDay) return `Today at ${when}`;
+	return year === thisYear
+		? `${MONTH_NAMES[month - 1]} ${day} at ${when}`
+		: `${MONTH_NAMES[month - 1]} ${day}, ${year} at ${when}`;
+}
+
+/**
  * The plain-language readback of record, computed from the structured
  * spec (never a stored copy of the member's words). One string per
  * class; the ordinal rule's canonical readback is the hub's own phrasing
  * of record ("The fourth Sunday of each month at 23:00"); "Daily at
  * 3:00 PM" and "Today at 2:38 PM" ride the 12-hour clock.
  */
-export function describeSchedule(spec, { timezone = null, now = Date.now() } = {}) {
+export function describeSchedule(spec, { timezone = null, now = Date.now(), nextRunAt = null } = {}) {
 	if (!spec || typeof spec !== "object") return null;
 	const tz = timezone ?? "UTC";
 	if (spec.class === "once") {
 		// The delay timer rides duration style (PORCH-217): "Fires in
 		// ~2 minutes" — never a fabricated clock time (the write's
 		// materialized nextRunAt is the absolute moment of record, the
-		// spec's face stays the member's own duration).
+		// spec's face stays the member's own duration). PORCH-261: that
+		// face derives from the STORED materialized moment, never the
+		// spec alone — a pending timer reads the time still to run
+		// (recomputed live from the stored nextRunAt), a moment already
+		// past reads itself (never a frozen future countdown), and a row
+		// with no materialized moment left (consumed or skipped forward)
+		// reads its spec plainly and statelessly.
 		const delayMs = spec.delayMs;
-		if (Number.isInteger(delayMs) && delayMs > 0) return `Fires in ${durationCopy(delayMs)}`;
+		if (Number.isInteger(delayMs) && delayMs > 0) {
+			const materialized = typeof nextRunAt === "string" && nextRunAt ? new Date(nextRunAt).getTime() : NaN;
+			if (Number.isFinite(materialized)) {
+				if (materialized > now) return `Fires in ${durationCopy(materialized - now)}`;
+				return momentCopy(materialized, tz, now);
+			}
+			return `One-time timer ${durationCopy(delayMs)}`;
+		}
 		const instant = wallClockToInstant(spec.at, tz);
 		if (!Number.isFinite(instant)) return null;
-		const [year, month, day] = localYMD(instant, tz);
-		const [thisYear, thisMonth, thisDay] = localYMD(now, tz);
-		const when = new Intl.DateTimeFormat("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit", hour12: true })
-			.format(new Date(instant));
-		if (year === thisYear && month === thisMonth && day === thisDay) return `Today at ${when}`;
-		return year === thisYear
-			? `${MONTH_NAMES[month - 1]} ${day} at ${when}`
-			: `${MONTH_NAMES[month - 1]} ${day}, ${year} at ${when}`;
+		return momentCopy(instant, tz, now);
 	}
 	if (spec.class === "interval") {
 		const hours = Number(spec.hours);
