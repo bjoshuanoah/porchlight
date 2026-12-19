@@ -50,7 +50,10 @@ function pageLimit(limit) {
  * reset landed gray, then re-rendered remembered from its own retire/
  * un-retire trail, leaving the member cycling teal ↔ red forever).
  */
-function topicProjection(topicRow, record) {
+// PORCH-284: the projection is shared verbatim — the entries page's
+// session topic index renders the same row shape as the memory view's
+// topics read (one projection path, never a second one).
+export function topicProjection(topicRow, record) {
   const deprecated = Boolean(topicRow.deprecated);
   return {
     id: topicRow.id, // PORCH-235: the topic's id of record — the deep-link addressability identity (the same id the entries route validates)

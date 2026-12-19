@@ -2064,6 +2064,18 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
         // it (never an invented identifier in the address bar).
         const record = (Array.isArray(topics) ? topics : []).find((row) => row?.topic === topicName) ?? null;
         setTopicFocus(record?.id ? { id: record.id, name: topicName } : null);
+        // PORCH-284: a pick of a topic outside the pane's loaded window
+        // loads that topic's messages on demand — the topic-scoped entries
+        // read of record (the PORCH-235 scoped landing) navigates the pane
+        // to the chosen topic's reading position, and a pointer that does
+        // not resolve falls through to the plain read (never a blank
+        // pane). The load state is the pane's own rendering state only:
+        // no topic record and no store write rides a selection. A pick
+        // inside the loaded window keeps the scroll anchor, and a
+        // record-less topic (no id of record yet) keeps it too.
+        const alreadyLoaded = (Array.isArray(conversation?.entries) ? conversation.entries : [])
+          .some((row) => row?.entry?.topic === topicName);
+        if (!alreadyLoaded && record?.id && selectedIdRef.current) scopeInto(selectedIdRef.current, record.id);
       }}
       topicFocus={topicFocus}
       onExit={() => navigate?.("/timeline")}

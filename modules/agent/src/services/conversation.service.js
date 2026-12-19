@@ -51,6 +51,7 @@ import { AgentRuntime, SESSION_DEFAULT, WAKE_TRIGGER_KIND, triggerEnvelopeNote }
 import { isMachineryTitle } from "@porchlight/shared/title-hygiene";
 import { fail } from "./errors.js";
 import { agentProjection } from "./agents.service.js";
+import { topicProjection } from "./memory.service.js";
 import { CONTEXT_BACKBONE_CAP, clipBlockCopy } from "./context-budget.service.js";
 import { BACKBONE_TOOL_NAMES } from "../tools/backbone-tools.js";
 import { MAX_TURN_MEDIA_ITEMS, postReferencesOf, turnMediaRowsOf, visionNotesOf, IMAGE_MEMORY_NOTES_LAW } from "./vision.js";
@@ -1079,6 +1080,34 @@ export class ConversationService {
     const record = await this.#runtime.agentFor(did).sessions.get(sessionId);
     const entity = this.#runtime.agentFor(did);
     let entries = await entity.memory.bySession(sessionId);
+    // PORCH-284: the session's COMPLETE topic index rides every entries
+    // read — the selector's read path of record is the one store's full
+    // topic set for this session, never bounded by the served messages
+    // window (the pane's loaded window is its own rendering state). Built
+    // from the full session stream before any windowing or slicing, in the
+    // stream's first-appearance order; rows ride the shared memory
+    // projection (id of record, title, curation state) exactly as the
+    // memory view's topics read renders them. Read-only: nothing in the
+    // store is reorganized or rewritten by this index.
+    const [topicRows, curation] = await Promise.all([
+      entity.topics.list(),
+      entity.memory.curationState(),
+    ]);
+    const indexNames = [];
+    entries.forEach((entry) => {
+      const name = entry?.topic;
+      if (typeof name === "string" && name && !indexNames.includes(name)) indexNames.push(name);
+    });
+    const topicRowByName = new Map(topicRows.map((row) => [row.name, row]));
+    // Every session entry's topic has a store row (the runtime's ensure
+    // precedes its append), so the map resolves; an unresolvable name
+    // renders nowhere rather than inventing a row.
+    const topicIndex = indexNames
+      .filter((name) => topicRowByName.has(name))
+      .map((name) => {
+        const row = topicRowByName.get(name);
+        return topicProjection(row, curation.get(row.name) ?? null);
+      });
     // PORCH-235: the topic pointer's resolution and session-consistency
     // check, resolved fresh against the one store on every read.
     let scopedTopicName = null;
@@ -1111,6 +1140,9 @@ export class ConversationService {
       session: sessionProjection(record),
       entries: window,
       hasMore: windowStart > 0,
+      // PORCH-284: the complete session topic index — every topic of the
+      // session, regardless of the served window.
+      topics: topicIndex,
       ...(scopedTopicName ? { topic: scopedTopicName } : {}),
     };
   }

@@ -1152,6 +1152,54 @@ test("PORCH-235 ac-1 ac-2: the deep link's pointers resolve from the one store �
   assert.equal(plain.entries.length, 3, "the plain read serves the session's full current window");
 });
 
+// ─── PORCH-284: the entries read carries the session's COMPLETE topic index ───
+
+test("PORCH-284: every entries read carries the session's complete topic index — every topic of the session regardless of the served window, read-only", async () => {
+  const { mod } = await setupHub();
+  const shed = (await mod.conversationService.createConversation(MEMBER)).conversation.id;
+  const backend = mod.conversationService.backend;
+  await seedEntries(backend, MEMBER, [
+    ["user", "We are repainting the shed this weekend", "weekend", shed],
+    ["agent", "Sage green by Saturday.", "weekend", shed],
+    ["user", "the boiler is knocking", "boiler", shed],
+    ["agent", "I will take a look at the boiler.", "boiler", shed],
+    ["user", "and the shed door sticks", "weekend", shed],
+    ["user", "the gutters are clogged", "gutters", shed],
+    ["agent", "Gutters on the list.", "gutters", shed],
+  ]);
+  const weekendTopic = await topicIdOf(backend, MEMBER, "weekend");
+  const boilerTopic = await topicIdOf(backend, MEMBER, "boiler");
+  const guttersTopic = await topicIdOf(backend, MEMBER, "gutters");
+  assert.ok(weekendTopic && boilerTopic && guttersTopic, "each session topic holds its store record and id of record");
+  const storeSnapshot = async () => {
+    const stores = createMemberStores({ memberId: MEMBER, backend, refuse: () => {} });
+    const topics = new TopicsStore({ store: stores.topics });
+    return JSON.stringify(await topics.list());
+  };
+  const before = await storeSnapshot();
+
+  // The window bounded to two rows reaches only the newest topic — the
+  // index still names all three (the selector's read path is never
+  // bounded by the served window).
+  const narrow = await mod.conversationService.conversationEntries(MEMBER, shed, { limit: 2 });
+  assert.equal(narrow.entries.length, 2, "the served window stays its bounded size");
+  assert.ok(narrow.entries.every((entry) => entry.topic === "gutters"), "the narrow window reaches one topic only");
+  assert.deepEqual(narrow.topics.map((row) => row.topic), ["weekend", "boiler", "gutters"], "the index carries EVERY topic of the session in stream order");
+  assert.deepEqual(narrow.topics.map((row) => row.id), [weekendTopic, boilerTopic, guttersTopic], "each index row carries the topic's id of record");
+  assert.ok(narrow.topics.every((row) => row.remembered === false && row.deprecated === false), "uncurated rows render their default curation state");
+
+  // The scoped landing carries the same complete index: the window ends
+  // at the topic's reading position while the selector still lists all.
+  const scoped = await mod.conversationService.conversationEntries(MEMBER, shed, { limit: 2, topic: weekendTopic });
+  assert.equal(scoped.topic, "weekend", "the scoped read names its resolved topic");
+  assert.equal(scoped.entries.length, 2, "the scoped window stays its bounded size");
+  assert.deepEqual(scoped.topics.map((row) => row.topic), ["weekend", "boiler", "gutters"], "the scoped landing's index is complete like the plain read's");
+
+  // The index is a read: the topic records ride untouched — the on-demand
+  // load state is pane-rendering state only.
+  assert.equal(await storeSnapshot(), before, "the read never mutates the topic records");
+});
+
 test("PORCH-235 ac-4: the pointer is a pointer — every read renders the store's current state, connection-independent", async () => {
   const { mod } = await setupHub();
   const shed = (await mod.conversationService.createConversation(MEMBER)).conversation.id;
