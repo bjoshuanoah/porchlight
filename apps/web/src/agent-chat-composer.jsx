@@ -20,6 +20,9 @@ import SendOutlined from "@mui/icons-material/SendOutlined";
 import AddCommentOutlined from "@mui/icons-material/AddCommentOutlined";
 import AttachFileOutlined from "@mui/icons-material/AttachFileOutlined";
 import DescriptionOutlined from "@mui/icons-material/DescriptionOutlined";
+// PORCH-280 (pair 15): the context gauge — the 24px donut and the
+// breakdown modal, rendered immediately before the attachments icon.
+import ContextGauge from "./agent-context-gauge.jsx";
 
 /** The quoted-reply chip: the snippet the member is answering, clearable
  * before it ever leaves the composer. */
@@ -61,7 +64,7 @@ function AttachmentChip({ attachment, busy, onClear }) {
   );
 }
 
-export function ChatComposer({ agent, responding = false, sendBusy = false, pendingSteers = [], replyTo = null, attachment = null, intakeBusy = false, intakeError = "", onSend, onStop, onClearReply, onAttach = null, onClearAttachment = null }) {
+export function ChatComposer({ agent, contextSummary = null, responding = false, sendBusy = false, pendingSteers = [], replyTo = null, attachment = null, intakeBusy = false, intakeError = "", onSend, onStop, onClearReply, onAttach = null, onClearAttachment = null }) {
   const [draft, setDraft] = useState("");
 
   const submit = (event) => {
@@ -111,6 +114,14 @@ export function ChatComposer({ agent, responding = false, sendBusy = false, pend
           attached to or beside the composer in any state (source pin:
           data-testid="composer-activity" renders nowhere). */}
       <Stack direction="row" spacing={1} alignItems="center" component="form" onSubmit={submit}>
+        {/* PORCH-280 (pair 15): the context gauge of record — the 24px
+            donut rides the composer chrome IMMEDIATELY BEFORE the
+            attachments icon on both forms (one shared composer render
+            site; one DOM order everywhere). The percentage and band ride
+            the cached last-turn summary; the click opens the breakdown
+            modal (counts and labels only — no prompt content renders in
+            the gauge family, the source pin). */}
+        <ContextGauge summary={contextSummary} />
         {/* The attach affordance: selecting a file POSTs it to the intake
             route (the pane owns the upload); the landed file rides the
             NEXT send as the attachment of record. */}

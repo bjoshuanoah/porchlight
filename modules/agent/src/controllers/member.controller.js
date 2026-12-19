@@ -91,7 +91,7 @@ export class MemberController {
     });
   };
 
-  /** GET /me/agent — the member's agent entity (the member-chosen name top-level surfaces render), or null before it exists. PORCH-211: the profile rides its own /me/profile read; this surface carries the name and creation only. */
+  /** GET /me/agent — the member's agent entity (the member-chosen name top-level surfaces render), or null before it exists. PORCH-211: the profile rides its own /me/profile read; this surface carries the name and creation only. PORCH-280: the most recent settled turn's measurement summary rides it too (counts, labels, shares — the gauge's cached last-turn summary on the member's mid-conversation arrival read). */
   myAgent = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
@@ -102,6 +102,7 @@ export class MemberController {
               agentId: agent._id,
               name: agent.name,
               createdAt: agent.createdAt,
+              contextSummary: agent.contextSummary ?? null,
             }
           : null,
       };
