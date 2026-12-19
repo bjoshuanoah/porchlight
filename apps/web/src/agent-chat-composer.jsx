@@ -11,6 +11,12 @@
 // the composer-attached thinking indicator retired — the pane's one
 // in-flight thinking status is the in-stream agent-state status beside
 // the acting turn; nothing thinking renders here.
+// PORCH-290 (pair 1's composer toolbar of record, Brian live use Dec 19,
+// 2026): while the composer carries text, the attach affordance and the
+// gauge donut ride a toolbar row ABOVE the input; an empty composer keeps
+// the shipped inline composition (gauge immediately before the attach
+// icon in the input row). Render-layer only — the flip is live with the
+// draft, both forms ride the one shared render site.
 import React, { useState } from "react";
 import { Alert, Box, Button, IconButton, Stack, TextField, Typography } from "@mui/material";
 import Close from "@mui/icons-material/Close";
@@ -64,8 +70,16 @@ function AttachmentChip({ attachment, busy, onClear }) {
   );
 }
 
-export function ChatComposer({ agent, contextSummary = null, responding = false, sendBusy = false, pendingSteers = [], replyTo = null, attachment = null, intakeBusy = false, intakeError = "", onSend, onStop, onClearReply, onAttach = null, onClearAttachment = null }) {
-  const [draft, setDraft] = useState("");
+export function ChatComposer({ agent, contextSummary = null, responding = false, sendBusy = false, pendingSteers = [], draft: controlledDraft, onDraftChange, replyTo = null, attachment = null, intakeBusy = false, intakeError = "", onSend, onStop, onClearReply, onAttach = null, onClearAttachment = null }) {
+  const [draftState, setDraft] = useState("");
+  // PORCH-290: the draft rides controlled when the pane (or a test harness)
+  // passes a value; otherwise the composer keeps its own internal draft —
+  // one text source of record for the chrome's live state either way.
+  const draft = controlledDraft !== undefined ? controlledDraft : draftState;
+  const setDraftValue = (value) => {
+    if (onDraftChange) onDraftChange(value);
+    else setDraft(value);
+  };
 
   const submit = (event) => {
     if (event) event.preventDefault();
@@ -83,6 +97,28 @@ export function ChatComposer({ agent, contextSummary = null, responding = false,
       submit();
     }
   };
+
+  // PORCH-290 (pair 1's composer toolbar of record, Brian live use Dec 19,
+  // 2026): while the composer carries text, the attach affordance and the
+  // gauge donut relocate together into a toolbar row ABOVE the input —
+  // donut immediately before the attach affordance (pair 15's adjacency
+  // rides whichever site resolves), no icon beside the input, the input
+  // spans its full available width while typing. An empty composer keeps
+  // the shipped inline composition. The SAME two chrome elements render at
+  // whichever site resolves, so the breakdown modal and the attach
+  // behaviors are identical from both sites — one element, one seam, the
+  // flip is live with the draft. A whitespace-only draft holds the idle
+  // composition (a stray space never flinches the chrome).
+  const toolbarVisible = draft.trim().length > 0;
+  const gaugeChrome = <ContextGauge summary={contextSummary} />;
+  const attachChrome = (
+    <IconButton size="small" component="label" data-testid="workspace-intake"
+      aria-label="Attach a file for your agent" disabled={intakeBusy} sx={{ flexShrink: 0 }}>
+      <AttachFileOutlined fontSize="small" />
+      <input hidden type="file" data-testid="workspace-intake-input"
+        onChange={(event) => { const chosen = event.target.files?.[0]; event.target.value = ""; if (chosen) onAttach?.(chosen); }} />
+    </IconButton>
+  );
 
   return (
     <Box data-testid="chat-composer" sx={{ borderTop: "1px solid", borderColor: "divider", bgcolor: "background.paper", px: { xs: "8px", sm: "12px" }, pt: "4px", pb: "8px" }}>
@@ -113,24 +149,30 @@ export function ChatComposer({ agent, contextSummary = null, responding = false,
           beside the acting turn; no second thinking indicator renders
           attached to or beside the composer in any state (source pin:
           data-testid="composer-activity" renders nowhere). */}
+      {/* PORCH-290 (pair 1's composer toolbar of record): while the
+          composer carries text, the gauge donut + attach affordance ride
+          this toolbar row ABOVE the input; the input row below carries no
+          icon beside the field, so the field spans its full available
+          width while typing. The donut renders immediately before the
+          attach affordance here (pair 15's adjacency inside the toolbar). */}
+      {toolbarVisible && (
+        <Stack data-testid="chat-composer-toolbar" direction="row" spacing={1} alignItems="center" sx={{ mb: "4px" }}>
+          {gaugeChrome}
+          {attachChrome}
+        </Stack>
+      )}
       <Stack direction="row" spacing={1} alignItems="center" component="form" onSubmit={submit}>
         {/* PORCH-280 (pair 15): the context gauge of record — the 24px
             donut rides the composer chrome IMMEDIATELY BEFORE the
-            attachments icon on both forms (one shared composer render
+            attachments icon on both forms while the composer is EMPTY
+            (the shipped inline composition; one shared composer render
             site; one DOM order everywhere). The percentage and band ride
             the cached last-turn summary; the click opens the breakdown
             modal (counts and labels only — no prompt content renders in
-            the gauge family, the source pin). */}
-        <ContextGauge summary={contextSummary} />
-        {/* The attach affordance: selecting a file POSTs it to the intake
-            route (the pane owns the upload); the landed file rides the
-            NEXT send as the attachment of record. */}
-        <IconButton size="small" component="label" data-testid="workspace-intake"
-          aria-label="Attach a file for your agent" disabled={intakeBusy} sx={{ flexShrink: 0 }}>
-          <AttachFileOutlined fontSize="small" />
-          <input hidden type="file" data-testid="workspace-intake-input"
-            onChange={(event) => { const chosen = event.target.files?.[0]; event.target.value = ""; if (chosen) onAttach?.(chosen); }} />
-        </IconButton>
+            the gauge family, the source pin). While the composer carries
+            text, both controls live in the toolbar row above. */}
+        {!toolbarVisible && gaugeChrome}
+        {!toolbarVisible && attachChrome}
         <TextField
           fullWidth
           size="small"
@@ -141,7 +183,7 @@ export function ChatComposer({ agent, contextSummary = null, responding = false,
           aria-label={`Message ${agent?.name ?? "your agent"}`}
           placeholder={`Message ${agent?.name ?? "your agent"}`}
           value={draft}
-          onChange={(event) => setDraft(event.target.value)}
+          onChange={(event) => setDraftValue(event.target.value)}
           onKeyDown={onKeyDown}
         />
         {responding ? (
