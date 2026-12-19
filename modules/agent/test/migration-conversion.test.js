@@ -183,6 +183,7 @@ test("ac-1/ac-2/ac-5: memory converts to verbatim important-info entries and mem
     "nov2026 decision", "replace the porch bulb", "sister's birthday", "temp note about the planter",
   ]);
   assert.equal(facts.find((row) => row.key === "sister's birthday")?.value, "Dec 24", "the entry's own material rides verbatim");
+  assert.ok(facts.every((row) => row.addedBy === "migration"), "every converted entry carries the migration's attribution of record (PORCH-268)");
   assert.equal(landed.counts.importantInfo, 4, "the conversion's count rides");
   assert.deepEqual(landed.detail.landing.importantInfo.labels, [
     "sister's birthday", "nov2026 decision", "temp note about the planter", "replace the porch bulb",

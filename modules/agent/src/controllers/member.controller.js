@@ -23,10 +23,15 @@ export class MemberController {
    *   memory?: import("../services/memory.service.js").MemberMemoryService,
    *     PORCH-173: the member memory service — the honest view and the
    *     member's remember/set-down writes. Always wired by the assembly.
-   *   personality?: import("../services/personality.service.js").MemberPersonalityService,
-   *     PORCH-174: the member personality service — the read of record
-   *     (the plain editor) and the ONE save path (guided confirm + editor).
-   *     Always wired by the assembly.
+  personality?: import("../services/personality.service.js").MemberPersonalityService,
+    PORCH-174: the member personality service — the read of record
+    (the plain editor) and the ONE save path (guided confirm + editor).
+    Always wired by the assembly.
+   *   importantInfo?: import("../services/important-info.service.js").MemberImportantInfoService,
+   *     PORCH-268: the member important-info entries service — the
+   *     settings block's read of record and the ONE member write path
+   *     (edit + member-only removal, audited). Always wired by the
+   *     assembly.
    *   workspace?: import("../services/workspace-member.service.js").MemberWorkspaceService,
    *     PORCH-190: the member workspace vertical — intake, the session
    *     mirror, and member-scoped serving. Always wired by the assembly.
@@ -36,7 +41,7 @@ export class MemberController {
    *   verifySession: (token: string | null) => Promise<{ did: string, deviceId?: string } | null>,
    * }} deps
    */
-  constructor({ profiles, assignments, resolution, provenance, agents, conversations, memory, personality, workspace, projects, verifySession }) {
+  constructor({ profiles, assignments, resolution, provenance, agents, conversations, memory, personality, importantInfo, workspace, projects, verifySession }) {
     this.profiles = profiles;
     this.assignments = assignments;
     this.resolution = resolution;
@@ -48,6 +53,10 @@ export class MemberController {
     // the plain editor's save ride ONE write path (the versioned member
     // instances; latest applies live). Always wired by the assembly.
     this.personality = personality ?? null;
+    // PORCH-268: the member important-info entries service — the settings
+    // block's read + the ONE member write path (removal member-only,
+    // audited). Always wired by the assembly.
+    this.importantInfo = importantInfo ?? null;
     // PORCH-190: the member workspace vertical (intake, mirror, serving).
     this.workspace = workspace ?? null;
     // PORCH-212: the member projects vertical (create, list, membership).
@@ -180,6 +189,23 @@ export class MemberController {
         removedKeys: body.removedKeys,
         via: "settings",
       });
+    });
+  };
+
+  /** GET /me/important-info (PORCH-268, pair 7) — the member agent's important-info entries read of record (the settings block's render beside the profile editors): every entry, label and content, current state only. Member-scoped throughout. */
+  myImportantInfo = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#memberDid(req);
+      return this.importantInfo.view(did);
+    });
+  };
+
+  /** PUT /me/important-info {entries, removedLabels} (PORCH-268, pair 7) — the ONE member write path of record: the settings block's save (edit or new entry per label) and the member's explicit removals ride it. Removal is member-only and lands its audit row; the agent's important-info tool family adds and updates only over its own seam and the migration writes only (no agent or migration path removes an entry), the write applies from the next turn's recomposition, and it never rewrites conversation history or writes a personality version. Member-scoped throughout. */
+  myImportantInfoSave = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#memberDid(req);
+      const body = typeof req.body === "object" && req.body !== null ? req.body : {};
+      return this.importantInfo.save(did, { entries: body.entries, removedLabels: body.removedLabels, via: "member" });
     });
   };
 

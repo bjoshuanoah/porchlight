@@ -59,6 +59,15 @@ export function createAgentRouter({ governance, member }) {
   // retired with the prose shape.
   router.get("/me/profile", member.myProfile);
   router.put("/me/profile", member.myProfileSave);
+
+  // PORCH-268 (pair 7): the important-info entries of record — the
+  // member settings block's read (label + content per entry, beside the
+  // profile editors) and the ONE member write path (the settings save;
+  // removal member-only, audited). The agent's important_info tool
+  // family is unchanged over its own runtime seam; no owner surface
+  // exists on this vertical. Member-scoped throughout.
+  router.get("/me/important-info", member.myImportantInfo);
+  router.put("/me/important-info", member.myImportantInfoSave);
   router.post("/agents", governance.createMemberAgent);
 
   // Inference service discovery (PORCH-162): the scan that powers the

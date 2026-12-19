@@ -1226,6 +1226,14 @@ export class ConversationService {
       // carry from the next one), and the system keys (name, timezone)
       // resolved READ-ONLY from the user's settings of record, live.
       ...(await this.#profileBlock(did)),
+      // PORCH-268 (pair 7): the important-info block composes beside the
+      // identity and profile lines — the member agent's durable-facts
+      // entries ride the standing context full-fidelity (label + value,
+      // nothing summarized away, never a cached copy: the one store is
+      // re-read at turn composition, so the agent's own important_info
+      // write, the member's settings edit, and the member's removal all
+      // carry from the next turn). Nothing recorded → no block.
+      ...(await this.#importantInfoBlock(did)),
       // PORCH-222 (pair 1, the Dec 16 reshape, Brian Dec 16): the
       // project-context block composes beside the identity and profile
       // lines — a conversation belonging to a project carries the
@@ -1867,6 +1875,35 @@ export class ConversationService {
     } catch {
       // An unreachable projects seam never errors a settled turn — the
       // graceful pattern the identity line and household block carry.
+      return [];
+    }
+  }
+
+  /**
+   * PORCH-268 (pair 7): the important-info block of record — the member
+   * agent's durable important-info entries compose full-fidelity into
+   * the turn's context beside the identity and profile lines (label +
+   * value, nothing summarized away, never a cached copy: the one store
+   * is re-read at turn composition, so the agent's own important_info
+   * write, the member's settings edit, and the member's removal all
+   * carry from the next turn). Nothing recorded composes nothing (the
+   * honest zero); an unreachable seam or an agent that exists but has
+   * never stored an entry never errors the settled turn — the graceful
+   * pattern the identity line and household block carry.
+   * @returns {Promise<string[]>}
+   */
+  async #importantInfoBlock(did) {
+    try {
+      const entity = this.#runtime.agentFor(did);
+      const rows = await entity.importantInfo();
+      const entries = rows
+        .filter((row) => typeof row?.key === "string" && row.key.trim() && typeof row?.value === "string" && row.value.trim())
+        .map((row) => `${row.key.trim()}: ${row.value.trim()}`);
+      if (entries.length === 0) return [];
+      return [
+        `Important info you keep about the member and their household — current as of this turn, nothing summarized away: ${entries.join("; ")}. They can see, edit, or remove these entries from your agent settings; their choices stand.`,
+      ];
+    } catch {
       return [];
     }
   }

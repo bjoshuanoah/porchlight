@@ -87,6 +87,22 @@ export function createAgentActions({ active } = {}) {
       }),
     }),
 
+    // PORCH-268 (pair 7): the important-info entries surface — the member
+    // settings block's read (every entry, label and content, beside the
+    // profile editors) and the ONE member write path (the settings save;
+    // removedLabels is the member's explicit removal — member-only and
+    // audited hub-side; the agent's tool family adds and updates only,
+    // so the removal rides only here). The save applies from the agent's
+    // next turn.
+    loadImportantInfo: () => request(connection(), "agent/me/important-info"),
+    saveImportantInfo: ({ entries, removedLabels } = {}) => request(connection(), "agent/me/important-info", {
+      method: "PUT",
+      body: JSON.stringify({
+        entries: (Array.isArray(entries) ? entries : []).map((row) => ({ label: String(row?.label ?? ""), value: String(row?.value ?? "") })),
+        ...(Array.isArray(removedLabels) && removedLabels.length > 0 ? { removedLabels: removedLabels.map((row) => String(row ?? "")) } : {}),
+      }),
+    }),
+
     // PORCH-211 (pair 9, ac-2): the timezone controller of record — the
     // account self view carries the member's timezone of record; the
     // settings save writes it (browser-seeded at first view, member-

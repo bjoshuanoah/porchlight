@@ -212,6 +212,57 @@ export class AgentEntity {
 		return versions.map((row) => ({ ...row, doc: { ...row.doc } }));
 	}
 
+	/**
+	 * PORCH-268: the member's durable important-info facts read (the
+	 * runtime's important-info seam the engine's tool family writes — one
+	 * store, per-member keyed, no parallel copy). Rows return in stable
+	 * order (write time, then key), never the backend's own list order.
+	 * @returns {Promise<Array<{key: string, value: string, at?: string, addedBy?: string, updatedAt?: string}>>}
+	 */
+	async importantInfo() {
+		const rows = (await this.#stores.facts.list("fact:")).map((r) => r.value).filter(
+			(row) => row != null && typeof row === "object" && typeof row.key === "string" && row.key.length > 0,
+		);
+		return rows.sort(
+			(a, b) => String(a.at ?? "").localeCompare(String(b.at ?? "")) || String(a.key).localeCompare(b.key),
+		);
+	}
+
+	/**
+	 * PORCH-268: the member's own write into the important-info facts store
+	 * (a settings edit or a new entry). The row keeps its creation stamp
+	 * (`at` is never rewritten) and records the editor's attribution and
+	 * the edit time. The engine's tool family never calls this — its own
+	 * set/get/list rows are the tool family of record, unchanged.
+	 */
+	async setImportantInfo(key, value, { addedBy = "member", at } = {}) {
+		const normalized = String(key).trim();
+		if (!normalized) throw new Error("setImportantInfo: key required");
+		const existing = await this.#stores.facts.get(`fact:${normalized}`);
+		const stamp = typeof at === "string" && at ? at : new Date().toISOString();
+		const row = {
+			key: normalized,
+			value: String(value),
+			at: existing && typeof existing.at === "string" && existing.at ? existing.at : stamp,
+			addedBy: typeof addedBy === "string" && addedBy ? addedBy : "member",
+			updatedAt: stamp,
+		};
+		await this.#stores.facts.set(`fact:${normalized}`, row);
+		return row;
+	}
+
+	/**
+	 * PORCH-268: the removal half of the member's editor — the ONLY delete
+	 * path the facts store carries. The agent's tool family adds and
+	 * updates only and the migration writes rows only: no other call
+	 * exists anywhere, member-side removal is the store's single delete.
+	 */
+	async removeImportantInfo(key) {
+		const normalized = String(key).trim();
+		if (!normalized) throw new Error("removeImportantInfo: key required");
+		await this.#stores.facts.delete(`fact:${normalized}`);
+	}
+
 	/** @returns {Promise<string>} the rendered SOUL injection of record */
 	async soulInjection() {
 		const doc = (await this.#stores.soul.get("doc")) ?? DEFAULT_SOUL;
