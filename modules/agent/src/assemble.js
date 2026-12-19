@@ -424,6 +424,12 @@ export function assembleAgentModule(store, options = {}) {
     personality: () => memberPersonality,
     resolution,
     inference: () => profileInferenceSeam,
+    // PORCH-267: the crons' conversion rides the ONE shared jobs engine's
+    // own creation path — the same assembled surface the job_schedule tool
+    // rides, never a parallel job store. Absent → the conversion refuses
+    // fail-closed (a one-time import never drops a member's scheduled
+    // work; the wizard's phase failure carries the plain reason).
+    jobs: options.jobs?.engine ?? null,
     // PORCH-264: the import's own live stage reporting — the migration
     // wizard's phase states ride the hub's roster channel registry through
     // this seam (the migrationEmit option; routing key = the ACTOR's did,

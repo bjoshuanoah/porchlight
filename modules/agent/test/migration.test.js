@@ -169,7 +169,7 @@ test("a valid import lands topics, memory, soul, and keyset in the driftless-nat
   assert.deepEqual(result.topics.find((t) => t.name === "science-fair"), { name: "science-fair", entryCount: 0, createdAt: "2026-10-01T10:00:00.000Z" });
   assert.equal(result.entries, 5);
   assert.deepEqual(result.keysetNames, ["home-token"]);
-  assert.deepEqual(result.counts, { topics: 3, entries: 5, soul: 1, keys: 1, personaKeys: 0, profileKeys: 0, skills: 0 });
+  assert.deepEqual(result.counts, { topics: 3, entries: 5, soul: 1, keys: 1, personaKeys: 0, profileKeys: 0, skills: 0, importantInfo: 0, jobs: 0 });
 
   // The landed shape IS the driftless-native shape: the member's own
   // namespace, keyed member:<id>:<scope> — and nothing else exists.
@@ -182,7 +182,7 @@ test("a valid import lands topics, memory, soul, and keyset in the driftless-nat
   const status = await mod.migrationService.statusFor({ actorDid: ADMIN, isAdmin: true, memberId: "memberA" });
   assert.equal(status.state, "imported");
   assert.equal(status.exportId, "exp_memberA_1");
-  assert.deepEqual(status.counts, { topics: 3, entries: 5, soul: 1, keys: 1, personaKeys: 0, profileKeys: 0, skills: 0 });
+  assert.deepEqual(status.counts, { topics: 3, entries: 5, soul: 1, keys: 1, personaKeys: 0, profileKeys: 0, skills: 0, importantInfo: 0, jobs: 0 });
   const rows = await mod.migrationService.list({ actorDid: ADMIN, isAdmin: true });
   assert.equal(rows.total, 1);
   assert.equal(rows.rows[0].state, "imported");

@@ -43,7 +43,12 @@ export const MIGRATION_FORMAT = "porchlight-agent-migration/1";
 /** Source runtimes accepted by the owner workspace ingestion head. */
 export const MIGRATION_SOURCES = ["nanobot-class", "nanobot", "hermes", "openclaw"];
 
-const ARTIFACT_KEYS = new Set(["format", "source", "sourceRuntime", "memberId", "exportId", "exportedAt", "config", "memory", "sessions", "topics", "files", "userDescription", "skills", "skillFlags", "excluded", "sessionFlags", "fileExclusions"]);
+const ARTIFACT_KEYS = new Set(["format", "source", "sourceRuntime", "memberId", "exportId", "exportedAt", "config", "memory", "sessions", "topics", "files", "userDescription", "skills", "skillFlags", "excluded", "sessionFlags", "fileExclusions", "importantInfo", "cronJobs", "cronExclusions", "cronFlags"]);
+/** PORCH-267: the important-info entry row and the cron job row + exclusion/flag keys of record. */
+const IMPORTANT_INFO_KEYS = new Set(["label", "value"]);
+const CRON_JOB_KEYS = new Set(["title", "instructions", "spec", "tz", "kind"]);
+const CRON_EXCLUSION_CLASSES = new Set(["dream", "machinery"]);
+const CRON_EXCLUSION_KEYS = new Set(["subject", "reason", "class"]);
 const DESCRIPTION_KEYS = new Set(["text", "at", "origin"]);
 const USER_DESCRIPTION_MAX = 4000;
 const CONFIG_KEYS = new Set(["soul", "keyset"]);
@@ -374,7 +379,72 @@ export function validateExport(doc) {
     userDescription = { text: ud.text.trim(), ...(ud.at ? { at: ud.at } : {}), ...(ud.origin ? { origin: ud.origin } : {}) };
   }
 
-  return { memberId: doc.memberId, exportId: doc.exportId, source: doc.source, sourceRuntime: doc.sourceRuntime ?? null, exportedAt: doc.exportedAt, soul, keyset, entries, sessions, hasSessions: Array.isArray(doc.sessions), topics, files: doc.files ?? [], skills, skillFlags, excluded, sessionFlags, fileExclusions, userDescription: userDescription ?? (doc.userDescription === undefined ? undefined : null) };
+  // PORCH-267 (the memory→important-info conversion): the memory
+  // material's entries — {label, value} rows of verbatim material;
+  // validated when present (the ingestion head composes them; a
+  // hand-built artifact without them is honest at the zero).
+  const importantInfo = (doc.importantInfo ?? []).map((row, i) => {
+    if (!row || typeof row !== "object" || Array.isArray(row)) {
+      return fail("E_MIGRATION_REJECTED", `importantInfo[${i}] must be an object {label, value}.`);
+    }
+    const bad = Object.keys(row).filter((k) => !IMPORTANT_INFO_KEYS.has(k));
+    if (bad.length) return fail("E_MIGRATION_REJECTED", `Unknown field(s) in importantInfo[${i}]: ${plainKeys(bad)}.`);
+    if (typeof row.label !== "string" || row.label.trim().length === 0 || row.label.trim().length > 60) {
+      return fail("E_MIGRATION_REJECTED", `importantInfo[${i}].label must be a plain-language fact label of at most 60 characters.`);
+    }
+    if (typeof row.value !== "string" || row.value.trim().length === 0) {
+      return fail("E_MIGRATION_REJECTED", `importantInfo[${i}].value must carry the fact's own material.`);
+    }
+    return { label: row.label.trim(), value: row.value };
+  });
+
+  // PORCH-267 (crons → jobs): the member-authored scheduled items, the
+  // dream/machinery exclusions, and the never-guessed flags — validated
+  // when present (absent → the honest zero; the conversion lands nothing).
+  const cronJobs = (doc.cronJobs ?? []).map((row, i) => {
+    if (!row || typeof row !== "object" || Array.isArray(row)) {
+      return fail("E_MIGRATION_REJECTED", `cronJobs[${i}] must be an object {title, instructions, spec, tz, kind}.`);
+    }
+    const bad = Object.keys(row).filter((k) => !CRON_JOB_KEYS.has(k));
+    if (bad.length) return fail("E_MIGRATION_REJECTED", `Unknown field(s) in cronJobs[${i}]: ${plainKeys(bad)}.`);
+    if (typeof row.title !== "string" || row.title.trim().length === 0 || row.title.trim().length > 80) {
+      return fail("E_MIGRATION_REJECTED", `cronJobs[${i}].title must be the job's own title of at most 80 characters.`);
+    }
+    if (typeof row.instructions !== "string" || row.instructions.trim().length === 0) {
+      return fail("E_MIGRATION_REJECTED", `cronJobs[${i}].instructions must carry the job's instruction material verbatim.`);
+    }
+    if (!row.spec || typeof row.spec !== "object" || Array.isArray(row.spec) || typeof row.spec.class !== "string" || row.spec.class.length === 0) {
+      return fail("E_MIGRATION_REJECTED", `cronJobs[${i}].spec must be the structured schedule spec the engine reads (its class naming a recurrence class).`);
+    }
+    return { title: row.title.trim(), instructions: row.instructions, spec: row.spec, tz: row.tz ?? null, kind: row.kind ?? "scheduled" };
+  });
+  const cronExclusions = (doc.cronExclusions ?? []).map((row, i) => {
+    if (!row || typeof row !== "object" || Array.isArray(row)) {
+      return fail("E_MIGRATION_REJECTED", `cronExclusions[${i}] must be an object {subject, reason, class}.`);
+    }
+    const bad = Object.keys(row).filter((k) => !CRON_EXCLUSION_KEYS.has(k));
+    if (bad.length) return fail("E_MIGRATION_REJECTED", `Unknown field(s) in cronExclusions[${i}]: ${plainKeys(bad)}.`);
+    if (typeof row.subject !== "string" || !row.subject.trim() || typeof row.reason !== "string" || !row.reason.trim()) {
+      return fail("E_MIGRATION_REJECTED", `cronExclusions[${i}] must name the scheduled item and the plain-language exclusion reason.`);
+    }
+    if (!CRON_EXCLUSION_CLASSES.has(row.class)) {
+      return fail("E_MIGRATION_REJECTED", `cronExclusions[${i}].class must be one of ${[...CRON_EXCLUSION_CLASSES].join(", ")}.`);
+    }
+    return { subject: row.subject.trim(), reason: row.reason.trim(), class: row.class };
+  });
+  const cronFlags = (doc.cronFlags ?? []).map((flag, i) => {
+    if (!flag || typeof flag !== "object" || Array.isArray(flag)) {
+      return fail("E_MIGRATION_REJECTED", `cronFlags[${i}] must be an object {subject, reason}.`);
+    }
+    const bad = Object.keys(flag).filter((k) => !SESSION_FLAG_KEYS.has(k));
+    if (bad.length) return fail("E_MIGRATION_REJECTED", `Unknown field(s) in cronFlags[${i}]: ${plainKeys(bad)}.`);
+    if (typeof flag.subject !== "string" || !flag.subject.trim() || typeof flag.reason !== "string" || !flag.reason.trim()) {
+      return fail("E_MIGRATION_REJECTED", `cronFlags[${i}] must name the scheduled item and the plain-language reason it did not convert.`);
+    }
+    return { subject: flag.subject.trim(), reason: flag.reason.trim() };
+  });
+
+  return { memberId: doc.memberId, exportId: doc.exportId, source: doc.source, sourceRuntime: doc.sourceRuntime ?? null, exportedAt: doc.exportedAt, soul, keyset, entries, sessions, hasSessions: Array.isArray(doc.sessions), topics, files: doc.files ?? [], skills, skillFlags, excluded, sessionFlags, fileExclusions, importantInfo, cronJobs, cronExclusions, cronFlags, userDescription: userDescription ?? (doc.userDescription === undefined ? undefined : null) };
 }
 
 /**
@@ -447,7 +517,7 @@ export class MigrationService {
    *     import runs exactly as before (no second path, nothing invented).
    * }} deps
    */
-  constructor({ backend, migrations, audit, workspace = null, agents = null, skills = null, personality = null, resolution = null, inference = null, report = null, now = defaultNow }) {
+  constructor({ backend, migrations, audit, workspace = null, agents = null, skills = null, personality = null, resolution = null, inference = null, jobs = null, report = null, now = defaultNow }) {
     this.backend = backend ?? null;
     this.migrations = migrations;
     this.audit = audit;
@@ -457,6 +527,10 @@ export class MigrationService {
     this.personality = typeof personality === "function" ? personality : null;
     this.resolution = resolution ?? null;
     this.inference = typeof inference === "function" ? inference : null;
+    // PORCH-267: the ONE shared jobs engine of record (the @porchlight/jobs
+    // surface's engine) — the crons' converts ride its own creation path,
+    // never a parallel job store, never a parallel write path.
+    this.jobs = jobs ?? null;
     this.report = typeof report === "function" ? report : null;
     this.now = now;
   }
@@ -829,13 +903,13 @@ export class MigrationService {
       // mapping first; the analysis pass rides the member's assigned
       // profile only where prose maps by no structure; honest zeros ride
       // as absent counts and unparseable skill shapes flag on the row.
-      stage = "converting the workspace persona and skills";
+      stage = "converting the workspace persona, skills, memory, and crons";
       compositionBefore = await this.#compositionBefore(shape.memberId, shape.skills ?? []);
       // The conversion writes ITS OWN landing state object (owned here, so
       // a mid-conversion failure still restores every half that landed).
       compositionState = { ...this.#emptyComposition(shape.skillFlags) };
-      composition = await this.#convertComposition(shape, { actorDid, beforeImage: compositionBefore, state: compositionState });
-      await this.#compositionReadBack(shape.memberId, composition, shape.skills ?? []);
+      composition = await this.#convertComposition(shape, { actorDid, beforeImage: compositionBefore, state: compositionState, stores });
+      await this.#compositionReadBack(shape.memberId, composition, shape, stores);
     } catch (error) {
       const rollback = await this.#rollbackTo(shape.memberId, baseline);
       // The wizard's in-phase failure of record (PORCH-264): the phase the
@@ -929,6 +1003,10 @@ export class MigrationService {
         personaKeys: composition.personaKeys.length,
         profileKeys: composition.profileKeys.length,
         skills: composition.skills.length,
+        // PORCH-267: the memory and crons conversions' counts (the honest
+        // zero rides; never silent).
+        importantInfo: composition.importantInfo.length,
+        jobs: composition.jobs.length,
       } : {}),
     };
     // PORCH-258 (the migration view's detail record): document-additive,
@@ -947,7 +1025,15 @@ export class MigrationService {
     // never hub fix work.
     const ledger = [
       ...(shape.sessionFlags ?? []).map((flag) => ({ subject: flag.subject, reason: flag.reason, disposition: "by-design" })),
-      ...(composition?.flags ?? []).map((flag) => ({ subject: flag.file ?? flag.subject ?? null, reason: flag.reason, disposition: "hub-fix" })),
+      // PORCH-267: the crons conversions' ledger rows — the dream-class
+      // and machinery exclusions ride BY-DESIGN (the owner's rulings of
+      // record), the never-guessed schedule shapes ride their own class
+      // (the import never guesses a different recurrence), and a seeded
+      // important-info skip rides its protection class (their own words
+      // stood). Each carries its per-row reason; never silent.
+      ...(composition?.jobExclusions ?? []).map((row) => ({ subject: row.subject, reason: row.reason, disposition: "by-design", class: row.class })),
+      ...(composition?.cronFlags ?? []).map((row) => ({ subject: row.subject, reason: row.reason, disposition: "source-shape" })),
+      ...(composition?.flags ?? []).map((flag) => ({ subject: flag.file ?? flag.subject ?? null, reason: flag.reason, disposition: flag.protection === "member-words" ? "protected" : "hub-fix" })),
       // PORCH-265 (layer 2's ledger rows): the machinery verdict excludes
       // the file pre-write — the flagged-item family, verdict-source named;
       // an uncertain verdict lands FLAGGED (the content-protective lean:
@@ -972,6 +1058,18 @@ export class MigrationService {
           member: (composition?.profileKeys ?? []).map((key) => key),
         },
         skills: composition ? composition.skills.length : 0,
+        // PORCH-267: the conversions of record in the what-landed detail —
+        // the important-info entries (count and labels) and the landed
+        // jobs (count and titles); the honest zero rides as an explicit
+        // zero count, never silence, never an invented placeholder.
+        importantInfo: {
+          count: composition ? composition.importantInfo.length : 0,
+          labels: composition ? composition.importantInfo.map((row) => row.label) : [],
+        },
+        jobs: {
+          count: composition ? composition.jobs.length : 0,
+          titles: composition ? composition.jobs.map((row) => row.title) : [],
+        },
         credentials: 0,
         // PORCH-263: the excluded-machinery counts by class — honest zeros
         // included (never silent), the composition run at the ingestion
@@ -1027,6 +1125,9 @@ export class MigrationService {
         topicsSummarized: detail.landing.topics.summarized,
         entries: counts.entries ?? 0,
         skills: counts.skills ?? 0,
+        // PORCH-267: the wizard's landed counts carry both conversions.
+        importantInfo: counts.importantInfo ?? 0,
+        jobs: counts.jobs ?? 0,
         machinery: { ...detail.landing.machinery },
       },
     });
@@ -1305,6 +1406,90 @@ export class MigrationService {
   }
 
   /**
+   * PORCH-267 (the memory→important-info conversion): the artifact's
+   * important-info entries land into the member agent's facts store —
+   * the runtime's important-info seam, member-visible and member-
+   * manageable (Member Agent Experience pair 7's store of record) —
+   * through the member kv plane the store rides. Seed-into-empty: a fact
+   * key the member already holds is never overwritten (their own words
+   * win); the conversion flags the row instead and lands nothing
+   * half-turned. Every write is verbatim (label → fact key, value →
+   * fact value); no schedule, job, or reminder is ever written from
+   * content — nothing infers intent at migration time. Attribution:
+   * the composition's ONE `member-migration-composed` audit row names
+   * the labels beside the resolved member/agent names (never DIDs
+   * rendered); a retry updates entries in place (the same fact key
+   * writes the same row, never duplicating).
+   */
+  async #convertImportantInfo(shape, composed, stores) {
+    const rows = shape.importantInfo ?? [];
+    if (!rows.length || !stores?.facts) return; // the honest zero: no memory material, no invented placeholders
+    for (const row of rows) {
+      const existing = await stores.facts.get(`fact:${row.label}`);
+      if (existing && typeof existing === "object" && typeof existing.value === "string" && existing.value.trim()) {
+        composed.flags.push({
+          file: `important info: ${row.label}`,
+          subject: row.label,
+          protection: "member-words",
+          reason: `their old agent's memory material carries “${row.label}”, and their important info already holds an entry under that label — their own words stand, and this entry did not overwrite them`,
+        });
+        continue;
+      }
+      const fact = { key: row.label, value: row.value, at: this.now() };
+      await stores.facts.set(`fact:${row.label}`, fact);
+      composed.importantInfo.push({ label: row.label, value: row.value });
+    }
+    if (composed.importantInfo.length) composed.importantInfoDone = true;
+  }
+
+  /**
+   * PORCH-267 (crons → jobs): each member-authored scheduled item lands
+   * ONE job through the ONE shared jobs engine's own creation path
+   * (PORCH-I-014) — the engine resolves the structured spec {tz, spec,
+   * nextRunAt} itself (nextRunAt materializes by the engine's own rules;
+   * nothing fires at landing), audit rows land in the engine's own
+   * family with `via: "migration"` beside the engine's job-created rows,
+   * and the instruction material rides verbatim. The delivery posture is
+   * the engine's own creation defaults; the member tunes the job like
+   * any other. A wired engine whose write refuses (the family gate
+   * switched off) FAILS THE PHASE — the landing rolls back whole, so a
+   * one-time import never silently drops a member's scheduled work;
+   * a retry rides once the family runs again.
+   */
+  async #convertJobs(shape, composed) {
+    const rows = shape.cronJobs ?? [];
+    if (!rows.length) return; // the honest zero: no member-authored crons, no jobs
+    if (!this.jobs || typeof this.jobs.createJob !== "function") {
+      throw new Error("the hub's shared jobs engine is not wired on this hub yet — the workspace's scheduled items cannot convert, and a one-time import never drops them; the migration stopped with nothing landed and can be retried once the jobs family runs");
+    }
+    for (const row of rows) {
+      const recurring = row.spec?.class !== "once";
+      const created = await this.jobs.createJob({
+        ownerId: shape.memberId,
+        title: row.title,
+        instructions: row.instructions,
+        kind: "scheduled",
+        // The reminder form delivers its message at the time; the
+        // recurring form composes fresh work from the instruction (the
+        // engine's own action laws, mirrored from the job_schedule tool).
+        action: recurring
+          ? { type: "agent-check", payload: { instruction: row.instructions } }
+          : { type: "reminder", payload: { message: row.instructions } },
+        schedule: { spec: row.spec, tz: row.tz ?? null },
+        timezone: row.tz ?? null,
+        conversationId: null,
+        // The conversion's provenance of record: the created job's own
+        // audit row names this seam.
+        via: "migration",
+        createdAgentRefs: [shape.memberId],
+      });
+      composed.jobIds.push(created.job._id);
+      composed.jobs.push({ title: row.title, jobId: created.job._id, instructions: row.instructions, schedule: created.job.schedule ?? null });
+      composed.jobsDone = true;
+    }
+  }
+
+  /**
    * PORCH-249 (ac-2): the migration-time analysis pass — where persona
    * prose maps by no structure, the pass drafts the member's user-profile
    * key values through the ONE profile-routed inference seam. It resolves
@@ -1476,6 +1661,16 @@ export class MigrationService {
       profileKeys: [],
       profileRows: [],
       skills: [],
+      // PORCH-267: the memory→important-info and crons→jobs halves — the
+      // landed rows (read-back and rollback inputs), the created job ids,
+      // and the ledger rows the exclusions carry.
+      importantInfo: [],
+      importantInfoDone: false,
+      jobs: [],
+      jobIds: [],
+      jobsDone: false,
+      jobExclusions: [],
+      cronFlags: [],
       inference: "not used",
       flags: [...(skillFlags ?? [])],
     };
@@ -1488,8 +1683,13 @@ export class MigrationService {
    * object is owned by the caller (importOne) so a mid-conversion
    * failure still restores every half that landed.
    */
-  async #convertComposition(shape, { actorDid, beforeImage, state }) {
+  async #convertComposition(shape, { actorDid, beforeImage, state, stores }) {
     const composed = state ?? this.#emptyComposition(shape.skillFlags);
+    // The exclusions ride regardless of the conversion seams: the dream
+    // machinery rulings are ledger facts, never conditional on the agent
+    // entity or the engine's wiring.
+    composed.jobExclusions = [...(shape.cronExclusions ?? [])];
+    composed.cronFlags = [...(shape.cronFlags ?? [])];
     const agent = beforeImage?.agent ?? null;
     if (!agent) {
       composed.flags.push({
@@ -1501,6 +1701,8 @@ export class MigrationService {
     await this.#convertSkills(shape, composed);
     await this.#convertAgentPersona(shape, composed);
     await this.#convertUserPersona(shape, composed);
+    await this.#convertImportantInfo(shape, composed, stores);
+    await this.#convertJobs(shape, composed);
     const names = await this.#resolveNames(shape.memberId, agent);
     await this.audit.record({
       type: "member-migration-composed",
@@ -1515,6 +1717,12 @@ export class MigrationService {
         ...(composed.personaKeys.length ? { personaKeys: composed.personaKeys } : {}),
         ...(composed.profileKeys.length ? { profileKeys: composed.profileKeys } : {}),
         ...(composed.skills.length ? { skills: composed.skills } : {}),
+        ...(composed.importantInfo.length ? { importantInfo: composed.importantInfo.map((row) => row.label) } : {}),
+        ...(composed.importantInfoDone ? { importantInfoConverted: composed.importantInfo.length } : {}),
+        ...(composed.jobs.length ? { jobs: composed.jobs.map((row) => row.title) } : {}),
+        ...(composed.jobsDone ? { jobsConverted: composed.jobs.length } : {}),
+        ...(composed.jobExclusions.length ? { cronExclusions: composed.jobExclusions.map((row) => ({ subject: row.subject, class: row.class })) } : {}),
+        ...(composed.cronFlags.length ? { cronFlags: composed.cronFlags.map((row) => row.subject) } : {}),
         ...(composed.inference !== "not used" ? { inference: composed.inference } : {}),
         ...(composed.flags.length ? { flags: composed.flags } : {}),
       },
@@ -1528,7 +1736,7 @@ export class MigrationService {
    * and library record re-read against the entity of record; a mismatch
    * throws and the whole import rolls back (never half-landed).
    */
-  async #compositionReadBack(memberId, composed, skills) {
+  async #compositionReadBack(memberId, composed, shape, stores) {
     if (this.agents && typeof this.agents.forMember === "function") {
       const agent = await this.agents.forMember(memberId);
       for (const row of composed.personaRows ?? []) {
@@ -1545,10 +1753,32 @@ export class MigrationService {
       }
     }
     if (this.skills) {
-      for (const skill of skills) {
+      for (const skill of shape.skills ?? []) {
         const landed = await this.skills.load({ memberId, name: skill.name });
         if (!landed || landed.status !== "active" || landed.description !== skill.description || landed.whenToUse !== skill.whenToUse || landed.instructions !== skill.instructions) {
           throw new Error(`the converted skill “${skill.name}” did not read back as an active library record`);
+        }
+      }
+    }
+    // PORCH-267: the conversion halves' read-back of record — every
+    // important-info fact re-read verbatim through the facts store; every
+    // landed job re-read through the engine's own owner-scoped read
+    // (title, instructions, and the engine-resolved schedule). A mismatch
+    // throws and the whole import rolls back (never half-landed).
+    if (stores?.facts) {
+      for (const row of composed.importantInfo ?? []) {
+        const landed = await stores.facts.get(`fact:${row.label}`);
+        if (!landed || landed.value !== row.value || landed.key !== row.label) {
+          throw new Error(`the converted important-info entry “${row.label}” did not read back as written`);
+        }
+      }
+    }
+    if (this.jobs && typeof this.jobs.getJob === "function") {
+      for (const job of composed.jobs ?? []) {
+        const read = await this.jobs.getJob({ actorDid: memberId, jobId: job.jobId });
+        const landed = read?.job ?? read;
+        if (!landed || landed.ownerId !== memberId || landed.title !== job.title || landed.instructions !== job.instructions) {
+          throw new Error(`the converted job “${job.title}” did not read back as written`);
         }
       }
     }
@@ -1564,6 +1794,21 @@ export class MigrationService {
    */
   async #rollbackComposition(memberId, before, composition) {
     const rolled = { personalityKeys: false, profileKeys: false, skills: [] };
+    // PORCH-267: the conversion's job half — created jobs remove through
+    // the engine's OWN owner-scoped path (each removal lands the engine's
+    // audited row in its family), so a failed import never leaves a
+    // scheduled job behind.
+    if (composition?.jobs?.length && this.jobs && typeof this.jobs.removeJob === "function") {
+      rolled.jobs = [];
+      for (const job of composition.jobs) {
+        try {
+          await this.jobs.removeJob({ actorDid: memberId, jobId: job.jobId });
+          rolled.jobs.push(job.title);
+        } catch (error) {
+          rolled.jobs.push({ title: job.title, reason: `the job rollback failed: ${String(error?.message ?? error)}` });
+        }
+      }
+    }
     if (this.agents && typeof this.agents.restoreProfileSnapshot === "function" && before.agent) {
       try {
         if (composition?.personaDone || composition?.profileDone) {

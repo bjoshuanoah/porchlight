@@ -22,6 +22,11 @@
  *     skill-shaped file flags with a plain reason, never guessed.
  */
 
+// PORCH-267: the pure schedule helpers of the shared jobs engine of record
+// (its published surface): the spec classes of record and the instant →
+// once-wall-clock conversion the structural cron mapping composes onto.
+import { SPEC_CLASSES, instantToWallClock } from "@porchlight/jobs";
+
 /** The custom key of record the agent persona's unmappable prose lands in (never dropped). */
 export const PERSONA_NOTES_KEY = "Persona notes";
 
@@ -416,4 +421,452 @@ const WHEN_TO_USE_LINE = /^\s*(?:[-*]\s*)?\**\s*when[ -_]?to[ -_]?use\**\s*:\s*(
 function couldNotParse(fileName, detail) {
   const name = fileName ? `“${fileName}” ` : "";
   return `The file ${name}looks like skill material, but ${detail} — it was not converted rather than guessed into a skill.`;
+}
+
+// ── PORCH-267 (Brian, Dec 18, 2026): the memory→important-info conversion
+// and the crons→jobs structural mapping. Pure like everything above: no
+// stores, no audit, no inference calls — the ingestion head composes these
+// outputs into the artifact and the migration service rides the member's
+// own seams (the runtime's important-info facts store and the ONE shared
+// jobs engine's own creation path), so there is no parallel store and no
+// parallel write path anywhere.
+//   memory (Brian: "memory.md has no place... but maybe it should be
+//   stored in the agent's 'important info' settings"): VERBATIM structural
+//   mapping — sections and facts land as entries exactly as written;
+//   the source runtime's bracket tags and the appended consolidation
+//   digest tail never convert (machinery residue); nothing schedules,
+//   jobs, or reminds from content; a memory-free workspace is an honest
+//   zero; unheaded blocks carry their heading or leading line as the
+//   label (the build-resolved label derivation), never dropped.
+//   crons (Brian: "Yup. crons need to move to jobs. but not dream. there
+//   is no 'dream' job on driftless. no need."): one job per member-authored
+//   scheduled item through the engine's own creation path; the nearest
+//   structural spec; source timezone preserved where carried; instruction
+//   material verbatim; the dream class and the runtime's machinery crons
+//   excluded and ledger-recorded, never adopted.
+
+/** The source-runtime bracket tags of record (TS 3's residue list) — stripped from every memory line. */
+const MEMORY_BRACKET_TAG_RE = /\s*\[(?:skip|correction|permanent|durable|ephemeral)\]/gi;
+
+/** The consolidation digest tail's heading class ("Conversation History" machinery log) — everything from it on never converts. */
+const MEMORY_DIGEST_TAIL_RE = /^\s*(?:#{1,6}\s+)?\**\s*conversation[ _-]?history\b/i;
+
+/** The memory-document candidates: the MEMORY.md class under a memory/memories directory at any depth, or a memory-named basename. */
+const MEMORY_DOC_SEGMENT = /^(?:memory|memories)$/i;
+const MEMORY_DOC_BASENAME = /^(?:memory|memories)(?:[-_. ][^/]*)?\.(?:md|markdown|txt)$/i;
+
+/** The member-authored scheduled items' collection keys of record — the source's own cron declarations, never the runtime's trigger-machinery paths. */
+const CRON_ROW_KEYS = ["crons", "cron", "scheduled", "schedules"];
+
+/** The crontab-format text file (classic 5-field lines with the instruction trailing). */
+const CRONTAB_BASENAME = /^crontab(?:[-_. ].*)?$/i;
+
+/** The dream-class cron's name pattern (Brian's "but not dream" ruling). */
+const DREAM_CRON_TITLE_RE = /dream|(?:^|[^a-z])night\s*fantasy/i;
+
+/** The machinery cron's name patterns: the memory-consolidation engine's cron among them (never adopted as hub machinery). */
+const MACHINERY_CRON_TITLE_PATTERNS = [
+	/\bconsolidat(?:e|ion|ing|es)\b/i,
+	/\bmemory\s+(?:consolidation|compaction|digest|tidying|cleanup)\b/i,
+	/\bcompaction\b/i,
+];
+
+/**
+ * One memory document's structural parse into important-info entries:
+ * headings label their body; bullet/numbered lines carry their own entry
+ * (the label derived from their leading words, the value verbatim);
+ * `Label: value` lines carry label and value verbatim; unlabeled prose
+ * lands one entry per contiguous run, the label derived from its leading
+ * line. Residue strips before parsing: the digest tail cut and the
+ * bracket tags removed.
+ * @returns {Array<{ label: string, value: string }>}
+ */
+export function parseMemoryDocument(text) {
+	const lines = String(text ?? "").split(/\r?\n/);
+	// Residue strip 1: the consolidation digest tail — the machinery log
+	// appended to the document never converts.
+	const tailIndex = lines.findIndex((line) => MEMORY_DIGEST_TAIL_RE.test(line));
+	const body = tailIndex >= 0 ? lines.slice(0, tailIndex) : lines;
+	// Residue strip 2: the bracket tags — machinery classing the source
+	// runtime carried inside the lines, never a hub fact.
+	const cleaned = body
+		.map((line) => {
+			const stripped = line.replace(MEMORY_BRACKET_TAG_RE, "");
+			return /^\s*\[\]?\s*$/.test(stripped) ? "" : stripped;
+		})
+		.filter((line) => line.trim().length > 0 || line.length === 0)
+		.map((line) => line.replace(/[ \t]+$/, ""));
+
+	const entries = [];
+	const seen = new Map();
+	let heading = null;
+	let prose = null;
+	const derivedLabel = (line) => {
+		const label = line.replace(/\s+/g, " ").trim().replace(/[;,.]+$/, "");
+		return label ? (label.length > 60 ? `${label.slice(0, 57).trimEnd()}…` : label) : null;
+	};
+	const unique = (label) => {
+		const count = seen.get(label.toLowerCase()) ?? 0;
+		seen.set(label.toLowerCase(), count + 1);
+		return count ? `${label} (${count + 1})` : label;
+	};
+	const flushProse = () => {
+		if (!prose) return;
+		const value = prose.lines.join("\n").trim();
+		if (value) {
+			const label = unique(heading ?? derivedLabel(prose.lines.find((line) => line.trim()) ?? "") ?? "Memory notes");
+			entries.push({ label, value });
+		}
+		prose = null;
+	};
+	for (const line of cleaned) {
+		const trimmed = line.trim();
+		if (!trimmed) {
+			flushProse();
+			continue;
+		}
+		const headingMatch = trimmed.match(/^#{1,6}\s+(.+)$/);
+		const bulletMatch = trimmed.match(/^(?:[-*]|\d+[.)])\s+(.+)$/);
+		const labeledMatch = trimmed.match(/^\s*\**([^*\n:]{1,60}?)\**\s*:\s*(.+)$/);
+		if (headingMatch) {
+			flushProse();
+			heading = headingMatch[1].replace(/\s+/g, " ").trim();
+			continue;
+		}
+		if (bulletMatch) {
+			flushProse();
+			const bulletText = bulletMatch[1].trim();
+			// A labeled bullet ("sister's birthday: Dec 24") splits: the
+			// label rides the leading words, the value the remainder —
+			// verbatim material paired with its own label, never doubled.
+			const bulletLabel = bulletText.match(/^\**([^*\n:]{1,60}?)\**\s*:\s*(.+)$/);
+			const text = bulletLabel ? bulletLabel[2].trim() : bulletText;
+			const labelSource = bulletLabel ? bulletLabel[1] : bulletText;
+			const label = unique(derivedLabel(labelSource) ?? heading ?? "Memory notes");
+			entries.push({ label, value: text });
+			continue;
+		}
+		if (labeledMatch) {
+			flushProse();
+			const label = labeledMatch[1].replace(/\s+/g, " ").trim();
+			const inline = labeledMatch[2].trim();
+			const label2 = unique(derivedLabel(label) ?? "Memory notes");
+			// The labeled line's own content rides; following lines that
+			// belong to it arrive in the next prose run under the same
+			// heading (nothing dropped, nothing re-bucketed).
+			entries.push({ label: label2, value: inline });
+			continue;
+		}
+		if (!prose) prose = { lines: [] };
+		prose.lines.push(line.trimEnd());
+	}
+	flushProse();
+	return entries;
+}
+
+/**
+ * The workspace's memory material → important-info entries (the
+ * MEMORY.md class and per-runtime equivalents under a memory/memories
+ * directory at any depth, or a memory-named basename). Candidates parse
+ * structurally, residue stripped; entries de-duplicate their labels
+ * across documents (a repeated label suffixes, never overwrites). A
+ * memory-free workspace returns the honest zero (an empty list, no
+ * invented placeholder rows).
+ * @param {Array<{ name: string, text: string }>} files the layout-normalized zip entries
+ * @returns {Array<{ label: string, value: string }>}
+ */
+export function composeImportantInfoFromWorkspace(files) {
+	const rows = [];
+	const seen = new Map();
+	for (const file of Array.isArray(files) ? files : []) {
+		const path = String(file?.name ?? "").replaceAll("\\", "/");
+		if (!/\.(?:md|markdown|txt)$/i.test(path)) continue;
+		const segments = path.split("/").filter(Boolean);
+		const base = segments[segments.length - 1] ?? "";
+		const inMemoryDir = segments.slice(0, -1).some((segment) => MEMORY_DOC_SEGMENT.test(segment));
+		if (!inMemoryDir && !MEMORY_DOC_BASENAME.test(base)) continue;
+		for (const entry of parseMemoryDocument(String(file?.text ?? ""))) {
+			const count = seen.get(entry.label.toLowerCase()) ?? 0;
+			seen.set(entry.label.toLowerCase(), count + 1);
+			rows.push(count ? { ...entry, label: `${entry.label} (${count + 1})` } : entry);
+		}
+	}
+	return rows;
+}
+
+/**
+ * One cron row's schedule → the jobs engine's nearest structural spec.
+ * Structural truth, never a guess:
+ *   already-structured (the engine's own grammar classes) passes through;
+ *   a legacy one-field numeric interval / time-only / time+weekday shape
+ *   maps onto its matching class; a one-time `at` resolves to the once
+ *   wall clock in the job's zone (YYYY-MM-DDTHH:mm carried verbatim where
+ *   it already is; a full instant converts in the job's zone); a cron
+ *   expression maps the five-field nearest form:
+ *     daily (fixed minute+hour), weekly (fixed minute+hour+weekday),
+ *     interval (hour-step or minute-step; `0 <step> * * *` class),
+ *   and every shape no class carries (a fixed calendar day, an annual
+ *   field, a year field, a minute past the hour on a recurring hourly
+ *   run) refuses with its plain reason — never guessed into a different
+ *   recurrence.
+ * @returns {{ spec?: object, at?: string, tz?: string | null, reason?: string }}
+ */
+function mappedScheduleOf(raw, fallbackTz) {
+	const tz = (() => {
+		const source = raw?.tz ?? raw?.timezone ?? null;
+		return typeof source === "string" && source.trim() ? source.trim() : fallbackTz ?? null;
+	})();
+	const schedule = raw?.cron ?? raw?.schedule ?? raw?.spec ?? raw?.when ?? raw?.interval ?? null;
+	if (schedule == null) return { reason: "the scheduled item carries no schedule at all — the import never invents one", tz };
+	// Already the engine's shape (possibly wrapped {spec, tz}): a spec whose
+	// class is one of the engine's passes through and the engine's own
+	// validation refuses a genuinely bad class. Legacy field families map
+	// onto their matching class; shapes none carries refuse plainly.
+	if (typeof schedule === "object" && !Array.isArray(schedule)) {
+		const spec = schedule.spec != null && typeof schedule.spec === "object" ? schedule.spec : schedule;
+		const wrappedTz = typeof schedule.tz === "string" && schedule.tz.trim() ? schedule.tz.trim() : null;
+		const resolvedTz = wrappedTz ?? tz;
+		if (spec && typeof spec === "object" && typeof spec.class === "string" && SPEC_CLASSES.includes(spec.class)) {
+			return { spec, tz: resolvedTz };
+		}
+		// A one-time moment: the once wall clock carried verbatim where it
+		// already is the engine's shape; a full instant converts in the
+		// job's own zone; anything else refuses (never guessed).
+		const at = typeof (spec?.at ?? spec?.when ?? spec?.moment) === "string" ? (spec.at ?? spec.when ?? spec.moment) : null;
+		if (at && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(at)) return { spec: { class: "once", at }, tz: resolvedTz };
+		if (at) {
+			const instant = new Date(at).getTime();
+			return Number.isFinite(instant)
+				? { spec: { class: "once", at: instantToWallClock(instant, resolvedTz ?? "UTC") ?? undefined }, tz: resolvedTz }
+				: { reason: "the scheduled item's one-time moment is neither a wall clock nor a readable instant", tz: resolvedTz };
+		}
+		const time = spec?.time;
+		const weekday = spec?.weekday;
+		const hours = Number(spec?.hours ?? spec?.intervalHours ?? spec?.interval);
+		if (time != null && weekday != null) return { spec: { class: "weekly", weekday: Number(weekday), time: String(time) }, tz: resolvedTz };
+		if (time != null) return { spec: { class: "daily", time: String(time) }, tz: resolvedTz };
+		if (Number.isFinite(hours) && hours > 0 && (spec?.hours != null || spec?.intervalHours != null || spec?.interval != null)) {
+			return { spec: { class: "interval", hours }, tz: resolvedTz };
+		}
+		return { reason: "the scheduled item's schedule carries no field this hub's scheduler's classes match — it was not converted rather than guessed", tz: resolvedTz };
+	}
+	if (typeof schedule === "object") {
+		return { reason: "the scheduled item's schedule is neither a spec object nor a cron expression", tz };
+	}
+	const src = String(schedule).trim();
+	const fields = src.split(/\s+/);
+	const shorthand = fields.length === 1 && src.toLowerCase().match(/^@(hourly|daily|midnight|weekly)$/i);
+	if (shorthand) {
+		const word = src.replace(/^@/, "").toLowerCase();
+		if (word === "hourly") return { spec: { class: "interval", hours: 1 }, tz };
+		if (word === "weekly") return { spec: { class: "weekly", weekday: 0, time: "00:00" }, tz };
+		return { spec: { class: "daily", time: "00:00" }, tz };
+	}
+	if (typeof schedule === "string" && /^\d+$/.test(src)) {
+		// A bare number names an interval in hours (the legacy one-field shape).
+		const hours = Number(src);
+		return hours > 0 ? { spec: { class: "interval", hours }, tz } : { reason: "the interval must be a positive number of hours", tz };
+	}
+	// A legacy object-like field family rides above; here: the cron
+	// expression's five-field nearest form.
+	if (fields.length < 5 || fields.length > 6) {
+		return { reason: `the schedule is not a cron expression (five fields) nor a structured spec — this engine's classes are once, interval, daily, weekly, and monthly-ordinal`, tz };
+	}
+	if (fields.length === 6) {
+		return { reason: "the cron carries a year field — no hub class schedules by year, and the import does not guess one", tz };
+	}
+	const [minute, hour, dom, month, dow] = fields;
+	// One cron field's truth: a `*`/N step reads as its step value, a lone
+	// `*` reads as "any", a single number reads as its value, and any other
+	// list/range shape refuses.
+	const single = (field) => {
+		const f = String(field);
+		const step = f.match(/^\*\/(\d+)$/);
+		if (step) return { step: Math.max(1, Number(step[1])) };
+		if (f === "*") return {};
+		if (/^\d+$/.test(f)) return { value: Number(f) };
+		return null;
+	};
+	let minutePart;
+	let hourPart;
+	let domPart;
+	let monthPart;
+	let dowPart;
+	[minutePart, hourPart, domPart, monthPart, dowPart] = [single(minute), single(hour), single(dom), single(month), single(dow)];
+	if (!minutePart || !hourPart || !domPart || !monthPart || !dowPart) {
+		return { reason: "the cron's fields carry lists or ranges — the scheduler's classes carry one time, one day, or a step, not several", tz };
+	}
+	const pad = (n) => String(n).padStart(2, "0");
+	const minuteFixed = minutePart.value != null;
+	const minuteStep = minutePart.step ?? null;
+	const minuteAny = minutePart.value == null && minuteStep == null;
+	const hourFixed = hourPart.value != null;
+	const hourStep = hourPart.step ?? null;
+	const hourAny = hourPart.value == null && hourStep == null;
+	const domFixed = domPart.value != null;
+	const domStep = domPart.step ?? null;
+	const monthFixed = monthPart.value != null;
+	const monthStep = monthPart.step ?? null;
+	const dowFixed = dowPart.value != null;
+	const dowStep = dowPart.step ?? null;
+	// Calendar-day and annual shapes: the scheduler's monthly class pairs
+	// an ordinal weekday, never a fixed date, and nothing schedules by
+	// year — never guessed into a different recurrence.
+	if (monthFixed || monthStep || domFixed || domStep || dowStep) {
+		return { reason: "the cron's day/month fields carry a fixed calendar day, a step, or a weekday step — the scheduler's classes carry none of those forms, so it was not converted rather than guessed", tz };
+	}
+	if (hourFixed && minuteFixed) {
+		const time = `${pad(hourPart.value % 24)}:${pad(minutePart.value % 60)}`;
+		if (dowFixed) return { spec: { class: "weekly", weekday: dowPart.value % 7, time }, tz };
+		return { spec: { class: "daily", time }, tz };
+	}
+	if (hourFixed && minuteStep != null) {
+		return { reason: `the cron repeats every ${minuteStep} minute${minuteStep === 1 ? "" : "s"} inside one hour — the interval class counts whole hours from its write moment, and the import does not guess a different recurrence`, tz };
+	}
+	if (hourStep != null && minuteFixed && minutePart.value === 0) {
+		return { spec: { class: "interval", hours: hourStep }, tz };
+	}
+	if (hourStep != null && minuteFixed && minutePart.value !== 0) {
+		return { reason: `the cron fires part-past the hour (minute ${minutePart.value}) every ${hourStep} hours — the interval class anchors at its write moment and cannot carry that minute mark, and the import does not guess it away`, tz };
+	}
+	if (hourStep != null && (minuteStep != null || minuteAny)) {
+		return { reason: `the cron repeats through the minute field across stepping hours — the interval class carries whole-hour steps only, so it was not converted rather than guessed`, tz };
+	}
+	if (hourAny && minuteStep != null) {
+		return { spec: { class: "interval", hours: Math.round((60 / minuteStep) * 100) / 100 }, tz };
+	}
+	if (hourAny && minuteFixed && minutePart.value === 0) {
+		return { spec: { class: "interval", hours: 1 }, tz };
+	}
+	if (hourAny && minuteFixed && minutePart.value !== 0) {
+		return { reason: `the cron fires part-past the hour (minute ${minutePart.value}) on every hour — the interval class anchors at its write moment and cannot carry that minute mark, and the import does not guess it away`, tz };
+	}
+	if (hourAny && minuteAny) {
+		return { spec: { class: "interval", hours: 1 / 60 }, tz };
+	}
+	return { reason: "the cron's shape has no matching form in this hub's scheduler's classes — it was not converted rather than guessed", tz };
+}
+
+/**
+ * One cron row's instruction material — the text the job carries verbatim.
+ * @returns {string | null}
+ */
+function instructionOf(raw) {
+	const candidates = [raw?.prompt, raw?.instruction, raw?.message, raw?.text, typeof raw?.action === "string" ? raw.action : null, raw?.action?.payload?.instruction, raw?.action?.payload?.message];
+	for (const candidate of candidates) {
+		if (typeof candidate === "string" && candidate.trim()) return candidate.trim();
+	}
+	return null;
+}
+
+/** One cron row's title — its own name when carried, else the instruction's leading words (the engine's own title law, never invented). */
+function titleOf(raw) {
+	const name = typeof raw?.name === "string" ? raw.name.trim() : typeof raw?.title === "string" ? raw.title.trim() : typeof raw?.label === "string" ? raw.label.trim() : "";
+	if (name) return name.slice(0, 80);
+	const instruction = instructionOf(raw) ?? "";
+	const lead = instruction.split(/[.!?;\n]/)[0]?.trim() ?? "";
+	return (lead || instruction).slice(0, 40).trim();
+}
+
+/**
+ * The workspace's member-authored crons → the structural job rows, the
+ * dream/machinery exclusions, and the never-guessed flags. Sources of
+ * record: the parsed JSON records' own scheduled-items collections (the
+ * `crons`-class keys — never the runtime's trigger-machinery paths,
+ * which stay excluded), plus a classic crontab-format text file at any
+ * depth. Dream names and machinery names classify on the row's own name —
+ * the exclusion rulings ride the ledger; the rest map structurally.
+ * @param {Array<{ name: string, value: object }>} parsed the zip's JSON records
+ * @param {Array<{ name: string, text: string }>} files the layout-normalized zip entries
+ * @returns {{ jobRows: Array<{ title: string, instructions: string, spec: object, tz: string | null, kind: "scheduled" }>, exclusions: Array<{ subject: string, reason: string, class: "dream" | "machinery" }>, flags: Array<{ subject: string, reason: string }> }}
+ */
+export function composeJobsFromWorkspace(parsed = [], files = []) {
+	const raws = [];
+	for (const { value, name } of Array.isArray(parsed) ? parsed : []) {
+		if (!value || typeof value !== "object") continue;
+		for (const key of CRON_ROW_KEYS) {
+			const block = value[key];
+			if (Array.isArray(block)) {
+				for (const row of block) raws.push({ origin: `${name}#${key}`, row });
+			} else if (block && typeof block === "object") {
+				for (const [id, row] of Object.entries(block)) {
+					raws.push({ origin: `${name}#${key}.${id}`, row, ...(typeof row !== "object" ? { bareText: row } : {}) });
+				}
+			}
+		}
+	}
+	for (const file of Array.isArray(files) ? files : []) {
+		const path = String(file?.name ?? "").replaceAll("\\", "/");
+		const base = path.split("/").pop() ?? "";
+		if (!CRONTAB_BASENAME.test(base)) continue;
+		raws.push({ origin: path, crontab: String(file?.text ?? "") });
+	}
+	const jobRows = [];
+	const exclusions = [];
+	const flags = [];
+	const seenTitles = new Set();
+	for (const { origin, row, bareText, crontab } of raws) {
+		const rowsOf = crontab != null ? crontabRowsOf(crontab) : [row ?? (bareText != null ? { prompt: String(bareText) } : null)];
+		for (const raw of rowsOf) {
+			if (!raw || typeof raw !== "object") continue;
+			const title = titleOf(raw);
+			const subject = title || origin;
+			const key = title.toLowerCase() || origin.toLowerCase();
+			if (seenTitles.has(key)) continue; // the same scheduled item named twice in the source rides once
+			seenTitles.add(key);
+			const dreamy = typeof title === "string" && title && DREAM_CRON_TITLE_RE.test(title);
+			const machinery = MACHINERY_CRON_TITLE_PATTERNS.some((pattern) => pattern.test(title));
+			if (dreamy) {
+				exclusions.push({
+					subject,
+					reason: `their old scheduled item “${title}” is the old agent's dream kind — the hub has no dream job (no driftless equivalent), so nothing of it moved.`,
+					class: "dream",
+				});
+				continue;
+			}
+			if (machinery) {
+				exclusions.push({
+					subject,
+					reason: `their old scheduled item “${title}” was the old agent's own maintenance machinery — its internal plumbing never migrates, so nothing of it moved.`,
+					class: "machinery",
+				});
+				continue;
+			}
+			const mapped = mappedScheduleOf(raw, null);
+			const instructions = instructionOf(raw);
+			if (mapped.reason || !instructions) {
+				if (!instructions) flags.push({ subject, reason: `their old scheduled item “${subject}” carries no instruction to run — there was nothing to move, and nothing was invented.` });
+				else flags.push({ subject: `${subject} (${String(raw?.cron ?? raw?.schedule ?? raw?.spec ?? raw?.when ?? raw?.interval ?? "").trim()})`, reason: `their old scheduled item “${subject}” has a schedule this hub's scheduler has no matching form for${mapped.reason ? ` — ${mapped.reason}` : ""}.` });
+				continue;
+			}
+			jobRows.push({
+				title,
+				instructions,
+				spec: mapped.spec,
+				tz: mapped.tz,
+				kind: "scheduled",
+			});
+		}
+	}
+	return { jobRows, exclusions, flags };
+}
+
+/** A crontab-format file's structural rows: the TZ= zone line applies to the lines below it; each 5-field line's trailing text is the instruction; comments and blanks never convert. */
+function crontabRowsOf(text) {
+	const rows = [];
+	let tz = null;
+	for (const line of String(text ?? "").split(/\r?\n/)) {
+		const trimmed = line.trim();
+		if (!trimmed || trimmed.startsWith("#")) continue;
+		const zone = trimmed.match(/^TZ\s*=\s*(\S+)$/i);
+		if (zone) {
+			tz = zone[1];
+			continue;
+		}
+		const fields = trimmed.split(/\s+/);
+		const schedule = fields.slice(0, 5).join(" ");
+		const instruction = fields.slice(5).join(" ").trim();
+		rows.push({ cron: schedule, prompt: instruction, ...(tz ? { tz } : {}) });
+	}
+	return rows;
 }
