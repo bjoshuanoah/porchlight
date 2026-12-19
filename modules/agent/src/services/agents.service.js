@@ -9,6 +9,43 @@
 import { randomUUID } from "node:crypto";
 import { fail } from "./errors.js";
 import { DEFAULT_PROFILE_KEYS } from "./personality-defaults.js";
+// PORCH-280 (pair 15): the measurement summary's band law rides the same
+// shape the composition service composes (counts, labels, shares only).
+import { bandOf } from "./context-budget.service.js";
+
+/** The context budget's upper bound of record (the owner tuning guard). */
+const CONTEXT_BUDGET_MAX = 500_000;
+
+/**
+ * The measurement summary shape guard of record — counts, labels, and
+ * shares only. A value that does not exactly match the additive settle
+ * summary's shape composes nothing (never a guess, never a content
+ * string).
+ * @param {unknown} summary
+ * @returns {object | null}
+ */
+function normalizeContextSummary(summary) {
+  if (!summary || typeof summary !== "object" || Array.isArray(summary)) return null;
+  const budget = Number(summary.budget);
+  const total = Number(summary.total);
+  const percent = Number(summary.percent);
+  if (!Number.isFinite(budget) || budget < 1 || !Number.isFinite(total) || total < 0 || !Number.isInteger(percent) || percent < 0 || percent > 100) return null;
+  const band = summary.band;
+  if (band !== "green" && band !== "yellow" && band !== "red") return null;
+  if (band !== bandOf(percent)) return null;
+  if (!Array.isArray(summary.rows) || summary.rows.length === 0) return null;
+  const rows = [];
+  for (const row of summary.rows) {
+    const tokens = Number(row?.tokens);
+    if (!row || typeof row.id !== "string" || !row.id || typeof row.label !== "string" || !row.label || !Number.isFinite(tokens) || tokens < 0) return null;
+    const cap = row.cap === null || row.cap === undefined ? null : Number(row.cap);
+    if (cap !== null && (!Number.isFinite(cap) || cap < 0)) return null;
+    rows.push({ id: row.id, label: row.label, tokens: Math.round(tokens), ...(cap === null ? {} : { cap: Math.round(cap) }), ...(row.flagged === true ? { flagged: true } : {}) });
+  }
+  const sessionId = typeof summary.sessionId === "string" && summary.sessionId.length > 0 ? summary.sessionId : null;
+  const at = typeof summary.at === "string" && summary.at.length > 0 ? summary.at : null;
+  return { budget: Math.round(budget), total: Math.round(total), percent, band, sessionId, ...(at ? { at } : {}), rows };
+}
 
 export class MemberAgentService {
   /**
@@ -289,6 +326,72 @@ export class MemberAgentService {
     return agentProjection({ ...existing, heartbeatMinutes: value });
   }
 
+  /**
+   * PORCH-280 (pair 15): the owner's per-member context budget write of
+   * record — a number on the member agent entity of record (no parallel
+   * config store), admin-gated over another member, audited, applying
+   * from the member's next turn with no restart (the composition reads
+   * it live per turn — the freshness law the rest of the seam carries).
+   * The route accepts and writes the budget number ONLY: it never reads
+   * a member's assembled prompt or any context content (the privacy
+   * posture; the read refusal is ownerContextContentRefusal's).
+   * @param {{ actorDid: string, isAdmin?: boolean, memberId?: string | null, budget: number }} input
+   * @returns {Promise<object>} the updated projection
+   */
+  async setContextBudget({ actorDid, isAdmin = false, memberId = null, budget } = {}) {
+    if (!actorDid) {
+      return fail("E_MUST_SIGN_IN", "Sign in first.");
+    }
+    const target = typeof memberId === "string" && memberId.length > 0 ? memberId : actorDid;
+    if (target !== actorDid && !isAdmin) {
+      return fail("E_NOT_PERMITTED", "Only the hub owner tunes another member's context budget.");
+    }
+    const value = Number(budget);
+    if (!Number.isInteger(value) || value < 1 || value > CONTEXT_BUDGET_MAX) {
+      return fail("E_VALIDATION", `The context budget is a whole number of tokens between 1 and ${CONTEXT_BUDGET_MAX.toLocaleString("en")}.`);
+    }
+    const existing = await this.memberAgents.findOne({ memberId: target });
+    if (!existing) {
+      return fail("E_AGENT_REQUIRED", "Create this member's agent first — the context budget rides the agent of record.");
+    }
+    const previous = typeof existing.contextBudget === "number" && Number.isFinite(existing.contextBudget) && existing.contextBudget >= 1 ? existing.contextBudget : null;
+    await this.memberAgents.updateOne({ memberId: target }, { $set: { contextBudget: value } });
+    await this.audit.record({
+      type: "agent-context-budget",
+      actorIdentityRef: actorDid,
+      detail: { agentId: existing._id, memberId: target, from: previous, to: value, ownerAction: target !== actorDid },
+    });
+    return agentProjection({ ...existing, contextBudget: value });
+  }
+
+  /**
+   * PORCH-280 (pair 15): the settled turn's measurement summary lands on
+   * the member agent entity of record — the most recent turn's gauge, so
+   * a member entering mid-conversation sees it (their surface reads it
+   * live on arrival). Mechanical instrumentation, never a member action:
+   * counts, labels, and shares only — no prompt content string ever
+   * stores here (the gauge family's source pin). Never audited (the same
+   * posture the session's activity stamps carry); callers treat this
+   * fire-and-forget (a write failure never errors the settled turn).
+   * @param {string} memberId
+   * @param {object | null} summary {budget, total, percent, band, rows, sessionId, at}
+   * @returns {Promise<void>}
+   */
+  async recordContextSummary(memberId, summary) {
+    if (typeof memberId !== "string" || memberId.length === 0) return;
+    const normalized = normalizeContextSummary(summary);
+    if (!normalized) return; // a shape that does not validate composes nothing — counts and labels only, never a guess
+    await this.memberAgents.updateOne({ memberId }, { $set: { contextSummary: normalized } });
+  }
+
+  /** The owner refusal of record for reading a member's context content: the hub owner sets and reads the budget number alone — never a member's assembled prompt, conversation, or any context content. */
+  ownerContextContentRefusal() {
+    return fail(
+      "E_NOT_PERMITTED",
+      "The hub owner sets and reads a member's context budget number alone — the member's context content itself is never readable by the owner.",
+    );
+  }
+
   /** The agent entities for a set of members (assignment rows name the member's chosen agent, never the schema key). */
   async forMembers(memberIds) {
     const wanted = (memberIds ?? []).filter((id) => typeof id === "string" && id.length > 0);
@@ -543,6 +646,13 @@ export function memberAgentView(row) {
   if (!row) return null;
   return {
     ...agentProjection(row),
+    // PORCH-280 (pair 15): the most recent settled turn's measurement
+    // summary (counts, labels, shares — a projection over the turn's
+    // composition measurement). The member surface reads it on arrival:
+    // a member entering mid-conversation sees the most recent turn's
+    // gauge. Owner surfaces carry the plain projection only (the budget
+    // number is the owner's control; the summary never rides them).
+    contextSummary: row.contextSummary ?? null,
     profile: {
       keys: profileKeyProjection(row.profileKeys),
       updatedAt: row.profileUpdatedAt ?? null,

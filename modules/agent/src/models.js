@@ -61,6 +61,55 @@ export const agentModels = {
       /** PORCH-211: the user profile's last write time (ISO-8601). */
       profileUpdatedAt: { type: "string" },
       /**
+       * PORCH-280 (pair 15): the member's context budget of record —
+       * the owner-set token budget bounding the member's assembled
+       * prompt at the turn-composition seam (unset → the platform
+       * default of 20,000). A number on the member agent entity of
+       * record (no parallel config store); the owner write path
+       * accepts and writes this number only and never reads a
+       * member's assembled prompt or any context content; the value
+       * reads live per composition (the owner's edit applies from
+       * the member's next turn with no restart).
+       */
+      contextBudget: { type: "number" },
+      /**
+       * PORCH-280 (pair 15): the most recent settled turn's context
+       * measurement summary — a projection over that turn's
+       * composition measurement: counts, labels, and shares only
+       * ({budget, total, percent, band, rows, sessionId, at}). No
+       * prompt content string ever stores here (the gauge family's
+       * source pin). Read live by the member surface on entry (a
+       * member entering mid-conversation sees the most recent
+       * turn's gauge); never rendered to the hub owner (the owner's
+       * control is the budget setting alone).
+       */
+      contextSummary: {
+        type: "object",
+        required: ["budget", "total", "percent", "band", "rows"],
+        properties: {
+          budget: { type: "number" },
+          total: { type: "number" },
+          percent: { type: "number" },
+          band: { type: "string", enum: ["green", "yellow", "red"] },
+          sessionId: { type: ["string", "null"] },
+          at: { type: "string" },
+          rows: {
+            type: "array",
+            items: {
+              type: "object",
+              required: ["id", "label", "tokens"],
+              properties: {
+                id: { type: "string" },
+                label: { type: "string" },
+                tokens: { type: "number" },
+                cap: { type: ["number", "null"] },
+                flagged: { type: "boolean" },
+              },
+            },
+          },
+        },
+      },
+      /**
        * PORCH-210 (pair 8): the agent personality profile of record — a
        * key-value array {key, value, addedBy: member|agent, updatedAt}. The
        * seven defaults (Vibe; Tone; Detail level; Initiative; Humor level;

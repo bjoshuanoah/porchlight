@@ -310,6 +310,12 @@ export class GovernanceController {
       if (fields.has("personality")) {
         throw this.agents.ownerPersonalityRefusal();
       }
+      // PORCH-280 (pair 15, privacy): no owner read path exists for a
+      // member's context content either — an owner read attempt through
+      // the roster surface refuses plainly (the refusal of record).
+      if (fields.has("context") || fields.has("conversations")) {
+        throw this.agents.ownerContextContentRefusal();
+      }
       return this.roster.list({ actorDid: did, isAdmin: await this.assignments.resolvesAdmin(did) });
     });
   };
@@ -323,6 +329,28 @@ export class GovernanceController {
         isAdmin: await this.assignments.resolvesAdmin(did),
         memberId: req.params?.memberId,
         name: this.#body(req).name,
+      });
+    });
+  };
+
+  /**
+   * PORCH-280 (pair 15): PUT /roster/:memberId/context-budget — the
+   * owner's per-member context budget write. The route accepts and
+   * writes the budget number ONLY: no read of the member's assembled
+   * prompt, conversation, or any context content ever exists on any
+   * owner path (the read refusal is ownerContextContentRefusal's, and
+   * the roster's include=context demand rides it too). The write
+   * applies from the member's next turn with no restart (the
+   * composition reads the entity of record live per turn).
+   */
+  setMemberContextBudget = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#actor(req);
+      return this.agents.setContextBudget({
+        actorDid: did,
+        isAdmin: await this.assignments.resolvesAdmin(did),
+        memberId: req.params?.memberId,
+        budget: this.#body(req).budget,
       });
     });
   };

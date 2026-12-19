@@ -17,6 +17,8 @@ import { ConversationService } from "./services/conversation.service.js";
 import { ContentSafetyPostureService, ContentSafetyGateService } from "./services/content-safety.service.js";
 import { HouseholdContextService } from "./services/household.service.js";
 import { MemberMemoryService } from "./services/memory.service.js";
+// PORCH-280 (pair 15): the member context budget's shared service of record.
+import { ContextBudgetService } from "./services/context-budget.service.js";
 import { MemberPersonalityService } from "./services/personality.service.js";
 import { MemberImportantInfoService } from "./services/important-info.service.js";
 import { ToolGateService } from "./services/tool-gates.service.js";
@@ -605,6 +607,13 @@ export function assembleAgentModule(store, options = {}) {
   // reads its member scoping from the storage seam, never from scopes).
   const authorityResolver = (memberId, sessionId = null) => (delegation ? delegation.authorityFor(memberId, sessionId) : ({ memberId, scopes: [], ...(sessionId != null ? { sessionId } : {}) }));
 
+  // PORCH-280 (pair 15): the member context budget service of record —
+  // one instance shared by the composition seam (the conversation fit
+  // pass and the settle's measurement summary) and the inference seam
+  // (the provider payload inspection). One measurement path, no parallel
+  // counting anywhere.
+  const contextBudget = new ContextBudgetService();
+
   /** The profile-routed inference seam consumer (composition seam 1). */
   const createProfileInference = ({ providers, log = null } = {}) =>
     createProfileInferenceProvider({
@@ -615,6 +624,7 @@ export function assembleAgentModule(store, options = {}) {
       agentTypeFor,
       log,
       now,
+      contextBudget,
     });
   // The assembly's ONE profile-routed inference seam of record: the
   // conversation's turns ride it and the image family's model-file-output
@@ -732,6 +742,10 @@ export function assembleAgentModule(store, options = {}) {
     // header composition rides it (name + description + when-to-use ONLY,
     // never a body) and the on-demand skill_load seam reads through it.
     skills,
+    // PORCH-280 (pair 15): the member context budget — the fit pass,
+    // the provider-seam measure, and the settle's additive measurement
+    // summary ride the one shared service.
+    budget: contextBudget,
   });
 
   // PORCH-173: member memory management — the history and topic view plus

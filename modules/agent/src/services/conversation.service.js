@@ -25,7 +25,11 @@
  *     refusals, so the pane renders the turn's real tool activity live
  *     (refusals render their plain language inline);
  *   - `conversation.state` {did, session, turnId, provenance} — the settle state of
- *     record (provider/class/model of what actually answered);
+ *     record (provider/class/model of what actually answered); PORCH-280
+ *     (pair 15) carries the turn's context measurement summary additively
+ *     on the same settle frame (`context`: counts, labels, and shares
+ *     only — never a prompt content string; the pane caches it as the
+ *     gauge's last-turn summary);
  *   - `conversation.label` {did, session, label, namedBy} (PORCH-172) — the
  *     conversation's label of record when the agent names it from its first
  *     exchange or the member renames it; every subscribed session of the
@@ -43,10 +47,11 @@
  * members' keys.
  */
 import { randomUUID } from "node:crypto";
-import { AgentRuntime, SESSION_DEFAULT, WAKE_TRIGGER_KIND } from "@porchlight/agent-runtime";
+import { AgentRuntime, SESSION_DEFAULT, WAKE_TRIGGER_KIND, triggerEnvelopeNote } from "@porchlight/agent-runtime";
 import { isMachineryTitle } from "@porchlight/shared/title-hygiene";
 import { fail } from "./errors.js";
 import { agentProjection } from "./agents.service.js";
+import { CONTEXT_BACKBONE_CAP, clipBlockCopy } from "./context-budget.service.js";
 import { BACKBONE_TOOL_NAMES } from "../tools/backbone-tools.js";
 import { MAX_TURN_MEDIA_ITEMS, postReferencesOf, turnMediaRowsOf, visionNotesOf, IMAGE_MEMORY_NOTES_LAW } from "./vision.js";
 
@@ -379,9 +384,17 @@ export class ConversationService {
   *     projects service composes below the conversation machinery; the
   *     getter resolves it per turn). Absent or unwired → no block
   *     composes (the graceful pattern the household block carries).
+  *   budget?: import("./context-budget.service.js").ContextBudgetService | null,
+  *     PORCH-280 (pair 15): the member context budget's composition
+  *     service — the fit pass clamps each standing block's copy at this
+  *     seam (machinery truncate with honest bound lines; member-authored
+  *     fit-then-flag), the provider seam measures the final assembled
+  *     request, and the settle carries the additive measurement summary.
+  *     Absent → the composition rides unclamped and no context frame
+  *     rides (the graceful pattern every seam option carries).
   * }} deps
   */
-  constructor({ inference, backend, agents, resolution, provenance, tools = null, authority = null, emit = null, curate = null, loopCap = null, memberNames = null, memberTimezones = null, now = null, attachmentNotes = null, household = null, migrated = null, backbone = null, notifyAgentEntry = null, vision = null, projects = null, skills = null }) {
+  constructor({ inference, backend, agents, resolution, provenance, tools = null, authority = null, emit = null, curate = null, loopCap = null, memberNames = null, memberTimezones = null, now = null, attachmentNotes = null, household = null, migrated = null, backbone = null, notifyAgentEntry = null, vision = null, projects = null, skills = null, budget = null }) {
     if (!agents || typeof agents.forMember !== "function") {
       throw new TypeError("ConversationService: the member agent entity service is required — creation gates the conversation");
     }
@@ -437,6 +450,11 @@ export class ConversationService {
     // body) and the on-demand load seam's member scoping ride it. Absent →
     // no skills block (nothing invented).
     this.#skills = typeof skills?.header === "function" && typeof skills?.load === "function" ? skills : null;
+    // PORCH-280 (pair 15): the member context budget's composition service
+    // — the fit pass, the provider-seam measure, and the settle's additive
+    // measurement summary all ride it. Absent → the composition rides
+    // unclamped (the graceful pattern every seam option carries).
+    this.#budget = typeof budget?.planTurn === "function" && typeof budget?.budgetFor === "function" ? budget : null;
     // PORCH-207: the settled agent-entry notification seam (the general
     // agent-message law) — one emission point per settled reply.
     this.#notifyAgentEntry = typeof notifyAgentEntry === "function" ? notifyAgentEntry : null;
@@ -531,6 +549,9 @@ export class ConversationService {
 
   /** PORCH-229 (pair 9): the agent's skill library service (absent → no block, no load). */
   #skills;
+
+  /** PORCH-280 (pair 15): the member context budget's composition service (absent → nothing clamps, nothing measures). */
+  #budget;
 
   /** PORCH-207: the settled agent-entry notification seam (absent → nothing notifies). */
   #notifyAgentEntry;
@@ -1206,18 +1227,46 @@ export class ConversationService {
     } catch {
       skillsLine = null;
     }
-    const notes = [
-      ...(guided ? [PERSONALITY_GUIDE_LAW] : []),
-      ...(await this.#turnNotes()),
-      ...(await this.#identityLine(did, identity?.name ?? null)),
-      ...(backboneLine ? [backboneLine] : []),
-      ...(skillsLine ? [skillsLine] : []),
+    // PORCH-280 (pair 15): the turn's standing composition composes as
+    // LABELED BLOCK GROUPS — the same ordered composition as before (the
+    // flat notes array below carries the exact same texts in the exact
+    // same order; the runtime joins every note with its own block
+    // separator, so one joined group composes identically to its parts).
+    // Each group carries its modal row id so the context budget's fit
+    // pass measures and clamps its copy, and the breakdown modal labels
+    // it. Unwired budget → the groups flatten straight through (the
+    // shipped unclamped composition).
+    const compositionGroups = [
+      // PORCH-168: the honest-capability law; PORCH-184 (pair 3): the
+      // identity line of record — the agent's own name resolved from the
+      // member agent entity of record at turn composition and the owning
+      // member's name from user info of record through the injected
+      // resolver. PORCH-174: the guided personality-definition law rides
+      // the member's ask.
+      {
+        id: "identity",
+        parts: [
+          ...(guided ? [PERSONALITY_GUIDE_LAW] : []),
+          ...(await this.#turnNotes()),
+          ...(await this.#identityLine(did, identity?.name ?? null)),
+        ],
+      },
+      // PORCH-205 (pair 10): the todo/goal backbone block — open
+      // cross-session todos and active goals composed straight from the
+      // stored records (session-scoped ones while their session is
+      // active), refreshed in-place on tool mutations.
+      { id: "backbone", parts: backboneLine ? [backboneLine] : [] },
+      // PORCH-229 (pair 9): the skills header block — active skills'
+      // name + description + when-to-use ONLY (never an instruction
+      // body; the body loads on demand with skill_load into the acting
+      // turn and never rides the standing carry).
+      { id: "skills", parts: skillsLine ? [skillsLine] : [] },
       // PORCH-196 (pair 3, Brian Dec 13): the household/role block
       // composes beside the identity line at the same turn-composition
       // seam, fresh per turn — households, roles, stated
       // relationships, and reachable homes ride the standing context
       // by name only; awareness, never permission.
-      ...(await this.#householdBlock(did)),
+      { id: "identity", parts: [...(await this.#householdBlock(did))] },
       // PORCH-211 (pair 9, the KVP conversion carrier): the member's own
       // user profile rides EVERY turn's composed context beside the
       // identity line and the household block — the stored keys
@@ -1225,7 +1274,7 @@ export class ConversationService {
       // record each turn (the member's edit and the agent's write both
       // carry from the next one), and the system keys (name, timezone)
       // resolved READ-ONLY from the user's settings of record, live.
-      ...(await this.#profileBlock(did)),
+      { id: "profile", parts: [...(await this.#profileBlock(did))] },
       // PORCH-268 (pair 7): the important-info block composes beside the
       // identity and profile lines — the member agent's durable-facts
       // entries ride the standing context full-fidelity (label + value,
@@ -1233,32 +1282,30 @@ export class ConversationService {
       // re-read at turn composition, so the agent's own important_info
       // write, the member's settings edit, and the member's removal all
       // carry from the next turn). Nothing recorded → no block.
-      ...(await this.#importantInfoBlock(did)),
+      { id: "importantInfo", parts: [...(await this.#importantInfoBlock(did))] },
       // PORCH-222 (pair 1, the Dec 16 reshape, Brian Dec 16): the
       // project-context block composes beside the identity and profile
       // lines — a conversation belonging to a project carries the
       // project's other conversations' topic summaries plus the explicit
       // in-context line; the unfiled group composes nothing extra.
-      ...(await this.#projectBlock(did, session)),
+      { id: "summaries", parts: [...(await this.#projectBlock(did, session))] },
     ];
-    // PORCH-205 (pair 10): record the block's position in the active turn
-    // so the in-loop recomposition can find and swap it.
-    turn.notes = notes;
-    turn.backboneIndex = backboneLine ? notes.indexOf(backboneLine) : null;
     // PORCH-205 (pair 10): the directive activation note rides the turn's
     // context (the member's /goal-class directive or the confirmed agent
     // proposal) so the agent answers from the activation of record.
-    notes.push(...directiveNotes);
+    compositionGroups.push({ id: "identity", parts: directiveNotes });
     // PORCH-199 (pair 9): the guided get-to-know offer rides the
     // member's first conversation only — the first-chat predicate's
     // law (no populated profile keys, no migration row, first exchange).
-    if (firstChat) notes.push(FIRST_CHAT_LAW);
-    notes.push(...attachmentNotes);
+    if (firstChat) compositionGroups.push({ id: "identity", parts: [FIRST_CHAT_LAW] });
+    // PORCH-190: an attached file's parse rides the turn as context
+    // notes (the landed workspace file's real content).
+    compositionGroups.push({ id: "identity", parts: attachmentNotes });
     // PORCH-209: the media resolution outcome's notes ride the turn's
     // composition (what resolved and how to treat it, what the member's
     // access refused, what could not be read) — the media itself rides the
     // inference request, never these notes, never the stream.
-    notes.push(...visionPlan.notes);
+    compositionGroups.push({ id: "identity", parts: visionPlan.notes });
     // PORCH-218: the member's own attached image/video-frame rows merge
     // beside the referenced-post rows under the turn media cap of record —
     // an overflow drops the tail with an honest stated note, never a
@@ -1266,7 +1313,7 @@ export class ConversationService {
     const mergedMedia = [...(visionPlan.media ?? []), ...(attachmentMedia ?? [])];
     const turnMedia = mergedMedia.slice(0, MAX_TURN_MEDIA_ITEMS);
     if (mergedMedia.length > turnMedia.length) {
-      notes.push(`Only the first ${MAX_TURN_MEDIA_ITEMS} attached/referenced images and frames ride this turn (the turn media cap); ${(mergedMedia.length - turnMedia.length)} were left out this turn — state that plainly, never silently.`);
+      compositionGroups.push({ id: "identity", parts: [`Only the first ${MAX_TURN_MEDIA_ITEMS} attached/referenced images and frames ride this turn (the turn media cap); ${(mergedMedia.length - turnMedia.length)} were left out this turn — state that plainly, never silently.`] });
     }
     // PORCH-279 (pair 13, the image-memory law): when this turn's
     // composition carries media, the notes duty rides with it — the turn
@@ -1274,12 +1321,59 @@ export class ConversationService {
     // later turns recall from the notes record with zero byte re-sends.
     // A turn whose media arrives only mid-turn (the workspace-read
     // promotion arm) carries the duty inside the read's own outcome note.
-    if (turnMedia.length > 0) notes.push(IMAGE_MEMORY_NOTES_LAW);
+    if (turnMedia.length > 0) compositionGroups.push({ id: "identity", parts: [IMAGE_MEMORY_NOTES_LAW] });
     // PORCH-194: the member's browser timezone rides the turn's
     // context (the client sends it with its messages) — a scheduled
     // job they ask for interprets its schedule in this zone, never a
     // hub guess.
-    if (typeof timezone === "string" && timezone.trim()) notes.push(THE_BROWSER_TIMEZONE_NOTE(timezone.trim()));
+    if (typeof timezone === "string" && timezone.trim()) {
+      compositionGroups.push({ id: "identity", parts: [THE_BROWSER_TIMEZONE_NOTE(timezone.trim())] });
+    }
+    // PORCH-280 (pair 15): the context budget's fit pass — the standing
+    // blocks measure and clamp at this seam before any of it rides the
+    // turn: machinery-class groups truncate with honest bound lines,
+    // member-authored groups truncate with the modal flag, and a
+    // standing side over the member's own budget compresses in the shed
+    // order. COPY-ONLY: nothing here writes any store (the byte-safety
+    // pins). The composed result is the SAME flat notes array in the
+    // SAME order; a clamped group composes as its single copy.
+    turn.notes = compositionGroups.flatMap((group) => group.parts);
+    let backboneGroupAt = -1;
+    if (this.#budget) {
+      const budget = this.#budget.budgetFor(identity);
+      let soulText = "";
+      try {
+        soulText = await entity.soulInjection();
+      } catch {
+        soulText = "";
+      }
+      const plan = this.#budget.planTurn({
+        budget,
+        soul: soulText,
+        blocks: compositionGroups
+          .map((group) => ({ id: group.id, text: group.parts.filter((part) => typeof part === "string" && part.length > 0).join("\n\n") }))
+          .filter((block) => block.text),
+        triggerNote: trigger != null ? triggerEnvelopeNote(trigger) : null,
+      });
+      turn.notes = plan.copies;
+      backboneGroupAt = plan.ids.indexOf("backbone");
+      this.#budget.setPlan(did, plan);
+    } else {
+      const backboneGroupAtGroup = compositionGroups.findIndex(
+        (group) => group.id === "backbone" && group.parts.some((part) => typeof part === "string" && part.length > 0),
+      );
+      // The flat index of the backbone group's first part in turn.notes.
+      backboneGroupAt =
+        backboneGroupAtGroup >= 0
+          ? compositionGroups
+              .slice(0, backboneGroupAtGroup)
+              .reduce((sum, group) => sum + group.parts.filter((part) => typeof part === "string" && part.length > 0).length, 0)
+          : -1;
+    }
+    // PORCH-205 (pair 10): record the block's position in the active turn
+    // so the in-loop recomposition can find and swap it (the position of
+    // the backbone block's copy in the composed array).
+    turn.backboneIndex = backboneGroupAt >= 0 ? backboneGroupAt : null;
     // PORCH-181 ac-8: the activity family rides the live envelope fan-out
     // as the loop emits it — thinking, tool_call_start/end,
     // provider_retry, turn_end — each naming its turn.
@@ -1343,9 +1437,9 @@ export class ConversationService {
         // the agent's own name recomposed per turn so a rename carries
         // from the next one. PORCH-173: the remembered topics ride the
         // engine's own assembly. PORCH-205 (pair 10): the notes above are
-        // precomputed into `notes` (with the backbone block's recorded
+        // precomputed into `turn.notes` (with the backbone block's recorded
         // position for the same-turn invalidation).
-        notes,
+        notes: turn.notes,
         // PORCH-209: the turn's resolved vision payload (base64 rows) rides
         // the loop's pass-through to the inference seam — never stored.
         // PORCH-218: the member's own attachment media rides beside it.
@@ -1383,7 +1477,36 @@ export class ConversationService {
     // the loop appends them (onAgentEntry above) — the settle no longer
     // re-emits the answer (one emission per entry; the closed vocabulary).
     // The answer still rides the returned settle for the send path.
-    sink({ type: "conversation.state", did, session, turnId, provenance: settled.provenance });
+    // PORCH-280 (pair 15): the turn's context measurement summary rides
+    // the SAME settle frame additively (counts, labels, and shares only —
+    // never a prompt content string). The composition plan plus the
+    // inference seam's final assembled-request measurement compose it;
+    // the gauge's last-turn summary cache lands on the member agent
+    // entity of record so the member's next arrival read sees it (a
+    // write failure never errors the settled turn).
+    let contextSummary = null;
+    if (this.#budget) {
+      const plan = this.#budget.takePlan(did);
+      contextSummary = plan ? this.#budget.takeSummary(did, plan.budget, plan) : null;
+      if (contextSummary) {
+        contextSummary = { ...contextSummary, sessionId: session, at: this.#now() };
+        try {
+          await this.agents.recordContextSummary(did, contextSummary);
+        } catch (failure) {
+          this.#runtime.logLine(did, `gauge summary skipped: ${failure?.message ?? "unknown failure"}`);
+        }
+      }
+      this.#budget.setPlan(did, null);
+    }
+    settled.context = contextSummary ?? undefined;
+    sink({
+      type: "conversation.state",
+      did,
+      session,
+      turnId,
+      provenance: settled.provenance,
+      ...(contextSummary ? { context: contextSummary } : {}),
+    });
     // PORCH-207: the general agent-message law's ONE emission point. Every
     // settled turn that produced an agent reply reports here — conversation
     // replies, a scheduled job's reply landing in its originating
@@ -1681,7 +1804,13 @@ export class ConversationService {
     }
     if (!turn || turn.backboneIndex == null || !Array.isArray(turn.notes)) return;
     try {
-      const block = await this.#backboneNote(did, turn.session);
+      let block = await this.#backboneNote(did, turn.session);
+      // PORCH-280 (pair 15): the budgeted composition clamps even the
+      // in-turn recomposed copy (copy-side only — the store's records
+      // never change to fit).
+      if (block && this.#budget) {
+        block = clipBlockCopy({ text: block, cap: CONTEXT_BACKBONE_CAP }).text ?? block;
+      }
       if (block) {
         turn.notes[turn.backboneIndex] = block;
       } else {

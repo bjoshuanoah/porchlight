@@ -93,6 +93,11 @@ export function createAgentRouter({ governance, member }) {
   // with their detail records, opened from the roster row's migration state.
   router.get("/roster/:memberId/migrations/:id", governance.migrationView);
   router.put("/roster/:memberId/name", governance.renameRosterAgent);
+  // PORCH-280 (pair 15): the owner's per-member context budget write —
+  // the budget NUMBER only (the owner path never reads a member's
+  // assembled prompt or any context content), admin-gated, audited,
+  // applying from the member's next turn with no restart.
+  router.put("/roster/:memberId/context-budget", governance.setMemberContextBudget);
   router.post("/roster/:memberId/migrate", governance.migrateRosterAgent);
 
   // Migration (PORCH-151): the explicit per-member import of a nanobot-class

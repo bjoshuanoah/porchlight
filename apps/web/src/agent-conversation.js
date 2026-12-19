@@ -156,7 +156,11 @@ function echoId() {
 }
 
 export function emptyConversationState() {
-  return { sessionId: null, label: null, hasMore: false, entries: [], pending: {}, pendingOrder: [], provenanceByTurn: {}, thinking: {}, retries: {} };
+  // PORCH-280 (pair 15): the last-turn context measurement summary's
+  // cache (`contextSummary`) — the gauge's data of record: the settle's
+  // additive `conversation.state` frame updates it, and the most recent
+  // cached summary composes the donut. Counts, labels, shares only.
+  return { sessionId: null, label: null, hasMore: false, entries: [], pending: {}, pendingOrder: [], provenanceByTurn: {}, thinking: {}, retries: {}, contextSummary: null };
 }
 
 /**
@@ -314,6 +318,19 @@ function lastPendingTurn(state) {
   return open.length ? open.at(-1) : null;
 }
 
+/** PORCH-280 (pair 15): the settle context summary's shape guard —
+ * counts, labels, and shares only; a frame that does not validate
+ * composes nothing (never a guess). */
+function isContextSummary(summary) {
+  if (!summary || typeof summary !== "object" || Array.isArray(summary)) return false;
+  if (typeof summary.budget !== "number" || summary.budget < 1) return false;
+  if (typeof summary.total !== "number" || summary.total < 0) return false;
+  if (typeof summary.percent !== "number" || summary.percent < 0 || summary.percent > 100) return false;
+  if (!["green", "yellow", "red"].includes(summary.band)) return false;
+  if (!Array.isArray(summary.rows) || summary.rows.length === 0) return false;
+  return summary.rows.every((row) => row && typeof row.label === "string" && typeof row.tokens === "number");
+}
+
 /** Apply one socket arrival. Unknown types are ignored — the vocabulary is
  * closed, never guessed at. PORCH-172: every envelope names its conversation
  * (`session`); an envelope for ANOTHER conversation of the member's changes
@@ -394,7 +411,7 @@ export function applyConversationEvent(state, envelope) {
     return settleEntry(state, entry, turnId ? state.provenanceByTurn[turnId] ?? null : null, turnId, target, carried);
   }
   if (envelope.type === "conversation.state") {
-    const { turnId, provenance } = envelope;
+    const { turnId, provenance, context } = envelope;
     if (typeof turnId !== "string" || !provenance) return state;
     // PORCH-182: the state wire may land after the entry it settles (the
     // fan-out emits the agent entry first) — the association backfills the
@@ -407,8 +424,13 @@ export function applyConversationEvent(state, envelope) {
     const needsBackfill = !sameAs
       || state.entries.some((row) => row.turnId === turnId && !row.provenance);
     if (!needsBackfill) return state;
+    // PORCH-280 (pair 15): the settle's additive measurement summary
+    // updates the gauge's cached last-turn summary (counts, labels, and
+    // shares only; a shape that does not validate composes nothing).
+    const contextSummary = isContextSummary(context) ? context : state.contextSummary ?? null;
     return {
       ...state,
+      contextSummary,
       provenanceByTurn: { ...state.provenanceByTurn, [turnId]: provenance },
       entries: state.entries.map((row) => (row.turnId === turnId && !row.provenance ? { ...row, provenance } : row)),
     };

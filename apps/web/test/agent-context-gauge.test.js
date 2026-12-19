@@ -1,0 +1,188 @@
+// PORCH-280 (pair 15): the context gauge's surface proof — the 24px donut
+// renders in the composer chrome immediately before the attachments icon on
+// BOTH forms (the composer is the one shared render site; one DOM order
+// everywhere), the rendered percentage and band match the cached last-turn
+// measurement summary, and its click opens the breakdown modal with one
+// row per component of record, counts and cap/budget shares matching the
+// measured values. No prompt content string renders in the modal (the
+// source pin; the sweep family extends). The pure surfaces bundle with
+// esbuild and render with react-dom/server (the agent-chrome.test.js
+// render pattern).
+
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import { mkdir, readFile, rm } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
+import React from "react";
+import { renderToString } from "react-dom/server";
+
+import { emptyConversationState, applyConversationEvent } from "../src/agent-conversation.js";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const webRoot = fileURLToPath(new URL("../", import.meta.url));
+const composerSource = await readFile(join(webRoot, "src", "agent-chat-composer.jsx"), "utf8");
+const surfaceSource = await readFile(join(webRoot, "src", "agent-chat-surface.jsx"), "utf8");
+const gaugeSource = await readFile(join(webRoot, "src", "agent-context-gauge.jsx"), "utf8");
+
+const EXTERNALS = ["react", "react-dom", "@mui/*", "@emotion/*", "@noble/*"];
+const tmpRoot = join(here, `.tmp280-${process.pid}`);
+await mkdir(tmpRoot, { recursive: true });
+after(async () => { await rm(tmpRoot, { recursive: true, force: true }); });
+
+let Built = null;
+async function gaugeSuite() {
+  if (Built) return Built;
+  await build({
+    stdin: {
+      contents: [
+        'export { ChatComposer } from "./src/agent-chat-composer.jsx";',
+        'export { BreakdownBody, bandColorOf } from "./src/agent-context-gauge.jsx";',
+      ].join("\n"),
+      resolveDir: webRoot, loader: "jsx", sourcefile: "entry.jsx",
+    },
+    bundle: true, format: "esm", jsx: "automatic", platform: "neutral",
+    external: EXTERNALS,
+    outfile: join(tmpRoot, "gauge.built.mjs"), logLevel: "silent",
+  });
+  Built = await import(join(tmpRoot, "gauge.built.mjs"));
+  return Built;
+}
+
+/** The turn's measurement summary of record (the exact shape the settle
+ * frame carries; values matching a real measured turn). */
+const SUMMARY = {
+  budget: 20000,
+  total: 12450,
+  percent: 62,
+  band: "yellow",
+  rows: [
+    { id: "identity", label: "Identity & standing context", tokens: 1240, cap: 1500, flagged: false },
+    { id: "soul", label: "Agent personality", tokens: 502, cap: 500, flagged: true },
+    { id: "profile", label: "User profile", tokens: 512, cap: 500, flagged: true },
+    { id: "importantInfo", label: "Important info", tokens: 380, cap: 500, flagged: false },
+    { id: "summaries", label: "Topic summaries", tokens: 4010, cap: 2000, flagged: false },
+    { id: "backbone", label: "Todos & goals", tokens: 260, cap: 400, flagged: false },
+    { id: "skills", label: "Skills & tools", tokens: 0, cap: 400, flagged: false },
+    { id: "window", label: "Active conversation window", tokens: 5286, cap: null, flagged: false },
+    { id: "activeMessage", label: "Active message", tokens: 260, cap: null, flagged: false },
+  ],
+};
+
+/** The conversation's entry texts — the sweep's content strings that must
+ * NEVER render in the modal (counts and labels only). */
+const CONTENT_OF_RECORD = [
+  "the member's own words about their garage project",
+  "the agent's answer with its own private phrasing",
+];
+
+function composerWith(summary) {
+  return renderToString(React.createElement(Built.ChatComposer, {
+    agent: { agentId: "member-agent_1", name: "Rosie" },
+    contextSummary: summary,
+    onSend: () => {}, onStop: () => {},
+  }));
+}
+
+/* ---- ac-3: the 24px donut, both forms, the modal, the source pin --------- */
+
+test("PORCH-280 ac-3: the 24px donut renders immediately before the attachments icon in the composer chrome — one shared render site, one DOM order, both forms", async () => {
+  await gaugeSuite();
+  const html = composerWith(SUMMARY);
+  const gaugeAt = html.indexOf('data-testid="context-gauge"');
+  const attachAt = html.indexOf('data-testid="workspace-intake"');
+  assert.ok(gaugeAt > -1, "the context gauge renders in the composer chrome");
+  assert.ok(attachAt > gaugeAt, "the donut renders BEFORE the attachments icon");
+  // Nothing interactive renders between them (immediately before): the gauge's
+  // close is the attach control's next render (MUI's own style tags sit
+  // between; no other control ever does).
+  const betweenIDs = [...html.slice(gaugeAt, attachAt).matchAll(/data-testid="([^"]+)"/g)].map((mark) => mark[1]);
+  assert.ok(betweenIDs.every((id) => id === "context-gauge" || id === "context-gauge-donut"),
+    "the gauge is the immediate neighbor of the attachments icon — no control between");
+  // The 24px measure of record rides the donut's own svg geometry
+  // (attribute order is the render's; both attributes ride the tag).
+  const donutTag = html.match(/<svg[^>]*data-testid="context-gauge-donut"[^>]*>/)?.[0];
+  assert.ok(donutTag, "the donut svg renders in the chrome");
+  assert.match(donutTag, /width="24"/, "the donut renders 24px wide");
+  assert.match(donutTag, /height="24"/, "the donut renders 24px tall");
+  // Both forms: the composer is the ONE shared render site — the surface
+  // carries exactly one ChatComposer invocation (the mobile drawer swaps
+  // the left panel, never the composer), so the donut's DOM order above
+  // is the order on both forms by construction.
+  const renderSites = surfaceSource.match(/<ChatComposer\b/g) ?? [];
+  assert.equal(renderSites.length, 1, "exactly one composer render site (both forms ride the same DOM order)");
+  // The composer carries no form branch of its own between the gauge and
+  // the attach icon (one shared chrome everywhere).
+  const chromeSlice = composerSource.slice(composerSource.indexOf("data-testid=\"context-gauge\""), composerSource.indexOf("data-testid=\"workspace-intake\""));
+  assert.ok(!/\{\s*mobile/.test(chromeSlice), "the composer chrome carries no form branch between the gauge and the attach icon");
+});
+
+test("PORCH-280 ac-3: the rendered percentage and band match the measured turn summary — the yellow band of a 62% turn", async () => {
+  await gaugeSuite();
+  const html = composerWith(SUMMARY);
+  // The percentage text rides the donut ("62%"), and the band's arc is the
+  // yellow of record on a 62% turn (green ≤ 50, yellow ≤ 80, red past 80).
+  assert.match(html, />62%<\/text>/, "the donut renders the measured percentage, not a rounded guess");
+  const donut = html.slice(html.indexOf('data-testid="context-gauge-donut"') - 800, html.indexOf('data-testid="context-gauge-donut"') + 900);
+  assert.match(donut, /stroke="#ed6c02"/, "the yellow band renders on the 62% turn");
+  const green = composerWith({ ...SUMMARY, percent: 12, band: "green" });
+  assert.match(green, /stroke="#2e7d32"/, "the green band renders under the 50% band");
+  const red = composerWith({ ...SUMMARY, percent: 93, band: "red" });
+  assert.match(red, /stroke="#d32f2f"/, "the red band renders past the 80% band");
+  // No tooltip beyond the percentage; no content strings in the gauge.
+  assert.doesNotMatch(gaugeSource, /entry\.text|row\.text|provenance/, "the gauge family renders counts and labels only (the source pin)");
+});
+
+test("PORCH-280 ac-3: the breakdown modal lists every component of record with its token count and cap or budget share, over-cap blocks flagged", async () => {
+  await gaugeSuite();
+  const html = renderToString(React.createElement(Built.BreakdownBody, { summary: SUMMARY }));
+  assert.match(html, /data-testid="context-breakdown-title"/, "the breakdown modal opens over the gauge click");
+  assert.match(html, /12,450 of 20,000 tokens \(62%\)/, "the total renders against the measured budget and percent");
+  const rows = (html.match(/data-testid="context-breakdown-row"/g) ?? []).length;
+  assert.equal(rows, 9, "one row per component of record");
+  for (const marker of ["Active conversation window", "Active message", "Topic summaries", "Agent personality", "User profile", "Important info", "Todos & goals", "Skills & tools", "Identity & standing context"]) {
+    assert.ok(html.includes(marker) || html.includes(marker.replace("&", "&amp;")), `the modal labels the component of record: ${marker}`);
+  }
+  // Counts match the measured values; runtime rows render their budget
+  // share, standing rows their cap. (SSR composes "&" as its entity; the
+  // label sweep reads the plain words.)
+  assert.match(html, />5,286</, "the window's measured token count renders");
+  assert.match(html, /cap 2,000/, "standing rows render their cap");
+  assert.match(html, /of 20,000/, "runtime rows render their budget share");
+  // Over-cap blocks render flagged (the compose-time flag riding the row).
+  const flagged = (html.match(/data-testid="context-breakdown-flag"/g) ?? []).length;
+  assert.equal(flagged, 2, "exactly the two over-cap member-authored blocks render flagged");
+  // The source pin: NO prompt content string renders in the modal —
+  // counts, labels, and shares only (the sweep family extends).
+  for (const content of CONTENT_OF_RECORD) {
+    assert.ok(!html.includes(content), `no prompt content renders in the modal ("${content.slice(0, 24)}…")`);
+  }
+  assert.doesNotMatch(gaugeSource, /entry\b|rows\.map.*text/i, "the modal renders from the summary shape alone");
+});
+
+test("PORCH-280 ac-3: the settled measurement summary updates the gauge's cached last-turn summary, and the fresh summary supersedes a stale shape", async () => {
+  let state = { ...emptyConversationState(), sessionId: "s1" };
+  state = applyConversationEvent(state, {
+    type: "conversation.state", did: "m1", session: "s1", turnId: "t1",
+    provenance: { provider: "ollama", providerClass: "local", modelId: "m4", at: "2026-12-19T00:00:00Z" },
+    context: SUMMARY,
+  });
+  assert.equal(state.contextSummary.percent, 62, "the cached last-turn summary carries the settle's measured percentage");
+  assert.equal(state.contextSummary.rows.length, 9);
+  // A settle frame whose context does not validate composes nothing — the
+  // previous summary stays (counts and labels only, never a guess).
+  state = applyConversationEvent(state, {
+    type: "conversation.state", did: "m1", session: "s1", turnId: "t2",
+    provenance: { provider: "ollama", providerClass: "local", modelId: "m4", at: "2026-12-19T00:01:00Z" },
+    context: { budget: "many", rows: "nope" },
+  });
+  assert.equal(state.contextSummary.percent, 62, "the invalid frame composes nothing — the last measured summary stands");
+  // The next settle's fresh measurement supersedes the cache.
+  state = applyConversationEvent(state, {
+    type: "conversation.state", did: "m1", session: "s1", turnId: "t3",
+    provenance: { provider: "ollama", providerClass: "local", modelId: "m4", at: "2026-12-19T00:02:00Z" },
+    context: { ...SUMMARY, percent: 71, total: 14200, band: "yellow" },
+  });
+  assert.equal(state.contextSummary.percent, 71, "the fresh settle's measurement supersedes the cached summary");
+});

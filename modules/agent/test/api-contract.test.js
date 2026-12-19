@@ -170,8 +170,9 @@ test("the member identity read is names, never DIDs (PORCH-167): /me/agent and /
       // PORCH-211 (pair 9, the KVP conversion carrier): the prose
       // description retired from the member's own settings read — the
       // profile rides its own /me/profile surface. No member id, no DID:
-      // the DID sweep below holds.
-      ["agentId", "createdAt", "name"],
+      // the DID sweep below holds. PORCH-280: the most recent settled
+      // turn's measurement summary (counts and labels only) rides it too.
+      ["agentId", "contextSummary", "createdAt", "name"],
       "the member's own read carries the identity projection (the profile has its own /me/profile read)");
 
     const view = await call(port, "/me/model", { token: member });

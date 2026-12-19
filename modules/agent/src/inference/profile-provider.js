@@ -60,7 +60,7 @@ export const AGENT_TYPE_HOUSEHOLD_MEMBER = "household-member";
  *   now?: () => string,
  * }}
  */
-export function createProfileInferenceProvider({ resolve, providers, provenance, profiles, agentTypeFor = null, log = null, now = defaultNow }) {
+export function createProfileInferenceProvider({ resolve, providers, provenance, profiles, agentTypeFor = null, log = null, now = defaultNow, contextBudget = null }) {
   if (typeof resolve !== "function") {
     throw new TypeError("createProfileInferenceProvider: resolve (the one resolution function) is required — no parallel path");
   }
@@ -69,6 +69,14 @@ export function createProfileInferenceProvider({ resolve, providers, provenance,
   }
   if (!profiles || typeof profiles.get !== "function") {
     throw new TypeError("createProfileInferenceProvider: profiles service required — the configured fallback resolves through the store of record");
+  }
+  // PORCH-280 (pair 15): the context measurement seam — the assembled
+  // request measures HERE (the final provider payload inspection), once
+  // per ride, before the per-class provider answers. The service reads
+  // the turn-composition plan plus this measure at the settle. Absent →
+  // nothing measures (the graceful pattern every seam option carries).
+  if (contextBudget != null && typeof contextBudget.recordRequest !== "function") {
+    throw new TypeError("createProfileInferenceProvider: contextBudget (the ContextBudgetService of record) must carry recordRequest when given");
   }
   const classes = Object.keys(providers ?? {});
   for (const providerClass of classes) {
@@ -141,6 +149,20 @@ export function createProfileInferenceProvider({ resolve, providers, provenance,
         // the member's stop, not a degradation) — no provenance row for a
         // ride that never composed, never an E_PROVIDER_DEGRADED standing
         // where the member stopped their own agent's turn.
+        // PORCH-280 (pair 15): the FINAL assembled-request measure rides
+        // here — the provider payload inspection (the whole request, the
+        // system prefix with its runtime sections, the window, and the
+        // turn's active message), one shared estimator. The measurement
+        // never leaves the hub (internal processing, never a new egress
+        // class).
+        if (contextBudget) {
+          try {
+            contextBudget.recordRequest(request.memberId, call.messages);
+          } catch {
+            // A measurement failure never errors the turn: the gauge just
+            // keeps the last measured summary (never silent, never fatal).
+          }
+        }
         const response = await provider.complete(call);
         if (response?.aborted && request.signal?.aborted) {
           // The never-silent carry: an aborted call stops here (the abort is

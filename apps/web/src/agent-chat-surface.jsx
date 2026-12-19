@@ -435,6 +435,11 @@ export function AgentChatSurface({ agent, conversation, conversations, topics = 
             onLoadEarlier={onLoadEarlier} onReply={onReply} onFileAction={workspace?.onFileAction ?? null} onDraftAction={onDraftAction} scrollToTopicId={scrollToTopicId} />
           <ChatComposer
             agent={agent}
+            // PORCH-280 (pair 15): the gauge's cached last-turn summary —
+            // the live settle's cache first, else the member agent
+            // entity's cached summary (a member entering
+            // mid-conversation sees the most recent turn's gauge).
+            contextSummary={conversation?.contextSummary ?? agent?.contextSummary ?? null}
             responding={responding}
             sendBusy={sendBusy}
             pendingSteers={pendingSteers}
