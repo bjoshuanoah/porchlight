@@ -272,3 +272,46 @@ test("ac-1/ac-3: the REST vertical serves the guarded delete — referenced refu
     listener.close();
   }
 });
+
+// PORCH-281: the fallback-set reference class rides the same removal
+// guardrail — a profile named in any OTHER profile's ordered fallback set
+// (fallbackProfileRefs) refuses deletion with a plain-language label, the
+// refusal is audited, and never a cascade: the referencing profile's set is
+// untouched (the admin clears the entry through the fallback-set write).
+test("PORCH-281: a profile named in another profile's fallback set refuses deletion naming the fallback set — the referencing profile is never edited (never a cascade)", async () => {
+  const hub = makeRemovalHub();
+  const backup = await defineProfile(hub, "Backup GLM");
+  const primary = await defineProfile(hub, "Primary GLM");
+  const saved = await hub.mod.profileService.updateFallbackSet({
+    actorDid: "did:porch:admin",
+    isAdmin: true,
+    profileId: primary._id,
+    fallbackProfileRefs: [backup._id],
+  });
+  assert.deepEqual(saved.fallbackProfileRefs, [backup._id]);
+
+  const refusal = await assertDenied(
+    await hub.mod.profileService.deleteProfile({ actorDid: "did:porch:admin", isAdmin: true, profileId: backup._id }).catch((e) => e),
+    "E_PROFILE_DELETE_REFERENCED",
+    /the fallback set of “Primary GLM”/,
+  );
+  assert.match(refusal.message, /these assignments, family settings, or fallback sets still use it/);
+  assert.ok(!refusal.message.includes("did:porch"), "no DID renders anywhere in the refusal");
+
+  // The refusal is audited with the fallback-set reference named.
+  const trail = await hub.mod.auditService.list({ limit: 20 });
+  const refused = trail.rows.find((row) => row.type === "profile-deleted" && row.outcome === "denied");
+  assert.ok(refused, "the refusal is an audit row");
+  assert.equal(refused.detail.profileId, backup._id);
+  assert.deepEqual(refused.detail.referenceLabels, ["the fallback set of “Primary GLM”"]);
+  assert.deepEqual(refused.detail.referencedBy, [primary._id]);
+
+  // Never a cascade: the referencing profile's set is untouched and the
+  // removal succeeds once the admin clears the fallback entry themselves.
+  assert.deepEqual((await hub.mod.profileService.get(primary._id)).fallbackProfileRefs, [backup._id]);
+  await hub.mod.profileService.updateFallbackSet({
+    actorDid: "did:porch:admin", isAdmin: true, profileId: primary._id, fallbackProfileRefs: [],
+  });
+  const clean = await hub.mod.profileService.deleteProfile({ actorDid: "did:porch:admin", isAdmin: true, profileId: backup._id });
+  assert.deepEqual(clean, { deleted: true, profileId: backup._id, name: "Backup GLM" });
+});

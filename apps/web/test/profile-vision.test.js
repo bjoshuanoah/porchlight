@@ -91,7 +91,7 @@ test("screen ac: the define dialog offers the declaration on the advanced hand-e
   // llm-endpoints.test.js pins its dialogs.
   assert.match(agentSource, /capabilitySource: "hand" \};\s*const \[draft, setDraft\] = useState\(emptyAdvanced\);/, "the advanced draft seeds the declaration with the honest hand provenance");
   assert.match(agentSource, /label=\{<Typography variant="body2">Takes images \(vision\) — declare this when the model can receive image input; a member referencing a post lets their agent see its media\.<\/Typography>\}/g);
-  assert.match(agentSource, /candidatePayload\(\{ name: pick\.name\.trim\(\), candidate: pick, modelId: pickModel, endpointRef: endpoint\._id, memberSelectable: pick\.memberSelectable, visionInput: pick\.visionInput, capabilitySource: pick\.capabilitySource \}\)/, "the picked-candidate define carries the declaration and its provenance");
+  assert.match(agentSource, /candidatePayload\(\{ name: pick\.name\.trim\(\), candidate: pick, modelId: pickModel, endpointRef: endpoint\._id, memberSelectable: pick\.memberSelectable, visionInput: pick\.visionInput, capabilitySource: pick\.capabilitySource, fallbackProfileRefs: fallbackRows \}\)/, "the picked-candidate define carries the declaration and its provenance");
 });
 
 test("screen ac: the pick flow pre-fills the declaration from the probe's learning — reviewed, keepable, flippable (PORCH-251)", () => {

@@ -491,11 +491,16 @@ test("actions ac: the intake upload rides the binary lane — the file's raw byt
     .replace(/import \{[^}]*\} from "\.\/jobs-schedule\.js";/, "const scheduleSpecOfCopy = () => null;")
     // PORCH-242: the destination-candidate mapping is jobs-editor-model's
     // pure half — this intake test never exercises it; honest empty rows.
-    .replace(/import \{[^}]*\} from "\.\/jobs-editor-model\.js";/, 'const destinationCandidates = (conversationsRead, groupsRead) => ({ conversations: [], groups: [] });');
+    .replace(/import \{[^}]*\} from "\.\/jobs-editor-model\.js";/, 'const destinationCandidates = (conversationsRead, groupsRead) => ({ conversations: [], groups: [] });')
+    // PORCH-281: the fallback payload helper rides the REAL pure model half
+    // — the in-source relative path re-points at src/agent-model.js, and the
+    // stdin bundle carries the web-root resolveDir (the agent.test.js
+    // bundledActions pattern).
+    .replace(/import \{ fallbackSetPayload \} from "\.\/agent-model\.js";/, 'import { fallbackSetPayload } from "./src/agent-model.js";');
   assert.notEqual(seeded, real, "the api.js import is the stub seam");
   const outfile = join(tmpRoot, "ws-actions.built.mjs");
   await build({
-    stdin: { contents: seeded },
+    stdin: { contents: seeded, resolveDir: webRoot, sourcefile: "agent-actions.js", loader: "js" },
     bundle: true, format: "esm", platform: "neutral", external: EXTERNALS, outfile, logLevel: "silent",
   });
   const mod = await import(join(tmpRoot, "ws-actions.built.mjs"));

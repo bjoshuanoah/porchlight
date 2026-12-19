@@ -28,6 +28,9 @@ import {
 } from "@mui/material";
 import AddOutlined from "@mui/icons-material/AddOutlined";
 import RefreshOutlined from "@mui/icons-material/RefreshOutlined";
+// PORCH-281: the fallback-set control's explicit per-row order affordances.
+import ArrowDownwardOutlined from "@mui/icons-material/ArrowDownwardOutlined";
+import ArrowUpwardOutlined from "@mui/icons-material/ArrowUpwardOutlined";
 // PORCH-159: the standard add-user picker and the assignment target it
 // rides; no agent surface collects a Porchlight DID.
 import { AddUserPicker } from "./picker.jsx";
@@ -79,9 +82,10 @@ import {
   MEMBER_AGENT_TYPE_LABEL, PROVIDER_CLASSES, advancedFormReady, agentTypeLabel,
   assignmentNameRows, assignmentPayload, assignmentPickerCandidates,
   assignmentTargetLabel, candidatePayload, discoveryShape,
-  endpointFormReady, endpointSaveCopy, endpointStateCopy, learnedCapabilities,
+  endpointFormReady, endpointSaveCopy, endpointStateCopy, fallbackCandidates,
+  fallbackRowLabel, fallbackSetPayload, learnedCapabilities,
   memberModelChoiceVisible, memberStateCopy, modelsFromText,
-  narrowingPayload, profileFormReady, providerClassLabel,
+  moveFallbackRow, narrowingPayload, profileFormReady, providerClassLabel,
 } from "./agent-model.js";
 
 const messageOf = (error) => error?.message || "That did not work. Please try again.";
@@ -159,16 +163,20 @@ export function MyAgentCard({ agentName, memberLabel = null, model, profiles, bu
  * PORCH-209 vision declaration flip (a profile whose model receives image
  * input must declare it, or referenced media never rides the turn) with the
  * PORCH-251 declaration provenance beside it (discovered vs. hand — the
- * flip affordance is the review surface for both sources), and the
- * PORCH-169 removal control (the hub's guarded delete — refusals render
- * in place on the list, naming every reference in plain language). */
-export function ProfileRow({ profile, busy, onAvailability, onVision, onDelete }) {
+ * flip affordance is the review surface for both sources), the PORCH-169
+ * removal control (the hub's guarded delete — refusals render in place on
+ * the list, naming every reference in plain language), and the PORCH-281
+ * fallback-set affordance (opens the per-profile ordered backup editor). */
+export function ProfileRow({ profile, busy, onAvailability, onVision, onDelete, onFallback }) {
   return (
     <Stack direction={{ xs: "column", sm: "row" }} spacing={{ xs: 0.5, sm: 1.5 }} sx={{ py: 0.75, borderBottom: "1px solid", borderColor: "var(--porch-border)" }} alignItems={{ sm: "center" }}>
       <Typography variant="body2" sx={{ fontWeight: 600, minWidth: { sm: 160 } }}>{profile.name}</Typography>
       <Typography variant="body2" sx={{ color: "text.secondary", flex: 1 }}>
         {profile.modelId} · {providerClassLabel(profile.providerClass)}
         {profile.endpointRef ? ` · secrets ref ${profile.endpointRef}` : ""}
+        {Array.isArray(profile.fallbackProfileRefs) && profile.fallbackProfileRefs.length > 0
+          ? ` · ${profile.fallbackProfileRefs.length} backup${profile.fallbackProfileRefs.length === 1 ? "" : "s"}`
+          : ""}
       </Typography>
       <FormControlLabel
         control={<Switch size="small" checked={Boolean(profile.memberSelectable)} disabled={busy}
@@ -185,6 +193,10 @@ export function ProfileRow({ profile, busy, onAvailability, onVision, onDelete }
           {profile.capabilitySource === "discovered" ? " · discovered" : " · hand"}
         </Typography>}
       />
+      <Button size="small" variant="outlined" disabled={busy}
+        onClick={() => onFallback?.(profile)}>
+        Fallback set
+      </Button>
       <Button size="small" color="error" disabled={busy} onClick={() => onDelete(profile)}>Remove</Button>
     </Stack>
   );
@@ -253,7 +265,7 @@ export function DiscoveryCandidateList({ discovery, pick, pickModel, onPick }) {
  * silent) but are not selectable. The confirm write turns the picked
  * candidate into the endpoint of record; the profile carries its REFERENCE,
  * never the address. */
-export function CreateProfileDialog({ open, busy, error, onClose, onSubmit, loadDiscovery, confirmDiscoveryEndpoint }) {
+export function CreateProfileDialog({ open, busy, error, onClose, onSubmit, loadDiscovery, confirmDiscoveryEndpoint, profiles = [] }) {
   const emptyAdvanced = { name: "", providerClass: "local-server", modelId: "", endpointRef: "", memberSelectable: true, visionInput: false, capabilitySource: "hand" };
   const [draft, setDraft] = useState(emptyAdvanced);
   const [pick, setPick] = useState(null);
@@ -262,6 +274,12 @@ export function CreateProfileDialog({ open, busy, error, onClose, onSubmit, load
   const [scanError, setScanError] = useState("");
   const [discovery, setDiscovery] = useState(null);
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  // PORCH-281: the ordered "Backup models (fallback set)" rows — one shared
+  // ordered state across both define flows (pick and advanced); the rows
+  // ride the define payload, the candidates come from the admin profile
+  // list of record (self-excluded; nothing exists yet to exclude).
+  const [fallbackRows, setFallbackRows] = useState([]);
+  const fallbackOptions = useMemo(() => fallbackCandidates(profiles, null), [profiles]);
 
   const scan = async () => {
     setDiscovery(null);
@@ -280,6 +298,7 @@ export function CreateProfileDialog({ open, busy, error, onClose, onSubmit, load
   useEffect(() => {
     if (open) {
       setDraft(emptyAdvanced); // eslint-disable-line react-hooks/exhaustive-deps
+      setFallbackRows([]);
       void scan();
     } // eslint-disable-line react-hooks/exhaustive-deps
   }, [open]);
@@ -301,7 +320,7 @@ export function CreateProfileDialog({ open, busy, error, onClose, onSubmit, load
         setConfirmError("The picked service could not be confirmed as the endpoint of record.");
         return;
       }
-      submit(event, candidatePayload({ name: pick.name.trim(), candidate: pick, modelId: pickModel, endpointRef: endpoint._id, memberSelectable: pick.memberSelectable, visionInput: pick.visionInput, capabilitySource: pick.capabilitySource }));
+      submit(event, candidatePayload({ name: pick.name.trim(), candidate: pick, modelId: pickModel, endpointRef: endpoint._id, memberSelectable: pick.memberSelectable, visionInput: pick.visionInput, capabilitySource: pick.capabilitySource, fallbackProfileRefs: fallbackRows }));
     } catch (failure) {
       setConfirmError(messageOf(failure));
     }
@@ -373,6 +392,14 @@ export function CreateProfileDialog({ open, busy, error, onClose, onSubmit, load
                       onChange={(event) => setPick((value) => ({ ...value, visionInput: event.target.checked }))} />}
                     label={<Typography variant="body2">Takes images (vision) — declare this when the model can receive image input; a member referencing a post lets their agent see its media.</Typography>}
                   />
+                  <FallbackSetControl
+                    candidates={fallbackOptions}
+                    rows={fallbackRows}
+                    busy={busy}
+                    onAdd={(ref) => setFallbackRows((current) => [...current, ref])}
+                    onRemove={(ref) => setFallbackRows((current) => current.filter((row) => row !== ref))}
+                    onMove={(ref, delta) => setFallbackRows((current) => moveFallbackRow(current, ref, delta))}
+                  />
                   {(pick.models ?? []).length === 0 && (
                     <Alert severity="info">
                       <Typography variant="body2">This service lists no models. Open its Edit dialog in the LLM endpoints section and add the model ids it serves — or use the advanced path below.</Typography>
@@ -423,6 +450,14 @@ export function CreateProfileDialog({ open, busy, error, onClose, onSubmit, load
                       onChange={(event) => setDraft((value) => ({ ...value, visionInput: event.target.checked }))} />}
                     label={<Typography variant="body2">Takes images (vision) — declare this when the model can receive image input; a member referencing a post lets their agent see its media.</Typography>}
                   />
+                  <FallbackSetControl
+                    candidates={fallbackOptions}
+                    rows={fallbackRows}
+                    busy={busy}
+                    onAdd={(ref) => setFallbackRows((current) => [...current, ref])}
+                    onRemove={(ref) => setFallbackRows((current) => current.filter((row) => row !== ref))}
+                    onMove={(ref, delta) => setFallbackRows((current) => moveFallbackRow(current, ref, delta))}
+                  />
                 </Stack>
               </Box>
             )}
@@ -433,13 +468,128 @@ export function CreateProfileDialog({ open, busy, error, onClose, onSubmit, load
         <Button onClick={onClose}>{advancedOpen ? "Cancel" : "Close"}</Button>
         {advancedOpen && (
           <Button variant="contained" disabled={busy || !advancedFormReady(draft)}
-            onClick={(event) => submit(event)}>
+            onClick={(event) => submit(event, { ...draft, fallbackProfileRefs: fallbackRows })}>
             Define profile
           </Button>
         )}
       </DialogActions>
       {error && <Alert severity="warning" sx={{ m: 2, mt: 0 }}>{error}</Alert>}
       {scanError && !error && <Alert severity="warning" sx={{ m: 2, mt: 0 }}>{scanError}</Alert>}
+    </Dialog>
+  );
+}
+
+/** PORCH-281: the ordered "Backup models (fallback set)" control of record —
+ * shared by the define flow and the per-profile editor. Candidates are the
+ * admin profile list of record minus the profile the set belongs to (self
+ * excluded); rows render name · model · provider class in their stored
+ * order; add rides a select dropdown, and each row carries remove plus
+ * explicit up/down reorder. NO typed model id and NO endpoint picker ride
+ * this control: entries are profile references, each resolving its own
+ * provider/endpoint hub-side (mixed provider classes are fine — the hub
+ * refuses posture validation, not us). */
+export function FallbackSetControl({ candidates, rows, busy, disabled = false, onAdd, onRemove, onMove }) {
+  const ordered = Array.isArray(rows) ? rows : [];
+  const options = (Array.isArray(candidates) ? candidates : [])
+    .filter((profile) => !ordered.includes(profile._id));
+  return (
+    <Box sx={{ mt: 1 }}>
+      <Typography variant="body2" sx={{ fontWeight: 600 }}>Backup models (fallback set)</Typography>
+      <Typography variant="body2" sx={{ color: "text.secondary", mb: 0.5 }}>
+        When this profile cannot answer, the walk tries these backups in order — add, remove, and reorder them here. Each backup resolves its own provider; mixing provider classes is fine.
+      </Typography>
+      {ordered.length === 0 && (
+        <EmptyLine>No backups configured — with none, an outage lands the honest degraded state.</EmptyLine>
+      )}
+      {ordered.map((ref, index) => {
+        const profile = (candidates ?? []).find((candidate) => candidate._id === ref);
+        const upLabel = profile ? `Move ${profile.name} up` : "Move row up";
+        const downLabel = profile ? `Move ${profile.name} down` : "Move row down";
+        return (
+          <Stack key={ref} direction="row" spacing={1} alignItems="center" data-fallback-row={ref}
+            sx={{ py: 0.5, borderBottom: "1px solid", borderColor: "var(--porch-border)" }}>
+            <Typography variant="body2" sx={{ fontWeight: 600, flex: 1 }} data-fallback-order={index}>
+              {`${index + 1}. ${profile ? fallbackRowLabel(profile) : "Unknown backup"}`}
+            </Typography>
+            <IconButton size="small" aria-label={upLabel} disabled={busy || disabled || index === 0}
+              onClick={() => onMove(ref, -1)}>
+              <ArrowUpwardOutlined fontSize="small" />
+            </IconButton>
+            <IconButton size="small" aria-label={downLabel} disabled={busy || disabled || index === ordered.length - 1}
+              onClick={() => onMove(ref, 1)}>
+              <ArrowDownwardOutlined fontSize="small" />
+            </IconButton>
+            <Button size="small" color="error" disabled={busy || disabled}
+              aria-label={`Remove ${profile ? profile.name : "backup"} from the fallback set`}
+              onClick={() => onRemove(ref)}>
+              Remove
+            </Button>
+          </Stack>
+        );
+      })}
+      {options.length === 0 && ordered.length === 0 && (
+        <EmptyLine>No other profiles are defined yet — define one to add it as a backup.</EmptyLine>
+      )}
+      {options.length > 0 && (
+        <Select size="small" value="" displayEmpty disabled={busy || disabled}
+          aria-label="Add a backup model to the fallback set"
+          onChange={(event) => { if (event.target.value) onAdd(event.target.value); }}
+          sx={{ mt: 1, minWidth: 240 }}>
+          <MenuItem value="" disabled><Typography variant="body2">Add a backup model…</Typography></MenuItem>
+          {options.map((profile) => (
+            <MenuItem key={profile._id} value={profile._id}>
+              {profile.name} · {profile.modelId} · {providerClassLabel(profile.providerClass)}
+            </MenuItem>
+          ))}
+        </Select>
+      )}
+    </Box>
+  );
+}
+
+/** PORCH-281: the per-profile fallback-set editor — opened from the profile
+ * row's "Fallback set" affordance, pre-filled from the profile's stored
+ * ordered set, saving through the fallback-set write. The hub's refusal
+ * renders verbatim in place (fail closed — nothing closes on a refused
+ * save, and nothing is invented client-side). */
+export function FallbackSetDialog({ open, profile, profiles = [], busy, error, onClose, onSave }) {
+  // The pre-fill of record: the profile's stored ordered set, reset every
+  // open so a refused save's in-progress order never leaks into another
+  // profile's edit.
+  const [rows, setRows] = useState([]);
+  useEffect(() => {
+    if (open) setRows(Array.isArray(profile?.fallbackProfileRefs) ? profile.fallbackProfileRefs : []);
+  }, [open, profile]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Candidates are the whole list minus the profile being edited (self
+  // excluded — a set never names its own profile).
+  const candidates = fallbackCandidates(profiles, profile?._id ?? null);
+  // A refused save keeps the dialog open and the hub's refusal renders
+  // verbatim below; a clean save closes through the parent.
+  const save = async (event) => {
+    event.preventDefault();
+    const ok = await onSave(fallbackSetPayload(rows));
+    if (ok) onClose();
+  };
+  return (
+    <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm">
+      <DialogTitle>Backup models (fallback set){profile?.name ? ` — ${profile.name}` : ""}</DialogTitle>
+      <DialogContent>
+        <Box component="form" onSubmit={save}>
+          <FallbackSetControl
+            candidates={candidates}
+            rows={rows}
+            busy={busy}
+            onAdd={(ref) => setRows((current) => [...current, ref])}
+            onRemove={(ref) => setRows((current) => current.filter((row) => row !== ref))}
+            onMove={(ref, delta) => setRows((current) => moveFallbackRow(current, ref, delta))}
+          />
+        </Box>
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={onClose}>Cancel</Button>
+        <Button variant="contained" disabled={busy} onClick={save}>Save fallback set</Button>
+      </DialogActions>
+      {error && <Alert severity="warning" sx={{ m: 2, mt: 0 }}>{error}</Alert>}
     </Dialog>
   );
 }
@@ -763,7 +913,7 @@ export function EditEndpointDialog({ open, endpoint, busy, error, onClose, onSav
 /** The hub-admin profiles card: every defined profile (including withheld
  * ones — availability is the admin's ruling to make, not hide) and the
  * define action. A non-admin's read refuses hub-side; the refusal renders. */
-export function ProfilesAdmin({ profiles, error, busy, deleteError, onAvailability, onVision, onOpenCreate, onDelete }) {
+export function ProfilesAdmin({ profiles, error, busy, deleteError, onAvailability, onVision, onOpenCreate, onDelete, onFallback }) {
   return (
     <Paper elevation={0} sx={surface}>
       <SectionHeader title="Model profiles" action={(
@@ -778,7 +928,7 @@ export function ProfilesAdmin({ profiles, error, busy, deleteError, onAvailabili
         <EmptyLine>No profiles defined yet — define one to assign it to an agent type or member.</EmptyLine>
       )}
       {(profiles ?? []).map((profile) => (
-        <ProfileRow key={profile._id} profile={profile} busy={busy} onAvailability={onAvailability} onVision={onVision} onDelete={onDelete} />
+        <ProfileRow key={profile._id} profile={profile} busy={busy} onAvailability={onAvailability} onVision={onVision} onDelete={onDelete} onFallback={onFallback} />
       ))}
     </Paper>
   );
@@ -2935,6 +3085,11 @@ export function Agent({ data = null, actions, scope = "all" }) {
   // PORCH-169: guarded profile removal — the hub's refusal (naming every
   // referencing assignment or family setting) renders in place on the list.
   const [deleteProfileError, setDeleteProfileError] = useState("");
+  // PORCH-281: the per-profile fallback-set editor — one open target at a
+  // time; the hub's refusal (existence, duplicate, self-reference, loop)
+  // renders verbatim inside the editor, fail closed.
+  const [fallbackTarget, setFallbackTarget] = useState(null);
+  const [fallbackError, setFallbackError] = useState("");
 
   const reloadMember = async () => {
     setMemberError("");
@@ -3117,6 +3272,26 @@ export function Agent({ data = null, actions, scope = "all" }) {
       await reloadAdmin();
     } catch (failure) {
       setAdminError(messageOf(failure));
+    } finally {
+      setAdminBusy(false);
+    }
+  };
+
+  // PORCH-281: the per-profile fallback-set save — the ordered backup set of
+  // record through the fallback-set write. The list refreshes after the
+  // write so the define dialog's candidates (and the row's stored count)
+  // stay current; the hub's refusal (profile existence, duplicate entries,
+  // self-reference, a cross-profile loop) renders verbatim in the editor,
+  // which stays open on a refused save.
+  const saveFallbackSet = async (profile, refs) => {
+    setAdminBusy(true);
+    try {
+      await actions.setProfileFallback(profile._id, refs);
+      await reloadAdmin();
+      return true;
+    } catch (failure) {
+      setFallbackError(messageOf(failure));
+      return false;
     } finally {
       setAdminBusy(false);
     }
@@ -3438,6 +3613,7 @@ export function Agent({ data = null, actions, scope = "all" }) {
             onVision={flipVision}
             onOpenCreate={() => { setCreateError(""); setDeleteProfileError(""); setCreateOpen(true); }}
             onDelete={deleteProfileRow}
+            onFallback={(profile) => { setFallbackError(""); setFallbackTarget(profile); }}
           />
         </>
       )}
@@ -3447,6 +3623,7 @@ export function Agent({ data = null, actions, scope = "all" }) {
         error={createError}
         onClose={() => setCreateOpen(false)}
         onSubmit={define}
+        profiles={adminProfiles ?? []}
         loadDiscovery={actions?.loadDiscovery ?? (() => Promise.resolve({ candidates: [], unreachable: [], at: null }))}
         confirmDiscoveryEndpoint={actions?.confirmDiscoveryEndpoint ?? (async () => null)}
       />
@@ -3465,6 +3642,15 @@ export function Agent({ data = null, actions, scope = "all" }) {
         error={null}
         onClose={() => setEditEndpointTarget(null)}
         onSave={updateEndpointRow}
+      />
+      <FallbackSetDialog
+        open={fallbackTarget !== null}
+        profile={fallbackTarget}
+        profiles={adminProfiles ?? []}
+        busy={adminBusy}
+        error={fallbackError}
+        onClose={() => { setFallbackTarget(null); setFallbackError(""); }}
+        onSave={(refs) => saveFallbackSet(fallbackTarget, refs)}
       />
     </Box>
   );

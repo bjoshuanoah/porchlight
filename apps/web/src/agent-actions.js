@@ -9,6 +9,7 @@
 // PORCH-148's one assignment path.
 
 import { markUnreachable, request } from "./api.js";
+import { fallbackSetPayload } from "./agent-model.js";
 import { destinationCandidates } from "./jobs-editor-model.js";
 
 const enc = encodeURIComponent;
@@ -388,6 +389,13 @@ export function createAgentActions({ active } = {}) {
         // PORCH-251: the declaration provenance — "discovered" when the
         // define flow pre-filled from the probe's learning, "hand" otherwise.
         capabilitySource: profile?.capabilitySource === "discovered" ? "discovered" : "hand",
+        // PORCH-281: the ordered fallback set the define flow carries beside
+        // the capability declarations — profile references only (no typed
+        // model id, no endpoint picker); empty falls out to the server's own
+        // empty-set default.
+        ...(fallbackSetPayload(profile?.fallbackProfileRefs).length > 0
+          ? { fallbackProfileRefs: fallbackSetPayload(profile.fallbackProfileRefs) }
+          : {}),
       }),
     }),
     setProfileAvailability: (profileId, memberSelectable) =>
@@ -400,6 +408,14 @@ export function createAgentActions({ active } = {}) {
     setProfileVision: (profileId, visionInput) =>
       request(connection(), `agent/profiles/${enc(profileId)}/vision-input`, {
         method: "PUT", body: JSON.stringify({ visionInput: Boolean(visionInput) }),
+      }),
+    // PORCH-281: the fallback-set write of record — the ordered backup
+    // models the profile's degraded primary walks, admin-gated hub-side.
+    // The body carries the ordered references only; cycle/duplicate/
+    // existence validation is the hub's, and its refusal renders verbatim.
+    setProfileFallback: (profileId, fallbackProfileRefs) =>
+      request(connection(), `agent/profiles/${enc(profileId)}/fallback-set`, {
+        method: "PUT", body: JSON.stringify({ fallbackProfileRefs: fallbackSetPayload(fallbackProfileRefs) }),
       }),
     // PORCH-169: guarded profile removal — the hub's refusal names every
     // referencing assignment or family setting in plain language and renders

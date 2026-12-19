@@ -75,7 +75,7 @@ export class ProfileService {
    * never a URL with credentials; native classes use the platform's own
    * runtime and carry none), memberSelectable default true.
    */
-  async define({ actorDid, isAdmin, name, providerClass, modelId, endpointRef = null, memberSelectable = true, safetyFields = {}, visionInput = false, capabilitySource = "hand" } = {}) {
+  async define({ actorDid, isAdmin, name, providerClass, modelId, endpointRef = null, memberSelectable = true, safetyFields = {}, fallbackProfileRefs = [], visionInput = false, capabilitySource = "hand" } = {}) {
     await requireAdmin({ actorDid, isAdmin, audit: this.audit, action: "profile-define" });
     if (capabilitySource !== "discovered" && capabilitySource !== "hand") {
       return fail("E_VALIDATION", `capabilitySource must be "discovered" or "hand".`);
@@ -103,6 +103,28 @@ export class ProfileService {
     if (typeof safetyFields !== "object" || safetyFields === null || Array.isArray(safetyFields)) {
       return fail("E_VALIDATION", "safetyFields must be an object.");
     }
+    // PORCH-281: the ordered fallback set of record, edited in this same
+    // write family beside the capability declarations. Validation is
+    // resolution + structure ONLY — array of strings, no duplicate entry,
+    // no self-reference (the generated id is guarded too), every candidate
+    // existing on the hub. NEVER a posture check: entries may mix provider
+    // classes, and no validation step ever compares provider classes.
+    const refs = Array.isArray(fallbackProfileRefs) ? fallbackProfileRefs : null;
+    if (refs === null || refs.some((ref) => typeof ref !== "string")) {
+      return fail("E_VALIDATION", "fallbackProfileRefs must be an ordered array of profile references.");
+    }
+    const seenRefs = new Set();
+    for (const ref of refs) {
+      if (seenRefs.has(ref)) {
+        return fail("E_VALIDATION", `Profile ${ref} appears more than once once in the fallback set.`);
+      }
+      seenRefs.add(ref);
+    }
+    for (const ref of refs) {
+      if (!(await this.get(ref))) {
+        return fail("E_VALIDATION", `The fallback set names a profile that does not exist (${ref}).`);
+      }
+    }
     const profile = {
       _id: `iprofile_${crypto.randomUUID()}`,
       name: trimmed,
@@ -111,6 +133,7 @@ export class ProfileService {
       modelId: modelId.trim(),
       memberSelectable: Boolean(memberSelectable),
       safetyFields,
+      fallbackProfileRefs: refs,
       // PORCH-209: the vision capability flag of record — the admin declares
       // the model's image-input support at definition; an undeclared profile
       // never receives reference-resolved media.
@@ -123,11 +146,15 @@ export class ProfileService {
       createdAt: this.now(),
       createdBy: actorDid,
     };
+    // A NEW profile cannot name itself: the generated id is guarded too.
+    if (refs.includes(profile._id)) {
+      return fail("E_VALIDATION", "A profile cannot name itself in its own fallback set.");
+    }
     await this.profiles.insertOne(profile);
     await this.audit.record({
       type: "profile-defined",
       actorIdentityRef: actorDid,
-      detail: { profileId: profile._id, name: trimmed, providerClass, modelId: profile.modelId, memberSelectable: profile.memberSelectable, visionInput: profile.visionInput, capabilitySource: profile.capabilitySource },
+      detail: { profileId: profile._id, name: trimmed, providerClass, modelId: profile.modelId, memberSelectable: profile.memberSelectable, fallbackProfileRefs: profile.fallbackProfileRefs, visionInput: profile.visionInput, capabilitySource: profile.capabilitySource },
     });
     this.#publish({ type: "profile-changed", profileId: profile._id });
     return profile;
@@ -211,11 +238,108 @@ export class ProfileService {
   }
 
   /**
+   * PORCH-281: the ordered fallback set write of record — the admin saves a
+   * profile's `fallbackProfileRefs` (set/replace: append, remove, and
+   * reorder all ride this one write). Admin-gated, audited, and published
+   * live exactly like the availability flip. Validation is resolution +
+   * structure ONLY: the profile exists, entries are an ordered array of
+   * references that exist on the hub, no duplicate entry, no self-reference,
+   * and no cross-profile cycle (a stored entry whose own set walks back to
+   * this profile). NEVER a posture check: entries may mix provider classes
+   * and no refusal EVER names or compares provider classes. Every refusal
+   * lands its audit row.
+   */
+  async updateFallbackSet({ actorDid, isAdmin, profileId, fallbackProfileRefs } = {}) {
+    await requireAdmin({ actorDid, isAdmin, audit: this.audit, action: "profile-fallback-set" });
+    const profile = await this.get(profileId);
+    if (!profile) return fail("E_PROFILE_NOT_FOUND", "That profile does not exist.");
+    const deny = async (reason, detail = {}) => {
+      await this.audit.record({
+        type: "profile-fallback-set",
+        actorIdentityRef: actorDid,
+        outcome: "denied",
+        detail: { profileId: profile._id, name: profile.name, reason, ...detail },
+      });
+      return fail("E_VALIDATION", reason);
+    };
+    const refs = Array.isArray(fallbackProfileRefs) ? fallbackProfileRefs : null;
+    if (refs === null || refs.some((ref) => typeof ref !== "string")) {
+      return deny("The fallback set must be an ordered array of profile references.");
+    }
+    const seenRefs = new Set();
+    for (const ref of refs) {
+      if (seenRefs.has(ref)) {
+        return deny(`Profile ${ref} appears more than once once in the fallback set.`);
+      }
+      seenRefs.add(ref);
+    }
+    if (refs.includes(profile._id)) {
+      return deny("A profile cannot name itself in its own fallback set.");
+    }
+    const candidates = [];
+    for (const ref of refs) {
+      const candidate = await this.get(ref);
+      if (!candidate) {
+        return deny(`The fallback set names a profile that does not exist (${ref}).`);
+      }
+      candidates.push(candidate);
+    }
+    // The cross-profile cycle check: from every candidate, walk forward
+    // through the STORED fallback sets (the visited set backstops the walk
+    // no matter what the stored graph holds); if any walk reaches this
+    // profile, the write would create a fallback loop — refused in plain
+    // language naming the profiles on the path.
+    const all = await this.profiles.find({});
+    const rowById = new Map((all ?? []).map((row) => [row._id, row]));
+    const setOf = new Map((all ?? []).map((row) => [row._id, Array.isArray(row.fallbackProfileRefs) ? row.fallbackProfileRefs : []]));
+    const loopFrom = (startId) => {
+      const stack = [{ ref: startId, path: [startId] }];
+      const visited = new Set();
+      while (stack.length > 0) {
+        const step = stack.pop();
+        if (step.ref === profile._id) return step.path;
+        if (visited.has(step.ref)) continue;
+        visited.add(step.ref);
+        for (const next of setOf.get(step.ref) ?? []) {
+          if (!visited.has(next)) stack.push({ ref: next, path: [...step.path, next] });
+        }
+      }
+      return null;
+    };
+    for (const candidate of candidates) {
+      const loop = loopFrom(candidate._id);
+      if (loop) {
+        // The reached path already ends at this profile — every name on the
+        // loop is named, plain language.
+        const names = loop.map((ref) => rowById.get(ref)?.name ?? ref);
+        return deny(
+          `Setting this fallback set would create a fallback loop with: ${names.join(" → ")} — a fallback entry's own set must never walk back to this profile.`,
+          { loopPath: names },
+        );
+      }
+    }
+    const updated = { ...profile, fallbackProfileRefs: refs };
+    // The previous set is snapped BEFORE the store write: the in-memory
+    // collection hands back the live row, so the audit's from-value must
+    // never read the profile object after updateOne mutated it.
+    const fromRefs = Array.isArray(profile.fallbackProfileRefs) ? [...profile.fallbackProfileRefs] : [];
+    await this.profiles.updateOne({ _id: profile._id }, { $set: { fallbackProfileRefs: refs } });
+    await this.audit.record({
+      type: "profile-fallback-set",
+      actorIdentityRef: actorDid,
+      detail: { profileId: profile._id, name: profile.name, from: fromRefs, to: refs },
+    });
+    this.#publish({ type: "profile-changed", profileId: profile._id });
+    return adminProjection(updated);
+  }
+
+  /**
    * PORCH-169: the admin removes a model profile — the endpoint removal law
    * at the profile level. A profile referenced by any live ProfileAssignment
-   * row (agent-type or member-level target) or named in any member's
-   * parental permissive-set narrowing refuses deletion naming every
-   * reference in plain language, fail closed; the refusal and the attempt
+   * row (agent-type or member-level target), named in any member's parental
+   * permissive-set narrowing, or named in any OTHER profile's fallback set
+   * (PORCH-281) refuses deletion naming every reference in plain language,
+   * fail closed; the refusal and the attempt
    * land audit rows (actor, profile, every named reference), and the profile
    * stays fully functional for its references. An unreferenced profile
    * deletes clean and audited — never a cascade: no assignment, narrowing,
@@ -241,7 +365,7 @@ export class ProfileService {
       });
       return fail(
         "E_PROFILE_DELETE_REFERENCED",
-        `“${profile.name}” can't be removed yet — these assignments or family settings still use it: ${labels.join(", ")}. Unassign those targets or update the family settings first.`,
+        `“${profile.name}” can't be removed yet — these assignments, family settings, or fallback sets still use it: ${labels.join(", ")}. Unassign those targets or update the family settings first.`,
       );
     }
     await this.profiles.deleteOne({ _id: profile._id });
@@ -264,14 +388,29 @@ export class ProfileService {
    * optimistic delete).
    */
   async #removalReferences(profile) {
+    const referenced = [];
+    // PORCH-281: the fallback-set reference class — any OTHER profile whose
+    // ordered fallback set names this profile refuses the removal. The scan
+    // rides the profile store of record directly and NEVER edits the
+    // referencing profile (never a cascade; the admin clears the entry
+    // themselves through the fallback-set write).
+    const allProfiles = await this.profiles.find({});
+    for (const other of allProfiles ?? []) {
+      if (other._id === profile._id) continue;
+      if (Array.isArray(other.fallbackProfileRefs) && other.fallbackProfileRefs.includes(profile._id)) {
+        referenced.push({ ref: other._id, label: `the fallback set of “${other.name}”` });
+      }
+    }
     const removal = this.removal ?? {};
     if (
       !removal.assignments || typeof removal.assignments.find !== "function" ||
       !removal.permissive || typeof removal.permissive.find !== "function"
     ) {
-      return [{ ref: profile._id, label: "the hub's assignment records (unreachable — nothing can be confirmed unassigned)" }];
+      return [
+        ...referenced,
+        { ref: profile._id, label: "the hub's assignment records (unreachable — nothing can be confirmed unassigned)" },
+      ];
     }
-    const referenced = [];
     const assignmentRows = await removal.assignments.find({ profileRef: profile._id });
     const memberIds = new Set();
     for (const row of assignmentRows) {

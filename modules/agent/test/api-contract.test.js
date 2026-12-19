@@ -244,3 +244,69 @@ test("the vision declaration flips over the REST vertical (PORCH-209 remediation
     srv.close();
   }
 });
+
+test("the fallback set writes over the REST vertical (PORCH-281) — admin-only, audited, persisted on the profile of record, refusals land verbatim in place", async () => {
+  const srv = await startServer();
+  try {
+    const admin = srv.hub.sign("did:porch:admin");
+    const member = srv.hub.sign("did:porch:alice");
+    const primary = await call(srv.port, "/profiles", {
+      method: "POST", token: admin,
+      body: { name: "Primary GLM", providerClass: "local-server", modelId: "glm-5.3", endpointRef: "engine:ollama-endpoint" },
+    });
+    const backup = await call(srv.port, "/profiles", {
+      method: "POST", token: admin,
+      body: { name: "Backup Qwen", providerClass: "openai-spec", modelId: "qwen4:oai" },
+    });
+    assert.equal(primary.status, 200);
+    assert.equal(backup.status, 200);
+
+    // A member can never edit a fallback set.
+    const refused = await call(srv.port, `/profiles/${primary.body._id}/fallback-set`, {
+      method: "PUT", token: member, body: { fallbackProfileRefs: [backup.body._id] },
+    });
+    assert.equal(refused.status, 403);
+    assert.equal(refused.body.code, "E_NOT_PERMITTED");
+    const unsigned = await call(srv.port, `/profiles/${primary.body._id}/fallback-set`, { method: "PUT", body: { fallbackProfileRefs: [] } });
+    assert.equal(unsigned.status, 401);
+
+    // The admin write applies: set, reorder, and clear ride the one write.
+    const set = await call(srv.port, `/profiles/${primary.body._id}/fallback-set`, {
+      method: "PUT", token: admin, body: { fallbackProfileRefs: [backup.body._id] },
+    });
+    assert.equal(set.status, 200);
+    assert.deepEqual(set.body.fallbackProfileRefs, [backup.body._id]);
+    const mixed = await call(srv.port, `/profiles/${primary.body._id}/fallback-set`, {
+      method: "PUT", token: admin,
+      body: { fallbackProfileRefs: [primary.body._id, backup.body._id] },
+    });
+    assert.equal(mixed.status, 400, "self-reference refuses 400");
+    assert.equal(mixed.body.code, "E_VALIDATION");
+    assert.match(mixed.body.error, /cannot name itself/);
+    const missing = await call(srv.port, `/profiles/iprofile_nope/fallback-set`, {
+      method: "PUT", token: admin, body: { fallbackProfileRefs: [] },
+    });
+    assert.equal(missing.status, 404);
+    const invalid = await call(srv.port, `/profiles/${primary.body._id}/fallback-set`, {
+      method: "PUT", token: admin, body: { fallbackProfileRefs: "Backup Qwen" },
+    });
+    assert.equal(invalid.status, 400);
+    assert.equal(invalid.body.code, "E_VALIDATION");
+
+    // The write persists on the profile of record the admin list rides.
+    const listed = await call(srv.port, "/profiles", { token: admin });
+    assert.deepEqual(listed.body.profiles.find((p) => p._id === primary.body._id).fallbackProfileRefs, [backup.body._id]);
+    // The write is audited — a success row and a refusal row both land.
+    const trail = await srv.hub.mod.auditService.list({ limit: 50 });
+    const applied = trail.rows.find((row) => row.type === "profile-fallback-set" && row.outcome !== "denied");
+    assert.ok(applied, "the applied fallback-set write lands its audit row");
+    assert.deepEqual(applied.detail.to, [backup.body._id]);
+    assert.equal(applied.actorIdentityRef, "did:porch:admin");
+    const denied = trail.rows.find(
+      (row) => row.type === "profile-fallback-set" && row.outcome === "denied" && typeof row.detail?.reason === "string" && row.detail.reason.includes("cannot name itself"),
+    );
+    assert.ok(denied, "the refused fallback-set write lands its audit row too");
+  } finally {
+    srv.close();
+  }
+});

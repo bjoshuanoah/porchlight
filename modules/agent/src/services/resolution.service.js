@@ -119,6 +119,20 @@ export class ResolutionService {
   }
 
   /**
+   * The fallback walk's per-entry enforcement (PORCH-281): the acting
+   * member's parental narrowing is the ONLY gate — a narrowing that
+   * excludes the entry skips it; memberSelectable (availability) NEVER
+   * gates an admin-configured fallback fire.
+   */
+  async evaluateFallbackEntry({ memberId, profile }) {
+    const narrowing = await this.permissive.findOne({ memberId });
+    if (narrowing && profile.memberSelectable && !narrowing.permittedProfileRefs.includes(profile._id)) {
+      return { permitted: false, reason: "This member's family settings do not include this model profile — the fallback walk skips it." };
+    }
+    return { permitted: true };
+  }
+
+  /**
    * The member-surface read of record (TS 2 privacy invariants, PORCH-148
    * ac-6): which model is running, and the profile's provider CLASS — never
    * the address, never a token. Degradation surfaces here by name (the

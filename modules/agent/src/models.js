@@ -191,13 +191,21 @@ export const agentModels = {
        */
       memberSelectable: { type: "boolean" },
       /**
-       * safetyFields (build-defined): the build's explicit fallback
-       * preference rides here — `safetyFields.fallbackProfileRef` names the
-       * ONE profile an unreachable primary provider may fall back to, always
-       * rendered as a fallback in provenance (no silent fallback beyond this
-       * explicit, rendered preference).
+       * safetyFields (build-defined): reserved build-defined safety metadata
+       * rendered with the profile of record. The single-backup fallback
+       * preference no longer rides here — PORCH-281 retires that legacy
+       * machinery; the fallback set of record is the ordered
+       * `fallbackProfileRefs` array below.
        */
       safetyFields: { type: "object" },
+      /** PORCH-281: the ordered fallback set of record — up/down ordered array of
+       * InferenceProfile _id references (each entry its own profile record
+       * resolving its own provider/endpoint; entries may mix provider classes).
+       * Write-validated: candidates exist on the hub, no self-reference, no
+       * cross-profile cycle, no duplicate entry. The primary degrades → the set
+       * walks in order (per-entry enforcement, per-hop provenance, never
+       * silent). Empty set = the shipped never-silent degraded state unchanged. */
+      fallbackProfileRefs: { type: "array", items: { type: "string" } },
       /**
        * visionInput (PORCH-209): whether this profile's resolved model
        * accepts image input. Default false (an undeclared capability is
@@ -305,8 +313,12 @@ export const agentModels = {
        */
       degraded: { type: ["object", "null"] },
       /**
-       * An EXPLICITLY configured fallback only (safetyFields
-       * .fallbackProfileRef), always rendered as a fallback — never silent.
+       * An EXPLICITLY configured fallback ride only (the primary profile's
+       * declared `fallbackProfileRefs` set, PORCH-281), always rendered as a
+       * fallback — never silent. The context carries {profileId, profileName,
+       * reason, hops}: every hop of the ordered walk (the degraded primary
+       * attempt, each skipped or down entry, the serving entry) lands its own
+       * provenance row beside it.
        */
       fallback: { type: ["object", "null"] },
     },

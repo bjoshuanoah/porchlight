@@ -11,10 +11,19 @@
  *    plain-language typed errors (never a default model);
  *  - a provider that cannot answer names the degraded state: the failure is
  *    recorded on the provenance trail and rethrown typed, the session and
- *    admin surfaces carry it — no silent model fallback beyond an explicitly
- *    configured, rendered fallback (safetyFields.fallbackProfileRef). When
- *    the fallback preference is configured and passes the same gates, the
- *    fallback ride is provenance-marked as a fallback, always.
+ *    admin surfaces carry it — no silent model fallback beyond the primary
+ *    profile's own declared fallback set (`fallbackProfileRefs`, PORCH-281).
+ *    The set is an ordered walk over the profile store of record ONLY (the
+ *    primary itself excluded, never a typed model id, never an endpoint
+ *    picker): each entry resolves the acting member's enforcement first
+ *    (the injected evaluateEntry — parental narrowing only; availability
+ *    never gates an admin-configured fallback fire), an excluded entry is
+ *    skipped with its provenance row, a down entry advances the walk with
+ *    its provenance row, the first responder serves provenance-marked as a
+ *    fallback, and an exhausted walk lands the honest degraded state naming
+ *    every attempt and its reason — nothing invents an answer. The walk is
+ *    bounded: only the primary's own declared set, never re-entering
+ *    assignment resolution or another profile's set.
  */
 import { PROVIDER_CLASSES } from "@porchlight/agent-runtime";
 import { fail, typed } from "../services/errors.js";
@@ -56,8 +65,17 @@ export const AGENT_TYPE_HOUSEHOLD_MEMBER = "household-member";
  *     exists) rides the request as inference context.
  *   provenance: import("../services/provenance.service.js").ProvenanceService,
  *   profiles: import("../services/profiles.service.js").ProfileService,
- *     The profile store of record — the explicitly configured fallback
- *     profile (safetyFields.fallbackProfileRef) resolves through it.
+ *     The profile store of record — the fallback walk's entries (the
+ *     primary profile's `fallbackProfileRefs`, PORCH-281) resolve through
+ *     it, never a typed model id, never an endpoint picker.
+ *   evaluateEntry?: ({ memberId: string, profile: object }) =>
+ *     Promise<{ permitted: boolean, reason?: string }> | null,
+ *     The fallback walk's per-entry enforcement seam (PORCH-281) — the
+ *     resolution service's evaluateFallbackEntry. The acting member's
+ *     parental narrowing is the ONLY gate: an excluded entry is skipped
+ *     (its provenance row lands, the walk advances); memberSelectable
+ *     (availability) NEVER gates an admin-configured fallback fire.
+ *     Required to be a function when provided.
  *   agentTypeFor?: (memberId: string) => string | Promise<string>,
  *   log?: (memberId: string, line: string) => void,
  *     The member-tagged log sink — the hub wires runtime.logLine here, and
@@ -65,9 +83,12 @@ export const AGENT_TYPE_HOUSEHOLD_MEMBER = "household-member";
  *   now?: () => string,
  * }}
  */
-export function createProfileInferenceProvider({ resolve, providers, provenance, profiles, agentTypeFor = null, log = null, now = defaultNow, contextBudget = null, windowBound = null }) {
+export function createProfileInferenceProvider({ resolve, providers, provenance, profiles, evaluateEntry = null, agentTypeFor = null, log = null, now = defaultNow, contextBudget = null, windowBound = null }) {
   if (typeof resolve !== "function") {
     throw new TypeError("createProfileInferenceProvider: resolve (the one resolution function) is required — no parallel path");
+  }
+  if (evaluateEntry != null && typeof evaluateEntry !== "function") {
+    throw new TypeError("createProfileInferenceProvider: evaluateEntry (the fallback walk's per-entry enforcement seam) must be a function when given — no parallel enforcement path");
   }
   if (!provenance || typeof provenance.record !== "function") {
     throw new TypeError("createProfileInferenceProvider: provenance service required — every inference is recorded");
@@ -252,32 +273,67 @@ export function createProfileInferenceProvider({ resolve, providers, provenance,
       try {
         return await ride(primary);
       } catch (error) {
-        if (error?.code) throw error; // already a typed, named domain verdict
-        const reason = `This profile's provider (${primary.providerClass} model ${primary.modelId}) could not answer: ${String(error?.message ?? "unreachable")}`;
-        const fallbackRef = primary.safetyFields?.fallbackProfileRef;
+        // Already a typed, named domain verdict — rethrow unchanged; the
+        // typed paths name and record their own states.
+        if (error?.code) throw error;
 
-        // No silent fallback: the degradation is recorded and rethrown. The ONLY
-        // fallback ride is an explicitly configured preference that passes the
-        // same member gates — and it is provenance-marked as a fallback.
-        if (typeof fallbackRef !== "string" || fallbackRef === primary._id) {
-          await recordDegraded(provenance, request, primary, reason);
+        // PORCH-281: the ordered fallback walk. The degraded primary attempt
+        // ALWAYS lands its provenance row first (hop row 1), then the
+        // primary's own declared set walks IN ORDER: each entry resolves the
+        // acting member's enforcement first (parental narrowing only —
+        // availability never gates an admin-configured fallback fire), an
+        // excluded entry is skipped with its row, a down entry advances the
+        // walk, and the first responder serves provenance-marked as a
+        // fallback with the full hop ledger. Bounded: only this primary's
+        // own set — never re-entering assignment resolution or another
+        // profile's set. Nothing invents an answer.
+        const reason = `This profile's provider (${primary.providerClass} model ${primary.modelId}) could not answer: ${String(error?.message ?? "unreachable")}`;
+        await recordDegraded(provenance, request, primary, reason);
+
+        const set = Array.isArray(primary.fallbackProfileRefs) ? primary.fallbackProfileRefs : [];
+        // An empty set is the shipped never-silent degraded state, unchanged:
+        // the degradation is recorded and rethrown — no invented default.
+        if (set.length === 0) {
           throw fail("E_PROVIDER_DEGRADED", reason);
         }
-        const fallbackProfile = await profiles.get(fallbackRef);
-        if (!fallbackProfile) {
-          const full = `${reason} The configured fallback profile does not exist — naming the state, not switching models.`;
-          await recordDegraded(provenance, request, primary, full);
-          throw fail("E_PROVIDER_DEGRADED", full);
+        const hops = [];
+        for (const ref of set) {
+          const entryProfile = await profiles.get(ref);
+          if (!entryProfile) {
+            // The entry's profile record is gone: the honest row names the
+            // state (a minimal shape keeps recordDegraded working), the walk
+            // advances — never silent, never invented.
+            const hopReason = "The fallback profile does not exist.";
+            hops.push({ profileId: ref, profileName: ref, disposition: "down", reason: hopReason });
+            await recordDegraded(provenance, request, { _id: ref, name: ref, providerClass: "unknown" }, `Down — ${hopReason}`);
+            continue;
+          }
+          const verdict = evaluateEntry ? await evaluateEntry({ memberId, profile: entryProfile }) : { permitted: true };
+          if (verdict?.permitted === false) {
+            hops.push({ profileId: entryProfile._id, profileName: entryProfile.name, disposition: "skipped", reason: verdict.reason });
+            await recordDegraded(provenance, request, entryProfile, `Skipped — ${verdict.reason}`);
+            continue;
+          }
+          try {
+            return await ride(entryProfile, {
+              profileId: entryProfile._id,
+              profileName: entryProfile.name,
+              reason: `The primary profile (${primary.name}) could not answer: ${String(error?.message ?? "unreachable")}`,
+              hops,
+            });
+          } catch (entryError) {
+            const entryReason = `The fallback entry (${entryProfile.name}) also could not answer: ${String(entryError?.message ?? "unreachable")}`;
+            hops.push({ profileId: entryProfile._id, profileName: entryProfile.name, disposition: "down", reason: entryReason });
+            await recordDegraded(provenance, request, entryProfile, `Down — ${entryReason}`);
+          }
         }
-        try {
-          return await ride(fallbackProfile, { profileId: fallbackProfile._id, profileName: fallbackProfile.name, reason });
-        } catch {
-          // The fallback ride itself failed: the explicit preference is named
-          // in the degradation — it never switches models silently.
-          const both = `${reason} The explicitly configured fallback (${fallbackProfile.name}) also could not answer.`;
-          await recordDegraded(provenance, request, primary, both);
-          throw fail("E_PROVIDER_DEGRADED", both);
-        }
+        // The walk is exhausted: the honest degraded state names EVERY
+        // attempt and its reason — the primary and every hop — and nothing
+        // invents an answer.
+        const hopList = hops.map((hop) => `“${hop.profileName}” (${hop.disposition}): ${hop.reason}`).join(" ");
+        const full = `The fallback walk tried every configured backup and none could answer. The primary attempt (${primary.name}): ${reason}. Every hop: ${hopList}.`;
+        await recordDegraded(provenance, request, primary, full);
+        throw fail("E_PROVIDER_DEGRADED", full);
       }
     },
   };
