@@ -609,7 +609,12 @@ export class ContextBudgetService {
     const rowSum = rows.reduce((sum, row) => sum + row.tokens, 0);
     const seamResidual = total - rowSum;
     rows[0] = { ...rows[0], tokens: rows[0].tokens + seamResidual };
-    const percent = budget > 0 ? Math.min(100, Math.round((total / budget) * 100)) : 100;
+    // PORCH-289 (pair 15 amendment, Brian Dec 19, 2026 — the honest
+    // gauge percentage): the percentage renders the TRUE quotient, never
+    // a 100% clamp — a composed turn over budget labels and bands the
+    // real figure (the donut's arc saturates client-side; the label and
+    // the breakdown modal carry the truth). One estimator, one truth.
+    const percent = budget > 0 ? Math.round((total / budget) * 100) : 0;
     return {
       budget,
       total,

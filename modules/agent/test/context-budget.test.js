@@ -82,7 +82,7 @@ test("ac-1: a member under the owner-set budget composes inside it — the assem
   assert.ok(context, "the settle carries the measurement summary (the gauge's data of record)");
   assert.equal(context.budget, 6000, "the summary rides the member's own budget, resolved live per composition");
   assert.equal(context.total, measured, "the summary's total equals the assembled request's measured size (provider payload inspection)");
-  assert.equal(context.percent, Math.min(100, Math.round((measured / 6000) * 100)), "the gauge's percentage is the measured share of the budget");
+  assert.equal(context.percent, Math.round((measured / 6000) * 100), "the gauge's percentage is the measured share of the budget — the true quotient, never a clamped figure (PORCH-289)");
   assert.ok(["green", "yellow", "red"].includes(context.band), "the band rides the measured percentage");
   assert.equal(context.rows.length, CONTEXT_BLOCKS.length, "one summary row per component of record");
   assert.equal(context.rows.reduce((sum, row) => sum + row.tokens, 0), context.total, "the breakdown's rows sum EXACTLY to the measured total — one measure, no second counting path (Brian's live 9,855-of-9,856 mismatch retires)");
@@ -472,4 +472,49 @@ test("porch-283: the display-state law holds — the composition seam reads no b
   // The gauge's summary composes counts, labels, and shares ONLY — no
   // prompt content string ever rides the shape (the family's source pin).
   assert.ok(budgetSource.includes("no prompt content string ever"), "the gauge family's source pin stands on the measurement of record");
+});
+
+/* ---- PORCH-289 (pair 15 amendment, Brian Dec 19, 2026): the honest gauge percentage ---- */
+
+test("PORCH-289 ac-2: an over-budget turn renders the honest percentage — the true quotient, its red band, and the summary still caches through the entity (the clamp retires)", async () => {
+  const { mod, calls, emits, ready } = makeBudgetHub();
+  await ready;
+  await mod.memberAgentService.create({ actorDid: MEMBER, name: AGENT_NAME });
+  await mod.memberAgentService.setContextBudget({ actorDid: ADMIN, isAdmin: true, memberId: MEMBER, budget: 400 });
+
+  // The turn's active message composes whole (the never-overwrite law) —
+  // a message far past the small budget measures the request over it, the
+  // live defect class of record (139,768 of a 20,000 budget).
+  await mod.conversationService.send({ did: MEMBER, text: "tell me everything you remember about ".repeat(60) });
+  const call = calls.at(-1);
+  const measured = payloadTokens(call);
+  assert.ok(measured > 400, "the composed turn measures over the tight budget (the honest-percentage precondition)");
+  const context = contextOf(emits);
+  assert.ok(context, "the settle carries the measurement summary");
+  const honest = Math.round((measured / 400) * 100);
+  assert.ok(honest > 100, "the honest quotient rides past 100 (the clamped era never reproduces)");
+  assert.equal(context.percent, honest, "the gauge's percentage is the TRUE measured share — no 100% clamp composes anywhere");
+  assert.equal(context.band, "red", "the over-budget turn bands red (bandOf binds the band honestly at any magnitude)");
+  // The clamp's second site: the entity's settle-frame normalizer — the
+  // honest summary still caches (a member entering mid-conversation sees
+  // the true figure, not the last under-budget one).
+  const cached = (await mod.memberAgentService.forMember(MEMBER)).contextSummary;
+  assert.ok(cached, "the entity caches the settle's summary");
+  assert.equal(cached.percent, honest, "the honest over-budget percentage caches through the normalizer (percent > 100 never refuses)");
+  assert.equal(cached.band, "red", "the cached band reads the honest quotient");
+});
+
+test("PORCH-289 ac-2: the 100% clamp retires by source pin — no percent ceiling composes anywhere in the gauge family", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const { join, dirname } = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const moduleRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "src");
+  const budgetSource = await readFile(join(moduleRoot, "services", "context-budget.service.js"), "utf8");
+  const agentsSource = await readFile(join(moduleRoot, "services", "agents.service.js"), "utf8");
+  assert.ok(!budgetSource.includes("Math.min(100"), "the measurement of record composes no 100% ceiling on the percentage");
+  assert.ok(!budgetSource.includes("percent > 100"), "the summary's shape carries no percent ceiling");
+  assert.ok(!agentsSource.includes("percent > 100"), "the entity normalizer carries no percent ceiling (the honest summary caches)");
+  // The honest law stands positively: takeSummary composes the raw
+  // quotient over the budget.
+  assert.match(budgetSource, /Math\.round\(\(total \/ budget\) \* 100\)/, "takeSummary composes the true quotient");
 });

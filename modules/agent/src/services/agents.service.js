@@ -50,9 +50,12 @@ function normalizeContextSummary(summary) {
   const budget = Number(summary.budget);
   const total = Number(summary.total);
   const percent = Number(summary.percent);
-  if (!Number.isFinite(budget) || budget < 1 || !Number.isFinite(total) || total < 0 || !Number.isInteger(percent) || percent < 0 || percent > 100) return null;
+  if (!Number.isFinite(budget) || budget < 1 || !Number.isFinite(total) || total < 0 || !Number.isInteger(percent) || percent < 0) return null;
   const band = summary.band;
   if (band !== "green" && band !== "yellow" && band !== "red") return null;
+  // PORCH-289: the honest percentage carries no ceiling — an over-budget
+  // turn rides its true quotient (bandOf still binds the band honestly:
+  // past 80% the band is red, at any magnitude).
   if (band !== bandOf(percent)) return null;
   if (!Array.isArray(summary.rows) || summary.rows.length === 0) return null;
   const rows = [];

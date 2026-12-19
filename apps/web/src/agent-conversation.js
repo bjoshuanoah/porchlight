@@ -354,7 +354,7 @@ function isContextSummary(summary) {
   if (!summary || typeof summary !== "object" || Array.isArray(summary)) return false;
   if (typeof summary.budget !== "number" || summary.budget < 1) return false;
   if (typeof summary.total !== "number" || summary.total < 0) return false;
-  if (typeof summary.percent !== "number" || summary.percent < 0 || summary.percent > 100) return false;
+  if (typeof summary.percent !== "number" || summary.percent < 0) return false;
   if (!["green", "yellow", "red"].includes(summary.band)) return false;
   if (!Array.isArray(summary.rows) || summary.rows.length === 0) return false;
   return summary.rows.every((row) => row && typeof row.label === "string" && typeof row.tokens === "number");

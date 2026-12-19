@@ -202,3 +202,39 @@ test("PORCH-280 ac-3: the settled measurement summary updates the gauge's cached
   });
   assert.equal(state.contextSummary.percent, 71, "the fresh settle's measurement supersedes the cached summary");
 });
+
+/* ---- PORCH-289 (pair 15 amendment, Brian Dec 19, 2026): the honest gauge percentage ------ */
+
+test("PORCH-289 ac-2: an over-budget turn renders the honest percentage — the label states the true figure, the arc saturates, the modal carries the truth, both forms", async () => {
+  await gaugeSuite();
+  // The live reading of record class (139,768 of a 20,000 budget) renders
+  // its true quotient — never a 100% clamp.
+  const over = { ...SUMMARY, budget: 20000, total: 139768, percent: 699, band: "red" };
+  const html = composerWith(over);
+  assert.match(html, />699%<\/text>/, "the donut's label states the measured percentage over budget — never a 100% clamp");
+  assert.match(html, /aria-label="Context: 699% of budget"/, "the donut's accessible label states the true figure");
+  // The arc saturates the ring at the ceiling (the sanctioned display form
+  // for a past-100% quotient) — the label stays the honest figure.
+  const circumference = 2 * Math.PI * 10;
+  assert.match(html, new RegExp(`stroke-dasharray="${circumference} 0"`), "the arc saturates the whole ring past 100%");
+  const modal = renderToString(React.createElement(Built.BreakdownBody, { summary: over }));
+  assert.match(modal, /139,768 of 20,000 tokens \(699%\)/, "the breakdown modal carries the true totals and quotient");
+  // The data path: the settle frame's honest figure caches — the window's
+  // shape guard never refuses a past-100 percentage (both forms ride the
+  // one shared composer render site, so this is the both-forms proof).
+  let state = { ...emptyConversationState(), sessionId: "s1" };
+  state = applyConversationEvent(state, {
+    type: "conversation.state", did: "m1", session: "s1", turnId: "t1",
+    provenance: { provider: "ollama", providerClass: "local", modelId: "m4", at: "2026-12-19T00:03:00Z" },
+    context: over,
+  });
+  assert.equal(state.contextSummary.percent, 699, "the honest over-budget summary caches (the shape guard carries no percent ceiling)");
+});
+
+test("PORCH-289 ac-2: the 100% clamp retires by source pin — the label composes from the summary's percent untouched in the gauge family", () => {
+  // The donut's own arc saturation is the sanctioned display form; the
+  // LABEL never derives from a ceiling. The gauge family source composes
+  // no Math.min(100 clamp.
+  assert.doesNotMatch(gaugeSource, /Math\.min\(\s*100/, "the gauge composes no 100% ceiling");
+  assert.match(gaugeSource, /\{percent \? `\$\{percent\}%` : ""\}/, "the label renders the summary's measured percent untouched");
+});
