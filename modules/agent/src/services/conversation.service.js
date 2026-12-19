@@ -48,7 +48,7 @@ import { isMachineryTitle } from "@porchlight/shared/title-hygiene";
 import { fail } from "./errors.js";
 import { agentProjection } from "./agents.service.js";
 import { BACKBONE_TOOL_NAMES } from "../tools/backbone-tools.js";
-import { MAX_TURN_MEDIA_ITEMS, postReferencesOf, turnMediaRowsOf, visionNotesOf } from "./vision.js";
+import { MAX_TURN_MEDIA_ITEMS, postReferencesOf, turnMediaRowsOf, visionNotesOf, IMAGE_MEMORY_NOTES_LAW } from "./vision.js";
 
 /**
  * PORCH-229 (pair 9): the skill library's on-demand load tool of record
@@ -1268,6 +1268,13 @@ export class ConversationService {
     if (mergedMedia.length > turnMedia.length) {
       notes.push(`Only the first ${MAX_TURN_MEDIA_ITEMS} attached/referenced images and frames ride this turn (the turn media cap); ${(mergedMedia.length - turnMedia.length)} were left out this turn — state that plainly, never silently.`);
     }
+    // PORCH-279 (pair 13, the image-memory law): when this turn's
+    // composition carries media, the notes duty rides with it — the turn
+    // records what its images show through the runtime's notes seam, and
+    // later turns recall from the notes record with zero byte re-sends.
+    // A turn whose media arrives only mid-turn (the workspace-read
+    // promotion arm) carries the duty inside the read's own outcome note.
+    if (turnMedia.length > 0) notes.push(IMAGE_MEMORY_NOTES_LAW);
     // PORCH-194: the member's browser timezone rides the turn's
     // context (the client sends it with its messages) — a scheduled
     // job they ask for interprets its schedule in this zone, never a

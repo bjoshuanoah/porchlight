@@ -94,7 +94,7 @@ export function createWorkspaceTools({ workspace, projects = null }) {
 						return {
 							...row,
 							content: null,
-							note: "This file is an image. Its pixels ride this turn only when your model accepts images — describe only what you can actually see, never invent, never guess at what you cannot see. If your model cannot receive images, say plainly that you cannot take a look and ask the member to describe it.",
+							note: `This file is an image. Its pixels ride this turn only when your model accepts images — describe only what you can actually see, never invent, never guess at what you cannot see. If your model cannot receive images, say plainly that you cannot take a look and ask the member to describe it. When the pixels do ride this turn, record what this image shows — its path (${row.path}) and what it shows — in your notes (mode: set), text only: on later turns answer from your notes and re-read this file only when fresh pixels genuinely matter (PORCH-279: the notes are your image memory, pixels ride their turn only).`,
 							media: [{ mime: imageMime, imageBase64: bytes.toString("base64") }],
 						};
 					}
