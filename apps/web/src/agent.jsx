@@ -44,7 +44,7 @@ import {
 // PORCH-190: the workspace's pure half — the mirror projection, the
 // intake attachment of record, and the delivered-file rows' payload ride
 // this module; the surfaces render its projections.
-import { attachmentFromIntake, attachmentPayloadOf, envelopePulseOf, entriesAfterEnvelope, isHtmlFamilyOf } from "./agent-workspace.js";
+import { attachmentFromIntake, attachmentPayloadOf, envelopePulseOf, entriesAfterEnvelope, fileIconKindOf, fileNameOf, isHtmlFamilyOf, renderNameOf } from "./agent-workspace.js";
 // PORCH-234: the left panel tab's own derivation — the deep-link echo and
 // the member's own selection choreography (the first click navigates).
 import { panelTabOfProps, propsKeyOf, propsKeyOfTab } from "./agent-panel-tabs.js";
@@ -1444,6 +1444,28 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
     }
   };
 
+  // PORCH-245 (the Dec 18 user-testing return): the workspace image's view
+  // is ONE dispatch on every surface that renders a workspace file's View —
+  // the conversation stream's delivery row joins the workspace browser's
+  // image triggers. The file classifies through the panel's one family
+  // classifier (the tree's own mime when the entry is known, the path's
+  // own extension otherwise), an image hands its entry to the viewer mount
+  // state, and every other family keeps the workspaceFileAction dispatch
+  // it always rode (the html new-tab law in its own branch, the blob view
+  // for the rest — scope: images only).
+  const workspaceViewAction = (path, mode, name) => {
+    if (mode === "view") {
+      const entry = workspaceEntries.find((candidate) => candidate?.path === path);
+      const rawName = (typeof entry?.rawName === "string" && entry.rawName) || fileNameOf(path) || name || "";
+      const mime = typeof entry?.mime === "string" && entry.mime ? entry.mime : null;
+      if (fileIconKindOf({ name: rawName, mime }) === "image") {
+        setWorkspaceImageFile({ path, rawName, name: renderNameOf(rawName), mime });
+        return undefined;
+      }
+    }
+    return workspaceFileAction(path, mode, name);
+  };
+
   const reload = async () => {
     try {
       const [agentRead, modelRead, profilesRead] = await Promise.all([
@@ -1907,7 +1929,11 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
     intakeError,
     persistScope,
     onReload: () => void reloadWorkspaceTree(),
-    onFileAction: (path, mode, name) => void workspaceFileAction(path, mode, name),
+    // PORCH-245 (the Dec 18 user-testing return): the whole workspace view
+    // dispatch is image-aware — the browser's non-image families and the
+    // conversation stream's delivery row both ride workspaceViewAction, so
+    // an image's View (any trigger, any surface) opens the viewer mount.
+    onFileAction: (path, mode, name) => void workspaceViewAction(path, mode, name),
     // PORCH-245: the image open of record — the browser's image triggers
     // hand the file entry in; the mount state above composes the viewer
     // payload over the served-single-image shape.
