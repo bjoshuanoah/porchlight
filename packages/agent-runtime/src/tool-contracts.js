@@ -75,8 +75,8 @@ export const WORKSPACE_TOOL_CONTRACT = Object.freeze({
 			}),
 		}),
 		workspace_delete: Object.freeze({
-			phrase: "Removed one of your files", name: "workspace_delete",
-			description: "Delete one file from the member's workspace (audited; in V1 a delete is irreversible).",
+			phrase: "Removed one of your files or an empty folder", name: "workspace_delete",
+			description: "Delete one file, or one EMPTY directory, from the member's workspace (audited; in V1 a delete is irreversible). A populated directory refuses — remove its files first, then delete the empty directory itself.",
 			parameters: Object.freeze({
 				type: "object",
 				properties: {

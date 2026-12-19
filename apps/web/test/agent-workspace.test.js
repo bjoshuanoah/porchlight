@@ -58,7 +58,6 @@ async function workspaceSurface() {
         'export { ChatComposer } from "./src/agent-chat-composer.jsx";',
         'export { AgentChatSurface } from "./src/agent-chat-surface.jsx";',
         'export { WorkspaceBrowser } from "./src/agent-workspace-panel.jsx";',
-        'export { WorkspaceHoverCard } from "./src/agent-workspace-panel.jsx";',
         'export { OwnerAgentRoster } from "./src/agent-roster.jsx";',
         'export { MemberAgentEntry } from "./src/agent.jsx";',
       ].join("\n"),
@@ -271,11 +270,11 @@ test("pane ac (PORCH-239): the browser renders the real folder tree with bare ro
   // Bare rows: nothing else renders — no size, no modified date, no
   // conversation label, no action buttons, no project grouping, no
   // unfiled bucket.
-  for (const marker of ["workspace-project", "workspace-unfiled", "workspace-file-view", "workspace-file-download", "workspace-file-rename", "workspace-file-delete", "workspace-hover-card"]) {
-    assert.ok(!html.includes(`data-testid="${marker}"`), `no meta, project grouping, or action rides the row (${marker} is the hover card's alone)`);
+  for (const marker of ["workspace-project", "workspace-unfiled", "workspace-row-eye", "workspace-row-kebab", "workspace-row-triggers", "workspace-hover-card"]) {
+    assert.ok(!html.includes(`data-testid="${marker}"`), `no meta, project grouping, or action rides the row at rest (${marker} is hover-time or retired)`);
   }
   assert.ok(!html.includes("90 B") && !html.includes("Modified"), "no size or date renders on the rows");
-  assert.equal(actions.length, 0, "the row dispatches nothing itself (SSR runs no handlers; the icons live on the hover card)");
+  assert.equal(actions.length, 0, "the row dispatches nothing itself (SSR runs no handlers; the triggers are hover-time)");
   // Zero icon-fetch: the icons are the app's own bundled assets — no <img>
   // with a remote src anywhere in the panel's source, and no per-file
   // byte-count fetch surface.
@@ -322,34 +321,59 @@ test("pane ac (PORCH-277): no chevron anywhere, the folder icon stays as the ope
   assert.doesNotMatch(panelSource, /aria-label=\{open \? "Collapse folder" : "Expand folder"\}/, "no second toggle control renders beside the row");
 });
 
-test("pane ac (PORCH-239): the hover card is a card, never a tooltip — meta with resolved provenance (never a DID; the unresolvable renders the plain fallback) and the actions as icons only", async () => {
-  const { WorkspaceHoverCard } = await workspaceSurface();
-  const card = renderToString(React.createElement(WorkspaceHoverCard, {
-    file: { path: "snek/castles/report.html", name: "report", rawName: "report.html", size: 90, at: "2026-12-13T18:00:00.000Z", provenance: { label: "Snek castle plans", via: "agent-tool", at: "2026-12-13T18:00:00.000Z" } },
-    onFileAction: () => {}, onRename: () => {}, onDelete: () => {},
-  }));
-  assert.match(card, /data-testid="workspace-hover-card"/, "the meta renders as the card of record");
-  assert.ok(card.includes("90 B"), "the size renders the numbers");
-  assert.ok(card.includes("Modified Dec 13"), "the modified date renders");
-  assert.ok(card.includes("From “Snek castle plans”"), "the resolved conversation label renders — names, never DIDs");
-  assert.doesNotMatch(card, /did:/i, "a DID never renders on the card");
-  for (const marker of ["workspace-file-view", "workspace-file-download", "workspace-file-rename", "workspace-file-delete"]) {
-    assert.equal((card.match(new RegExp(`data-testid="${marker}"`, "g")) ?? []).length, 1, `exactly one ${marker} icon renders`);
-  }
-  assert.ok(card.includes("aria-label="), "the icon actions label themselves for the assistive tree — the card carries no text-labeled button");
-  // The card is a card, never a tooltip: no MUI Tooltip rides the panel's
-  // surface, and the rendered card carries no tooltip chrome.
-  assert.doesNotMatch(panelSource, /import[\s\S]*?Tooltip/, "no tooltip component is imported — the row's hover renders the card");
-  assert.doesNotMatch(card, /tooltip/i, "the card renders no tooltip chrome");
-  const fell = renderToString(React.createElement(WorkspaceHoverCard, {
-    file: { path: "top.md", name: "top", rawName: "top.md", size: 3, at: null, provenance: null },
-  }));
-  assert.ok(fell.includes("In your workspace"), "the plain fallback renders for the unresolvable provenance — never the raw identifier");
-  // Run script and any further action renders nowhere in V1.
-  assert.doesNotMatch(panelSource, /Run script|run-script|runScript/);
+test("pane ac (PORCH-278): the row-hover affordance of record — exactly the eye + kebab inline on files and folders, the kebab expands the ops IN-ROW overlaying the name, collapse on outside click/Escape/second kebab click, the retired hover card renders nowhere, and the pointer cursor law holds", async () => {
+  const { WorkspaceBrowser } = await workspaceSurface();
+  const storage = { getItem: () => null, setItem: () => {} };
+  const html = renderToString(React.createElement(WorkspaceBrowser, { entries: TREE_READ, storage }));
+  assert.match(html, /data-testid="workspace-panel"/, "the browser renders with the triggers at hover-time — SSR holds no hover state");
+  // The hover card is RETIRED of record (Brian, Dec 18: "let's get rid of
+  // the hover card"): the card component and its DOM never render anywhere
+  // in the panel — no card component, no card testid, no meta display.
+  assert.doesNotMatch(panelSource, /WorkspaceHoverCard|workspace-hover-card/, "the retired hover card renders nowhere — the class is gone from the panel");
+  // Exactly two triggers on hover, files and folders alike: the eye + the
+  // kebab — no text labels, no tooltips, no fly-out panel.
+  assert.match(panelSource, /function RowHoverTriggers/, "the inline trigger pair is the panel's own component");
+  assert.equal((panelSource.match(/data-testid="workspace-row-eye"/g) ?? []).length, 1, "one eye of record on the file-and-folder trigger set");
+  assert.equal((panelSource.match(/data-testid="workspace-row-kebab"/g) ?? []).length, 1, "one kebab of record");
+  assert.doesNotMatch(panelSource, /<Tooltip|Tooltip\b.*@mui|MuiTooltip/, "no tooltip chrome rides the panel — icons only");
+  // The kebab expands IN-ROW: the ops overlay the name area (the name's own
+  // layout slot carries the overlay) — never a fly-out card.
+  assert.match(panelSource, /function RowKebabOps/, "the in-row ops overlay is the expansion of record");
+  assert.match(panelSource, /position: "absolute", inset: 0/, "the ops overlay the name area in the SAME row");
+  assert.match(panelSource, /kebabOpen && <RowKebabOps file=\{file\} controls=\{controls\} \/>/, "files expand their ops in the name slot");
+  assert.match(panelSource, /kebabOpen && <RowKebabOps file=\{node\} controls=\{ctl\} \/>/, "folders expand their ops in the name slot");
+  // The remaining ops per row class: files carry save, rename, delete —
+  // folders carry rename, delete ONLY (no save/download on the folder set).
+  assert.match(panelSource, /file\.kind !== "dir" && \(\s*\n\s*<IconButton size="small" data-testid="workspace-file-download"/, "the save rides files only");
+  assert.equal((panelSource.match(/data-testid="workspace-file-rename"/g) ?? []).length, 1, "one rename op in the expansion set");
+  assert.equal((panelSource.match(/data-testid="workspace-file-delete"/g) ?? []).length, 1, "one delete op in the expansion set");
+  // Collapse of record: outside click, Escape, or a second kebab click.
+  assert.match(panelSource, /"pointerdown", onPointerDown, true/, "outside click collapses the expansion");
+  assert.match(panelSource, /if \(event\.key === "Escape"\) setKebab\(null\)/, "Escape collapses the expansion");
+  assert.match(panelSource, /current === path \? null : path/, "a second kebab click collapses (the toggle) — the same click also arms another row");
+  // The eye per row class: images to the viewer, html to the new-tab law,
+  // others to the ordinary view; the folder's eye IS the open action.
+  assert.match(panelSource, /function viewOf\(/, "the hover trigger's view composes the type-appropriate law");
+  assert.match(panelSource, /if \(onImageView && kind === "image"\) onImageView\(file\)/, "an image's view rides the full-screen viewer mount");
+  assert.match(panelSource, /if \(!open\) onToggle\(node\.path\)/, "the folder's eye resolves to the folder's native open action");
+  // The operations ride the SAME member-acting handlers the context menu
+  // runs — one operation set, three triggers (eye, kebab expansion,
+  // context menu), never parallel mechanisms.
+  assert.match(panelSource, /controls\?\.onRename\?\.\(file\)/, "the expansion's rename rides the member-acting rename handler");
+  assert.match(panelSource, /controls\?\.onDelete\?\.\(file\)/, "the expansion's delete rides the member-acting delete handler");
+  assert.match(panelSource, /controls\?\.onFileAction\?\.\(file\.path, "download", file\.rawName\)/, "the expansion's save rides the member-scoped serving route");
 });
 
-test("pane ac (PORCH-239): the card's rename and delete ride their dialogs — delete carries its plain confirm and the irreversible-in-V1 copy, and a refusal renders the hub's own words", () => {
+test("pane ac (PORCH-278): the pointer cursor law — every workspace row renders the pointer for mouse users, folders included, and the text/I-beam cursor never renders on a row", async () => {
+  // The ruling of record (Brian, Dec 18: "we need a cursor icon for the
+  // mouse, not text."). Both row families carry `cursor: "pointer"`; no
+  // text-selection cursor composes anywhere on the rows.
+  const pointerSites = (panelSource.match(/cursor: "pointer"/g) ?? []).length;
+  assert.ok(pointerSites >= 2, `every workspace row family carries the pointer cursor (${pointerSites} sites: files and folders)`);
+  assert.doesNotMatch(panelSource, /cursor: "text"/, "the text/I-beam cursor never renders on any workspace row");
+});
+
+test("pane ac (PORCH-239, carried through 278): the row-hover affordance's rename and delete ride their dialogs — delete carries its plain confirm and the irreversible-in-V1 copy, and a refusal renders the hub's own words", () => {
   assert.match(panelSource, /data-testid="workspace-rename-dialog"/);
   assert.match(panelSource, /data-testid="workspace-rename-input"/, "the rename dialog carries the member's edit field");
   assert.match(panelSource, /data-testid="workspace-rename-submit"/);
@@ -849,23 +873,19 @@ test("pane ac (PORCH-248): the browser carries the drag-and-drop of record — r
   assert.doesNotMatch(panelSource, /optimistic/i, "the move is never optimistic — the tree re-renders from the route's own envelope");
 });
 
-test("pane ac (PORCH-248): the row menu is the second trigger over the SAME operation set — right-click and long-press open view/save/rename/delete on files, rename/delete on folders", async () => {
-  const { WorkspaceBrowser, WorkspaceHoverCard } = await workspaceSurface();
+test("pane ac (PORCH-248, carried through 278): the row menu is the third trigger over the SAME operation set — right-click and long-press open view/save/rename/delete on files, rename/delete on folders", async () => {
+  const { WorkspaceBrowser } = await workspaceSurface();
   const storage = { getItem: () => null, setItem: () => {} };
   const html = renderToString(React.createElement(WorkspaceBrowser, { entries: TREE_READ, storage }));
   assert.match(html, /data-testid="workspace-panel"/, "the browser renders while the menu stays closed — the trigger opens it live");
   assert.match(panelSource, /data-testid="workspace-row-menu"/, "the row menu renders its anchor of record");
   assert.match(panelSource, /onContextMenu=\{\(event\) => \{ event\.preventDefault\(\);/, "right-click opens the row menu");
   assert.match(panelSource, /LONG_PRESS_MS/, "the touch long-press arms the same menu");
-  // The menu's items ARE the hover card's operation set, through the same handlers.
+  // The menu's items ARE the row-hover affordance's operation set, through the same handlers.
   for (const marker of ["workspace-menu-view", "workspace-menu-save", "workspace-menu-rename", "workspace-menu-delete"]) {
-    assert.match(panelSource, new RegExp(`data-testid="${marker}"`), `${marker.replace("workspace-menu-", "")} rides the same handlers as the card`);
+    assert.match(panelSource, new RegExp(`data-testid="${marker}"`), `${marker.replace("workspace-menu-", "")} rides the same handlers as the eye and kebab expansion`);
   }
-  assert.match(panelSource, /openRename\(row\)[\s\S]{0,80}openDelete\(row\)|setMenu\(null\); openRename\(row\)/, "the menu invokes the card's dialogs — one trigger family, one mechanism");
-  // The folder's own card carries exactly the folder set (no view/save).
-  const folderCard = renderToString(React.createElement(WorkspaceHoverCard, { file: { path: "snek", name: "snek", rawName: "snek", kind: "dir" }, folder: true, onRename: () => {}, onDelete: () => {} }));
-  assert.ok(!folderCard.includes("workspace-file-view") && !folderCard.includes("workspace-file-download"), "the folder card carries no file actions — folders rename and delete only");
-  assert.ok(folderCard.includes("workspace-file-rename") && folderCard.includes("workspace-file-delete"));
+  assert.match(panelSource, /openRename\(row\)[\s\S]{0,80}openDelete\(row\)|setMenu\(null\); openRename\(row\)/, "the menu invokes the same dialogs the kebab expansion opens — one trigger family, one mechanism");
 });
 
 test("pane ac (PORCH-248): the animated tree law — sockets drive the changes, the rows settle and fade, no skeleton or spinner ever renders for a change, and reduced motion renders instantly", async () => {
@@ -940,28 +960,23 @@ test("pure ac (PORCH-252): the local-network state line — plain default-off co
 
 /* ---- the workspace image viewer (PORCH-245) ------------------------------- */
 
-test("pane ac (PORCH-245): the image view of record is the full-screen viewer — row click, hover card's view icon, and the row menu's View hand the file entry to onImageView; every other family keeps its dispatch", async () => {
-	const { WorkspaceHoverCard } = await workspaceSurface();
-	// The card renders with the view icon enabled on either dispatch seam —
-	// the image branch composes at click time (SSR runs no handlers).
-	const card = renderToString(React.createElement(WorkspaceHoverCard, {
-		file: { path: "snek/tower.png", name: "tower", rawName: "tower.png", size: 8, at: "2026-12-17T10:00:00.000Z", mime: "image/png", provenance: null },
-		onFileAction: () => {}, onImageView: () => {}, onRename: () => {}, onDelete: () => {},
-	}));
-	assert.match(card, /data-testid="workspace-file-view"/, "the view icon rides the card as before");
-	assert.equal((card.match(/data-testid="workspace-file-view"/g) ?? []).length, 1, "exactly one view icon — the trigger set never grows");
-
-	// The branches of record: an image's row click, the card's view icon,
+test("pane ac (PORCH-245, amended PORCH-278): the image view of record is the full-screen viewer — row click, the eye, and the row menu's View hand the file entry to onImageView; every other family keeps its dispatch", async () => {
+	const { WorkspaceBrowser } = await workspaceSurface();
+	const storage = { getItem: () => null, setItem: () => {} };
+	const html = renderToString(React.createElement(WorkspaceBrowser, { entries: TREE_READ, storage, onImageView: () => {}, onFileAction: () => {} }));
+	assert.match(html, /data-testid="workspace-panel"/, "the single-image mount renders live on the surface (the composed payload is the agent seam's)");
+	// The branches of record: an image's row click, the eye,
 	// and the menu's View route through onImageView with the file entry;
 	// the html family's row click keeps its PORCH-240 new-tab dispatch and
 	// non-image views keep the blob dispatch.
 	assert.match(panelSource, /else if \(kind === "image" && onImageView\) onImageView\(file\)/, "the image row click IS the viewer open");
-	assert.match(panelSource, /if \(onImageView && fileIconKindOf\(file\) === "image"\) onImageView\(file\);\s*\n\s*else onFileAction\?\.\(file\.path, "view"/, "the hover card's view icon dispatches by family");
+	assert.match(panelSource, /if \(onImageView && kind === "image"\) onImageView\(file\);/, "the eye dispatches the image class into the viewer mount");
+	assert.match(panelSource, /else onFileAction\?\.\(file\.path, "view", file\.rawName\);/, "every other class keeps the ordinary view dispatch");
 	assert.match(panelSource, /if \(row && onImageView && fileIconKindOf\(row\) === "image"\) onImageView\(row\)/, "the row menu composes the same view of record");
 	assert.match(panelSource, /if \(isHtmlFamilyOf\(file\)\) onFileAction\?\.\(file\.path, "view", file\.rawName\)/, "the html family's row click keeps the new-tab law");
 	// The download/save and the dialogs ride the SAME onFileAction/onRename/
 	// onDelete seams they always rode — nothing else moved.
-	assert.match(panelSource, /onClick=\{\(\) => onFileAction\?\.\(file\.path, "download", file\.rawName\)\}/, "the save icon keeps the member-scoped serving route");
+	assert.match(panelSource, /controls\?\.onFileAction\?\.\(file\.path, "download", file\.rawName\)/, "the save keeps the member-scoped serving route");
 });
 
 test("wire ac (PORCH-245): the pane composes the single-image viewer over the surface and every viewer fetch rides the member-scoped serving route — no parallel path, no new egress", () => {

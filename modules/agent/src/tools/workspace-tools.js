@@ -110,7 +110,11 @@ export function createWorkspaceTools({ workspace, projects = null }) {
 					return { written: true, ...row, ...(project ? { filedUnder: project.name } : {}) };
 				}
 				case "workspace_delete": {
-					return workspace.delete(memberId, { path: input.path });
+					// PORCH-278: the agent-attributed delete of record — the
+					// tool's own via carries the agent's act into the audit
+					// row and the change envelope (files and EMPTY
+					// directories only; the seam refuses the rest).
+					return workspace.delete(memberId, { path: input.path, via: "agent-tool", session });
 				}
 				case "workspace_move": {
 					// The move ruling (PORCH-246): the tool names the seam's

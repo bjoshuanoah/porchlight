@@ -483,21 +483,57 @@ export class WorkspaceService {
 	/**
 	 * One jailed delete. Audited and irreversible in V1 — the store keeps
 	 * the workspace as the agent left it; no trash, no versioning.
+	 *
+	 * PORCH-278: the delete extends to directories under the empty-only
+	 * class (Brian, Dec 18: "Agent should only be able to delete empty
+	 * dirs."). An empty directory removes through the same seam — audited
+	 * with its `directory` fact, the removal envelope driving the pane's
+	 * animated re-render. A populated directory refuses PRE-TOUCH with
+	 * plain language naming the emptiness requirement and nothing is
+	 * touched (dot-files count as content; the agent empties the folder
+	 * through its own file deletes first, then removes the directory).
+	 * Populated-subtree removal stays member-browser-only (the confirmed
+	 * deleteTree path — the member's confirm is the guard rail). The jail
+	 * holds exactly as before: normalization, traversal, symlink refusal
+	 * before any filesystem touch, and cross-member paths resolve nothing.
 	 */
-	async delete(memberId, { path, via = null }) {
+	async delete(memberId, { path, via = null, session = null }) {
 		const jailed = this.#jail(memberId, path, { mustExist: true });
-		if (!statSync(jailed.resolved).isFile()) {
-			throw failWorkspace("E_WORKSPACE_FILE_NOT_FOUND", `“${describePath(jailed.path)}” is not a file in this workspace — directories delete file by file only.`);
+		const stat = statSync(jailed.resolved);
+		if (stat.isDirectory()) {
+			// The empty-only guard of record: the check reads the directory
+			// (dot-files included — readdirSync carries them) BEFORE any
+			// filesystem touch; a populated directory refuses and the
+			// store stays byte-identical.
+			if (readdirSync(jailed.resolved).length > 0) {
+				throw failWorkspace(
+					"E_WORKSPACE_DIR_NOT_EMPTY",
+					`“${describePath(jailed.path)}” is not empty — remove the files inside it first, then delete the directory itself.`,
+				);
+			}
+			const name = jailed.path.split("/").pop();
+			rmdirSync(jailed.resolved);
+			await this.#audit.record({
+				type: "workspace-delete",
+				actorIdentityRef: memberId,
+				detail: { path: jailed.path, bytes: 0, directory: true, session: session ?? null, via: via ?? null },
+				outcome: "recorded",
+			});
+			this.#change(memberId, { action: "removed", path: jailed.path, name, bytes: 0, session: session ?? null, via: via ?? "delete" });
+			return { deleted: true, path: jailed.path, bytes: 0, directory: true };
 		}
-		const size = statSync(jailed.resolved).size;
+		if (!stat.isFile()) {
+			throw failWorkspace("E_WORKSPACE_FILE_NOT_FOUND", `“${describePath(jailed.path)}” is not a file or an empty directory in this workspace.`);
+		}
+		const size = stat.size;
 		unlinkSync(jailed.resolved);
 		await this.#audit.record({
 			type: "workspace-delete",
 			actorIdentityRef: memberId,
-			detail: { path: jailed.path, bytes: size, session: null, via: via ?? null },
+			detail: { path: jailed.path, bytes: size, session: session ?? null, via: via ?? null },
 			outcome: "recorded",
 		});
-		this.#change(memberId, { action: "removed", path: jailed.path, name: jailed.path.split("/").pop(), bytes: size, session: null, via: via ?? "delete" });
+		this.#change(memberId, { action: "removed", path: jailed.path, name: jailed.path.split("/").pop(), bytes: size, session: session ?? null, via: via ?? "delete" });
 		return { deleted: true, path: jailed.path, size };
 	}
 
