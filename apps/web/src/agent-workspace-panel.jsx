@@ -153,13 +153,22 @@ function viewOf({ file, kind, onFileAction, onImageView }) {
  * trigger carries the pointer cursor the panel's cursor law requires. */
 function RowHoverTriggers({ file, onEye, onKebab }) {
   const stop = (event) => event.stopPropagation();
+  // PORCH-277: the triggers carry NO bounding box of their own — a fixed
+  // 20×20 transparent button (no MUI hover circle, no theme padding) so
+  // hovering a row never changes the browser's size by a pixel.
+  const boxSx = {
+    width: 20, height: 20, p: 0, borderRadius: 1,
+    color: "text.secondary", bgcolor: "transparent",
+    "&:hover": { bgcolor: "transparent", color: "text.primary" },
+    "@media (hover: none)": { "&:hover": { bgcolor: "transparent" } },
+  };
   return (
     <>
-      <IconButton size="small" data-testid="workspace-row-eye" aria-label="View" onPointerDown={stop} onClick={onEye}
-        sx={{ p: 0.25 }}><VisibilityOutlined sx={{ fontSize: "1rem" }} /></IconButton>
-      <IconButton size="small" data-testid="workspace-row-kebab" aria-label="More actions" onPointerDown={stop}
+      <IconButton size="small" disableRipple data-testid="workspace-row-eye" aria-label="View" onPointerDown={stop} onClick={onEye}
+        sx={boxSx}><VisibilityOutlined sx={{ fontSize: "1rem" }} /></IconButton>
+      <IconButton size="small" disableRipple data-testid="workspace-row-kebab" aria-label="More actions" onPointerDown={stop}
         onClick={(event) => { stop(event); onKebab?.(file.path); }}
-        sx={{ p: 0.25 }}><MoreHorizOutlined sx={{ fontSize: "1rem" }} /></IconButton>
+        sx={boxSx}><MoreHorizOutlined sx={{ fontSize: "1rem" }} /></IconButton>
     </>
   );
 }
@@ -250,7 +259,9 @@ function WorkspaceFileRow({ file, depth = 0, hovered, onHover, onFileAction, onI
         onContextMenu={(event) => { event.preventDefault(); controls?.onRowMenu?.(file.path, event.clientX, event.clientY); }}
         onTouchStart={controls?.onTouchRowStart ? (event) => controls.onTouchRowStart(file.path)(event) : undefined}
         sx={{
-          py: "5px", pr: 0.5, pl: `${8 + depth * 14}px`, borderBottom: "1px solid", borderColor: "divider", minWidth: 0, cursor: "pointer",
+          // PORCH-277: file rows drop the bottom border — the separator
+          // lines are unnecessary noise in a file browser.
+          py: "5px", pr: 0.5, pl: `${8 + depth * 14}px`, minWidth: 0, cursor: "pointer",
           ...(file.ghost ? { opacity: 0.4, pointerEvents: "none", animation: "wsWorkspaceLeave 420ms ease forwards"
             , "@media (prefers-reduced-motion: reduce)": { animation: "none" } }
             : controls?.arrived?.has(file.path) ? { animation: "wsWorkspaceArrive 260ms ease"
@@ -334,7 +345,10 @@ function WorkspaceFolderRow({ node, depth = 0, expanded, onToggle, controls, res
           onContextMenu={(event) => { if (ghost) return; event.preventDefault(); ctl?.onRowMenu?.(node.path, event.clientX, event.clientY); }}
           onTouchStart={ctl?.onTouchRowStart ? (event) => ctl.onTouchRowStart(node.path)(event) : undefined}
           sx={{
-            py: "5px", pr: 0.5, pl: `${depth * 14}px`, borderBottom: "1px solid", borderColor: "divider", minWidth: 0, cursor: "pointer",
+            // PORCH-277: directory rows carry a 5px left padding so the
+            // folder's name never sits flush; the row border is gone
+            // (separators read as noise in a file browser).
+            py: "5px", pr: 0.5, pl: `${depth * 14 + 5}px`, minWidth: 0, cursor: "pointer",
             ...(ghost ? { opacity: 0.4, pointerEvents: "none", animation: "wsWorkspaceLeave 420ms ease forwards"
               , "@media (prefers-reduced-motion: reduce)": { animation: "none" } }
               : dropTarget ? { outline: "1px dashed", outlineColor: "primary.main", outlineOffset: "-4px" } : {}),
