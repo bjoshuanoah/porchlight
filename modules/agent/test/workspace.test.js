@@ -7,7 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { mkdirSync, rmSync, readdirSync, symlinkSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+import { mkdirSync, rmSync, readdirSync, symlinkSync, writeFileSync, readFileSync, existsSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -25,6 +25,11 @@ const MEMBER_B = "did:porch:member-b";
 /** The member root's on-disk key from the public layout (existence checks only). */
 function memberKey(memberId) {
   return createHash("sha256").update(String(memberId), "utf8").digest("hex").slice(0, 24);
+}
+
+/** The raw mtime of one path — the byte-identical read a pre-touch refusal must preserve. */
+function mtimeMsOf(path) {
+  return statSync(path).mtimeMs;
 }
 
 function freshRoots() {
@@ -237,6 +242,96 @@ test("the member's own workspace is the only one that resolves — cross-member 
   const served = hub.mod.memberWorkspaceService.fileForServing(MEMBER, "secret.md");
   assert.equal(served.bytes.toString("utf8"), "for a only");
   await assert.rejects(async () => hub.mod.memberWorkspaceService.fileForServing(MEMBER_B, "secret.md"), (e) => e.code === "E_WORKSPACE_FILE_NOT_FOUND");
+});
+
+// ═════════════════ PORCH-278: the agent deletes EMPTY directories ═════════════════
+
+test("PORCH-278: the agent's delete removes an empty directory it emptied, refuses a populated one pre-touch with plain language, and dot-files count as content", async (t) => {
+  const hub = workspaceHub();
+  t.after(() => rmSync(hub.mod.workspaceService.root, { recursive: true, force: true }));
+  const authority = await hub.mod.delegationService.authorityFor(MEMBER, "conv-a");
+  const run = (tool, args) => hub.mod.toolRegistry.execute(tool, args, authority);
+  // The agent empties a scaffolded folder through its own file deletes,
+  // then removes the directory itself (the ruling's cleanup workflow).
+  const scaffoldRoot = join(hub.mod.workspaceService.root, memberKey(MEMBER));
+  await run("workspace_write", { path: "scaffold/notes/plan.md", content: "plan" });
+  await run("workspace_write", { path: "scaffold/.keep", content: "keep" });
+  await run("workspace_delete", { path: "scaffold/notes/plan.md" });
+  assert.equal(existsSync(join(scaffoldRoot, "scaffold", "notes")), true, "the emptied folder stands until its own delete");
+  const removed = await run("workspace_delete", { path: "scaffold/notes" });
+  assert.equal(removed.deleted, true);
+  assert.equal(removed.directory, true, "the empty-directory delete carries its directory class");
+  assert.equal(removed.bytes, 0, "an empty directory carries no bytes");
+  const row = (await hub.mod.auditService.list({ limit: 200 })).rows
+    .filter((candidate) => candidate.type === "workspace-delete")
+    .find((candidate) => candidate.detail.path === "scaffold/notes");
+  assert.ok(row, "the removal lands its audit row");
+  assert.equal(row.detail.directory, true, "the audit row carries the directory fact");
+  assert.equal(row.detail.via, "agent-tool", "the agent attribution of record rides the delete");
+  assert.equal(row.detail.session, "conv-a", "the acting turn's session rides the provenance");
+  // Pre-touch refusal: a populated directory refuses with plain language
+  // naming the emptiness requirement, and nothing at all is touched.
+  mkdirSync(join(scaffoldRoot, "scaffold", "populated", "sub"), { recursive: true });
+  writeFileSync(join(scaffoldRoot, "scaffold", "populated", "sub", "inner.md"), "inner");
+  const before = mtimeMsOf(join(scaffoldRoot, "scaffold", "populated"));
+  await assert.rejects(
+    () => run("workspace_delete", { path: "scaffold/populated" }),
+    (error) => error.code === "E_WORKSPACE_DIR_NOT_EMPTY" && /remove the files inside it first/.test(error.message),
+    "the plain language names the emptiness requirement",
+  );
+  assert.equal(existsSync(join(scaffoldRoot, "scaffold", "populated", "sub", "inner.md")), true, "nothing inside was touched");
+  assert.equal(existsSync(join(scaffoldRoot, "scaffold", "populated")), true, "the populated directory stands — the store stays byte-identical");
+  assert.equal(mtimeMsOf(join(scaffoldRoot, "scaffold", "populated")), before, "the refused directory never opened, never changed");
+  // Dot-files count as content: a directory holding only a dotfile refuses.
+  mkdirSync(join(scaffoldRoot, "scaffold", "dotdir"), { recursive: true });
+  writeFileSync(join(scaffoldRoot, "scaffold", "dotdir", ".hidden"), "h");
+  await assert.rejects(
+    () => run("workspace_delete", { path: "scaffold/dotdir" }),
+    (error) => error.code === "E_WORKSPACE_DIR_NOT_EMPTY",
+    "a dot-file is content — the empty-only guard counts it",
+  );
+  // The agent's cleanup completes: dotfile out, then the directory.
+  await run("workspace_delete", { path: "scaffold/dotdir/.hidden" });
+  assert.equal(await run("workspace_delete", { path: "scaffold/dotdir" }).then((r) => r.deleted), true, "emptied, the directory removes");
+});
+
+test("PORCH-278: a cross-member empty-directory delete resolves nothing — the member's browser keeps its populated-subtree removal", async (t) => {
+  const hub = workspaceHub();
+  t.after(() => rmSync(hub.mod.workspaceService.root, { recursive: true, force: true }));
+  const a = await hub.mod.delegationService.authorityFor(MEMBER, "conv-a");
+  const b = await hub.mod.delegationService.authorityFor(MEMBER_B, "conv-a");
+  await hub.mod.toolRegistry.execute("workspace_write", { path: "scaffold/bare.md", content: "bare" }, a);
+  await hub.mod.toolRegistry.execute("workspace_delete", { path: "scaffold/bare.md" }, a);
+  await assert.rejects(
+    () => hub.mod.toolRegistry.execute("workspace_delete", { path: "scaffold" }, b),
+    (error) => error.code === "E_WORKSPACE_FILE_NOT_FOUND",
+    "member B's delete resolves only member B's store — the forged name resolves nothing",
+  );
+  // The member surface never narrows: deleteTree still removes a
+  // POPULATED subtree member-side (the confirm is the guard rail).
+  mkdirSync(join(hub.mod.workspaceService.root, memberKey(MEMBER), "scaffold", "deep"), { recursive: true });
+  writeFileSync(join(hub.mod.workspaceService.root, memberKey(MEMBER), "scaffold", "deep", "left.md"), "left");
+  const memberDelete = await hub.mod.memberWorkspaceService.deleteFile(MEMBER, { path: "scaffold" });
+  assert.equal(memberDelete.deleted, true, "the populated subtree still removes behind the member's confirm");
+  assert.equal(memberDelete.directory, true);
+});
+
+test("PORCH-278: an empty-directory removal emits the removed envelope — the socket drives the pane's animated re-render with no ghost row", async (t) => {
+  const root = freshRoots();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const changes = [];
+  const workspace = new WorkspaceService({ root, quotas: null, now: () => `t-${changes.length}`, emit: (did, event) => changes.push({ did, event }), audit: seamAuditor() });
+  await workspace.write(MEMBER, { path: "scaffold/x.md", content: "x", via: "agent-tool" });
+  await workspace.delete(MEMBER, { path: "scaffold/x.md" });
+  const seen = changes.length;
+  await workspace.delete(MEMBER, { path: "scaffold", via: "agent-tool" });
+  const envelope = changes.at(-1);
+  assert.equal(seen, changes.length - 1, "the removal rides exactly one envelope");
+  assert.equal(envelope.did, MEMBER, "the member's own did keys the envelope");
+  assert.equal(envelope.event.action, "removed", "the closed vocabulary's removal action rides it");
+  assert.equal(envelope.event.path, "scaffold");
+  assert.equal(envelope.event.bytes, 0);
+  assert.equal(existsSync(join(root, memberKey(MEMBER), "scaffold")), false, "the store keeps no ghost");
 });
 
 // ═════════════════ PORCH-209 tool-sight: an image read carries its pixels ═════════════════

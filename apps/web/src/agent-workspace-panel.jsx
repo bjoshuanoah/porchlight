@@ -16,22 +16,24 @@
 // - Persisted expansion: the open/closed folder state survives navigate-away,
 //   return, and reload — client-local, keyed per member scope and surface
 //   origin (never server state).
-// - Hover card, NOT a tooltip: hovering a row renders the meta as a card —
-//   size, modified date, originating-conversation provenance with resolved
-//   names (never a DID; unresolvable provenance renders the plain fallback) —
-//   with the actions as ICONS only: view, save, delete, rename. No
-//   text-labeled button rides the row or the card.
-// - Member rename and delete: the card's actions call the member-acting
-//   routes that ride the jailed storage seam (the pane renders the hub's
-//   plain-language refusals verbatim; delete keeps its plain-language
-//   confirm and its irreversible-in-V1 shape).
-// - PORCH-245: an IMAGE row's view-click of record — the row click, the
-//   hover card's view icon, and the row menu's View open the shipped posts
-//   full-screen viewer (PhotoViewer) over the workspace surface in its
-//   single-image shape, riding the member-scoped serving route for every
-//   fetch. The html family keeps its PORCH-240 new-tab law; every other
-//   family keeps the blob view/download dispatch; video is outside the
-//   ruling (none of them route to the viewer).
+// - Row-hover actions (PORCH-278): hovering a row renders exactly the eye
+//   (view) and the kebab inline on the row — files and folders alike. The
+//   kebab expands the remaining operations IN-ROW, overlaying the name
+//   area (files: save, rename, delete; folders: rename, delete), and
+//   collapses on outside click, Escape, or a second kebab click. The eye
+//   invokes the type-appropriate view law (images open the shared
+//   full-screen viewer; html opens the new-tab virtual-directory serving;
+//   other types ordinary view; a folder's eye opens the folder). The
+//   fly-out hover card is retired entirely; the meta display died with it.
+// - Pointer cursor of record: every workspace row renders the pointer
+//   (hand) cursor for mouse users, folders included; the text/I-beam
+//   cursor never renders on a row.
+// - PORCH-245: an IMAGE row's view of record — the row click, the eye,
+//   and the row menu's View open the shipped posts full-screen viewer
+//   (PhotoViewer) over the workspace surface in its single-image shape,
+//   riding the member-scoped serving route for every fetch. The html
+//   family keeps its PORCH-240 new-tab law; every other family keeps the
+//   blob view/download dispatch; video is outside the ruling.
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
@@ -66,8 +68,8 @@ import DownloadOutlined from "@mui/icons-material/DownloadOutlined";
 import DriveFileRenameOutlineOutlined from "@mui/icons-material/DriveFileRenameOutlineOutlined";
 import DeleteOutlineOutlined from "@mui/icons-material/DeleteOutlineOutlined";
 import FolderOffOutlined from "@mui/icons-material/FolderOffOutlined";
+import MoreHorizOutlined from "@mui/icons-material/MoreHorizOutlined";
 import {
-  bytesCopy,
   FILE_ROW_DROPPABLE,
   destinationOf,
   expandedFoldersKeyOf,
@@ -79,10 +81,10 @@ import {
   treeIsEmpty,
   workspaceTreeNodes,
 } from "./agent-workspace.js";
-// PORCH-215 (TS 6 title laws): the shared machinery/ghost screen — the
-// provenance's conversation label presents the neutral fallback when the
-// stored label carries the defect class (render-only).
-import { isMachineryTitle } from "@porchlight/shared/title-hygiene";
+// PORCH-278: the retired hover card's provenance screen rode
+// @porchlight/shared/title-hygiene — the card is gone, so no provenance
+// display composes anywhere in the panel (the attribution substrate stays
+// machinery-side).
 
 /** The one prefix icon per file-type family (bundled app assets — the member's
  * browser never fetches an icon at runtime, and nothing renders broken). */
@@ -106,16 +108,8 @@ function rowIconOf(Icon, testid, state = undefined) {
   return <Icon data-testid={testid} {...stateAttr} sx={{ fontSize: "1rem", color: "text.secondary", flexShrink: 0 }} />;
 }
 
-/** The plain-language stamp helpers the hover card renders (meta lives on
- * the card ONLY — never on the row). */
-function stampOf(at) {
-  if (typeof at !== "string" || !at) return "";
-  const date = new Date(at);
-  if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleString(undefined, { month: "short", day: "numeric" });
-}
+/* ────────── PORCH-278: the row-hover affordance — the eye, the kebab, the in-row ops ────────── */
 
-/* ────────── PORCH-248: the drag-and-drop move + the second trigger ────────── */
 
 /** The drag payload prefix of record: the workspace tree is the only
  * reader of its own payload — a conversation drag (the projects panel's
@@ -140,94 +134,102 @@ function draggedPathOf(text) {
  * tree). */
 const ANIMATION_SETTLE_MS = 700;
 
-/**
- * The hover card of record (exported for the render tests): a CARD, never a
- * tooltip — size, modified date, and the originating-conversation provenance
- * with resolved names (never a DID; unresolvable provenance renders the plain
- * fallback), and the actions as ICONS only: view, save, delete, rename. Run
- * script and any further action renders nowhere in V1 (open scope, not
- * specced).
- * - PORCH-248: the folder's card variant (the second trigger beside the
- *   context menu carries the SAME member operation set — rename, delete
- *   on folders) — the folder card renders no view/save icons and no file
- *   meta (folders carry none).
- */
-export function WorkspaceHoverCard({ file, onFileAction = null, onImageView = null, onRename = null, onDelete = null, folder = false }) {
-  const label = typeof file?.provenance?.label === "string" && file.provenance.label && !isMachineryTitle(file.provenance.label)
-    ? file.provenance.label
-    : null;
-  const modified = stampOf(file?.at);
-  // PORCH-245: an image's view of record is the full-screen viewer — the
-  // view icon hands the file entry to the mount; every other family keeps
-  // the blob view dispatch.
-  const view = () => {
-    if (onImageView && fileIconKindOf(file) === "image") onImageView(file);
-    else onFileAction?.(file.path, "view", file.rawName);
-  };
+/** The eye view of record (PORCH-278): the hover trigger's view action
+ * per row class — an IMAGE's eye hands the file entry to the full-screen
+ * viewer mount (PORCH-245); the html family keeps its PORCH-240 new-tab
+ * dispatch through the ordinary view action; every other family keeps the
+ * blob view dispatch. Folders never carry the file-eye law (the folder
+ * row resolves its own eye to the open action). */
+function viewOf({ file, kind, onFileAction, onImageView }) {
+  if (onImageView && kind === "image") onImageView(file);
+  else onFileAction?.(file.path, "view", file.rawName);
+}
+
+/** One row's in-line hover triggers of record (PORCH-278): exactly the eye
+ * (view) and the kebab ("...") render, no text labels, no tooltips, no
+ * fly-out panel anywhere. The kebab click expands the remaining operations
+ * IN-ROW (the ops overlay the name area) and a second kebab click
+ * collapses; the browser collapses on outside click and Escape too. Every
+ * trigger carries the pointer cursor the panel's cursor law requires. */
+function RowHoverTriggers({ file, onEye, onKebab }) {
+  const stop = (event) => event.stopPropagation();
   return (
-    <Box data-testid="workspace-hover-card" sx={{
-      position: "absolute", top: "100%", right: 0, zIndex: 12, minWidth: 190,
-      bgcolor: "background.paper", border: "1px solid", borderColor: "divider",
-      borderRadius: 1, boxShadow: 3, p: 1.25, textAlign: "left",
-    }}>
-      <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
-        {[bytesCopy(file?.size), modified ? `Modified ${modified}` : ""].filter(Boolean).join(" · ") || (folder ? "Folder" : "")}
-      </Typography>
-      <Typography variant="caption" color="text.secondary" sx={{ display: "block", fontStyle: label ? "normal" : "italic" }}>
-        {label ? `From “${label}”` : "In your workspace"}
-      </Typography>
-      <Stack direction="row" spacing={0.5} alignItems="center" sx={{ mt: 0.75 }}>
-        {!folder && (
-          <>
-            <IconButton size="small" data-testid="workspace-file-view" disabled={!onFileAction && !onImageView} aria-label="View"
-              onClick={view}>
-              <VisibilityOutlined sx={{ fontSize: "1.05rem" }} />
-            </IconButton>
-            <IconButton size="small" data-testid="workspace-file-download" disabled={!onFileAction} aria-label="Save"
-              onClick={() => onFileAction?.(file.path, "download", file.rawName)}>
-              <DownloadOutlined sx={{ fontSize: "1.05rem" }} />
-            </IconButton>
-          </>
-        )}
-        <IconButton size="small" data-testid="workspace-file-rename" disabled={!onRename} aria-label="Rename"
-          onClick={() => onRename?.(file)}>
-          <DriveFileRenameOutlineOutlined sx={{ fontSize: "1.05rem" }} />
+    <>
+      <IconButton size="small" data-testid="workspace-row-eye" aria-label="View" onPointerDown={stop} onClick={onEye}
+        sx={{ p: 0.25 }}><VisibilityOutlined sx={{ fontSize: "1rem" }} /></IconButton>
+      <IconButton size="small" data-testid="workspace-row-kebab" aria-label="More actions" onPointerDown={stop}
+        onClick={(event) => { stop(event); onKebab?.(file.path); }}
+        sx={{ p: 0.25 }}><MoreHorizOutlined sx={{ fontSize: "1rem" }} /></IconButton>
+    </>
+  );
+}
+
+/** One row's expanded kebab ops of record (PORCH-278): the remaining
+ * operations expand IN-ROW, overlaying the name area (the type icon stays
+ * put). Files carry save, rename, delete; folders carry rename, delete —
+ * through the SAME member-acting handlers the context menu runs (one
+ * operation set, three triggers: the eye, the kebab, the context menu).
+ * Invoking an operation closes the expansion. */
+function RowKebabOps({ file, controls }) {
+  const run = (invocation) => {
+    if (invocation) invocation();
+    controls?.closeKebab?.();
+  };
+  const iconSx = { fontSize: "1.05rem" };
+  return (
+    <Stack direction="row" spacing={0.25} alignItems="center" onPointerDown={(event) => event.stopPropagation()}
+      sx={{ position: "absolute", inset: 0, zIndex: 13, justifyContent: "flex-end", bgcolor: "background.paper", pr: 0.5 }}>
+      {file.kind !== "dir" && (
+        <IconButton size="small" data-testid="workspace-file-download" aria-label="Save" disabled={!controls?.onFileAction}
+          onClick={() => run(() => controls?.onFileAction?.(file.path, "download", file.rawName))}>
+          <DownloadOutlined sx={iconSx} />
         </IconButton>
-        <IconButton size="small" data-testid="workspace-file-delete" disabled={!onDelete} aria-label="Delete"
-          onClick={() => onDelete?.(file)}>
-          <DeleteOutlineOutlined sx={{ fontSize: "1.05rem" }} />
-        </IconButton>
-      </Stack>
-    </Box>
+      )}
+      <IconButton size="small" data-testid="workspace-file-rename" aria-label="Rename" disabled={!controls?.onRename}
+        onClick={() => run(() => controls?.onRename?.(file))}>
+        <DriveFileRenameOutlineOutlined sx={iconSx} />
+      </IconButton>
+      <IconButton size="small" data-testid="workspace-file-delete" aria-label="Delete" disabled={!controls?.onDelete}
+        onClick={() => run(() => controls?.onDelete?.(file))}>
+        <DeleteOutlineOutlined sx={iconSx} />
+      </IconButton>
+    </Stack>
   );
 }
 
 /** One file row: bare of record — the type prefix icon and the file name
- * without its extension, and NOTHING else. Hovering renders the meta card
- * (the card holds every action); the row itself carries no buttons. The
- * html family's row click (PORCH-240) IS the view action: the page opens
- * live in a new browser tab at its member-scoped URL. PORCH-248: the row
+ * without its extension, and NOTHING else at rest. PORCH-278: hovering
+ * renders exactly the eye (view) and the kebab inline on the row; the
+ * kebab expands the remaining operations IN-ROW overlaying the name area,
+ * collapsing on outside click, Escape, or a second kebab click. The row
+ * carries the pointer cursor of record (never the text/I-beam). No hover
+ * card renders anywhere (the fly-out card is retired of record). The html
+ * family's row click (PORCH-240) IS the view action: the page opens live
+ * in a new browser tab at its member-scoped URL. PORCH-245: an image's
+ * row click IS the view action of record — it opens the shipped
+ * full-screen viewer over the workspace surface. PORCH-248: the row
  * drags (the native gesture) onto a folder to move in; right-click and
- * long-press open the row menu (the second trigger over the SAME member
+ * long-press open the row menu (the third trigger over the SAME member
  * operation set). A ghost row (the presentation of a change that just
  * left) renders dim and fades out — no pointer, no data of its own. */
 function WorkspaceFileRow({ file, depth = 0, hovered, onHover, onFileAction, onImageView, onRename, onDelete, controls }) {
   const kind = fileIconKindOf(file);
   const Icon = ICON_BY_KIND[kind] ?? ICON_BY_KIND.file;
   const show = !file.ghost && hovered === file.path;
+  const kebabOpen = !file.ghost && controls?.kebab === file.path;
   const click = () => {
     if (file.ghost) return;
-    onHover(file.path);
     // PORCH-240: the html family's row click IS the view action — the page
     // opens live in a new browser tab at its member-scoped URL.
     // PORCH-245: an image's row click IS the view action of record — it
     // opens the shipped full-screen viewer over the workspace surface.
-    // Every other family's view rides the hover card and the row menu.
+    // Every other family's view rides the eye and the row menu.
     if (isHtmlFamilyOf(file)) onFileAction?.(file.path, "view", file.rawName);
     else if (kind === "image" && onImageView) onImageView(file);
   };
   return (
-    <Box position="relative" onMouseEnter={() => onHover(file.path)} onMouseLeave={() => onHover(null)}
+    <Box position="relative" data-kebab-scope={kebabOpen ? "row" : undefined}
+      onMouseEnter={() => onHover(file.path)} onMouseLeave={() => onHover(null)}
       sx={file.ghost ? { pointerEvents: "none" } : undefined}>
       <Stack data-testid={file.ghost ? "workspace-ghost-row" : "workspace-file"} data-path={file.path}
         data-drop-zone={FILE_ROW_DROPPABLE} data-row-kind="file"
@@ -245,23 +247,32 @@ function WorkspaceFileRow({ file, depth = 0, hovered, onHover, onFileAction, onI
           if (!event.dataTransfer.types.includes("text/plain")) return;
           event.stopPropagation();
         }}
-        onContextMenu={(event) => { event.preventDefault(); onHover(file.path); controls?.onRowMenu?.(file.path, event.clientX, event.clientY); }}
+        onContextMenu={(event) => { event.preventDefault(); controls?.onRowMenu?.(file.path, event.clientX, event.clientY); }}
         onTouchStart={controls?.onTouchRowStart ? (event) => controls.onTouchRowStart(file.path)(event) : undefined}
         sx={{
-          py: "5px", pr: 0.5, pl: `${8 + depth * 14}px`, borderBottom: "1px solid", borderColor: "divider", minWidth: 0,
+          py: "5px", pr: 0.5, pl: `${8 + depth * 14}px`, borderBottom: "1px solid", borderColor: "divider", minWidth: 0, cursor: "pointer",
           ...(file.ghost ? { opacity: 0.4, pointerEvents: "none", animation: "wsWorkspaceLeave 420ms ease forwards"
             , "@media (prefers-reduced-motion: reduce)": { animation: "none" } }
             : controls?.arrived?.has(file.path) ? { animation: "wsWorkspaceArrive 260ms ease"
               , "@media (prefers-reduced-motion: reduce)": { animation: "none" } } : {}),
         }}>
         {rowIconOf(Icon, file.ghost ? "workspace-ghost-icon" : "workspace-file-icon")}
-        <Typography variant="body2" noWrap data-testid="workspace-file-name" sx={file.ghost ? { fontStyle: "italic", color: "text.disabled" } : undefined}>
-          {file.name}
-        </Typography>
+        <Box sx={{ position: "relative", flex: 1, minWidth: 0 }}>
+          <Typography variant="body2" noWrap data-testid="workspace-file-name" sx={file.ghost ? { fontStyle: "italic", color: "text.disabled" } : undefined}>
+            {file.name}
+          </Typography>
+          {kebabOpen && <RowKebabOps file={file} controls={controls} />}
+        </Box>
+        {show && (
+          <Stack direction="row" alignItems="center" sx={{ flexShrink: 0 }} data-testid="workspace-row-triggers">
+            <RowHoverTriggers
+              file={file}
+              onEye={() => viewOf({ file, kind, onFileAction, onImageView })}
+              onKebab={(path) => controls?.onKebab?.(path)}
+            />
+          </Stack>
+        )}
       </Stack>
-      {show && (
-        <WorkspaceHoverCard file={file} onFileAction={onFileAction} onRename={onRename} onDelete={onDelete} />
-      )}
     </Box>
   );
 }
@@ -269,24 +280,29 @@ function WorkspaceFileRow({ file, depth = 0, hovered, onHover, onFileAction, onI
 /** One folder row: the real directory — expand/collapse rides the row (the
  * bare row IS the affordance; PORCH-277: the folder icon is the open/close
  * indicator of record — the open-folder variant when expanded, the
- * closed-folder variant when collapsed — and no chevron/caret exists on any
- * row); the open/closed state persists.
- * PORCH-248: the row IS the drop target of record — a dragged file (or a
- * dragged folder) released here moves into this folder through the member-
- * acting move route; hovering renders the folder's own card (rename,
- * delete only — folders carry no file meta) and right-click/long-press
- * open the row menu, the second trigger over the same operation set. A
- * ghosted folder (one whose subtree just re-homed or was removed) renders
- * fading, with no data of its own. */
+ * closed-folder variant when collapsed — and no chevron/caret exists on
+ * any row); the open/closed state persists. PORCH-278: hovering renders
+ * exactly the eye and the kebab inline — the folder's eye resolves to the
+ * folder's native open action (a closed folder opens; the one-click-open
+ * law carries through the eye), the kebab expands rename and delete
+ * IN-ROW overlaying the name area, collapsing on outside click, Escape,
+ * or a second kebab click; the pointer cursor carries (never the
+ * text/I-beam); no hover card renders anywhere. PORCH-248: the row IS the
+ * drop target of record — a dragged file (or a dragged folder) released
+ * here moves into this folder through the member-acting move route;
+ * right-click/long-press open the row menu, the third trigger over the
+ * same operation set. A ghosted folder (one whose subtree just re-homed
+ * or was removed) renders fading, with no data of its own. */
 function WorkspaceFolderRow({ node, depth = 0, expanded, onToggle, controls, rest }) {
   const open = expanded.has(node.path);
   const ctl = controls ?? rest;
   const ghost = node.ghost === true;
   const hovered = !ghost && ctl?.hovered === node.path;
+  const kebabOpen = !ghost && ctl?.kebab === node.path;
   const dropTarget = !ghost && ctl?.dragOver === node.path;
   return (
     <Box>
-      <Box position="relative" sx={ghost ? { pointerEvents: "none" } : undefined}>
+      <Box position="relative" data-kebab-scope={kebabOpen ? "row" : undefined} sx={ghost ? { pointerEvents: "none" } : undefined}>
         <Stack data-testid="workspace-folder" data-path={node.path} data-drop-zone={node.path} data-row-kind="folder"
           direction="row" spacing={0.25} alignItems="center"
           onClick={() => { if (!ghost) onToggle(node.path); }}
@@ -315,7 +331,7 @@ function WorkspaceFolderRow({ node, depth = 0, expanded, onToggle, controls, res
             if (destination === null) return; // the honest no-op — nothing moved, nothing called
             void ctl.onMove(from, destination);
           }}
-          onContextMenu={(event) => { if (ghost) return; event.preventDefault(); ctl?.onHover?.(node.path); ctl?.onRowMenu?.(node.path, event.clientX, event.clientY); }}
+          onContextMenu={(event) => { if (ghost) return; event.preventDefault(); ctl?.onRowMenu?.(node.path, event.clientX, event.clientY); }}
           onTouchStart={ctl?.onTouchRowStart ? (event) => ctl.onTouchRowStart(node.path)(event) : undefined}
           sx={{
             py: "5px", pr: 0.5, pl: `${depth * 14}px`, borderBottom: "1px solid", borderColor: "divider", minWidth: 0, cursor: "pointer",
@@ -326,13 +342,25 @@ function WorkspaceFolderRow({ node, depth = 0, expanded, onToggle, controls, res
               , "@media (prefers-reduced-motion: reduce)": { animation: "none" } } : {}),
           }}>
           {rowIconOf(open ? FolderOpenOutlined : FolderOutlined, "workspace-folder-icon", open)}
-          <Typography variant="body2" noWrap data-testid="workspace-folder-name" sx={ghost ? { fontStyle: "italic", color: "text.disabled" } : undefined}>
-            {node.name}
-          </Typography>
+          <Box sx={{ position: "relative", flex: 1, minWidth: 0 }}>
+            <Typography variant="body2" noWrap data-testid="workspace-folder-name" sx={ghost ? { fontStyle: "italic", color: "text.disabled" } : undefined}>
+              {node.name}
+            </Typography>
+            {kebabOpen && <RowKebabOps file={node} controls={ctl} />}
+          </Box>
+          {hovered && (
+            <Stack direction="row" alignItems="center" sx={{ flexShrink: 0 }} data-testid="workspace-row-triggers">
+              <RowHoverTriggers
+                file={node}
+                // The folder's eye is the folder's native open action: a
+                // closed folder opens (the one-click-open law through the
+                // eye); an already-open folder stays open.
+                onEye={() => { if (!open) onToggle(node.path); }}
+                onKebab={(path) => ctl?.onKebab?.(path)}
+              />
+            </Stack>
+          )}
         </Stack>
-        {hovered && (
-          <WorkspaceHoverCard file={node} onRename={ctl?.onRename} onDelete={ctl?.onDelete} folder />
-        )}
       </Box>
       {open && (node.children ?? []).map((child) => (
         child.kind === "dir"
@@ -363,7 +391,7 @@ function WorkspaceFolderRow({ node, depth = 0, expanded, onToggle, controls, res
  *   from the route's change envelope, and a refusal renders the hub's
  *   plain language in place with nothing half-landed.
  * - The row menu: right-click (long-press on touch) opens the SAME
- *   operation set the hover card carries (view/save/rename/delete on
+ *   operation set the row-hover affordance carries (view/save/rename/delete on
  *   files; rename/delete on folders) through the same handlers — a second
  *   trigger, never a parallel mechanism.
  * - The live tree: the socket envelope applies in place (the pure
@@ -407,6 +435,26 @@ export function WorkspaceBrowser({
     });
   };
   const [hovered, setHovered] = useState(null);
+  // PORCH-278: the kebab expansion of record — the one row whose remaining
+  // operations overlay its name area in-row. Collapse of record: outside
+  // click, Escape, or a second kebab click (the onKebab toggle).
+  const [kebab, setKebab] = useState(null);
+  const onKebab = (path) => setKebab((current) => (current === path ? null : path));
+  const closeKebab = () => setKebab(null);
+  useEffect(() => {
+    if (kebab == null || typeof document === "undefined") return undefined;
+    const onKey = (event) => { if (event.key === "Escape") setKebab(null); };
+    const onPointerDown = (event) => {
+      const target = event?.target;
+      if (!target || typeof target.closest !== "function" || !target.closest("[data-kebab-scope]")) setKebab(null);
+    };
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+    };
+  }, [kebab]);
 
   // ── PORCH-248: the drop, the menu, and the row animations ──
   const [arrived, setArrived] = useState(() => new Set());
@@ -611,6 +659,9 @@ export function WorkspaceBrowser({
     setDragOver,
     dragOver,
     arrived,
+    kebab,
+    onKebab,
+    closeKebab,
   };
   const empty = treeIsEmpty(renderNodes);
   return (
@@ -683,7 +734,7 @@ export function WorkspaceBrowser({
         ))}
       </Box>
       {/* The row menu of record (PORCH-248): right-click and touch
-          long-press open the SAME operation set the hover card carries,
+          long-press open the SAME operation set the row-hover affordance carries,
           through the same handlers — a second trigger, never a parallel
           mechanism. */}
       <Menu
@@ -703,7 +754,7 @@ export function WorkspaceBrowser({
                 const row = menu?.row;
                 setMenu(null);
                 // PORCH-245: an image's View rides the same viewer open the
-                // row click and the hover card's icon carry — one view of
+                // row click and the eye carry — one view of
                 // record per trigger, never a parallel mechanism.
                 if (row && onImageView && fileIconKindOf(row) === "image") onImageView(row);
                 else onFileAction?.(row?.path, "view", row?.rawName);

@@ -1379,11 +1379,11 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
   };
 
   // PORCH-245: the workspace image viewer's wiring of record. The open
-  // path hands the file ENTRY in (the row click, the hover card's view
-  // icon, the row menu's View); the mount state holds that entry — the
+  // path hands the file ENTRY in (the row click, the eye, the row menu's
+  // View); the mount state holds that entry — the
   // mime and the real name ride it — and every fetch the viewer makes
   // (slide load, zoom-original, the overlay's save) rides ONE actions seam
-  // into the SAME member-scoped serving route the hover card's view and
+  // into the SAME member-scoped serving route the eye and
   // save ride (GET /agent/me/workspace/file — the jailed seam, no parallel
   // serving path, no new egress; the asset is hub-local).
   const [workspaceImageFile, setWorkspaceImageFile] = useState(null); // the open image's file entry
