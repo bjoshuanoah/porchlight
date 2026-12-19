@@ -11,7 +11,8 @@
 //                         ask-first rule), manual-set guards protected,
 //                         un-deprecation member-only (no agent path)
 //   notes                 topic-scoped working context: set/read/update
-//   important_info        durable key-value, agent-internal in V1
+//   important_info        durable key-value facts the member manages from
+//                         their agent's settings (the same one store)
 //
 // These are the agent's own stream operations: the loop executes them
 // through the engine, never through the tool registry, the delegation
@@ -100,7 +101,7 @@ export const MEMORY_TOOLS = Object.freeze({
 	}),
 	important_info: Object.freeze({
 		name: "important_info",
-		description: "Durable key-value facts you keep about the family: set a key, get one, or list what you hold. Agent-internal by design — never invents a member surface.",
+		description: "Durable key-value facts you keep about the family: set a key, get one, or list what you hold. The member sees this same store in their agent's settings — write plainly.",
 		parameters: Object.freeze({
 			type: MEMORY_SCHEMA_READONLY,
 			properties: {

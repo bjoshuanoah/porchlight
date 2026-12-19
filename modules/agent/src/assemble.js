@@ -18,6 +18,7 @@ import { ContentSafetyPostureService, ContentSafetyGateService } from "./service
 import { HouseholdContextService } from "./services/household.service.js";
 import { MemberMemoryService } from "./services/memory.service.js";
 import { MemberPersonalityService } from "./services/personality.service.js";
+import { MemberImportantInfoService } from "./services/important-info.service.js";
 import { ToolGateService } from "./services/tool-gates.service.js";
 import { NetworkGrantsService } from "./services/network-grants.service.js";
 import { ToolProvisionService } from "./services/tool-provision.service.js";
@@ -491,6 +492,10 @@ export function assembleAgentModule(store, options = {}) {
   // profile service is lazily wired (it needs the conversation machinery);
   // a turn's execution resolves it through the getter.
   let memberPersonality = null;
+  // PORCH-268 (pair 7): the important-info entries service lazily wired
+  // beside the personality service (the conversation runtime builds after
+  // this declaration point).
+  let memberImportantInfo = null;
   for (const impl of createPersonalityTools({ personality: () => memberPersonality, emit: options.conversationEmit ?? null })) {
     sharedRegistry.register(impl);
   }
@@ -760,6 +765,17 @@ export function assembleAgentModule(store, options = {}) {
     now,
   });
 
+  // PORCH-268 (pair 7): the important-info entries surface — the member
+  // settings block's read + the ONE member write seam over the runtime's
+  // important-info facts store (the same store the agent's tool family
+  // and the migration conversion write; removal member-only and audited).
+  memberImportantInfo = new MemberImportantInfoService({
+    conversations: conversationService,
+    agents,
+    audit,
+    now,
+  });
+
   // PORCH-212: the member's projects of record — the create/list surface,
   // the member-added conversations riding the sessions model, and the
   // agent's filing seam; every mutation audited. Built BEFORE the member
@@ -828,7 +844,7 @@ export function assembleAgentModule(store, options = {}) {
 
   const controllers = {
     governance: new GovernanceController({ profiles, assignments, provenance, migration, discovery, agents, roster, toolGates, toolProvision, workspace, networkGrants, verifySession: options.verifySession }),
-    member: new MemberController({ profiles, assignments, resolution, provenance, agents, conversations: conversationService, memory: memberMemory, personality: memberPersonality, workspace: memberWorkspace, projects: projectsService, verifySession: options.verifySession }),
+    member: new MemberController({ profiles, assignments, resolution, provenance, agents, conversations: conversationService, memory: memberMemory, personality: memberPersonality, importantInfo: memberImportantInfo, workspace: memberWorkspace, projects: projectsService, verifySession: options.verifySession }),
   };
 
   return {
@@ -863,6 +879,8 @@ export function assembleAgentModule(store, options = {}) {
     heartbeatService: heartbeat,
     /** PORCH-174: the member personality service (the plain read + the ONE versioned-instance save path). */
     memberPersonalityService: memberPersonality,
+    /** PORCH-268 (pair 7): the important-info entries service (the member settings block's read + the ONE member write seam, removal member-only and audited). */
+    memberImportantInfoService: memberImportantInfo,
     /** PORCH-190: the member workspace vertical (intake, mirror, member-scoped serving). */
     memberWorkspaceService: memberWorkspace,
     /** PORCH-212: the member projects service (create/list, member-added conversations, the filing seam). */

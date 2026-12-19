@@ -2584,6 +2584,179 @@ export function TimezoneController({ busy, setBusy, setError, actions, initial =
   );
 }
 
+/**
+ * PORCH-268 (pair 7): the important-info entries editor of record in the
+ * agent's settings block, beside the profile editors — every entry
+ * renders per entry (its label and content in plain language, the whole
+ * shape at a glance like the profile editors); the member edits any
+ * entry, adds one with its label and words in one step, and removes any
+ * entry (removal is the member's own work — the agent's tool family adds
+ * and updates only, audited on its own seam). The save applies from the
+ * agent's next turn and never touches history or personality.
+ */
+export function ImportantInfoEditor({ actions, initial = null }) {
+  const [entries, setEntries] = useState(initial?.importantInfo?.entries ?? (initial ? [] : null)); // null = still reading
+  // The one-step add of record: the label and its words carry together and
+  // save once (the pair-19 law, carried into this block).
+  const [add, setAdd] = useState({ label: "", value: "" });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [savedFlash, setSavedFlash] = useState(false);
+  const [readError, setReadError] = useState("");
+
+  useEffect(() => {
+    if (typeof actions?.loadImportantInfo !== "function") {
+      setEntries([]);
+      return undefined;
+    }
+    let stale = false;
+    void (async () => {
+      try {
+        const read = await actions.loadImportantInfo();
+        if (stale) return;
+        setEntries((read?.importantInfo?.entries ?? []).map((row) => ({ ...row })));
+      } catch (failure) {
+        if (stale) return;
+        setEntries([]);
+        setReadError(messageOf(failure));
+      }
+    })();
+    return () => { stale = true; };
+  }, [actions?.loadImportantInfo]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const setValue = (name, value) => {
+    setEntries((rows) => (rows ?? []).map((row) => (row.label === name ? { ...row, value } : row)));
+  };
+
+  const flashSaved = () => {
+    setSavedFlash(true);
+    window.setTimeout(() => setSavedFlash(false), 2500);
+  };
+
+  // The one-step add saves once: one request carrying the whole entry, the
+  // editor's existing write seam, applied from the agent's next turn.
+  const addEntry = async () => {
+    const label = add.label.trim();
+    const value = add.value.trim();
+    if (!label || !value || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await actions.saveImportantInfo({ entries: [{ label, value }] });
+      setEntries((result?.importantInfo?.entries ?? []).map((row) => ({ ...row })));
+      setAdd({ label: "", value: "" });
+      flashSaved();
+    } catch (failure) {
+      setError(messageOf(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Explicit per-entry removal — the member's editor alone removes entries
+  // (the agent's audited tool adds and updates only; the server refuses
+  // any other removal and lands its audit row). One request carrying the
+  // label's name; the store drops it and applies live.
+  const removeEntry = async (name) => {
+    if (!name || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await actions.saveImportantInfo({ entries: [], removedLabels: [name] });
+      setEntries((result?.importantInfo?.entries ?? []).map((row) => ({ ...row })));
+      flashSaved();
+    } catch (failure) {
+      setError(messageOf(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const save = async (event) => {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const result = await actions.saveImportantInfo({
+        entries: (entries ?? []).map(({ label, value }) => ({ label, value })),
+      });
+      setEntries((result?.importantInfo?.entries ?? []).map((row) => ({ ...row })));
+      flashSaved();
+    } catch (failure) {
+      setError(messageOf(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Paper elevation={0} sx={surface}>
+      <Typography variant="h6" gutterBottom>Important info</Typography>
+      <Typography variant="body2" sx={{ color: "text.secondary" }}>
+        What your agent keeps on file — the facts it has saved and you have set, read live from your next exchange.
+      </Typography>
+      {readError && <Alert severity="warning" sx={{ mt: 1 }}>{readError}</Alert>}
+      {(entries ?? []).length === 0 && !readError && (
+        <Typography variant="body2" sx={{ color: "text.secondary", mt: 1 }}>
+          Nothing is on file yet.
+        </Typography>
+      )}
+      <Box component="form" onSubmit={save} data-testid="agent-important-info-editor">
+        {(entries ?? []).map((row) => (
+          <Stack key={row.label} direction="row" spacing={1} sx={{ mt: 1, alignItems: "flex-start" }}>
+            <TextField
+              fullWidth
+              multiline
+              minRows={2}
+              label={row.label}
+              value={row.value}
+              onChange={(event) => setValue(row.label, event.target.value)}
+            />
+            <Button
+              variant="outlined"
+              onClick={() => removeEntry(row.label)}
+              disabled={busy}
+              sx={{ mt: 1, flexShrink: 0 }}
+            >
+              Remove
+            </Button>
+          </Stack>
+        ))}
+        <TextField
+          size="small"
+          fullWidth
+          label="Label"
+          value={add.label}
+          onChange={(event) => setAdd((form) => ({ ...form, label: event.target.value }))}
+          sx={{ mt: 1.5 }}
+        />
+        <TextField
+          fullWidth
+          multiline
+          minRows={2}
+          label="What to remember"
+          value={add.value}
+          onChange={(event) => setAdd((form) => ({ ...form, value: event.target.value }))}
+          sx={{ mt: 1 }}
+        />
+        <Button
+          variant="outlined"
+          disabled={busy || !add.label.trim() || !add.value.trim()}
+          onClick={addEntry}
+          sx={{ mt: 1 }}
+        >
+          Add new important info entry
+        </Button>
+        <Button type="submit" variant="contained" disabled={busy} sx={{ mt: 1, ml: 1 }}>Save info</Button>
+        {savedFlash && <Typography variant="body2" data-testid="important-info-saved" sx={{ color: "text.secondary", mt: 0.5 }}>
+          Saved — your agent reads it from their very next exchange.
+        </Typography>}
+        {error && <Alert severity="warning" sx={{ mt: 1 }}>{error}</Alert>}
+      </Box>
+    </Paper>
+  );
+}
+
 export function MemberAgentSettings({ actions, initial = null }) {
   const [agent, setAgent] = useState(initial?.agent ?? null);
   const [model, setModel] = useState(initial?.model ?? null);
@@ -2677,6 +2850,7 @@ export function MemberAgentSettings({ actions, initial = null }) {
           : null}
     </Paper>
     {agent && <PersonalityEditor actions={actions} initial={initial?.personality} />}
+    {agent && <ImportantInfoEditor actions={actions} initial={initial?.importantInfo} />}
   </Stack>;
 }
 

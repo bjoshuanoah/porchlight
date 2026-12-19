@@ -1435,7 +1435,10 @@ export class MigrationService {
         });
         continue;
       }
-      const fact = { key: row.label, value: row.value, at: this.now() };
+      // PORCH-268: the entry's attribution of record — the migration is
+      // never projected as an agent write. Retry idempotence is a fresh
+      // object with the same words, so the attribution never churns.
+      const fact = { key: row.label, value: row.value, at: this.now(), addedBy: "migration" };
       await stores.facts.set(`fact:${row.label}`, fact);
       composed.importantInfo.push({ label: row.label, value: row.value });
     }
