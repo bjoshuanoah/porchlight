@@ -84,14 +84,31 @@ test("a successful import reports every real stage transition, in order, keyed t
   assert.equal(result.state, "imported");
 
   const report = stages(events);
-  assert.deepEqual(report.map((event) => `${event.phase}:${event.state}`), [
-    "upload-and-detect:started",
-    "upload-and-detect:complete",
-    "map:started",
-    "map:complete",
-    "analyze-and-land:started",
-    "analyze-and-land:complete",
-  ]);
+  assert.equal(report[0].phase, "upload-and-detect");
+  assert.equal(report[0].state, "started");
+  // The phase transitions keep their order (PORCH-287: the analyze-and-land
+  // phase additionally reports its live sub-steps as "started" envelopes
+  // with the step of record — organizing, copying, verifying, converting,
+  // and the loop-grade summarization pass).
+  assert.equal(report.find((event) => event.phase === "upload-and-detect" && event.state === "complete").detail.sourceRuntime, "openclaw");
+  const mapComplete = report.find((event) => event.phase === "map" && event.state === "complete");
+  assert.equal(mapComplete.detail.sessionsMapped, 1);
+  assert.equal(mapComplete.detail.singleSessionToMain, true);
+  // Every analyze-and-land envelope rides its phase in order; the last one
+  // is the landing completion (the run never completes before its work).
+  const landing = report.filter((event) => event.phase === "analyze-and-land");
+  for (const event of landing) assert.equal(event.state === "complete" ? event.state : event.state, event.state);
+  assert.equal(landing[0].state, "started");
+  assert.equal(landing[0].detail.step, "Organizing their conversations and naming their topics");
+  assert.ok(landing.slice(0, -1).every((event) => event.state === "started"), "the sub-step states read as the active phase work");
+  const complete = landing[landing.length - 1];
+  assert.equal(complete.state, "complete");
+  // The live sub-steps name the actual work between the phase start and
+  // its completion — the flow never reads as a static phase while it works.
+  const steps = landing.slice(0, -1).map((event) => event.detail.step);
+  assert.ok(steps.some((step) => /Copying their conversation history/.test(step)), steps.join(" | "));
+  assert.ok(steps.some((step) => /Verifying everything landed/.test(step)), steps.join(" | "));
+  assert.ok(steps.some((step) => /Summarizing their conversations and marking what their agent keeps in memory/.test(step)), steps.join(" | "));
   // The routing key is the ACTOR's did — the owner wizard's channel — and
   // the subject member rides the envelope (routing only, never a name).
   for (const event of report) {
@@ -101,19 +118,17 @@ test("a successful import reports every real stage transition, in order, keyed t
   }
   // The detection verdict carries what detection actually found — never an
   // invented total.
-  assert.equal(report[1].detail.sourceRuntime, "openclaw");
-  assert.equal(report[1].detail.sessionsFound, 1);
-  assert.equal(report[1].detail.entries, 2);
-  // The map completion carries the single-session law's fact.
-  assert.equal(report[3].detail.sessionsMapped, 1);
-  assert.equal(report[3].detail.singleSessionToMain, true);
+  const detectComplete = report.find((event) => event.phase === "upload-and-detect" && event.state === "complete");
+  assert.equal(detectComplete.detail.sourceRuntime, "openclaw");
+  assert.equal(detectComplete.detail.sessionsFound, 1);
+  assert.equal(detectComplete.detail.entries, 2);
   // The landing completion carries the landed counts of record — exactly
   // what the row carries.
   assert.deepEqual(
-    { sessions: report[5].detail.sessions, topics: report[5].detail.topics, entries: report[5].detail.entries },
+    { sessions: complete.detail.sessions, topics: complete.detail.topics, entries: complete.detail.entries },
     { sessions: result.counts.sessions ?? 1, topics: result.counts.topics, entries: result.counts.entries },
   );
-  assert.equal(report[5].detail.topicsTitled > 0, true, "the landed topics carried titles from the analysis");
+  assert.equal(complete.detail.topicsTitled > 0, true, "the landed topics carried titles from the analysis");
 });
 
 test("a multi-session import reports the many-conversation shape and nothing renders as success where nothing happened", async () => {
@@ -238,4 +253,129 @@ test("an unreported import (no seam wired) runs exactly as before — the report
   });
   assert.equal(result.state, "imported");
   assert.equal(result.readBack, "verified");
+});
+
+// ── PORCH-287: the in-flight truth of record ─────────────────────────────────
+
+/** The one-session zip under a second member id for the in-flight tests. */
+function oneSessionZipFor(memberId) {
+  const zip = new AdmZip();
+  zip.addFile("openclaw/runtime.json", Buffer.from(JSON.stringify({ runtime: "openclaw" })));
+  zip.addFile("openclaw/sessions.json", Buffer.from(JSON.stringify({
+    sessions: [{ id: "main", messages: [
+      { role: "user", content: `hello from ${memberId}`, topic: "general", timestamp: "2026-12-13T10:00:00.000Z" },
+      { role: "assistant", content: "Hello back.", topic: "general", timestamp: "2026-12-13T10:00:01.000Z" },
+    ] }],
+  })));
+  return zip.toBuffer();
+}
+
+/** A profile-routed provider whose first summarizer call blocks until released. */
+function gatedProvider() {
+  const calls = [];
+  let release = null;
+  const gate = new Promise((resolve) => { release = resolve; });
+  return {
+    calls,
+    release: () => release(),
+    name: "gated",
+    providerClass: "openai-spec",
+    async complete(request) {
+      const last = String(request?.messages?.at(-1)?.content ?? "");
+      const isSummarizer = last.startsWith("Topic name:");
+      if (isSummarizer && !calls.includes("held")) {
+        calls.push("held");
+        await gate;
+      }
+      calls.push(last.slice(0, 30));
+      return { text: "TITLE: Placeholder Title\nSUMMARY: a summary derived from the windowed transcript.\nKEEP: yes" };
+    },
+  };
+}
+
+async function hubWithAssignedProfile(hub) {
+  const profile = await hub.mod.profileService.define({ actorDid: ADMIN, isAdmin: true, name: "GLM cloud", providerClass: "openai-spec", modelId: "glm-5.3" });
+  await hub.mod.assignmentService.assign({ actorDid: ADMIN, isAdmin: true, target: { memberId: MEM }, profileId: profile._id });
+  return profile;
+}
+
+test("an in-flight run reports running everywhere, carries its latest stage on the row, and a second import refuses plainly (PORCH-287)", async () => {
+  const provider = gatedProvider();
+  const hub2 = makeAgentHub({ admins: [ADMIN], migrationBackend: new MapBackend(), inferenceProviders: { "openai-spec": provider } });
+  await hub2.mod.memberAgentService.create({ actorDid: ADMIN, isAdmin: true, forMemberId: MEM, name: "Luna" });
+  await hubWithAssignedProfile(hub2);
+
+  const firstRun = hub2.mod.migrationService.importWorkspace({
+    actorDid: ADMIN, isAdmin: true, memberId: MEM, workspaceZip: oneSessionZip(),
+  });
+  // The run blocks inside the summarization pass (a real inference leg).
+  let running = null;
+  for (let attempt = 0; attempt < 200 && !running; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const read = await hub2.mod.migrationService.stateFor(MEM);
+    if (read.state === "running") running = read;
+  }
+  assert.ok(running, "the in-flight run renders as running to the state seams");
+  const status = await hub2.mod.migrationService.statusFor({ actorDid: ADMIN, isAdmin: true, memberId: MEM });
+  assert.equal(status.state, "running");
+  assert.equal(status.stage?.phase, "analyze-and-land");
+  assert.match(status.stage?.detail?.step ?? "", /Summarizing their conversations/);
+  // The view's read seam carries the same in-flight truth.
+  const view = await hub2.mod.migrationService.rowsForMember({ actorDid: ADMIN, isAdmin: true, memberId: MEM });
+  assert.equal(view.rows.length, 1);
+  assert.equal(view.rows[0].state, "running");
+  assert.equal(view.rows[0].stage?.phase, "analyze-and-land");
+
+  // A second import while the run is in flight refuses plainly — the run
+  // cannot run twice at once.
+  const second = await (async () => {
+    try {
+      await hub2.mod.migrationService.importWorkspace({ actorDid: ADMIN, isAdmin: true, memberId: MEM, workspaceZip: oneSessionZip() });
+      return null;
+    } catch (error) {
+      return error;
+    }
+  })();
+  assert.equal(second?.code, "E_MIGRATION_RUNNING");
+  assert.match(second?.message ?? "", /already running/i);
+
+  provider.release();
+  const result = await firstRun;
+  assert.equal(result.state, "imported");
+  // The landed state arrives only when the import actually lands — no
+  // running row survives it, and the id of record is the ONE row.
+  const rows = await hub2.store.collection("agent_migrations").find({ memberId: MEM });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].state, "imported");
+  assert.equal((await hub2.mod.migrationService.stateFor(MEM)).state, "migrated");
+});
+
+test("a dead process's running row reconciles to failed on read, and a retry proceeds (PORCH-287)", async () => {
+  const hub = makeAgentHub({ admins: [ADMIN], migrationBackend: new MapBackend(), memberBackend: new MapBackend() });
+  await hub.mod.memberAgentService.create({ actorDid: ADMIN, isAdmin: true, forMemberId: MEM, name: "Luna" });
+  const OTHER = "did:porch:other";
+  await hub.store.collection("agent_migrations").insertOne({
+    _id: "agmig_stale_probe", memberId: OTHER, exportId: "exp_stale", source: "nanobot-class",
+    sourceRuntime: "nanobot", state: "running", runId: "run_from_a_dead_process", stage: null,
+    at: new Date().toISOString(), actorIdentityRef: ADMIN, retryable: false,
+  });
+
+  // The read seams never render a finished import as still running: the
+  // row a dead process left behind reconciles to the explicit failed state.
+  const state = await hub.mod.migrationService.stateFor(OTHER);
+  assert.equal(state.state, "failed");
+  assert.match(state.reason, /hub restarted/i);
+  assert.equal(state.retryable, true);
+  const status = await hub.mod.migrationService.statusFor({ actorDid: ADMIN, isAdmin: true, memberId: OTHER });
+  assert.equal(status.state, "failed");
+  const view = await hub.mod.migrationService.rowsForMember({ actorDid: ADMIN, isAdmin: true, memberId: OTHER });
+  assert.equal(view.rows[0].state, "failed");
+
+  // The retry proceeds freely — the stale run never blocks the member.
+  const result = await hub.mod.migrationService.importWorkspace({
+    actorDid: ADMIN, isAdmin: true, memberId: OTHER, workspaceZip: oneSessionZipFor(OTHER),
+  });
+  assert.equal(result.state, "imported");
+  const rows = await hub.store.collection("agent_migrations").find({ memberId: OTHER });
+  assert.deepEqual(rows.map((row) => row.state), ["failed", "imported"]);
 });

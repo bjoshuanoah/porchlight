@@ -21,6 +21,7 @@ import {
   wizardAfterRunRefusal,
   wizardAfterStageEvent,
   wizardAlreadyMigrated,
+  wizardResumeForRunRow,
 } from "../src/agent-migration-wizard-model.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -247,6 +248,49 @@ test("privacy: the wizard carries no endpoint, key, token, or DID strings even o
   assert.ok(!html.includes("sk-"), "no key material rides the DOM");
   assert.ok(!html.includes("Bearer"), "no token material rides the DOM");
   assert.ok(html.includes("Sarah"), "the hub-resolved member name renders");
+});
+
+/* ---- PORCH-287: the reopened wizard resumes the run's live truth ---------- */
+
+test("PORCH-287: the resumed wizard reconstructs its phase states from the running row's snapshot — work before the snapshot reads done, the snapshot phase reads active with its live step", () => {
+  const runRow = {
+    state: "running",
+    stage: { type: "migration.stage", memberId: MEMBER, phase: "map", state: "started", at: "2026-12-20T10:05:00.000Z", detail: { step: "Organizing their conversations and naming their topics" } },
+  };
+  const state = wizardResumeForRunRow(runRow);
+  assert.equal(state.phases["choose-and-name"].state, "done", "the naming step the owner completed reads done");
+  assert.equal(state.phases["upload-and-detect"].state, "done", "the phases before the snapshot read done");
+  assert.equal(state.phases["map"].state, "active", "the snapshot phase reads active");
+  assert.equal(state.phases["map"].detail?.step, "Organizing their conversations and naming their topics");
+  assert.equal(state.phases["analyze-and-land"].state, "pending", "nothing reads success where nothing happened");
+});
+
+test("PORCH-287: a snapshot carrying an end-state renders as that end-state; no snapshot reads as the upload phase", () => {
+  const failed = wizardResumeForRunRow({ state: "running", stage: { phase: "analyze-and-land", state: "failed", code: "E_MIGRATION_FAILED", reason: "the backend write refused" } });
+  assert.equal(failed.phases["analyze-and-land"].state, "failed");
+  assert.equal(failed.phases["analyze-and-land"].failureClass, "owner-retry");
+  assert.match(failed.phases["analyze-and-land"].reason, /backend write refused/);
+  const fresh = wizardResumeForRunRow({ state: "running", stage: null });
+  assert.equal(fresh.phases["choose-and-name"].state, "done");
+  assert.equal(fresh.phases["upload-and-detect"].state, "active");
+});
+
+test("PORCH-287: an active phase renders its live step line — the flow never reads as a static Working-only row, and completed detail still renders as before", async () => {
+  let state = initialWizardState();
+  state = wizardAfterStageEvent(state, { type: "migration.stage", memberId: MEMBER, phase: "upload-and-detect", state: "started" }, MEMBER);
+  state = wizardAfterStageEvent(state, { type: "migration.stage", memberId: MEMBER, phase: "upload-and-detect", state: "complete", detail: { sourceRuntime: "nanobot", sessionsFound: 3, entries: 9 } }, MEMBER);
+  state = wizardAfterStageEvent(state, { type: "migration.stage", memberId: MEMBER, phase: "map", state: "complete", detail: { sessionsMapped: 3, singleSessionToMain: false } }, MEMBER);
+  state = wizardAfterStageEvent(state, { type: "migration.stage", memberId: MEMBER, phase: "analyze-and-land", state: "started" }, MEMBER);
+  state = wizardAfterStageEvent(state, { type: "migration.stage", memberId: MEMBER, phase: "analyze-and-land", state: "started", detail: { step: "Copying their conversation history into their new memory — 500 of 1200 messages" } }, MEMBER);
+  const html = await render(baseProps({ wizard: state }));
+  assert.ok(html.includes("Copying their conversation history into their new memory — 500 of 1200 messages"), "the live sub-step renders while the phase works");
+  assert.ok(html.includes('data-testid="wizard-phase-live-analyze-and-land"'), "the live step carries its row's test id");
+  assert.ok(html.includes("3 conversations mapped"), "the completed map detail still renders");
+  // An active phase with no reported step renders exactly as before.
+  let plainState = initialWizardState();
+  plainState = wizardAfterStageEvent(plainState, { type: "migration.stage", memberId: MEMBER, phase: "map", state: "started" }, MEMBER);
+  const plain = await render(baseProps({ wizard: plainState }));
+  assert.ok(!plain.includes('data-testid="wizard-phase-live-map"'), "no reported step, no live line");
 });
 
 /* ---- source pins ------------------------------------------------------------- */

@@ -23,6 +23,9 @@ const STATUS_BY_CODE = {
   // PORCH-151: the per-member migration vocabulary.
   E_MIGRATION_REJECTED: 400,
   E_MIGRATION_ALREADY_MIGRATED: 409,
+  // PORCH-287: a second import while one run is still in flight — one
+  // import at a time per member, refused plainly.
+  E_MIGRATION_RUNNING: 409,
   E_MIGRATION_NOT_CONFIGURED: 503,
   E_MIGRATION_FAILED: 500,
   // PORCH-258: the migration view's read seam — a migration id that is no

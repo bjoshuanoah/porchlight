@@ -3,6 +3,10 @@ import { Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, 
 
 // The failure-class model (and its copy of record) rides the pure module.
 import { MIGRATION_RESOLUTION, failureClassFor } from "./agent-migration-model.js";
+// PORCH-287: the in-flight run renders the same family phases the wizard
+// carries — the view reads the run's row of record (state "running" with
+// its latest reported stage), never an invented progress line.
+import { MIGRATION_PHASES, runStepDetail } from "./agent-migration-wizard-model.js";
 
 const messageOf = (error) => error?.message || "That did not work. Please try again.";
 
@@ -220,7 +224,16 @@ export function MigrationViewContent({ memberName = null, agentName = null, rows
   const imported = rows.filter((row) => row.state === "imported");
   const attempts = rows.filter((row) => row.state === "failed");
   const migrated = imported[0] ?? null;
-  const statusCopy = migrated ? "Their workspace moved over." : attempts.length ? "Their last move stopped." : "Their workspace has not moved yet.";
+  // PORCH-287: the in-flight run of record — the view renders it plainly
+  // (never landed while it runs, never hidden behind the states it
+  // cannot yet carry).
+  const running = rows.find((row) => row.state === "running") ?? null;
+  const runningStep = running ? runStepDetail(running.stage) : null;
+  const runningPhaseIndex = running ? MIGRATION_PHASES.findIndex((phase) => phase.key === running.stage?.phase) : -1;
+  const runningPhaseLabel = runningPhaseIndex >= 0 ? MIGRATION_PHASES[runningPhaseIndex].label : null;
+  const statusCopy = running
+    ? "Their workspace is moving over right now."
+    : migrated ? "Their workspace moved over." : attempts.length ? "Their last move stopped." : "Their workspace has not moved yet.";
   return (
     <Box data-testid="migration-view">
       <Stack direction="row" alignItems="baseline" spacing={1}>
@@ -230,6 +243,18 @@ export function MigrationViewContent({ memberName = null, agentName = null, rows
         {memberName ? `Migration status for ${memberName}.` : "Migration status."} {statusCopy}
       </Typography>
       {loadError && <Alert severity="warning" sx={{ mt: 1.5 }}>{loadError}</Alert>}
+      {running && (
+        <Box data-testid="migration-running" sx={{ mt: 1.5 }}>
+          <Alert severity="info" icon={false} sx={{ borderRadius: 2 }}>
+            <Typography variant="body2" sx={{ fontWeight: 600 }}>
+              Their migration is running now{running.startedAt ? ` — started ${String(running.startedAt).slice(0, 10)}` : ""}.
+            </Typography>
+            <Typography variant="body2">
+              {runningStep ?? (runningPhaseLabel ? `Working on it — phase: ${runningPhaseLabel}.` : "The hub is moving their workspace over, and this view shows what is happening as it happens.")}
+            </Typography>
+          </Alert>
+        </Box>
+      )}
       {verdict && (
         <Box data-testid="migration-verdict" sx={{ mt: 1.5 }}>
           <FailureRow row={null} verdict={verdict} />
@@ -239,7 +264,7 @@ export function MigrationViewContent({ memberName = null, agentName = null, rows
       {attempts.map((row, index) => (
         <FailureRow key={row.id ?? index} row={row} verdict={null} />
       ))}
-      {!migrated && attempts.length === 0 && (
+      {!migrated && !running && attempts.length === 0 && (
         <Box sx={{ mt: 1.5 }}>
           <Typography variant="body2" sx={{ color: "text.secondary" }}>{zipCopy}</Typography>
           {onPickZip && (
@@ -250,7 +275,7 @@ export function MigrationViewContent({ memberName = null, agentName = null, rows
           )}
         </Box>
       )}
-      {(migrated || attempts.length > 0) && onPickZip && (
+      {!running && (migrated || attempts.length > 0) && onPickZip && (
         <Button component="label" variant="outlined" size="small" sx={{ mt: 1.5 }} disabled={busy} data-testid="migration-retry">
           {busy ? "Working…" : migrated ? "Choose a workspace zip — each member imports once" : "Choose a workspace zip and retry"}
           <input hidden type="file" accept=".zip,application/zip" onChange={(event) => { const file = event.target.files?.[0]; if (file) void onPickZip(file); event.target.value = ""; }} />

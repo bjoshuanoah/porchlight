@@ -127,3 +127,54 @@ export function migrationNameWrite({ existingName = null, draftName = "" }) {
 export function wizardAlreadyMigrated(row) {
   return row?.migrationState?.state === "migrated";
 }
+
+/**
+ * PORCH-287: the reopened wizard's resume state from the run's row of
+ * record. A run in flight carries its persisted "running" migration row
+ * with the latest reported stage snapshot; the wizard reconstructs its
+ * phase states from it — the phases before the snapshot's phase are the
+ * work that really happened before it (done), the snapshot's phase rides
+ * as the row carries it (active, or its complete/failed end-state), and
+ * nothing renders as success where nothing happened. No row snapshot
+ * (or an unknown phase) reads as the run at its upload-and-detect phase.
+ * The choose-and-name phase is the naming step the owner already
+ * completed to start this run.
+ * @param {object} runRow the migration row with state "running"
+ * @returns {object} the wizard state
+ */
+export function wizardResumeForRunRow(runRow) {
+  const state = initialWizardState();
+  state.phases["choose-and-name"] = { ...state.phases["choose-and-name"], state: "done" };
+  const stage = runRow?.stage ?? null;
+  const phase = typeof stage?.phase === "string" ? stage.phase : null;
+  if (!phase || !state.phases[phase]) {
+    return {
+      ...state,
+      phases: {
+        ...state.phases,
+        "upload-and-detect": { ...state.phases["upload-and-detect"], state: "active", ...(stage?.detail ? { detail: stage.detail } : {}) },
+      },
+    };
+  }
+  const order = MIGRATION_PHASES.map(({ key }) => key);
+  const snapshotIndex = order.indexOf(phase);
+  const phases = { ...state.phases };
+  for (let index = 1; index < snapshotIndex; index += 1) {
+    phases[order[index]] = { ...phases[order[index]], state: "done" };
+  }
+  if (stage.state === "failed") {
+    const reason = typeof stage.reason === "string" ? stage.reason : "The migration stopped.";
+    phases[phase] = { ...phases[phase], state: "failed", reason, failureClass: failureClassFor(stage.code ?? null, reason), detail: null };
+  } else if (stage.state === "complete") {
+    phases[phase] = { ...phases[phase], state: "done", detail: stage.detail ?? null };
+  } else {
+    phases[phase] = { ...phases[phase], state: "active", ...(stage.detail ? { detail: stage.detail } : {}) };
+  }
+  return { ...state, phases };
+}
+
+/** The family-language copy of one reported live step (PORCH-287): the step string renders verbatim, nothing invented. */
+export function runStepDetail(phase) {
+  const step = phase?.detail?.step;
+  return typeof step === "string" && step.trim() ? step : null;
+}

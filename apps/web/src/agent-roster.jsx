@@ -44,6 +44,11 @@ function migrationStateCopy(state) {
     // the migration view behind the "Migration info" affordance.
     return `Migrated${state.sourceRuntime ? ` from ${state.sourceRuntime}` : ""}`;
   }
+  if (state?.state === "running") {
+    // PORCH-287: the in-flight truth of record — the row of record is a
+    // run in progress, and it never reads as landed while it works.
+    return state.startedAt ? `Migration in progress — started ${String(state.startedAt).slice(0, 10)}` : "Migration in progress";
+  }
   if (state?.state === "failed") return `Migration failed: ${state.reason}`;
   return "Not migrated yet";
 }
@@ -206,7 +211,7 @@ export function OwnerAgentRoster({ rows = [], profiles = [], error = "", migrati
                   <Typography variant="body2" color="text.secondary">
                     {migrationStateCopy(row.migrationState)}
                   </Typography>
-                  {(row.migrationState?.state === "migrated" || row.migrationState?.state === "failed") && (
+                  {(["migrated", "failed", "running"].includes(row.migrationState?.state)) && (
                     <Button
                       color="inherit"
                       size="small"
@@ -305,8 +310,10 @@ export function OwnerAgentRoster({ rows = [], profiles = [], error = "", migrati
                     the staged walk of the ONE existing import run. The
                     direct zip pick still rides the migration view's retry
                     affordance, and the row's migration state still opens
-                    the view. */}
-                {row.migrationState?.state === "failed" ? "Retry migration" : "Migrate workspace"}
+                    the view. PORCH-287: a run in flight reads as one —
+                    the button opens the wizard watching the live run,
+                    never a second import over it. */}
+                {row.migrationState?.state === "running" ? "View the running migration" : row.migrationState?.state === "failed" ? "Retry migration" : "Migrate workspace"}
               </Button>
             </Stack>
           </Box>

@@ -483,6 +483,9 @@ export function topicPlan(shape) {
  * time, admin-gated; migration failures isolate to the member (ac-5).
  */
 export class MigrationService {
+  /** PORCH-287: the run-ids of this process's imports still in flight. */
+  #activeRuns;
+
   /**
    * @param {{
    *   backend: (import("@porchlight/agent-runtime").KeyValueBackend) | null,
@@ -561,6 +564,39 @@ export class MigrationService {
     this.jobs = jobs ?? null;
     this.report = typeof report === "function" ? report : null;
     this.now = now;
+    // PORCH-287: the run-ids of THIS process's imports still in flight. The
+    // in-flight truth rides the persisted "running" agent_migrations row;
+    // this set only separates a genuinely running run from a row a dead
+    // process left behind (the hub restarted mid-migration).
+    this.#activeRuns = new Set();
+  }
+
+  /** PORCH-287: the running import row of one member, if any. */
+  async #runningRowFor(memberId) {
+    if (!memberId) return null;
+    return this.migrations.findOne({ memberId, state: "running" }) ?? null;
+  }
+
+  /**
+   * PORCH-287: a "running" row whose runId no longer rides this
+   * process's active set is a run a dead process left behind (the hub
+   * restarted or crashed mid-migration). The landing committed nothing
+   * after its rollback plan — nothing landed, the run stopped. The
+   * reconcile finalizes the row to the explicit failed state (retryable)
+   * so no surface ever renders a finished import as still running.
+   * @returns {Promise<object>} the finalized failed row
+   */
+  async #reconcileStaleRun(row) {
+    const at = this.now();
+    await this.migrations.updateOne({ _id: row._id }, {
+      $set: {
+        state: "failed",
+        reason: "The hub restarted while this migration was running — the run stopped with nothing landed (a failed mid-landing run rolls its writes back). Retry the migration freely.",
+        retryable: true,
+        at,
+      },
+    });
+    return { ...row, state: "failed", reason: "The hub restarted while this migration was running — the run stopped with nothing landed (a failed mid-landing run rolls its writes back). Retry the migration freely.", retryable: true, at };
   }
 
   /**
@@ -579,6 +615,19 @@ export class MigrationService {
     }
   }
   async stateFor(memberId) {
+    // PORCH-287: the in-flight truth renders first — a run in flight shows
+    // running (the roster row never shows a landed state while the import
+    // runs, and the landed state arrives only when the import lands). A
+    // running row this process is no longer executing reconciles to the
+    // explicit failed state before it renders (never still-running).
+    const running = await this.#runningRowFor(memberId);
+    if (running) {
+      if (running.runId && this.#activeRuns.has(running.runId)) {
+        return { id: running._id ?? null, state: "running", startedAt: running.at ?? null, stage: running.stage ?? null, retryable: false };
+      }
+      const stale = await this.#reconcileStaleRun(running);
+      return { id: stale._id ?? null, state: "failed", reason: stale.reason, retryable: true, at: stale.at };
+    }
     const imported = await this.migrations.findOne({ memberId, state: "imported" });
     if (imported) {
       return {
@@ -735,9 +784,72 @@ export class MigrationService {
       );
     }
 
+    // PORCH-287: the in-flight run of record — ONE persisted "running"
+    // agent_migrations row per import, refreshing its stage snapshot as
+    // the run reports. The row is the in-flight truth every surface reads
+    // (the roster row, the migration view, a reopened wizard), and the
+    // landed state arrives only when the import lands. A second import on
+    // the same member while one runs refuses plainly; a row a dead process
+    // left behind (the hub restarted mid-run) reconciles to the explicit
+    // failed state first — an import never blocks on a run that is not
+    // executing, and no surface ever renders a finished import as
+    // still-running.
+    const priorRun = await this.#runningRowFor(shape.memberId);
+    if (priorRun && priorRun.runId && this.#activeRuns.has(priorRun.runId)) {
+      const refusal = `A migration for member ${shape.memberId} is already running — its live states ride the roster channel and the row of record. Wait for the run to land; it cannot run twice at once.`;
+      this.#stageReport(actorDid, { memberId: shape.memberId, phase: "map", state: "failed", code: "E_MIGRATION_RUNNING", reason: refusal });
+      return fail("E_MIGRATION_RUNNING", refusal, { memberId: shape.memberId });
+    }
+    if (priorRun) {
+      await this.#reconcileStaleRun(priorRun);
+    }
+    const runId = `run_${crypto.randomUUID()}`;
+    const runRowId = `agmig_${crypto.randomUUID()}`;
+    await this.migrations.insertOne({
+      _id: runRowId,
+      memberId: shape.memberId,
+      exportId: shape.exportId,
+      source: shape.source,
+      sourceRuntime: shape.sourceRuntime,
+      exportedAt: shape.exportedAt,
+      state: "running",
+      runId,
+      stage: null,
+      at: this.now(),
+      actorIdentityRef: actorDid ?? null,
+      retryable: false,
+    });
+    this.#activeRuns.add(runId);
+    try {
+      return await this.#runImport({ actorDid, shape, runRowId });
+    } finally {
+      this.#activeRuns.delete(runId);
+    }
+  }
+
+  /**
+   * PORCH-287: the import run's own body — the map, analyze-and-land, and
+   * the landing work behind them, run under the ONE in-flight row of
+   * record (runRowId). Every stage envelope fans out through the wizard's
+   * seam AND refreshes the running row's stage snapshot, so a surface
+   * that closed and reopens reads the same live truth from the row. The
+   * landing's success and failure both finalize the SAME row (the id
+   * stays the migration's id of record behind the roster's clickable
+   * state and the view seam). The live sub-step reports ride below (each
+   * names what is happening as it happens — the extended landing work
+   * never runs hidden behind a static phase).
+   */
+  async #runImport({ actorDid, shape, runRowId }) {
+    const reportStage = (envelope) => {
+      this.#stageReport(actorDid, envelope);
+      const stage = { type: "migration.stage", ...envelope, at: this.now() };
+      this.migrations.updateOne({ _id: runRowId }, { $set: { stage } }).catch(() => {
+        // the snapshot is the wire's courtesy — the envelopes and the audit rows are the record
+      });
+    };
     // The wizard's map phase (PORCH-264): session mapping is the ingestion
     // head's own stage; the import reports it AS it runs.
-    this.#stageReport(actorDid, { memberId: shape.memberId, phase: "map", state: "started" });
+    reportStage({ memberId: shape.memberId, phase: "map", state: "started" });
 
     // The rollback baseline: the set of keys that already exist in THIS
     // member's namespace before the import touches anything. A failed
@@ -789,7 +901,7 @@ export class MigrationService {
       // The map phase's honest completion — what mapping actually produced,
       // never an invented total (nothing renders as success where nothing
       // happened, PORCH-264).
-      this.#stageReport(actorDid, {
+      reportStage({
         memberId: shape.memberId,
         phase: "map",
         state: "complete",
@@ -803,7 +915,10 @@ export class MigrationService {
       // drift boundaries) ride the landing write — the phase reports AS
       // the landing runs, through its own stages.
       reportedPhase = "analyze-and-land";
-      this.#stageReport(actorDid, { memberId: shape.memberId, phase: "analyze-and-land", state: "started" });
+      // PORCH-287: the phase's live sub-steps — each names what the run is
+      // doing as it does it, so the flow never reads as a static phase
+      // while the landing works.
+      reportStage({ memberId: shape.memberId, phase: "analyze-and-land", state: "started", detail: { step: "Organizing their conversations and naming their topics" } });
       // PORCH-276 (the topic and drift analysis of record): the shape-aware
       // pass over the CLEANED landed history — the exclusion already ran at
       // the ingestion head (the ruled composition order: exclusion first;
@@ -811,7 +926,16 @@ export class MigrationService {
       // derive where the member's assigned profile serves; every analysis
       // failure resolves through the ruled shape-aware order and lands
       // ledger-recorded (never silent, never a blob).
-      landedAnalysis = await this.#analyzeLandedTopics(shape);
+      landedAnalysis = await this.#analyzeLandedTopics(shape, {
+        onProgress: ({ sessionsDone, sessionsTotal }) => {
+          reportStage({
+            memberId: shape.memberId,
+            phase: "analyze-and-land",
+            state: "started",
+            detail: { step: `Organizing their conversations and naming their topics — ${sessionsDone} of ${sessionsTotal} reviewed` },
+          });
+        },
+      });
       // Topics are landed before entries, then receive the imported title and
       // summary so the first member open is organized, not an undifferentiated blob.
       const topicByName = new Map(shape.topics.map((topic) => [topic.name, topic]));
@@ -849,6 +973,16 @@ export class MigrationService {
       // via the stream's own append (the driftless-native write path: ids,
       // sequencing, and topic counts are the runtime's, not ours).
       stage = "writing the member's memory stream";
+      // PORCH-287: the conversation-history copy reports its own progress
+      // (a Pepper-class landed history is thousands of messages).
+      const copiesTotal = shape.entries.length;
+      reportStage({
+        memberId: shape.memberId,
+        phase: "analyze-and-land",
+        state: "started",
+        detail: { step: `Copying their conversation history into their new memory${copiesTotal ? ` — 0 of ${copiesTotal} messages` : ""}` },
+      });
+      let copiesDone = 0;
       for (const e of shape.entries) {
         const entry = await memory.append({
           role: e.role,
@@ -859,6 +993,15 @@ export class MigrationService {
           ...(e.role === "tool" ? { tool: e.tool } : {}),
         });
         plan.push({ store: stores.memory, key: `entry:${entry.id}`, value: entry });
+        copiesDone += 1;
+        if (copiesDone % 500 === 0) {
+          reportStage({
+            memberId: shape.memberId,
+            phase: "analyze-and-land",
+            state: "started",
+            detail: { step: `Copying their conversation history into their new memory — ${copiesDone} of ${copiesTotal} messages` },
+          });
+        }
         // Durable backends return fresh documents on every read. Refresh the
         // topic's expected value after MemoryStream.touch increments its
         // entry count, so read-back verifies the stored document rather than
@@ -888,6 +1031,8 @@ export class MigrationService {
       let landingFiles = shape.files ?? [];
       if (this.workspace && landingFiles.length > 0) {
         stage = "classifying the workspace file material";
+        // PORCH-287: the file review is slow inference work — it reports.
+        reportStage({ memberId: shape.memberId, phase: "analyze-and-land", state: "started", detail: { step: `Reviewing their ${shape.files.length} workspace files before anything lands` } });
         ({ files: landingFiles, machinery: machineryRows, uncertain: uncertainRows, note: classificationNote } = await this.#classifyWorkspaceFiles(shape, landingFiles));
       }
       if (this.workspace && landingFiles.length > 0) {
@@ -921,6 +1066,9 @@ export class MigrationService {
       // verbatim. A mismatch is a failure like any other — rollback, then
       // the explicit state.
       stage = "the read-back";
+      // PORCH-287: the verification pass reports (it reads every written
+      // key before the landing commits).
+      reportStage({ memberId: shape.memberId, phase: "analyze-and-land", state: "started", detail: { step: "Verifying everything landed exactly as it was" } });
       for (const { store, key, value } of plan) {
         const got = await store.get(key);
         if (JSON.stringify(got) !== JSON.stringify(value)) {
@@ -944,6 +1092,8 @@ export class MigrationService {
       // profile only where prose maps by no structure; honest zeros ride
       // as absent counts and unparseable skill shapes flag on the row.
       stage = "converting the workspace persona, skills, memory, and crons";
+      // PORCH-287: the conversion's inference pass reports.
+      reportStage({ memberId: shape.memberId, phase: "analyze-and-land", state: "started", detail: { step: "Preparing their agent's personality, profile, and skills" } });
       compositionBefore = await this.#compositionBefore(shape.memberId, shape.skills ?? []);
       // The conversion writes ITS OWN landing state object (owned here, so
       // a mid-conversion failure still restores every half that landed).
@@ -955,7 +1105,7 @@ export class MigrationService {
       // The wizard's in-phase failure of record (PORCH-264): the phase the
       // run rode when it stopped, with the plain reason — the wizard's
       // class-by-class resolution copy renders from it, never invented.
-      this.#stageReport(actorDid, {
+      reportStage({
         memberId: shape.memberId,
         phase: reportedPhase,
         state: "failed",
@@ -989,13 +1139,13 @@ export class MigrationService {
       // The explicit failed state of record (ac-3): the member's migration
       // stopped, nothing landed, and the reason + retryable flag ride the
       // row the admin surface renders.
-      await this.migrations.insertOne({
-        _id: `agmig_${crypto.randomUUID()}`,
-        memberId: shape.memberId,
-        exportId: shape.exportId,
-        source: shape.source,
-        sourceRuntime: shape.sourceRuntime,
-        state: "failed",
+      await this.migrations.updateOne({ _id: runRowId }, {
+        $set: {
+          memberId: shape.memberId,
+          exportId: shape.exportId,
+          source: shape.source,
+          sourceRuntime: shape.sourceRuntime,
+          state: "failed",
         reason,
         rollback: {
           ...rollback,
@@ -1004,7 +1154,8 @@ export class MigrationService {
         },
         at,
         actorIdentityRef: actorDid ?? null,
-        retryable: true,
+          retryable: true,
+        },
       });
       await this.audit.record({
         type: "member-migration",
@@ -1035,7 +1186,34 @@ export class MigrationService {
     // pass state trails on the ledger instead (never silent).
     let topicMemoryPass = null;
     try {
-      topicMemoryPass = await this.#topicMemoryPass({ memberId: shape.memberId, topics, memory, sessions });
+      // PORCH-287: the loop-grade passes are the run's slowest inference
+      // leg (per-topic windowed summarization over the whole landed
+      // history) — they report at start and per conversation.
+      const sessionCount = new Set(
+        (await memory.all())
+          .filter((entry) => entry?.role !== "curation")
+          .map((entry) => entry?.session ?? SESSION_DEFAULT),
+      ).size;
+      reportStage({
+        memberId: shape.memberId,
+        phase: "analyze-and-land",
+        state: "started",
+        detail: { step: `Summarizing their conversations and marking what their agent keeps in memory — 0 of ${sessionCount} reviewed` },
+      });
+      topicMemoryPass = await this.#topicMemoryPass({
+        memberId: shape.memberId,
+        topics,
+        memory,
+        sessions,
+        onProgress: ({ sessionsDone }) => {
+          reportStage({
+            memberId: shape.memberId,
+            phase: "analyze-and-land",
+            state: "started",
+            detail: { step: `Summarizing their conversations and marking what their agent keeps in memory — ${sessionsDone} of ${sessionCount} reviewed` },
+          });
+        },
+      });
     } catch (error) {
       // The pass itself could not run (a store seam failing) — the honest
       // ledger row and the honest zero counts, never an invented pass.
@@ -1167,7 +1345,6 @@ export class MigrationService {
       ...(ledger.length ? { flags: ledger } : {}),
     };
     const row = {
-      _id: `agmig_${crypto.randomUUID()}`,
       memberId: shape.memberId,
       exportId: shape.exportId,
       source: shape.source,
@@ -1182,7 +1359,7 @@ export class MigrationService {
       actorIdentityRef: actorDid ?? null,
       retryable: false,
     };
-    await this.migrations.insertOne(row);
+    await this.migrations.updateOne({ _id: runRowId }, { $set: row });
     await this.audit.record({
       type: "member-migration",
       actorIdentityRef: actorDid ?? null,
@@ -1192,7 +1369,7 @@ export class MigrationService {
     // The analyze-and-land phase's honest completion (PORCH-264): the
     // landed counts, exactly what the row carries — never an invented
     // progress line, never a success where nothing happened.
-    this.#stageReport(actorDid, {
+    reportStage({
       memberId: shape.memberId,
       phase: "analyze-and-land",
       state: "complete",
@@ -1252,6 +1429,16 @@ export class MigrationService {
     if (typeof memberId !== "string" || !memberId) {
       return fail("E_VALIDATION", "memberId is required.");
     }
+    // PORCH-287: the same in-flight truth as stateFor — running while the
+    // import works, failure-on-reconcile for a dead process's row.
+    const running = await this.#runningRowFor(memberId);
+    if (running) {
+      if (running.runId && this.#activeRuns.has(running.runId)) {
+        return { memberId, state: "running", startedAt: running.at ?? null, stage: running.stage ?? null, retryable: false };
+      }
+      const stale = await this.#reconcileStaleRun(running);
+      return { memberId, state: "failed", reason: stale.reason, retryable: true, at: stale.at };
+    }
     const failedRow = await this.migrations.findOne({ memberId, state: "failed" });
     const imported = await this.migrations.findOne({ memberId, state: "imported" });
     if (imported) {
@@ -1289,7 +1476,18 @@ export class MigrationService {
       return fail("E_VALIDATION", "memberId is required.");
     }
     const stored = await this.migrations.find({ memberId });
-    const rows = [...stored].sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+    // PORCH-287: the view renders the rows of record — a running row rides
+    // through as running while its run executes; a dead process's row
+    // reconciles to the explicit failed state first (never still-running).
+    const rows = [];
+    for (const row of [...stored].sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0))) {
+      if (row.state === "running" && !(row.runId && this.#activeRuns.has(row.runId))) {
+        const stale = await this.#reconcileStaleRun(row);
+        rows.push({ ...stale, runId: row.runId ?? null, stage: row.stage ?? null });
+      } else {
+        rows.push(row);
+      }
+    }
     const requested = typeof id === "string" && id && id !== "all" ? id : null;
     if (requested && !rows.some((row) => row._id === requested)) {
       return fail("E_MIGRATION_NOT_FOUND", `No migration record for that member matches the requested migration id — the member's state of record is${rows.length ? " their migration history below" : " not migrated yet"}. Nothing was changed.`);
@@ -1305,6 +1503,9 @@ export class MigrationService {
         sourceRuntime: row.sourceRuntime ?? row.source ?? null,
         state: row.state,
         counts: row.counts ?? null,
+        // PORCH-287: the running row's latest reported stage — the view
+        // renders what the run is doing right now, never a static phase.
+        ...(row.state === "running" ? { stage: row.stage ?? null, startedAt: row.at ?? null } : {}),
         ...(Array.isArray(row.flags) && row.flags.length ? { flags: row.flags } : {}),
         reason: row.reason ?? null,
         retryable: row.retryable ?? null,
@@ -1317,10 +1518,18 @@ export class MigrationService {
   /** Every migration row, newest first (the admin surface's migration list). */
   async list({ actorDid, isAdmin, limit = 50, offset = 0 } = {}) {
     await requireAdmin({ actorDid, isAdmin, audit: this.audit, action: "member-migration-status" });
-    const rows = await this.migrations.find({});
-    const page = [...rows]
-      .sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0))
-      .slice(offset, offset + Math.max(1, limit));
+    const stored = await this.migrations.find({});
+    // PORCH-287: the list never renders a dead process's run as running.
+    const rows = [];
+    for (const row of [...stored].sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0))) {
+      if (row.state === "running" && !(row.runId && this.#activeRuns.has(row.runId))) {
+        const stale = await this.#reconcileStaleRun(row);
+        rows.push({ ...stale, runId: row.runId ?? null, stage: row.stage ?? null });
+      } else {
+        rows.push(row);
+      }
+    }
+    const page = rows.slice(offset, offset + Math.max(1, limit));
     return { rows: page.map(publicRow), total: rows.length };
   }
 
@@ -1749,9 +1958,13 @@ export class MigrationService {
    *
    * @param {object} shape the validated artifact; `shape.topics` and the
    *   analyzed sessions' entry topic names are updated in place
+   * @param {object} [input]
+   * @param {({ sessionsDone: number, sessionsTotal: number }) => void} [input.onProgress]
+   *   PORCH-287: called before each analyzed session so the run's live
+   *   states carry the pass's actual progress.
    * @returns {Promise<{ ledger: object[], analysis: object | null }>}
    */
-  async #analyzeLandedTopics(shape) {
+  async #analyzeLandedTopics(shape, { onProgress } = {}) {
     const sessionRows = Array.isArray(shape.sessions) ? shape.sessions : [];
     const labelOf = (id) => {
       const row = sessionRows.find((candidate) => candidate?.id === id);
@@ -1839,8 +2052,14 @@ export class MigrationService {
       if (kind === "derived") analysis.segmented += 1;
     };
 
+    let analyzedDone = 0;
     for (const session of analyze) {
+      analyzedDone += 1;
       const subject = labelOf(session.id);
+      // PORCH-287: the run's live states carry the analysis's actual
+      // progress before each session's review starts.
+      analyzedDone += 1;
+      onProgress?.({ sessionsDone: analyzedDone - 1, sessionsTotal: analyze.length });
       const turns = session.entries.length;
       const multiDay = new Set(session.entries.map((entry) => String(entry.at ?? "").slice(0, 10))).size > 1;
       const landDates = (failureClass, reason, path) => {
@@ -1968,9 +2187,12 @@ export class MigrationService {
    * @param {import("@porchlight/agent-runtime").TopicsStore} input.topics
    * @param {import("@porchlight/agent-runtime").MemoryStream} input.memory
    * @param {import("@porchlight/agent-runtime").SessionsStore} input.sessions
+   * @param {({ sessionsDone: number }) => void} [input.onProgress] PORCH-287:
+   *     called before each session's review so the run's live states carry
+   *     the pass's actual progress (never hidden behind a static phase).
    * @returns {Promise<{ ledger: object[], analysis: object }>}
    */
-  async #topicMemoryPass({ memberId, topics, memory, sessions }) {
+  async #topicMemoryPass({ memberId, topics, memory, sessions, onProgress }) {
     const analysis = { sessions: 0, summariesDerived: 0, topicsRemembered: 0, windowsRun: 0, unavailable: 0, failed: 0 };
     const ledger = [];
     const entries = (await memory.all()).filter((entry) => entry?.role !== "curation");
@@ -2026,6 +2248,9 @@ export class MigrationService {
 
     for (const [sid, topics_] of groupsBySession) {
       const subject = labelOf(sid);
+      // PORCH-287: the run's live states carry the pass's actual progress
+      // before each conversation's review starts.
+      onProgress?.({ sessionsDone: analysis.sessions });
       const turns = [...topics_.values()].reduce((sum, list) => sum + list.length, 0);
       analysis.sessions += 1;
       if (!curationReady) {
