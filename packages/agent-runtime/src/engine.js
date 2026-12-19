@@ -85,9 +85,12 @@ export const ENGINE_DEFAULTS = Object.freeze({
 });
 
 const SUMMARIZER_LAW =
-	"You write a topic's title and running summary for a family agent's memory. Reply with exactly two labeled lines and nothing else. " +
+	"You write a topic's title and running summary for a family agent's memory, and you decide what belongs in that memory. " +
+	"Reply with exactly three labeled lines and nothing else. " +
 	"TITLE: a plain-language title of three to six everyday words. " +
-	"SUMMARY: one short plain-language paragraph capturing where the conversation stands — its final state, decisions, and open threads — never a running narration.";
+	"SUMMARY: one short plain-language paragraph capturing where the conversation stands — its final state, decisions, and open threads — never a running narration. " +
+	"KEEP: yes or no — the keep-in-memory analysis. Answer yes only when this topic carries durable material worth carrying into every later conversation (standing preferences, household facts, ongoing plans, commitments, open decisions); " +
+	"answer no for one-off or transient exchanges (a question that was answered and done, chit-chat, a single errand with nothing still open).";
 
 // The single-shot STAY-or-DRIFT drift law of the shipped port is retired
 // (PORCH-183): the four-way verdict pipeline (drift.js) is the engine of
@@ -915,12 +918,19 @@ export class MemoryEngine {
 		this.invalidateCarry();
 		this.#runtime.logLine(this.memberId, `summarized topic ${JSON.stringify(topicName)} (final state of ${rows.length} entries)`);
 		if (titleChanged) this.#emitTopic({ type: "label-refresh", topic: topicName, session: rows[0]?.session ?? null });
-		// The agent curates by default during summarization: the memory
-		// flag follows the curation law, and the manual-set guards hold —
-		// a member demote/retire is never overridden (the guard's refusal
-		// here IS the guard working, never a failure).
+		// The agent curates by default during summarization: the analysis
+		// verdict the model rendered above (the keep-in-memory analysis)
+		// lands through the curation seam — only durably-useful topics
+		// promote, a no-verdict response never moves the flag, and the
+		// manual-set guards hold — a member demote/retire is never
+		// overridden (the guard's refusal here IS the guard working, never
+		// a failure).
 		try {
-			await this.agentCurate({ action: "remember", topic: topicName });
+			if (parsed.keep === null) {
+				this.#runtime.logLine(this.memberId, `the keep-in-memory analysis on ${JSON.stringify(topicName)} returned no verdict — the flag of record stays untouched`);
+			} else {
+				await this.agentCurate({ action: parsed.keep ? "remember" : "set-down", topic: topicName });
+			}
 		} catch {
 			// The manual-set guard refused (already trailed with its reason
 			// by the curation seam): the member's choice of record holds
@@ -934,7 +944,12 @@ export class MemoryEngine {
 		const title = /^\s*TITLE:\s*(.+)$/im.exec(text);
 		const summary = /^\s*SUMMARY:\s*(.+)$/im.exec(text);
 		if (!title || !summary) return null;
-		return { title: title[1].trim().slice(0, 120), summary: summary[1].trim().slice(0, 2000) };
+		const keep = /^\s*KEEP:\s*(yes|no)\s*$/im.exec(text);
+		return {
+			title: title[1].trim().slice(0, 120),
+			summary: summary[1].trim().slice(0, 2000),
+			keep: keep ? keep[1] === "yes" : null,
+		};
 	}
 
 	// ——— the curation write paths (ac-1, ac-5) ————————————————————————
