@@ -997,6 +997,66 @@ test("topics ac (PORCH-176 ac-1 + the Dec 13 icon ruling): the topics of record 
   assert.ok(empty.includes("Topics gather as the conversation moves on."), "an empty stream names its state plainly");
 });
 
+test("topics ac (PORCH-284): the selector lists EVERY topic of the session — the complete index leads regardless of the loaded window, a window-only topic still renders, and an unloaded pick loads on demand", async () => {
+  const { TopicMenuBody, topicRowsFor, curationStateOf } = await paneSurface();
+  // The pane's loaded window reaches only the newest topic; the entries
+  // page's complete session index carries all three (store projections
+  // with the ids of record).
+  const INDEX = [
+    { id: "t-9", topic: "weekend", title: "Weekend Plans", summary: "the shed repaint decided.", remembered: true, deprecated: false, keepInMemoryManuallySet: true, deprecatedManuallySet: false },
+    { id: "t-10", topic: "boiler", title: "Boiler", summary: null, remembered: false, deprecated: false, keepInMemoryManuallySet: false, deprecatedManuallySet: false },
+    { id: "t-11", topic: "gutters", title: "The gutter thread", summary: "Clogged.", remembered: false, deprecated: true, keepInMemoryManuallySet: false, deprecatedManuallySet: true },
+  ];
+  const WINDOW = [
+    { entry: { id: "e-6", role: "user", text: "the gutters are clogged", topic: "gutters" } },
+    { entry: { id: "e-7", role: "agent", text: "Gutters on the list.", topic: "gutters" } },
+  ];
+  const STORE = [
+    { id: "t-10", topic: "boiler", title: "Boiler", summary: null, remembered: false, deprecated: false },
+    { id: "t-12", topic: "shutters", title: "Shutters", summary: null, remembered: false, deprecated: false },
+  ];
+  const rows = topicRowsFor(WINDOW, STORE, INDEX);
+  assert.deepEqual(rows.map((row) => row.topic), ["weekend", "boiler", "gutters"],
+    "the complete index leads — every topic of the session renders regardless of the loaded window");
+  assert.deepEqual(rows.map((row) => row.id), ["t-9", "t-10", "t-11"], "index rows carry the topics' ids of record");
+  assert.equal(curationStateOf(rows[0]), "remembered");
+  assert.equal(curationStateOf(rows[2]), "retired");
+  // The two-argument law is intact: a window-only name (a topic the live
+  // pane gained before the next page read) still renders, joined with the
+  // member's topics store.
+  const liveRows = topicRowsFor([
+    { entry: { id: "e-8", role: "user", text: "and new shutters", topic: "shutters" } },
+  ], [{ id: "t-12", topic: "shutters", title: "Shutters", summary: null, remembered: false, deprecated: false }]);
+  assert.deepEqual(liveRows.map((row) => row.topic), ["shutters"]);
+  assert.equal(liveRows[0].id, "t-12", "the window-only row joins its store record's id");
+  // A window-only topic rides BESIDE the complete index, never instead of it.
+  const merged = topicRowsFor(WINDOW.concat([{ entry: { id: "e-8", role: "user", text: "and new shutters", topic: "shutters" } }]), STORE, INDEX);
+  assert.deepEqual(merged.map((row) => row.topic), ["weekend", "boiler", "gutters", "shutters"]);
+  // The rendered selector lists every topic of the session.
+  const panel = renderToString(React.createElement(TopicMenuBody, { topics: merged, busy: false, onPick: () => {}, onCurate: () => {} }));
+  assert.ok(panel.includes("Weekend Plans") && panel.includes("Boiler") && panel.includes("The gutter thread") && panel.includes("Shutters"),
+    "every topic of the session renders named — the loaded window bounds nothing");
+  // The index rides the page read into the pane state; the empty state
+  // carries none.
+  const page = conversationFromEntriesPage({
+    session: { id: "s-1", label: "Porch" },
+    entries: WINDOW.map((row) => row.entry),
+    hasMore: true,
+    topics: INDEX.concat([{ topic: null }, {}, "weekend"]),
+  }, "s-1");
+  assert.deepEqual(page.topicIndex.map((row) => row.topic), ["weekend", "boiler", "gutters"], "the page's index carries, junk rows filtered");
+  assert.deepEqual(emptyConversationState().topicIndex, []);
+  // The on-demand load wires of record: the surface feeds the index into
+  // the selector rows, and the pane loads an unloaded pick through the
+  // topic-scoped read (the fall-through read keeps a mis-pointed landing
+  // on the entry law — never a blank pane).
+  assert.match(surfaceSource, /topicRowsFor\(conversation\?\.entries \?\? \[\], topics, conversation\?\.topicIndex \?\? null\)/,
+    "the surface's selector rows lead with the complete session index");
+  assert.match(agentSource, /row\?\.entry\?\.topic === topicName/, "the pane checks the loaded window for the picked topic");
+  assert.match(agentSource, /!alreadyLoaded && record\?\.id && selectedIdRef\.current\) scopeInto\(selectedIdRef\.current, record\.id\)/,
+    "an unloaded pick loads the topic's messages on demand through the scoped read");
+});
+
 test("sessions ac (PORCH-172 ac-4): the long history serves windowed — the page folds in front, deduped, chronological, hasMore honest", async () => {
   const { conversationFromEntriesPage, prependConversationPage } = await import("../src/agent-conversation.js");
   const page = conversationFromEntriesPage({ entries: [CONVERSATION_READ.entries.at(-1)], hasMore: true, session: { id: "default", label: "Porch lights" } }, "default");

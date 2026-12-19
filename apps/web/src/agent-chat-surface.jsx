@@ -70,27 +70,49 @@ import { STALE_RECOVERY_MAX_ATTEMPTS } from "./stale-recovery.js";
 import { RECONNECT_GRACE_MS, reconnectToastDue } from "./agent-chat-reconnect.js";
 import { memberStateCopy } from "./agent-model.js";
 
-/** The topic rows this conversation renders: the stream's own topic
- * boundaries joined with the runtime's topic records (title, summary,
- * curation state) from the one store — nothing invented client-side. */
-export function topicRowsFor(entries, topicStore) {
+/** The topic rows this conversation renders: PORCH-284's complete session
+ * topic index of record (carried on the entries page — every topic of the
+ * session, never bounded by the pane's loaded-messages window) leads, each
+ * row the store projection of record with the topic's id; a window-only
+ * name (a topic the live pane gained before the next page read) still
+ * renders, joined with the member's topics store — nothing invented
+ * client-side. */
+export function topicRowsFor(entries, topicStore, sessionIndex = null) {
+  const store = Array.isArray(topicStore) ? topicStore : [];
   const rows = Array.isArray(entries) ? entries : [];
-  const names = [];
+  const index = Array.isArray(sessionIndex) ? sessionIndex : [];
+  const renderRows = [];
+  const seen = new Set();
+  index.forEach((row) => {
+    const name = typeof row?.topic === "string" && row.topic ? row.topic : null;
+    if (!name || seen.has(name)) return;
+    seen.add(name);
+    renderRows.push({
+      id: row.id ?? null,
+      topic: name,
+      title: row.title ?? null,
+      summary: row.summary ?? null,
+      remembered: Boolean(row.remembered),
+      deprecated: Boolean(row.deprecated),
+      keepInMemoryManuallySet: Boolean(row.keepInMemoryManuallySet),
+      deprecatedManuallySet: Boolean(row.deprecatedManuallySet),
+    });
+  });
   rows.forEach((row) => {
     const name = row.entry?.topic ?? null;
-    if (typeof name === "string" && name && !names.includes(name)) names.push(name);
-  });
-  const store = Array.isArray(topicStore) ? topicStore : [];
-  return names.map((name) => {
-    const record = store.find((row) => row.topic === name) ?? null;
-    return {
+    if (typeof name !== "string" || !name || seen.has(name)) return;
+    seen.add(name);
+    const record = store.find((candidate) => candidate.topic === name) ?? null;
+    renderRows.push({
+      id: record?.id ?? null,
       topic: name,
       title: record?.title ?? null,
       summary: record?.summary ?? null,
       remembered: Boolean(record?.remembered),
       deprecated: Boolean(record?.deprecated),
-    };
+    });
   });
+  return renderRows;
 }
 
 /** The ruled panel tabs of record (the Dec 15 amendment, as reshaped Dec
@@ -336,7 +358,10 @@ export function AgentChatSurface({ agent, conversation, conversations, topics = 
     ? memberStateCopy({ state: "degraded", reason: degraded.message || "Your agent's provider could not answer this time." })
     : null;
 
-  const topicRows = topicRowsFor(conversation?.entries ?? [], topics);
+  // PORCH-284: the selector's rows lead with the entries page's complete
+  // session topic index — every topic of the session, however narrow the
+  // pane's loaded window.
+  const topicRows = topicRowsFor(conversation?.entries ?? [], topics, conversation?.topicIndex ?? null);
   // PORCH-235: the member's topic jump tracks the address bar beside its
   // anchor (the same affordance the deep link lands through); the picked
   // row's id of record rides via the entry layer's hook — a topic with no

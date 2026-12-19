@@ -160,7 +160,7 @@ export function emptyConversationState() {
   // cache (`contextSummary`) — the gauge's data of record: the settle's
   // additive `conversation.state` frame updates it, and the most recent
   // cached summary composes the donut. Counts, labels, shares only.
-  return { sessionId: null, label: null, hasMore: false, entries: [], pending: {}, pendingOrder: [], provenanceByTurn: {}, thinking: {}, retries: {}, contextSummary: null };
+  return { sessionId: null, label: null, hasMore: false, entries: [], topicIndex: [], pending: {}, pendingOrder: [], provenanceByTurn: {}, thinking: {}, retries: {}, contextSummary: null };
 }
 
 /**
@@ -213,6 +213,10 @@ export function conversationFromEntriesPage(page, sessionId) {
     label: page?.session?.label ?? null,
     hasMore: Boolean(page?.hasMore),
     entries: rows,
+    // PORCH-284: the page's complete session topic index of record — the
+    // selector renders every topic of the session from it, never bounded
+    // by the served messages window.
+    topicIndex: (Array.isArray(page?.topics) ? page.topics : []).filter((row) => typeof row?.topic === "string" && row.topic),
   };
 }
 
@@ -264,13 +268,17 @@ export function foldConversationPage(state, page, sessionId) {
   const same = entries.length === state.entries.length
     && entries.every((row, index) => JSON.stringify(row) === JSON.stringify(state.entries[index]))
     && Boolean(page?.hasMore) === state.hasMore
-    && (loaded.label ?? null) === (state.label ?? null);
+    && (loaded.label ?? null) === (state.label ?? null)
+    && JSON.stringify(loaded.topicIndex) === JSON.stringify(state.topicIndex ?? []);
   if (same) return state;
   return {
     ...state,
     entries,
     ...(loaded.label ?? null) !== null ? { label: loaded.label } : {},
     hasMore: Boolean(page?.hasMore),
+    // PORCH-284: the fold's page carries the complete session topic index
+    // — the fold keeps it current like the label and the window.
+    topicIndex: loaded.topicIndex,
     // The in-flight live turn state rides untouched: the fold is the store
     // resolving, never a reset of the composing turn.
     pending: state.pending,
