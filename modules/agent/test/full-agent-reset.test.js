@@ -333,15 +333,24 @@ test("the workflow of record: migrate → inspect → reset → migrate again (a
 	assert.equal(reimported.state, "imported", "the same zip lands fresh — the refusal does not fire");
 	const stages = hub.stageEvents.filter((event) => event.type === "migration.stage");
 	// The stage envelopes above also carry the FIRST import; the re-import
-	// rides the same one-run reporting from zero — its last six envelopes.
-	assert.deepEqual(stages.slice(-6).map((event) => `${event.phase}:${event.state}`), [
-		"upload-and-detect:started",
-		"upload-and-detect:complete",
-		"map:started",
-		"map:complete",
-		"analyze-and-land:started",
-		"analyze-and-land:complete",
-	], "the wizard's stage reporting rides the same one run on empty stores");
+	// rides the same one-run reporting from zero — its envelopes, from its
+	// own upload start to its landing completion (PORCH-287: the
+	// analyze-and-land phase reports its live sub-steps between start and
+	// completion).
+	const rerunStart = stages.map((event) => `${event.phase}:${event.state}`).lastIndexOf("upload-and-detect:started");
+	const rerun = stages.slice(rerunStart);
+	assert.equal(rerun[0].phase, "upload-and-detect");
+	assert.equal(rerun[0].state, "started");
+	console.error("DBG-rerun", rerun.map((e) => `${e.phase}:${e.state}:${e.detail?.step ?? ""}`).join(" | "));
+	assert.equal(rerun[1].phase, "upload-and-detect");
+	assert.equal(rerun[1].state, "complete");
+	assert.equal(rerun[2].phase, "map");
+	assert.equal(rerun[2].state, "started", JSON.stringify(rerun.map((e) => `${e.phase}:${e.state}:${e.detail?.step ?? ""}`)));
+	assert.equal(rerun[3].phase, "map");
+	assert.equal(rerun[3].state, "complete");
+	assert.equal(rerun[rerun.length - 1].phase, "analyze-and-land");
+	assert.equal(rerun[rerun.length - 1].state, "complete", "the wizard's stage reporting rides the same one run on empty stores");
+	assert.ok(rerun.slice(4, -1).every((event) => event.phase === "analyze-and-land" && event.state === "started"), "the landing works through its reported sub-steps");
 	// The re-landing's counts equal the FIRST landing's counts — same
 	// admission filters, conversion laws, and one-time-artifact laws, from
 	// zero, nothing duplicated.

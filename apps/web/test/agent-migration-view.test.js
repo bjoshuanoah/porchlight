@@ -271,6 +271,28 @@ test("source pins: the view opens per row, reads once on open, and introduces no
   assert.match(viewSource, /memberName/);
 });
 
+/* ---- PORCH-287: the in-flight run renders in the view ---------------------- */
+
+test("porch-287: a run in flight renders the running presentation with its live step, and the retry affordances never render while it works", async () => {
+  const running = {
+    id: "agmig_live",
+    memberId: "did:porchlight:member",
+    state: "running",
+    at: "2026-12-19T22:10:00.000Z",
+    startedAt: "2026-12-19T22:10:00.000Z",
+    stage: { type: "migration.stage", memberId: "did:porchlight:member", phase: "analyze-and-land", state: "started", detail: { step: "Summarizing their conversations and marking what their agent keeps in memory — 1 of 2 reviewed" } },
+  };
+  const html = await render({ rows: [running], busy: false, onPickZip: null });
+  assert.ok(html.includes("Their migration is running now"), "the in-flight truth renders");
+  assert.ok(html.includes("started 2026-12-19"), "the run's start date renders");
+  assert.ok(html.includes("Summarizing their conversations and marking what their agent keeps in memory — 1 of 2 reviewed"), "the run's latest reported step renders from the row of record");
+  assert.ok(html.includes('data-testid="migration-running"'), "the running presentation carries its test id");
+  assert.ok(!html.includes("migration-retry"), "no zip affordance renders while the run works — one import at a time");
+  // A run without a reported step yet still reads as running (never hung-static copy).
+  const bare = await render({ rows: [{ ...running, stage: null }], busy: false, onPickZip: null });
+  assert.ok(bare.includes("The hub is moving their workspace over"), "the honest no-step copy renders before the first report");
+});
+
 /* ---- PORCH-263: the landed-history composition ----------------------------- */
 
 test("porch-263: the excluded-machinery counts render in family language, by class, and the ledger splits its dispositions honestly", async () => {

@@ -10,9 +10,11 @@ import {
   MIGRATION_PHASES,
   initialWizardState,
   migrationNameWrite,
+  runStepDetail,
   wizardAfterRunRefusal,
   wizardAfterStageEvent,
   wizardAlreadyMigrated,
+  wizardResumeForRunRow,
 } from "./agent-migration-wizard-model.js";
 
 const messageOf = (error) => error?.message || "That did not work. Please try again.";
@@ -61,6 +63,7 @@ function PhaseRow({ phaseKey, label, phase, children }) {
   const state = phase?.state ?? "pending";
   const failed = state === "failed";
   const resolution = MIGRATION_RESOLUTION[failed ? phase.failureClass ?? "hub-other" : "hub-other"];
+  const liveStep = runStepDetail(phase);
   return (
     <Box
       data-testid={`wizard-phase-${phaseKey}`}
@@ -88,6 +91,12 @@ function PhaseRow({ phaseKey, label, phase, children }) {
       </Stack>
       {state === "done" && children && (
         <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>{children}</Typography>
+      )}
+      {state === "active" && liveStep && (
+        // PORCH-287: the phase's live sub-step — what the run is doing
+        // right now, as the import reports it (never a bare "Working…"
+        // for a phase whose work takes minutes).
+        <Typography variant="body2" data-testid={`wizard-phase-live-${phaseKey}`} sx={{ color: "text.secondary", mt: 0.5 }}>{liveStep}</Typography>
       )}
       {failed && (
         <Box sx={{ mt: 0.75 }} data-testid="wizard-phase-failure">
@@ -134,6 +143,11 @@ export default function MigrationWizardDialog({ row = null, busy = false, onClos
   const [wizard, setWizard] = useState(initialWizardState());
   const [draftName, setDraftName] = useState("");
   const [running, setRunning] = useState(false);
+  // PORCH-287: the reopen case — the wizard was closed while this member's
+  // migration ran, and the run is still in flight. The wizard resumes its
+  // phase states from the run's row of record and re-arms the live
+  // subscription (the landed state arrives only when the import lands).
+  const [resumed, setResumed] = useState(false);
   const [named, setNamed] = useState(null);
   const [nameError, setNameError] = useState("");
   const [landed, setLanded] = useState(null);
@@ -156,6 +170,7 @@ export default function MigrationWizardDialog({ row = null, busy = false, onClos
     setRows([]);
     setLoadError("");
     setAlready(wizardAlreadyMigrated(row));
+    setResumed(false);
     // The wizard reads the migration view's seam at open: the already-
     // migrated refusal's prior landing and any failed attempt's rows ride
     // it — never a second read surface.
@@ -165,6 +180,16 @@ export default function MigrationWizardDialog({ row = null, busy = false, onClos
           if (stale.current) return;
           const readRows = read?.rows ?? [];
           setRows(readRows);
+          // PORCH-287: the reopen case — the run is still in flight. The
+          // phase states resume from the row's latest reported stage and
+          // the live subscription re-arms below.
+          const runningRow = readRows.find((r) => r.state === "running");
+          if (runningRow) {
+            setWizard(wizardResumeForRunRow(runningRow));
+            setResumed(true);
+            setRunning(true);
+            return;
+          }
           const imported = readRows.find((r) => r.state === "imported");
           if (imported) {
             setAlready(true);
@@ -177,6 +202,58 @@ export default function MigrationWizardDialog({ row = null, busy = false, onClos
     return () => { stale.current = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [row, typeof loadRows, typeof subscribeRoster]);
+
+  // PORCH-287: the resumed run's live seam. The subscription re-arms for
+  // as long as the reopened run is in flight — every envelope applies in
+  // phase; the analyze-and-land complete envelope (or any failure) ends
+  // the resume, and the rows reload so the landed detail (or the failed
+  // attempt's rows) renders from the row of record — a completed import
+  // never renders as still running, and a silently-completed-while-closed
+  // migration shows exactly what it landed.
+  useEffect(() => {
+    if (!row || !resumed || typeof subscribeRoster !== "function") return undefined;
+    let unsubscribed = false;
+    const applyEvent = (envelope) => {
+      if (unsubscribed || stale.current) return;
+      if (!envelope || envelope.type !== "migration.stage" || envelope.memberId !== row.memberId) return;
+      if (envelope.phase === "analyze-and-land" && envelope.state === "complete") {
+        setResumed(false);
+        setRunning(false);
+        if (typeof loadRows === "function") {
+          loadRows(row.memberId, row.migrationState?.id || "all")
+            .then((read) => {
+              if (stale.current) return;
+              const readRows = read?.rows ?? [];
+              setRows(readRows);
+              const imported = readRows.find((r) => r.state === "imported");
+              if (imported) {
+                setLanded(imported);
+                setLandedAt(imported.at ?? null);
+              }
+            })
+            .catch((failure) => { if (!stale.current) setLoadError(messageOf(failure)); });
+        }
+        return;
+      }
+      if (envelope.state === "failed") {
+        setResumed(false);
+        setRunning(false);
+        if (typeof loadRows === "function") {
+          loadRows(row.memberId, row.migrationState?.id || "all")
+            .then((read) => { if (!stale.current) setRows(read?.rows ?? []); })
+            .catch(() => {});
+        }
+        return;
+      }
+      setWizard((state) => wizardAfterStageEvent(state, envelope, row.memberId));
+    };
+    const unsubscribe = subscribeRoster({ onEvent: applyEvent });
+    return () => {
+      unsubscribed = true;
+      if (typeof unsubscribe === "function") unsubscribe();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [row, resumed, typeof loadRows, typeof subscribeRoster]);
 
   if (!row) return null;
 
