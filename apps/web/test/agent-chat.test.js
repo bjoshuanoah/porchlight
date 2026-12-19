@@ -1073,6 +1073,41 @@ test("sessions ac (PORCH-172 ac-4): the long history serves windowed — the pag
   assert.equal(prependConversationPage(merged, { entries: [], hasMore: true }, "s000042-abc"), merged, "another conversation's page changes nothing here");
 });
 
+// PORCH-286 (the migrated-selector report of record, Dec 20, 2026): show
+// previous is the scroll/load affordance loading prior MESSAGES — it never
+// changes which topics the selector carries (the selector's membership is
+// the entries page's complete session index, already aboard from first open).
+test("topics ac (PORCH-286 show-previous independence): loading prior messages grows the window, never the selector's membership", async () => {
+  const { conversationFromEntriesPage, prependConversationPage } = await import("../src/agent-conversation.js");
+  const INDEX = [
+    { id: "t-9", topic: "halloween-decor", title: "Halloween decor", summary: "Lanterns and spiderwebs.", remembered: false, deprecated: false },
+    { id: "t-10", topic: "boiler-knock", title: "Boiler", summary: null, remembered: false, deprecated: false },
+    { id: "t-11", topic: "porch-lights", title: "Porch lights", summary: "Scenes and the garage.", remembered: true, deprecated: false },
+  ];
+  const firstWindow = [
+    { entry: { id: "e000000014", role: "user", text: "and the garage", topic: "porch-lights" } },
+    { entry: { id: "e000000015", role: "agent", text: "garage light on too.", topic: "porch-lights" } },
+  ];
+  const state = conversationFromEntriesPage({ session: { id: "pepper-main", label: null }, entries: firstWindow.map((row) => row.entry), hasMore: true, topics: INDEX }, "pepper-main");
+  assert.deepEqual(state.topicIndex.map((row) => row.topic), ["halloween-decor", "boiler-knock", "porch-lights"],
+    "first open carries the complete October-back index while the loaded window reaches one topic");
+
+  // The show-previous page loads the October messages — its OWN page copy
+  // of the same complete index rides the read, and the fold changes
+  // nothing about the selector's membership: the messages were the load,
+  // the topics were never the scroll's business.
+  const olderWindow = [
+    { entry: { id: "e000000001", role: "user", text: "let's plan the halloween decor", topic: "halloween-decor" } },
+    { entry: { id: "e000000002", role: "agent", text: "spiderwebs over the rail, lanterns on the steps.", topic: "halloween-decor" } },
+    { entry: { id: "e000000007", role: "user", text: "the boiler is knocking", topic: "boiler-knock" } },
+  ];
+  const merged = prependConversationPage(state, { entries: olderWindow.map((row) => row.entry).concat(firstWindow.map((row) => row.entry)), hasMore: false, topics: INDEX }, "pepper-main");
+  assert.deepEqual(merged.topicIndex, state.topicIndex, "show-previous loaded messages and left the selector's membership byte-identical");
+  assert.equal(merged.topicIndex, state.topicIndex, "the membership is copy-on-write carried, never re-derived from the loaded window");
+  assert.deepEqual(merged.entries.map((row) => row.entry.id), ["e000000001", "e000000002", "e000000007", "e000000014", "e000000015"], "the messages the scroll asked for loaded in chronological order");
+  assert.equal(merged.hasMore, false, "hasMore rides the page of record");
+});
+
 test("reconnect fold ac (PORCH-236 ac-5): the store resolves over the re-attach — settled work folds in, the in-flight turn carries, nothing duplicates, another conversation's page never touches", async () => {
   const { emptyConversationState, echoMessage, applyConversationEvent, foldConversationPage } = await import("../src/agent-conversation.js");
   // The pane was live on "default", the member's echo outstanding (the
