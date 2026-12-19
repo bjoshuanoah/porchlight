@@ -599,10 +599,16 @@ export class ContextBudgetService {
       rowOfRecord({ ...spec("activeMessage"), cap: activeMessageCap }, measured.activeMessageTokens, activeMessageFlagged),
     ];
     // The measured total of record (one pass over the whole request); the
-    // rows are the per-block attributions (each block measures alone —
-    // the join seams between blocks compose inside the total, so a sum of
-    // rows may sit a rounding seam below it, never above the block caps).
+    // rows are its per-block attributions (each block measures alone —
+    // the composition seams between blocks ride only inside the whole
+    // measure). The seam residual reconciles into the standing
+    // identity/standing machinery attribution: the breakdown's rows sum
+    // EXACTLY to the measured total — one measure, no second counting
+    // path, the accounting law the modal renders.
     const total = measured.totalTokens;
+    const rowSum = rows.reduce((sum, row) => sum + row.tokens, 0);
+    const seamResidual = total - rowSum;
+    rows[0] = { ...rows[0], tokens: rows[0].tokens + seamResidual };
     const percent = budget > 0 ? Math.min(100, Math.round((total / budget) * 100)) : 100;
     return {
       budget,

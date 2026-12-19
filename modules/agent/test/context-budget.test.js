@@ -85,6 +85,7 @@ test("ac-1: a member under the owner-set budget composes inside it — the assem
   assert.equal(context.percent, Math.min(100, Math.round((measured / 6000) * 100)), "the gauge's percentage is the measured share of the budget");
   assert.ok(["green", "yellow", "red"].includes(context.band), "the band rides the measured percentage");
   assert.equal(context.rows.length, CONTEXT_BLOCKS.length, "one summary row per component of record");
+  assert.equal(context.rows.reduce((sum, row) => sum + row.tokens, 0), context.total, "the breakdown's rows sum EXACTLY to the measured total — one measure, no second counting path (Brian's live 9,855-of-9,856 mismatch retires)");
   for (const row of context.rows) {
     const capOf = CONTEXT_BLOCKS.find((block) => block.id === row.id)?.cap ?? null;
     if (capOf != null) {
@@ -97,6 +98,7 @@ test("ac-1: a member under the owner-set budget composes inside it — the assem
   const next = contextOf(emits);
   assert.ok(next, "the second settle carries its own measurement summary");
   assert.ok(next.total > context.total, "the later turn's richer composition measures larger (fresh per settle)");
+  assert.equal(next.rows.reduce((sum, row) => sum + row.tokens, 0), next.total, "the later summary reconciles the same way — every settle's rows sum exactly to its measured total");
 });
 
 test("ac-1: a tuned-low budget composes machinery blocks at their caps — member-authored material rides whole (the never-overwrite law) and the red band rides the gauge", async () => {

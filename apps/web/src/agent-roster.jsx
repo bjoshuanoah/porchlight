@@ -65,6 +65,14 @@ export function ContextControls({ row, busy = false, onSetContextBudget, onSetCo
   const [allotmentDrafts, setAllotmentDrafts] = useState({});
   const [allotmentError, setAllotmentError] = useState({});
   const storedAllotments = row.contextAllotments ?? {};
+  // Brian's live correction of record (Dec 19, 2026): the control reads the
+  // PROFILE's own stored state. The budget field renders the member agent
+  // entity of record's ACTUAL budget (the write-only draft that displayed
+  // only the default retires); 32,000 is the default of record, never a
+  // cap on the field.
+  const storedBudget = typeof row.contextBudget === "number" && Number.isFinite(row.contextBudget) && row.contextBudget >= 1 ? row.contextBudget : null;
+  const budgetShown = budgetDraft !== "" ? budgetDraft : storedBudget != null ? String(storedBudget) : "";
+  const budgetUnchanged = budgetDraft.trim().length > 0 && Number(budgetDraft) === storedBudget;
   const allotmentDraftOf = (part) => {
     if (allotmentDrafts[part.id] !== undefined) return allotmentDrafts[part.id];
     return storedAllotments[part.id] ?? (part.defaultValue == null ? "" : String(part.defaultValue));
@@ -114,11 +122,14 @@ export function ContextControls({ row, busy = false, onSetContextBudget, onSetCo
       </Stack>
       {mode === "simple" ? (
         <Stack direction={{ xs: "column", md: "row" }} spacing={1} alignItems={{ md: "center" }} sx={{ mt: 0.75 }}>
+          <Typography variant="body2" color="text.secondary" data-testid="context-budget-current" sx={{ minWidth: { md: 220 }, flex: 1 }}>
+            Budget: {storedBudget != null ? `${storedBudget.toLocaleString("en")} tokens` : "32,000 tokens (the platform default — unset)"}
+          </Typography>
           <TextField size="small" data-testid="context-budget-input" label="Context budget (tokens)"
             placeholder="32,000 (default)"
-            value={budgetDraft}
+            value={budgetShown}
             onChange={(event) => setBudgetDraft(event.target.value)} />
-          <Button variant="outlined" size="small" data-testid="context-budget-save" disabled={busy || typeof onSetContextBudget !== "function" || budgetDraft.trim().length === 0}
+          <Button variant="outlined" size="small" data-testid="context-budget-save" disabled={busy || typeof onSetContextBudget !== "function" || budgetDraft.trim().length === 0 || budgetUnchanged}
             onClick={() => commitBudget(budgetDraft)}>Save budget</Button>
           <Button size="small" data-testid="context-budget-reset" disabled={busy || typeof onSetContextBudget !== "function" || row.contextBudget == null || row.contextBudget === DEFAULT_CONTEXT_BUDGET}
             onClick={() => { setBudgetDraft(""); onSetContextBudget?.(row, DEFAULT_CONTEXT_BUDGET); }}>Reset to 32,000</Button>
