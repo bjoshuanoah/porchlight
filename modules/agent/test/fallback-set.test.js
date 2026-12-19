@@ -114,8 +114,22 @@ test("set-control: the fallback-set write applies set/replace (append, remove, r
   // Every write audited with from/to (success rows carry the audit
   // service's recorded outcome; refusals are the denied rows).
   const writes = (await auditRows(mod)).filter((row) => row.type === "profile-fallback-set" && row.detail.profileId === primary._id && row.outcome !== "denied");
-  assert.deepEqual(writes.map((row) => row.detail.to), [[a._id], [a._id, b._id], [b._id, a._id], [b._id], []]);
-  assert.deepEqual(writes[0].detail.from, []);
+  // The audit trail reads newest-first (each burst write's ISO `at`
+  // carries millisecond granularity — same-millisecond writes tie and
+  // read in the store's insertion order), so these five burst writes read
+  // in a race order on a fast clock. The writes themselves pin
+  // order-free: every write's from/to record present, and the chain's
+  // first write the one that appends from EMPTY.
+  assert.deepEqual(
+    writes.map((row) => JSON.stringify(row.detail.to)).sort(),
+    [[a._id], [a._id, b._id], [b._id, a._id], [b._id], []].map((set) => JSON.stringify(set)).sort(),
+    "every set-control write's record lands with its from/to preserved",
+  );
+  assert.deepEqual(
+    writes.find((row) => Array.isArray(row.detail.from) && row.detail.from.length === 0)?.detail.to,
+    [a._id],
+    "the chain's first write appends the set from EMPTY",
+  );
 });
 
 test("refusals: candidate existence, duplicate, self-reference, and the cross-profile cycle each refuse with an audited denial and nothing mutated", async () => {
