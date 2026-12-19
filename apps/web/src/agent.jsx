@@ -1860,13 +1860,15 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
 
   // The tri-state curation cycle of record (one click advances one
   // state): not remembered → remembered (remember), remembered → retired
-  // (retire), retired → not remembered (un-retire — member-only; a topic
-  // that lands still-remembered after the reset takes its set-down in the
-  // same interaction). Every write rides the one runtime curation path
-  // with its manual-set guards.
-  const manageTopic = async (row) => {
+  // (retire), retired → not remembered (un-retire — member-only). PORCH-270:
+  // the demote path of record rides beside the cycle — the member's demote
+  // on a REMEMBERED topic lands the protected gray (the runtime's set-down
+  // write: the manual-set guard holds with the write) straight from teal,
+  // never through retirement. Every write rides the one runtime curation
+  // path with its manual-set guards.
+  const manageTopic = async (row, demote = false) => {
     if (!row?.topic) return;
-    const action = row.deprecated ? "un-retire" : row.remembered ? "retire" : "remember";
+    const action = demote ? "set-down" : row.deprecated ? "un-retire" : row.remembered ? "retire" : "remember";
     setCurateBusy(true);
     try {
       await actions.curateTopic(row.topic, action);

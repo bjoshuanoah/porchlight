@@ -94,6 +94,12 @@ test("the curation cycle writes through the one runtime path and re-reads the st
   // topic resets member-only.
   assert.match(agentSource, /row\.deprecated \? "un-retire" : row\.remembered \? "retire" : "remember"/,
     "gray → teal (remember), teal → red (retire), red → member-only reset (un-retire)");
+  // PORCH-270: the demote path of record rides beside the cycle — the
+  // member's demote on a REMEMBERED topic lands the protected gray via the
+  // runtime's own set-down write, never the icon advance through
+  // retirement, and through the ONE curation path (the same wire below).
+  assert.match(agentSource, /demote \? "set-down"/,
+    "the demote control rides the set-down write of record (the protected gray landing)");
   // The one write path rides the runtime's curation route; no parallel
   // curation store or second path exists.
   assert.match(actionsSource, /agent\/me\/memory\/topics/,
@@ -117,7 +123,7 @@ test("curation renders nowhere a memory panel does — the panel died with the r
     assert.ok(!source.includes("MemoryPanel"), "the memory panel no longer exists");
     assert.ok(!source.includes("What your agent remembers"), "the retired view toggle no longer exists");
     assert.ok(!source.includes("Always carried"), "the retired essentials tier no longer exists");
-    if (source !== actionsSource) assert.ok(!source.includes('"set-down"'), "the retired vocabulary leaves the surfaces (the action name rides the wire contract only)");
+    if (source !== actionsSource && source !== agentSource) assert.ok(!source.includes('"set-down"'), "the retired vocabulary leaves the surfaces (the action name rides the wire contract only)");
     assert.ok(!source.includes("essentials"), "the retired essentials vocabulary renders nowhere");
   }
   // The internal word of record renders nowhere on the member surfaces:

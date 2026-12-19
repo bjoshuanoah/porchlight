@@ -430,7 +430,7 @@ export function AgentChatSurface({ agent, conversation, conversations, topics = 
         <Box data-testid="conversation-column" sx={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0, overflowX: "hidden", bgcolor: "background.paper", position: "relative" }}>
           <SurfaceHeader agent={agent} topicRows={topicRows} busy={curateBusy} contextProject={contextProject}
             label={conversation?.label ?? null} onOpenPanel={openPanel}
-            onPickTopic={pickTopic} onCurate={(row) => onManageTopic?.(row)} onExit={onExit} mobile={mobile} />
+            onPickTopic={pickTopic} onCurate={(row, demote) => onManageTopic?.(row, demote)} onExit={onExit} mobile={mobile} />
           <MessageList agent={agent} conversation={conversation} topics={topics} showModelLine={showModelLine}
             onLoadEarlier={onLoadEarlier} onReply={onReply} onFileAction={workspace?.onFileAction ?? null} onDraftAction={onDraftAction} scrollToTopicId={scrollToTopicId} />
           <ChatComposer

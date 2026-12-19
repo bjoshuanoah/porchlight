@@ -1410,19 +1410,72 @@ test("porch-182 ac (curation): the icon cycle advances one state — remember, r
 
 test("porch-183 ac (curation): the two-state 'Remember / Set down' controls and the dead vocabulary are retired — source pins in CI", () => {
   // The member surfaces carry no two-state curation controls and no
-  // 'set down' affordance anywhere (the tri-state icon cycle replaced
-  // them; the runtime's own 'set-down' action stays hub machinery).
+  // 'set down' vocabulary anywhere (the tri-state icon cycle replaced
+  // them). PORCH-270 rules the demote path of record in beside the
+  // cycle: the member's demote on a REMEMBERED topic rides the runtime's
+  // own set-down action through the ONE curation path (the protected
+  // gray landing, never the icon advance through retirement).
   const memberSources = [agentSource, surfaceSource, topicsPanel, curationContract, sidebarSource];
   for (const source of memberSources) {
     assert.doesNotMatch(source, /Set down|set down/i, "no 'Set down' control or label renders member-side");
     assert.doesNotMatch(source, /"Remember \/ Set down"/, "the two-state control of record renders nowhere");
     if (source === agentSource) {
-      assert.doesNotMatch(source, /(action|actionFor)[^;]*"set-down"/, "the icon cycle sends no direct set-down — the runtime's action stays hub machinery");
+      assert.doesNotMatch(source, /actionFor[^;]*"set-down"/,
+        "the recorded icon advance never sends set-down — the demote is the remembered topic's own path");
+      assert.match(source, /demote \? "set-down"/, "the demote control rides the set-down write of record (the protected gray landing)");
     }
   }
   // The icon cycle is the curation surface of record: the tri-state read
   // and the member-only fourth click (un-retire) are still wired.
   assert.match(agentSource, /row\.deprecated \? "un-retire" : row\.remembered \? "retire" : "remember"/, "the tri-state cycle of record rides the curation path");
+});
+
+test("porch-270 ac-1 (tri-state demote): the demote path lands the protected gray from a remembered topic — set-down through the one runtime path, never through retirement", async () => {
+  const { TopicMenuBody, curationStateOf } = await paneSurface();
+  const TOPICS = [
+    { topic: "porch", title: "Porch lights", summary: "Three floods and a sensor.", entries: 3, remembered: true, deprecated: false, setBy: "member", at: "2026-11-29T13:00:00.000Z" },
+    { topic: "weekend", title: "Weekend plans", summary: null, entries: 2, remembered: false, deprecated: false, setBy: null, at: null },
+    { topic: "old-plan", title: "The old plan", summary: "Retired.", entries: 4, remembered: false, deprecated: true, setBy: "member", at: null },
+  ];
+  const body = renderToString(React.createElement(TopicMenuBody, { topics: TOPICS, busy: false, onPick: () => {}, onCurate: () => {} }));
+  // The demote control renders on the REMEMBERED (teal) row only — never
+  // on the gray or the retired rows (the runtime's set-down refuses on a
+  // retired topic; the control never renders where it would refuse).
+  assert.ok(body.includes('data-testid="topic-demote"'), "the demote control renders on the remembered row");
+  assert.equal((body.match(/data-testid="topic-demote"/g) ?? []).length, 1, "exactly the remembered row carries the demote control");
+  assert.ok(body.includes("Not remembered"), "the demote control carries the landing state's family label");
+  // The recorded cycle carries unchanged (gray → teal → red → gray with
+  // the member-only reset): the demote rides BESIDE it, never replacing it.
+  assert.ok(body.includes('data-topic-state="remembered"') && body.includes('data-topic-state="not-remembered"') && body.includes('data-topic-state="retired"'),
+    "all three states render under the demote control's presence");
+  // The state read of record (the runtime's real carried flags): a reset
+  // topic reads from its carried flags, never its trail — the gray-loop
+  // defect's row shape renders the honest gray.
+  const reset = [{ topic: "reset-me", title: "The old plan", remembered: false, deprecated: false, state: "un-retire", setBy: "member" }];
+  const resetBody = renderToString(React.createElement(TopicMenuBody, { topics: reset, busy: false, onPick: () => {}, onCurate: () => {} }));
+  assert.ok(resetBody.includes('data-topic-state="not-remembered"'), "a reset topic renders the not-remembered gray from its real flags");
+  assert.ok(!resetBody.includes('data-testid="topic-demote"'), "gray carries no demote control — the curation icon advances");
+  // The demote write rides the SAME one runtime path as the cycle: the
+  // source pins hold (agent.jsx line 1411-1431 pins the set-down ride and
+  // the curation wire; this fixture pins the affordance itself).
+  assert.equal(curationStateOf({ deprecated: false, remembered: true }), "remembered", "the remembered row is the demote path's only home");
+});
+
+test("porch-270 ac-2 (cycle regression): the verbatim tooltips of record and the demote leg's plumbing hold in CI", async () => {
+  // The contract data verbatim (the ruled tooltips and colors of record
+  // — MC-923/MC-925 grounding, carried by PORCH-182):
+  assert.ok(curationContract.includes('"Keep in agent\'s memory"'), "the gray/teal tooltip of record is verbatim contract data");
+  assert.ok(curationContract.includes('"Deprecated — click to reset"'), "the retired tooltip of record is verbatim contract data");
+  assert.ok(curationContract.includes("#9e9e9e") && curationContract.includes("#06b6d4") && curationContract.includes("#ef4444"),
+    "the ruled color-to-state map is verbatim contract data");
+  // The demote leg's plumbing: the demote rides the same wire path, the
+  // surface forwards it, and the control never navigates the row:
+  assert.match(agentSource, /demote \? "set-down"/, "the demote control rides the set-down write of record");
+  assert.match(agentSource, /actions\.curateTopic\(row\.topic, action\)/, "the demote write rides the one runtime curation path");
+  assert.match(agentSource, /await refreshTopics\(\)/, "the write re-reads the topics of record from the one store");
+  assert.match(surfaceSource, /onCurate=\{\(row, demote\) => onManageTopic\?\.\(row, demote\)\}/, "the surface forwards the demote to the curation write");
+  assert.match(topicsPanel, /state === "remembered"/, "the demote control renders only on remembered (teal) rows");
+  assert.match(topicsPanel, /event\.stopPropagation\(\)/, "a demote click never navigates the topic row");
 });
 
 test("porch-182 ac (previews + sidebar rows): the conversations projection carries the last-message preview for the sidebar rows", async () => {

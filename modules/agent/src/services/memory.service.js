@@ -40,15 +40,25 @@ function pageLimit(limit) {
  * tri-state curation fields of record) plus the curation attribution (who
  * set the remembered state, when). The runtime record is the single store —
  * this is a projection, never a copy.
+ *
+ * PORCH-270: the row's remembered flag reads the runtime's REAL carried
+ * state (TS 7's read path: the remembered set is `keepInMemory` true and
+ * `deprecated` false — the reference's TopicDropdown reads the same real
+ * flags). The curation-record trail is attribution only (state, setBy, at):
+ * the trail's last action never re-renders a state the topic record's
+ * flags do not hold — that trail-read was the gray-loop defect (a member
+ * reset landed gray, then re-rendered remembered from its own retire/
+ * un-retire trail, leaving the member cycling teal ↔ red forever).
  */
 function topicProjection(topicRow, record) {
+  const deprecated = Boolean(topicRow.deprecated);
   return {
     id: topicRow.id, // PORCH-235: the topic's id of record — the deep-link addressability identity (the same id the entries route validates)
     topic: topicRow.name,
     title: topicRow.title ?? topicRow.name,
     summary: topicRow.summary ?? null,
     entries: topicRow.entryCount,
-    remembered: Boolean(record), // the topic carries a curation choice of record (remember / set-down / retire)
+    remembered: Boolean(topicRow.keepInMemory) && !deprecated,
     state: record ? record.action : null,
     setBy: record ? record.actor : null,
     at: record ? record.at : null,
