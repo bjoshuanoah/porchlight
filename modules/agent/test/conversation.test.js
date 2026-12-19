@@ -942,6 +942,172 @@ test("PORCH-207 ac-1: no notify dep wired → the hub sits honestly silent, neve
   assert.equal(settled.answer.role, "agent", "the turn settles normally with no seam");
 });
 
+// ─── PORCH-275: the no-reply terminal state is a valid turn outcome ───
+
+/** A provider that composes nothing: every round settles with an empty text of record. */
+function silentStub() {
+  const calls = [];
+  return {
+    calls,
+    provider: {
+      name: "stub-local",
+      providerClass: "local-server",
+      complete: async (call) => {
+        calls.push(call);
+        return { text: "", modelId: call?.modelId };
+      },
+    },
+  };
+}
+
+test("PORCH-275 ac-1 ac-2 ac-3: a member-initiated turn with nothing to send resolves silently — no agent row stores, nothing renders live or on replay, nothing notifies", async () => {
+  const reported = [];
+  const silent = silentStub();
+  const hub = makeAgentHub({
+    admins: [ADMIN],
+    memberBackend: new MapBackend(),
+    conversationEmit: multiSessionEmit(),
+    notifyAgentEntry: (report) => reported.push(report),
+    inferenceProviders: { "local-server": silent.provider },
+  });
+  const { mod } = hub;
+  await assignProfile(mod);
+  await mod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
+  const before = await mod.conversationService.surface(MEMBER);
+  const beforeCount = before.entries.length;
+
+  const settled = await mod.conversationService.send({ did: MEMBER, text: "hello" });
+  // ac-1: the no-reply terminal state is valid — the settle names it, and
+  // the loop composed no fallback answer for the empty close.
+  assert.equal(settled.answer, null, "the turn settles its no-reply state — no filler answer is composed");
+  assert.equal(settled.provenance.modelId, "glm-5.3", "the inference seam really ran; the silence is the composed close, not a skipped turn");
+  assert.deepEqual(settled.toolEntries, []);
+
+  // ac-2 replay: the store carries no agent message row from the turn — the
+  // member's own row and at most ordinary non-message activity; the replay
+  // renders the store exactly.
+  const after = await mod.conversationService.surface(MEMBER);
+  assert.equal(after.entries.length, beforeCount + 1, "the user's own row is the only entry the turn appended");
+  assert.ok(after.entries.every((entry) => entry.role !== "agent"), "the replay renders no message for the silent turn");
+
+  // ac-2 live: no agent entry fanned out for the silent turn (the member's
+  // own echo row is the only entry event); the turn_end rode in the
+  // settled+empty shape so the pane folds its composing state cleanly.
+  const agentEntryEvents = sessions[0].filter((row) => row.event?.type === "conversation.entry" && row.event?.entry?.role === "agent");
+  assert.equal(agentEntryEvents.length, 0, "the silent turn delivered no agent message live");
+  assert.ok(sessions[0].some((row) => row.event?.type === "conversation.turn_end" && row.event?.empty === true), "the no-reply settle rode the fan-out");
+  assert.ok(sessions[0].some((row) => row.event?.type === "conversation.state"), "the turn's settle state rode the fan-out");
+
+  // ac-3: the settled agent-entry notification seam evaluated the turn and
+  // delivered nothing — nothing delivered means nothing notified.
+  assert.deepEqual(reported, [], "a silent turn fires no notification");
+});
+
+test("PORCH-275 ac-1 ac-2 ac-3: the deterministic quiet close ends a member turn silently — declared on the wire, no row stores, nothing notifies", async () => {
+  const reported = [];
+  let sawTools = null;
+  const provider = {
+    name: "stub-local",
+    providerClass: "local-server",
+    complete: async (call) => {
+      sawTools = call.tools;
+      return { text: "", toolCalls: [{ name: "close_quietly", args: {} }] };
+    },
+  };
+  const hub = makeAgentHub({
+    admins: [ADMIN],
+    memberBackend: new MapBackend(),
+    conversationEmit: multiSessionEmit(),
+    notifyAgentEntry: (report) => reported.push(report),
+    inferenceProviders: { "local-server": provider },
+  });
+  const { mod } = hub;
+  await assignProfile(mod);
+  await mod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
+
+  const settled = await mod.conversationService.send({ did: MEMBER, text: "anything quiet?" });
+  assert.ok(sawTools.some((tool) => tool?.name === "close_quietly"), "the quiet close is declared on the turn's wire (the capability is the runtime's, for every turn kind)");
+  assert.equal(settled.answer, null, "the close turns a no-reply terminal state — no message is composed");
+  assert.deepEqual(settled.toolEntries, [], "the control executed nothing — no tool row stores for a sole quiet close");
+  assert.deepEqual(sawTools.at(-1).parameters, { type: "object", properties: {}, required: [], additionalProperties: false }, "the control declares its real (no-parameter) contract");
+  const after = await mod.conversationService.surface(MEMBER);
+  assert.ok(after.entries.every((entry) => entry.role !== "agent" || entry.role === "tool"), "nothing user-visible stored from the silent close");
+  const agentEvents = sessions[0].filter((row) => row.event?.type === "conversation.entry" && row.event?.entry?.role === "agent");
+  assert.equal(agentEvents.length, 0, "nothing rendered live for the silent close");
+  assert.ok(sessions[0].some((row) => row.event?.type === "conversation.turn_end" && row.event?.empty === true), "the no-reply settle rode the fan-out");
+  assert.equal(sessions[0].some((row) => row.event?.type === "conversation.tool"), false, "the quiet close carries no tool activity row");
+  assert.deepEqual(reported, [], "a silent close notifies nothing");
+});
+
+test("PORCH-275: a quiet close beside real work refuses plainly — it cannot ride a tool round, and the round's real calls proceed", async () => {
+  let mixedRound = 0;
+  const provider = {
+    name: "stub-local",
+    providerClass: "local-server",
+    complete: async () => (mixedRound++ === 0
+      ? { text: "", toolCalls: [{ name: "close_quietly", args: {} }, { name: "todo_list", args: {} }] }
+      : { text: "" }),
+  };
+  const hub = makeAgentHub({
+    admins: [ADMIN],
+    memberBackend: new MapBackend(),
+    conversationEmit: multiSessionEmit(),
+    inferenceProviders: { "local-server": provider },
+  });
+  const { mod } = hub;
+  await assignProfile(mod);
+  await mod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
+
+  const settled = await mod.conversationService.send({ did: MEMBER, text: "close while working" });
+  assert.deepEqual(settled.toolsUsed, ["todo_list"], "the round's real call executed through the registry");
+  const refusal = settled.toolEntries.find((entry) => entry.tool === "close_quietly");
+  assert.ok(refusal, "the quiet close's plain refusal stores as the round's one honest outcome");
+  const payload = JSON.parse(String(refusal.text));
+  assert.equal(payload.ok, false);
+  assert.match(String(payload.error), /nothing needs telling/, "the refusal is family wording, never raw-id narration");
+});
+
+test("PORCH-275 ac-1 ac-2 ac-3: a job-triggered turn with nothing to deliver closes silently — no message, no notification (the capability is general, never wake-only)", async () => {
+  const reported = [];
+  let firedRound = 0;
+  const provider = {
+    name: "stub-local",
+    providerClass: "local-server",
+    complete: async () => (firedRound++ === 0
+      ? { text: "", toolCalls: [{ name: "todo_list", args: {} }, { name: "close_quietly", args: {} }] }
+      : { text: "" }),
+  };
+  const hub = makeAgentHub({
+    admins: [ADMIN],
+    memberBackend: new MapBackend(),
+    conversationEmit: multiSessionEmit(),
+    notifyAgentEntry: (report) => reported.push(report),
+    inferenceProviders: { "local-server": provider },
+  });
+  const { mod } = hub;
+  await assignProfile(mod);
+  await mod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
+  await mod.conversationService.conversations(MEMBER);
+  const before = await mod.conversationService.surface(MEMBER);
+  const beforeCount = before.entries.length;
+
+  const settled = await mod.conversationService.scheduledTurn({
+    did: MEMBER,
+    jobId: "job_275",
+    conversationId: null,
+    instruction: "Check the porch and tell only what needs telling.",
+    jobKind: "recurring",
+    action: { type: "agent-check", payload: { check: "porch packages" } },
+  });
+  assert.equal(settled.answer, null, "the fired turn's nothing-to-deliver close is the no-reply terminal state");
+  assert.deepEqual(settled.toolsUsed, ["todo_list"], "the turn's real work executed; the control is never tool work");
+  assert.ok(settled.toolEntries.some((entry) => entry.tool === "close_quietly"), "the close rode the mixed round as its plain refusal (never silence claimed as work)");
+  const after = await mod.conversationService.surface(MEMBER);
+  assert.ok(after.entries.every((entry) => entry.role !== "agent"), "no message joined the stream on the replay");
+  assert.equal(after.entries.length, beforeCount + settled.toolEntries.length, "the replay renders exactly the store — tool rows only");
+  assert.deepEqual(reported, [], "a silent fired turn notifies nothing");
+});
+
 // ─── PORCH-235: deep links — the entries route carries the addressable pointer ───
 
 async function seedEntries(backend, did, rows) {

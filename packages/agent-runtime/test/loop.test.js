@@ -669,3 +669,33 @@ test("the heartbeat wake envelope rides invisibly — no member entry, wake prov
 		/never a job/,
 	);
 });
+
+// PORCH-275 (Brian, Dec 18: "the agent MUST be able to not send a response"):
+// the quiet close — the loop's deterministic no-reply terminal state. The
+// control is declared on EVERY turn's descriptor surface; calling it ALONE
+// ends the turn silently (no narration stores, no tool row lands, the
+// settle returns with no text), while beside real calls it refuses plainly.
+test("the quiet close declares on the wire and ends a turn silently — the round's narration stores nothing", async () => {
+	let sawTools = null;
+	const runtime = new AgentRuntime({
+		inference: {
+			name: "test",
+			providerClass: "openai-spec",
+			complete: async (call) => {
+				sawTools = call.tools;
+				// The reported filler class rides the close round as narration —
+				// it must never store: a sole close means the member hears
+				// nothing.
+				return { text: "Quiet close — my backbone is empty: nothing needs telling.", toolCalls: [{ name: "close_quietly", args: {} }] };
+			},
+		},
+	});
+	const entity = runtime.agentFor("quiet");
+	const result = await entity.runTurn({ text: "hello there" });
+	assert.ok(Array.isArray(sawTools) && sawTools.some((tool) => tool?.name === "close_quietly"), "the control rides every turn's declared surface");
+	assert.deepEqual(sawTools.at(-1).parameters, { type: "object", properties: {}, required: [], additionalProperties: false }, "the control declares its real (no-parameter) contract");
+	assert.equal(result.text, "", "the no-reply terminal state settles with no composed message");
+	assert.equal(result.silentClose, true, "the settle names the deterministic close");
+	const entries = await entity.memory.all();
+	assert.deepEqual(entries.map((entry) => entry.role), ["user"], "no user-facing message stored — the filler narration of a sole quiet close never records");
+});

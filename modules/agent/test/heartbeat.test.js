@@ -42,7 +42,7 @@ function scriptedProvider(script) {
 	};
 }
 
-async function setupHeartbeat({ script = [{ text: "Hello from your agent" }], jobs = null } = {}) {
+async function setupHeartbeat({ script = [{ text: "Hello from your agent" }], jobs = null, notified = null } = {}) {
 	const clock = { at: Date.parse("2026-12-15T10:00:00.000Z") };
 	const emitted = [];
 	const hb = scriptedProvider(script);
@@ -53,6 +53,7 @@ async function setupHeartbeat({ script = [{ text: "Hello from your agent" }], jo
 		inferenceProviders: { "local-server": hb.provider },
 		now: () => new Date(clock.at).toISOString(),
 		...(jobs ? { jobs } : {}),
+		...(notified ? { notifyAgentEntry: (report) => notified.push(report) } : {}),
 	});
 	const { mod } = hub;
 	const profile = await mod.profileService.define({ actorDid: ADMIN, isAdmin: true, name: "Family GLM", providerClass: "local-server", modelId: "hb-model", endpointRef: "endpoint_secret_ref" });
@@ -338,4 +339,55 @@ test("PORCH-215 containment: a wake with no live conversation falls quiet — no
 	const service = mod.conversationService;
 	const rows = await service.memberEntity(MEMBER).sessions.list();
 	assert.equal(rows.length, 0, "the wake minted no session");
+});
+
+// PORCH-275: the reported instance — a brand-new agent's empty-backbone wake
+// self-review rendered a filler self-narration ("Quiet close — my backbone is
+// empty…") beside its todo read. The corrected judgment of record (the review
+// instruction above) composes NO words on any round of a quiet wake: the
+// tool read carries its call and nothing else, the turn closes empty, and
+// the ruling's silence holds end to end — no message row live or on replay,
+// no notification via the settled agent-entry seam.
+	test("PORCH-275 ac-4: the empty-backbone wake self-review resolves silently — a quiet read carries no narration and no message, notification included", async () => {
+	const notified = [];
+	const { mod, emitted, providerCalls } = await setupHeartbeat({
+		// The reported trail's shape, corrected: the todo read (the tool row
+		// "Used your agent's todo list") rides a NO-narration round, and the
+		// wake ends through the loop's deterministic quiet close — nothing
+		// to tell on an empty backbone.
+		script: [{ text: "", toolCalls: [{ name: "todo_list", args: {} }] }, { text: "", toolCalls: [{ name: "close_quietly", args: {} }] }],
+		notified,
+	});
+	await mod.conversationService.conversations(MEMBER);
+	const before = await mod.conversationService.surface(MEMBER);
+
+	const result = await mod.heartbeatService.beat();
+	assert.equal(result.fired, 1);
+	const wake = result.firedWakes[0];
+	assert.equal(wake.reported, false, "nothing reported — nothing needed telling");
+	// The read really rode the loop (the tool row of the reported trail).
+	assert.deepEqual(wake.toolsUsed, ["todo_list"]);
+	const composition = String(providerCalls[0]?.messages?.[0]?.content ?? "");
+	assert.ok(composition.includes("call the close_quietly tool, alone"), "the quiet-close law rides the envelope");
+	// The control tool is on the wire (the deterministic close is reachable).
+	const declared = [].concat(...providerCalls.map((call) => (Array.isArray(call.tools) ? call.tools : [])));
+	assert.ok(declared.some((tool) => tool?.name === "close_quietly"), "the quiet close is declared on the wake's wire");
+
+	// ac-2: nothing renders — the store gained only ordinary non-message
+	// activity (the tool entry; at most an async curation row); no agent
+	// message joined the stream, live or on replay.
+	const after = await mod.conversationService.surface(MEMBER);
+	const fresh = (after.entries ?? []).filter((entry) => !before.entries.some((row) => row.id === entry.id));
+	assert.ok(fresh.every((entry) => entry.role === "tool" || entry.role === "curation"), "no message row joined the stream — the tool row is the only turn trace");
+	const visible = JSON.stringify([after.entries, emitted]);
+	assert.doesNotMatch(visible, /Quiet close/, "the quoted filler self-narration recurs nowhere");
+
+	// ac-2 (live): no conversation.entry fanned out for the silent turn.
+	const entryEvents = emitted.filter((row) => row.event?.type === "conversation.entry");
+	assert.equal(entryEvents.length, 0, "the silent turn delivered nothing live");
+	assert.ok(emitted.some((row) => row.event?.type === "conversation.turn_end" && row.event?.empty === true), "the turn settled in the no-reply terminal state");
+
+	// ac-3: the settled agent-entry notification seam evaluated the turn and
+	// delivered nothing.
+	assert.equal(notified.length, 0, "a silent turn fires no notification");
 });

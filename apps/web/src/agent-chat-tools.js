@@ -64,6 +64,10 @@ export const PANE_TOOL_PHRASES = Object.freeze({
 	manage_topic_memory: "Updated what your agent remembers",
 	notes: "Jotted a note",
 	important_info: "Saved something important",
+	// PORCH-275: the loop's quiet-close control — never executes (a sole
+	// close stores no row and renders nothing); beside real calls its
+	// plain refusal names the consideration, never the raw identifier.
+	close_quietly: "Considered a silent close",
 });
 
 /** The pane's phrase table, projected off the descriptor bank of record

@@ -33,6 +33,32 @@ export const DEFAULT_MAX_TOOL_TURNS = 50;
 /** The cap's compose law: the final tool-free round is told to close the turn honestly. */
 const CAP_LAW = (cap) => `The tool-call cap for this turn (${cap}) is reached. Stop using tools now: compose your answer in plain words, and tell the member plainly that you reached your tool-use limit for this turn and stopped there.`;
 
+/**
+ * PORCH-275 (Brian, Dec 18, 2026: "the agent MUST be able to not send a
+ * response"): the quiet close — the loop's deterministic no-reply terminal
+ * state. The judgment to stay silent stays with the agent (persona and
+ * prompt side); the runtime provides the capability: the loop declares
+ * this control tool on EVERY turn (member-initiated, wake-triggered, and
+ * job-triggered alike), calling it ALONE ends the turn with no
+ * member-facing message — no row stores, nothing renders, nothing
+ * notifies. The control never executes, never lands a tool row when
+ * called alone, and never counts as tool work; beside real calls it
+ * refuses plainly (every advertised tool executes or refuses plainly).
+ */
+export const QUIET_CLOSE_TOOL = "close_quietly";
+
+export const QUIET_CLOSE_DESCRIPTOR = Object.freeze({
+	name: QUIET_CLOSE_TOOL,
+	description:
+		"End your turn WITHOUT sending any message. Call this alone when your settled work leaves nothing the member should hear — the turn closes silently: no message is recorded, nothing is delivered, and silence is never a failure. Never a substitute for an answer the member should hear, never an apology, never a status line, never self-narration.",
+	parameters: Object.freeze({
+		type: "object",
+		properties: {},
+		required: [],
+		additionalProperties: false,
+	}),
+});
+
 /** PORCH-209 tool-sight promotion: the maximum image rows one turn may promote from tool results. */
 const TOOL_RESULT_MEDIA_CAP = 12;
 
@@ -277,8 +303,11 @@ export class AgentEntity {
 	 * operations, always allowed).
 	 */
 	async #toolDescriptors() {
+		// PORCH-275: the quiet close rides EVERY turn — the no-reply
+		// terminal state's deterministic close, after the registry's
+		// allowed-only set and the agent's own memory family.
 		const registered = this.#runtime.tools ? await this.#runtime.tools.list({ memberId: this.member.id }) : [];
-		return [...registered, ...memoryToolDescriptors()];
+		return [...registered, ...memoryToolDescriptors(), QUIET_CLOSE_DESCRIPTOR];
 	}
 
 	/** The provenance line of record on one inference response. */
@@ -742,6 +771,22 @@ export class AgentEntity {
 				return await stop(String(response?.text ?? ""));
 			}
 			const calls = Array.isArray(response?.toolCalls) ? response.toolCalls : [];
+			// PORCH-275: the no-reply terminal state's deterministic close.
+			// The judgment to stay silent stays with the agent (persona and
+			// prompt side); the runtime provides the capability: calling the
+			// quiet close alone ends the turn with NO member-facing message —
+			// no narration stores (the round's words are never the member's
+			// copy), no tool row renders, and the settle carries
+			// { text: "", silentClose: true }. The empty-text close below
+			// stays as the second form of the same terminal state.
+			if (calls.length === 1 && calls[0]?.name === QUIET_CLOSE_TOOL) {
+				if (signal?.aborted) {
+					return await stop();
+				}
+				emit({ type: "turn_end", reason: "settled", empty: true, silentClose: true });
+				this.#postTurn(sid);
+				return { text: "", provenance: this.lastProvenance, toolsUsed: [...toolsUsed], silentClose: true };
+			}
 			if (calls.length === 0) {
 				const answerText = String(response?.text ?? "");
 				if (answerText.trim().length > 0) {
@@ -773,7 +818,21 @@ export class AgentEntity {
 				emit({ type: "tool_call_start", tool: call.name });
 				const startedAt = Date.now();
 				let outcome;
-				if (MEMORY_TOOL_NAMES.includes(call.name)) {
+				if (call.name === QUIET_CLOSE_TOOL) {
+					// The contract of record (every advertised tool executes or
+					// refuses plainly): a quiet close beside real work is not
+					// a silence — it refuses plainly (never executed), the
+					// refusal stores as the round's one honest outcome, and
+					// the rest of the round's calls proceed. The close ends a
+					// turn only alone.
+					this.#runtime.logRefusal({
+						kind: "tool",
+						memberId: this.member.id,
+						tool: call.name,
+						reason: "the quiet close carries no tool work beside it — finish that work first, then end the turn silently on its own",
+					});
+					outcome = { ok: false, error: "The quiet close is how you end a turn when nothing needs telling — it cannot ride beside tool calls. Finish that work first, then call it alone." };
+				} else if (MEMORY_TOOL_NAMES.includes(call.name)) {
 					// The agent's own stream operation (PORCH-178): no
 					// registry, no authority resolution, no delegation check,
 					// no audit row — the agent's memory is its own.
