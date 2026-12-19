@@ -11,7 +11,28 @@ import { fail } from "./errors.js";
 import { DEFAULT_PROFILE_KEYS } from "./personality-defaults.js";
 // PORCH-280 (pair 15): the measurement summary's band law rides the same
 // shape the composition service composes (counts, labels, shares only).
-import { bandOf } from "./context-budget.service.js";
+// PORCH-283: the caps table's ids and allotment ceiling ride the same
+// constants every consumer reads — no second cap list anywhere.
+import { bandOf, CONTEXT_ALLOTMENT_MAX, CONTEXT_BLOCKS } from "./context-budget.service.js";
+
+/** The known context-part ids of record (the caps table's own keys). */
+const KNOWN_CONTEXT_ALLOTMENT_IDS = new Set(CONTEXT_BLOCKS.map((block) => block.id));
+
+/** The stored allotments table as the audit's "from" reads it: the known
+ * ids only, whole-number values 1..ceiling or null. */
+function normalizeAllotmentsOf(stored) {
+  if (!stored || typeof stored !== "object" || Array.isArray(stored)) return {};
+  const normalized = {};
+  for (const [id, value] of Object.entries(stored)) {
+    if (!KNOWN_CONTEXT_ALLOTMENT_IDS.has(id)) continue;
+    if (value === null) {
+      normalized[id] = null;
+      continue;
+    }
+    if (typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= CONTEXT_ALLOTMENT_MAX) normalized[id] = value;
+  }
+  return normalized;
+}
 
 /** The context budget's upper bound of record (the owner tuning guard). */
 const CONTEXT_BUDGET_MAX = 500_000;
@@ -344,6 +365,9 @@ export class MemberAgentService {
     }
     const target = typeof memberId === "string" && memberId.length > 0 ? memberId : actorDid;
     if (target !== actorDid && !isAdmin) {
+      // PORCH-283: a refused non-owner write lands its audited
+      // plain-language denial (the refusal trail the owner boundary keeps).
+      await this.#auditContextWriteRefusal(actorDid, "agent-context-budget-refusal");
       return fail("E_NOT_PERMITTED", "Only the hub owner tunes another member's context budget.");
     }
     const value = Number(budget);
@@ -359,9 +383,114 @@ export class MemberAgentService {
     await this.audit.record({
       type: "agent-context-budget",
       actorIdentityRef: actorDid,
-      detail: { agentId: existing._id, memberId: target, from: previous, to: value, ownerAction: target !== actorDid },
+      // PORCH-283 (pair 15 correction, per profile): the audit detail
+      // carries the owner and the target profile by RESOLVED NAME, never
+      // a DID — the owner through the identity-plane name resolver, the
+      // target through the member agent entity's chosen name of record.
+      detail: { agentId: existing._id, agentName: existing.name, ownerName: await this.#memberNameOf(actorDid), from: previous, to: value, ownerAction: target !== actorDid },
     });
     return agentProjection({ ...existing, contextBudget: value });
+  }
+
+  /**
+   * PORCH-283 (pair 15, Brian December 2026; corrected per profile): the
+   * owner's per-part context allotments write of record — the caps table
+   * stored on the member agent entity of record (the target profile), one
+   * allotment per assembled part (identity/standing, agent persona, user
+   * persona, important info, topic summaries, backbone, skills/tools,
+   * active conversation window, active message). Same owner-scoped,
+   * audited, live-apply class as the budget write: admin-gated over
+   * another member, applying from the profile's next turn with no
+   * restart (the composition merges the table over the platform defaults
+   * per turn), writing the caps table ONLY — never a member's assembled
+   * prompt or any context content.
+   *
+   * Validation: every named block id must sit on the platform's cap
+   * table; every value is a whole number between 1 and the allotment
+   * ceiling, or null (composes the platform default). An unknown id or a
+   * bad value refuses plainly without touching the stored table.
+   * @param {{ actorDid: string, isAdmin?: boolean, memberId?: string | null, allotments: object }} input
+   * @returns {Promise<object>} the updated projection
+   */
+  async setContextAllotments({ actorDid, isAdmin = false, memberId = null, allotments } = {}) {
+    if (!actorDid) {
+      return fail("E_MUST_SIGN_IN", "Sign in first.");
+    }
+    const target = typeof memberId === "string" && memberId.length > 0 ? memberId : actorDid;
+    if (target !== actorDid && !isAdmin) {
+      // The same audited plain-language denial the budget refusal carries.
+      await this.#auditContextWriteRefusal(actorDid, "agent-context-allotments-refusal");
+      return fail("E_NOT_PERMITTED", "Only the hub owner tunes another member's context allotments.");
+    }
+    if (!allotments || typeof allotments !== "object" || Array.isArray(allotments) || Object.keys(allotments).length === 0) {
+      return fail("E_VALIDATION", "The context allotments ride the caps table — pass at least one block's allotment.");
+    }
+    const normalized = {};
+    for (const [id, value] of Object.entries(allotments)) {
+      if (!KNOWN_CONTEXT_ALLOTMENT_IDS.has(id)) {
+        return fail("E_VALIDATION", `“${id}” is not a context part on the caps table.`);
+      }
+      if (value === null) {
+        normalized[id] = null;
+        continue;
+      }
+      const number = Number(value);
+      if (!Number.isInteger(number) || number < 1 || number > CONTEXT_ALLOTMENT_MAX) {
+        return fail("E_VALIDATION", `The “${id}” context part's allotment is a whole number of tokens between 1 and ${CONTEXT_ALLOTMENT_MAX.toLocaleString("en")}.`);
+      }
+      normalized[id] = number;
+    }
+    const existing = await this.memberAgents.findOne({ memberId: target });
+    if (!existing) {
+      return fail("E_AGENT_REQUIRED", "Create this member's agent first — the context allotments ride the agent of record.");
+    }
+    const previous = normalizeAllotmentsOf(existing.contextAllotments);
+    await this.memberAgents.updateOne({ memberId: target }, { $set: { contextAllotments: normalized } });
+    await this.audit.record({
+      type: "agent-context-allotments",
+      actorIdentityRef: actorDid,
+      // The same resolved-name law the budget row carries: owner and
+      // target profile by name, never a DID.
+      detail: { agentId: existing._id, agentName: existing.name, ownerName: await this.#memberNameOf(actorDid), from: previous, to: normalized, ownerAction: target !== actorDid },
+    });
+    return agentProjection({ ...existing, contextAllotments: normalized });
+  }
+
+  /**
+   * PORCH-283: the refused context-control write's audited plain-language
+   * denial — the refusal trail every owner-boundary write keeps (no
+   * target identifier ever rides the row; the target profile's identity
+   * is the owner's knowledge, not the refusal's payload).
+   */
+  async #auditContextWriteRefusal(actorDid, type) {
+    try {
+      await this.audit.record({
+        type,
+        actorIdentityRef: actorDid,
+        detail: { ownerName: await this.#memberNameOf(actorDid), refusal: "a non-owner attempt to tune another member's context controls" },
+        outcome: "refused",
+      });
+    } catch {
+      // An audit write that itself fails never masks the typed refusal.
+    }
+  }
+
+  /**
+   * The identity-plane name resolution the audit rows carry (best
+   * effort): the owner's display name from user info of record. An
+   * unwired resolver or an unresolvable name composes nothing — the
+   * audit detail never substitutes a DID.
+   */
+  async #memberNameOf(did) {
+    const resolver = this.identity?.memberNames;
+    if (typeof resolver !== "function") return null;
+    try {
+      const rows = await resolver([did]);
+      const mine = Array.isArray(rows) ? rows.find((row) => row?.did === did) : null;
+      return typeof mine?.displayName === "string" && mine.displayName.trim() ? mine.displayName.trim() : null;
+    } catch {
+      return null;
+    }
   }
 
   /**

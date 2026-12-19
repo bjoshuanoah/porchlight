@@ -64,7 +64,8 @@ export const agentModels = {
        * PORCH-280 (pair 15): the member's context budget of record —
        * the owner-set token budget bounding the member's assembled
        * prompt at the turn-composition seam (unset → the platform
-       * default of 20,000). A number on the member agent entity of
+       * default of 32,000, Brian-ruled December 19, 2026; superseding
+       * the 20,000 build default). A number on the member agent entity of
        * record (no parallel config store); the owner write path
        * accepts and writes this number only and never reads a
        * member's assembled prompt or any context content; the value
@@ -72,6 +73,23 @@ export const agentModels = {
        * the member's next turn with no restart).
        */
       contextBudget: { type: "number" },
+      /**
+       * PORCH-283 (pair 15, Brian December 2026): the member agent
+       * entity's per-part context allotments of record — the owner's
+       * advanced-mode caps table, per profile (one entity per agent
+       * profile; never a member-account field and never a parallel
+       * config store). A map of block id → token cap (whole number);
+       * an unset block id rides the platform default of record,
+       * `null` composes it too. The composition reads the table live
+       * per turn (the owner's edit applies from the profile's next
+       * turn with no restart); the owner write is audited and
+       * owner-scoped like the budget, accepting and writing caps
+       * numbers only — never a member's context content.
+       */
+      contextAllotments: {
+        type: "object",
+        additionalProperties: { type: ["number", "null"] },
+      },
       /**
        * PORCH-280 (pair 15): the most recent settled turn's context
        * measurement summary — a projection over that turn's

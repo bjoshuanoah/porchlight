@@ -625,6 +625,20 @@ export function assembleAgentModule(store, options = {}) {
       log,
       now,
       contextBudget,
+      // PORCH-283 (pair 15 amendment): the active-window composition
+      // bound's seams — the one store's session rows (through the
+      // conversation service's own runtime entity) and the member's live
+      // budget/allotments (the entity of record, read per ride — the
+      // freshness law). Lazy wires: the conversation service composes a
+      // few lines below; the reads run only when a turn asks.
+      windowBound: {
+        scopeRows: async (memberId, session) => conversationService.memberEntity(memberId).memory.bySession(session),
+        budgetFor: async (memberId) => contextBudget.budgetFor(await agents.forMember(memberId)),
+        windowAllotmentFor: async (memberId) => {
+          const caps = contextBudget.capsFor(await agents.forMember(memberId));
+          return typeof caps.window === "number" && caps.window >= 1 ? Math.floor(caps.window) : null;
+        },
+      },
     });
   // The assembly's ONE profile-routed inference seam of record: the
   // conversation's turns ride it and the image family's model-file-output

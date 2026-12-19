@@ -297,9 +297,14 @@ test("merged per-member governance (PORCH-274): the roster projection carries qu
     assert.equal(bob.localNetworkAccess, "not granted", "the grant default renders on the row");
     const rowKeys = Object.keys(bob);
     assert.deepEqual(rowKeys, [
-      "memberId", "memberName", "agentId", "agentName", "profileName", "modelId", "providerClass",
+      "memberId", "memberName", "agentId", "agentName",
+      // PORCH-283: the owner context-control prefill numbers ride the row —
+      // the profile's budget and caps-table NUMBERS only (never context
+      // content; the read refusal law is ownerContextContentRefusal's).
+      "contextBudget", "contextAllotments",
+      "profileName", "modelId", "providerClass",
       "profileState", "migrationState", "workspaceQuota", "workspaceUsage", "localNetworkAccess", "localNetwork",
-    ], "the row carries quota/usage/grant state only — no file, context, profile-ref, or tool-gate fields");
+    ], "the row carries the owner control numbers and quota/usage/grant state only — no file, context content, profile-ref, or tool-gate fields");
 
     // The quota write rides the workspace seam's owner quota path (the ONE
     // write path) and applies live on the next roster read.

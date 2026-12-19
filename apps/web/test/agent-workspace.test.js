@@ -722,8 +722,10 @@ test("pane ac (PORCH-282): the migration status cell carries the one-line state 
   assert.ok(html.includes("Migration info"), "the affordance carries Brian's label of record");
   assert.doesNotMatch(html, /12 sessions|45 topics|201 entries|persona keys|profile keys|5 skills/, "no migration detail list renders on the row itself");
   assert.doesNotMatch(html, /carried only the old agent's machinery/, "the flagged-item ledger renders only inside the view");
-  // The privacy sweep posture carries on the row: zero endpoint, key, token, or DID strings.
-  assert.doesNotMatch(html, /did:|Bearer |sk-|endpoint|token|apiKey/i, "no endpoint, key, token, or DID strings render on the row");
+  // The privacy sweep posture carries on the row: zero endpoint, key,
+  // auth-token, or DID strings — the context controls' plain unit word
+  // ("(tokens)") is a count unit, never a secret of any class.
+  assert.doesNotMatch(html, /did:|Bearer |sk-|endpoint|token(?!s)|apiKey/i, "no endpoint, key, auth-token, or DID strings render on the row");
 });
 
 /* ---- the workspace live transport (PORCH-202) ----------------------------- */

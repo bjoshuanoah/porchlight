@@ -419,6 +419,15 @@ export function createAgentActions({ active } = {}) {
     renameRosterAgent: (memberId, name) => request(connection(), `agent/roster/${enc(memberId)}/name`, {
       method: "PUT", body: JSON.stringify({ name: String(name ?? "") }),
     }),
+    // PORCH-283: the owner context-control writes of record — the budget
+    // number and the per-part caps-table numbers ONLY (numbers in,
+    // numbers out; no member context content ever rides these paths).
+    setRosterContextBudget: (memberId, budget) => request(connection(), `agent/roster/${enc(memberId)}/context-budget`, {
+      method: "PUT", body: JSON.stringify({ budget }),
+    }),
+    setRosterContextAllotments: (memberId, allotments) => request(connection(), `agent/roster/${enc(memberId)}/context-allotments`, {
+      method: "PUT", body: JSON.stringify({ allotments }),
+    }),
     migrateRosterAgent: async (memberId, file) => {
       if (!file || typeof file.arrayBuffer !== "function") throw new Error("Choose a workspace zip first.");
       return request(connection(), `agent/roster/${enc(memberId)}/migrate`, {

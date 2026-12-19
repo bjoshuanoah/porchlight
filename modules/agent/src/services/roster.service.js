@@ -47,6 +47,12 @@ export class RosterService {
         memberName: member?.memberName ?? member?.displayName ?? member?.name ?? "Family member",
         agentId: agent?._id ?? null,
         agentName: agent?.name ?? null,
+        // PORCH-283: the owner context-control prefill reads the
+        // profile's own settings of record — the budget and caps-table
+        // numbers only (the owner path carries no member context content
+        // anywhere; the read refusal law is ownerContextContentRefusal's).
+        contextBudget: typeof agent?.contextBudget === "number" ? agent.contextBudget : null,
+        contextAllotments: agent?.contextAllotments && typeof agent.contextAllotments === "object" && !Array.isArray(agent.contextAllotments) ? agent.contextAllotments : null,
         profileName: model?.model?.name ?? null,
         modelId: model?.model?.modelId ?? null,
         providerClass: model?.model?.providerClass ?? null,
