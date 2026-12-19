@@ -41,7 +41,7 @@ const actionsSource = await src("src/agent-actions.js");
 const agentSource = await src("src/agent.jsx");
 const panelSource = await src("src/agent-workspace-panel.jsx");
 const rosterSource = await src("src/agent-roster.jsx");
-const pureSource = await src("src/agent-workspace.js"); // eslint-disable-line @typescript-eslint/no-unused-vars
+const pureSource = await src("src/agent-workspace.js");
 
 const EXTERNALS = ["react", "react-dom", "@mui/*", "@emotion/*", "@noble/*"];
 const tmpRoot = join(here, `.tmp190-${process.pid}`);
@@ -286,6 +286,40 @@ test("pane ac (PORCH-239): the browser renders the real folder tree with bare ro
   assert.match(broken, /The hub refused the read\./, "a refused read renders the hub's plain language");
   // The panel never renders file contents or a share affordance in V1.
   assert.doesNotMatch(panelSource, /\bshare\b|\bgrant\b|\binvite\b/i, "no share affordance exists in V1 — no route grants another member access");
+});
+
+test("pane ac (PORCH-277): no chevron anywhere, the folder icon stays as the open/close indicator, and the folder row is the one-click affordance", async () => {
+  // The ruling of record (Brian, Dec 18: "let's get rid of the carrot, but
+  // make sure the folder still opens with one click"; the same-day
+  // correction: "I still want the folder icon. that's important. that shows
+  // open and close."). The DOM sweep is two-sided: chevrons fail it, and a
+  // folder row missing its state-reactive folder icon fails it too.
+  const { WorkspaceBrowser } = await workspaceSurface();
+  const storage = {
+    getItem: (key) => (key === "porchlight:agent-workspace-expanded:default" ? JSON.stringify(["snek", "snek/castles", "loose"]) : null),
+    setItem: () => {},
+  };
+  const html = renderToString(React.createElement(WorkspaceBrowser, { entries: TREE_READ, storage }));
+  // Side one of the sweep: no chevron/caret glyph and no chevron affordance
+  // chrome (the old control's Expand/Collapse labels included) on any row.
+  assert.doesNotMatch(html, /chevron|caret/i, "no chevron/caret renders on any row");
+  assert.doesNotMatch(html, /aria-label="(Expand|Collapse) folder"/, "the chevron's own affordance chrome left with it");
+  // Side two of the sweep: every folder row carries its state-reactive
+  // folder icon — the open-folder variant expanded, the closed variant
+  // collapsed (4 folders in TREE_READ: 3 open, snek/empty collapsed).
+  assert.equal((html.match(/data-testid="workspace-folder-icon"/g) ?? []).length, 4, "the folder icon rides every folder row");
+  assert.equal((html.match(/data-testid="workspace-folder-icon" data-open="true"/g) ?? []).length, 3, "the open-folder variant renders on the expanded folders");
+  assert.equal((html.match(/data-testid="workspace-folder-icon" data-open="false"/g) ?? []).length, 1, "the closed-folder variant renders on the collapsed folder");
+  assert.equal((html.match(/data-testid="workspace-folder"/g) ?? []).length, 4, "every folder row renders its real path");
+  // File rows keep their type-prefix icons untouched (the folder icon
+  // governs folder rows; the type icons govern files).
+  assert.equal((html.match(/data-testid="workspace-file-icon"/g) ?? []).length, 3, "the file rows keep their type prefix icons");
+  // The source of record: no chevron material anywhere in the panel, the
+  // folder icon is state-reactive, and the row itself is the single toggle
+  // affordance — one click expands, the next click collapses.
+  assert.doesNotMatch(panelSource, /Chevron|ExpandMore/, "no chevron icon exists in the panel's source");
+  assert.match(panelSource, /data-testid="workspace-folder"[\s\S]{0,400}?onClick=\{\(\) => \{ if \(!ghost\) onToggle\(node\.path\); \}\}/, "one click on the folder row toggles it — the row is the affordance");
+  assert.doesNotMatch(panelSource, /aria-label=\{open \? "Collapse folder" : "Expand folder"\}/, "no second toggle control renders beside the row");
 });
 
 test("pane ac (PORCH-239): the hover card is a card, never a tooltip — meta with resolved provenance (never a DID; the unresolvable renders the plain fallback) and the actions as icons only", async () => {

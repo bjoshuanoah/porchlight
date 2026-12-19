@@ -50,8 +50,6 @@ import {
   Typography,
   CircularProgress,
 } from "@mui/material";
-import ChevronRightOutlined from "@mui/icons-material/ChevronRightOutlined";
-import ExpandMoreOutlined from "@mui/icons-material/ExpandMoreOutlined";
 import FolderOutlined from "@mui/icons-material/FolderOutlined";
 import FolderOpenOutlined from "@mui/icons-material/FolderOpenOutlined";
 import DescriptionOutlined from "@mui/icons-material/DescriptionOutlined";
@@ -100,8 +98,12 @@ const ICON_BY_KIND = {
   file: InsertDriveFileOutlined,
 };
 
-function rowIconOf(Icon, testid) {
-  return <Icon data-testid={testid} sx={{ fontSize: "1rem", color: "text.secondary", flexShrink: 0 }} />;
+function rowIconOf(Icon, testid, state = undefined) {
+  // PORCH-277: a folder icon may carry its open/closed state as a data
+  // attribute (the state-reactive marker the DOM sweep checks); file-type
+  // icons carry no state.
+  const stateAttr = state === undefined ? {} : { "data-open": state ? "true" : "false" };
+  return <Icon data-testid={testid} {...stateAttr} sx={{ fontSize: "1rem", color: "text.secondary", flexShrink: 0 }} />;
 }
 
 /** The plain-language stamp helpers the hover card renders (meta lives on
@@ -265,7 +267,10 @@ function WorkspaceFileRow({ file, depth = 0, hovered, onHover, onFileAction, onI
 }
 
 /** One folder row: the real directory — expand/collapse rides the row (the
- * chevron is the row's own affordance); the open/closed state persists.
+ * bare row IS the affordance; PORCH-277: the folder icon is the open/close
+ * indicator of record — the open-folder variant when expanded, the
+ * closed-folder variant when collapsed — and no chevron/caret exists on any
+ * row); the open/closed state persists.
  * PORCH-248: the row IS the drop target of record — a dragged file (or a
  * dragged folder) released here moves into this folder through the member-
  * acting move route; hovering renders the folder's own card (rename,
@@ -320,12 +325,7 @@ function WorkspaceFolderRow({ node, depth = 0, expanded, onToggle, controls, res
             ...(ctl?.arrived?.has(node.path) && !ghost ? { outline: "1px solid", outlineColor: "primary.main", outlineOffset: "-4px", animation: "wsWorkspaceArrive 260ms ease"
               , "@media (prefers-reduced-motion: reduce)": { animation: "none" } } : {}),
           }}>
-          <IconButton size="small" sx={{ p: 0, mr: -0.5 }} aria-label={open ? "Collapse folder" : "Expand folder"}
-            onClick={(event) => { event.stopPropagation(); onToggle(node.path); }}>
-            {open ? <ExpandMoreOutlined sx={{ fontSize: "1.05rem", color: "text.secondary" }} />
-              : <ChevronRightOutlined sx={{ fontSize: "1.05rem", color: "text.secondary" }} />}
-          </IconButton>
-          {rowIconOf(open ? FolderOpenOutlined : FolderOutlined, "workspace-folder-icon")}
+          {rowIconOf(open ? FolderOpenOutlined : FolderOutlined, "workspace-folder-icon", open)}
           <Typography variant="body2" noWrap data-testid="workspace-folder-name" sx={ghost ? { fontStyle: "italic", color: "text.disabled" } : undefined}>
             {node.name}
           </Typography>
