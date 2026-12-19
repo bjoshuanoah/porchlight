@@ -154,14 +154,14 @@ const auditRows = async (world: GrantsWorld, type: string): Promise<Json[]> => {
 
 const LOCAL_HOST = "http://127.0.0.1:11434/api/generate";
 
-test("PORCH-252 ac-5: the owner surface renders the per-member local-network control beside the workspace governance, default off, and only the owner writes it", async (t) => {
+test("PORCH-252 ac-5 / PORCH-274: the merged roster projection renders the per-member local-network control, default off, and only the owner writes it", async (t) => {
 	const world = await setupWorld(t);
-	// The governance read: per-member rows carry the localNetwork state of
-	// record — default off for every member.
-	const govern = await world.call("/api/agent/workspace-governance");
+	// The governance read: the roster projection's rows carry the
+	// localNetwork state of record — default off for every member.
+	const govern = await world.call("/api/agent/roster");
 	assert.equal(govern.status, 200);
-	const rows = (govern.body.members ?? []) as Json[];
-	assert.ok(rows.length >= 2, "the roster rides the governance read");
+	const rows = (govern.body.rows ?? []) as Json[];
+	assert.ok(rows.length >= 2, "the roster projection carries every member");
 	for (const row of rows) {
 		const grant = (row.localNetwork ?? {}) as Json;
 		assert.equal(grant.granted, false, `${String(row.memberName)} starts ungranted — the default of every member`);
@@ -180,12 +180,13 @@ test("PORCH-252 ac-5: the owner surface renders the per-member local-network con
 
 	// The read again: the grant stands, attribution resolved to the acting
 	// owner's display name (never a DID).
-	const afterRows = ((await world.call("/api/agent/workspace-governance")).body.members ?? []) as Json[];
+	const afterRows = ((await world.call("/api/agent/roster")).body.rows ?? []) as Json[];
 	const june = (afterRows.find((row) => row.memberId === world.member.did) ?? {}) as Json;
 	const grant = (june.localNetwork ?? {}) as Json;
 	assert.equal(grant.granted, true);
 	assert.equal(grant.updatedByName, "Porch Owner", "the flip's attribution renders resolved names, never a DID");
 	assert.ok(typeof grant.updatedAt === "string" && grant.updatedAt.length > 0);
+	assert.equal((june as Json).localNetworkAccess, "granted", "the merged column renders the state of record");
 	const displayStrings = afterRows
 		.map((row) => `${JSON.stringify(row.memberName ?? "")}${JSON.stringify(row.localNetwork ?? "")}`)
 		.join("");

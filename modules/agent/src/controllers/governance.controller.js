@@ -440,37 +440,15 @@ export class GovernanceController {
     });
   };
 
-  // ─────────────── PORCH-190: the owner's workspace governance ───────────────
+  // ─────────────── PORCH-190/252 → PORCH-274: the owner's workspace governance ───────────────
 
-  /** GET /workspace-governance — the per-member workspace numbers of record: each member's quota of record and usage against it (usage from the member's own jailed store; the owner never browses member file contents here), with PORCH-252's per-member local-network access state beside it (the grant class of record, default off). Admin-gated. */
-  workspaceGovernance = async (req, res) => {
-    return delegate(res, async () => {
-      const did = await this.#actor(req);
-      const isAdmin = await this.assignments.resolvesAdmin(did);
-      const rows = await this.roster.list({ actorDid: did, isAdmin });
-      const names = new Map((rows?.rows ?? []).map((row) => [row.memberId, row.memberName ?? null]));
-      const members = (rows?.rows ?? []).map((row) => row.memberId).filter((id) => typeof id === "string" && id);
-      const usage = this.workspace ? await this.workspace.usageForMany(members) : [];
-      // PORCH-252: the local-network grant rows ride the same read — the
-      // grant document of record per member (default off), attribution
-      // already resolved to display names at the service seam (never a DID).
-      const grants = this.networkGrants ? await this.networkGrants.rowsFor(members) : [];
-      const grantByMember = new Map(grants.map((row) => [row.memberId, row]));
-      return {
-        members: usage.map((row) => ({
-          ...row,
-          memberName: names.get(row.memberId) ?? null,
-          localNetwork: grantByMember.get(row.memberId)
-            ? {
-              granted: grantByMember.get(row.memberId).granted,
-              updatedAt: grantByMember.get(row.memberId).updatedAt,
-              updatedByName: grantByMember.get(row.memberId).updatedByName,
-            }
-            : { granted: false, updatedAt: null, updatedByName: null },
-        })),
-      };
-    });
-  };
+  // PORCH-274 (the merged per-member governance roster): the workspace
+  // governance READ retires here — the roster projection (RosterService)
+  // carries the merged governance columns and is the one per-member
+  // governance surface of record. The WRITE seams stay: the quota write
+  // rides the workspace storage seam's owner quota path and the grant
+  // flip rides the grant-document path, both unchanged below — the
+  // roster's row controls call exactly these, no second control path.
 
   /** PUT /workspace-governance/:memberId/local-network {granted} — PORCH-252: the owner grants (or revokes) one member's local network access; the flip writes the member-keyed grant document, lands an owner-attributed audit row (resolved display names, never a DID), and applies live from the member's next agent call with no restart. Admin-gated, audited. */
   setLocalNetworkGrant = async (req, res) => {

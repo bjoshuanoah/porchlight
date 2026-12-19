@@ -134,7 +134,10 @@ export function createAgentRouter({ governance, member }) {
   // member-bound serving grant and the member-scoped URL the member's own
   // browser opens in a new tab.
   router.post("/me/workspace/html-link", member.workspaceHtmlLink);
-  router.get("/workspace-governance", governance.workspaceGovernance);
+  // PORCH-274: the GET /workspace-governance read retires — the roster
+  // read (GET /roster) is the one per-member governance projection of
+  // record. The two write seams stay (the verticals' single write paths;
+  // the roster row controls call exactly these).
   // PORCH-252: the owner's per-member local-network grant/revoke write —
   // the flip writes the member-keyed grant document, lands its audited
   // owner row, and applies live (no restart).

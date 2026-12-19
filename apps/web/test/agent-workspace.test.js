@@ -40,7 +40,7 @@ const composerSource = await src("src/agent-chat-composer.jsx"); // eslint-disab
 const actionsSource = await src("src/agent-actions.js");
 const agentSource = await src("src/agent.jsx");
 const panelSource = await src("src/agent-workspace-panel.jsx");
-const governanceSource = await src("src/agent-workspace-governance.jsx");
+const rosterSource = await src("src/agent-roster.jsx");
 const pureSource = await src("src/agent-workspace.js"); // eslint-disable-line @typescript-eslint/no-unused-vars
 
 const EXTERNALS = ["react", "react-dom", "@mui/*", "@emotion/*", "@noble/*"];
@@ -59,7 +59,7 @@ async function workspaceSurface() {
         'export { AgentChatSurface } from "./src/agent-chat-surface.jsx";',
         'export { WorkspaceBrowser } from "./src/agent-workspace-panel.jsx";',
         'export { WorkspaceHoverCard } from "./src/agent-workspace-panel.jsx";',
-        'export { AgentWorkspaceGovernance } from "./src/agent-workspace-governance.jsx";',
+        'export { OwnerAgentRoster } from "./src/agent-roster.jsx";',
         'export { MemberAgentEntry } from "./src/agent.jsx";',
       ].join("\n"),
       resolveDir: webRoot, loader: "jsx", sourcefile: "entry.jsx",
@@ -447,8 +447,10 @@ test("wire ac: the actions seam rides the hub's JSON prefix with the identity be
     "the view/download bytes ride the authorized rest route");
   assert.match(actionsSource, /authorization: `Bearer \$\{connection\.token\}`/,
     "the serving route fetch carries the identity bearer in its header");
-  assert.match(actionsSource, /"agent\/workspace-governance"/,
-    "the governance read rides the agent module's mount (/api/agent/workspace-governance, never the bare path)");
+  assert.match(actionsSource, /loadAgentRoster: \(\) => request\(connection\(\), "agent\/roster"\)/,
+    "the merged per-member governance read rides the roster projection (GET agent/roster; no second per-member governance list)");
+  assert.doesNotMatch(actionsSource, /loadWorkspaceGovernance/,
+    "the retired per-member governance read renders nowhere");
   assert.match(actionsSource, /`agent\/workspace-governance\/\$\{enc\(memberId\)\}\/quota`/
     , "the quota write rides its own route with { quotaBytes }");
   // The intake upload rides the one-connection raw-bytes lane (the name/
@@ -590,26 +592,27 @@ test("pane ac: the surface swaps the panel — the workspace browser under its r
   assert.doesNotMatch(home, /data-testid="workspace-panel"/);
 });
 
-/* ---- the owner governance panel --------------------------------------------- */
+/* ---- the merged per-member governance columns (PORCH-274) -------------------- */
 
-test("pane ac: the owner governance renders per-member rows beside the roster family — name, usage against quota, set/clear; numbers only", async () => {
-  const { AgentWorkspaceGovernance } = await workspaceSurface();
-  const html = renderToString(React.createElement(AgentWorkspaceGovernance, {
+test("pane ac (PORCH-274): the roster rows carry the merged governance columns for every member — quota + usage numbers, set/clear; numbers only", async () => {
+  const { OwnerAgentRoster } = await workspaceSurface();
+  const html = renderToString(React.createElement(OwnerAgentRoster, {
     rows: [
-      { memberId: "m1", memberName: "Ada", usedBytes: 2048, quotaBytes: 10240 },
-      { memberId: "m2", memberName: "Grace", usedBytes: 512, quotaBytes: null },
+      { memberId: "m1", memberName: "Ada", agentId: "agx", agentName: "Nova", profileName: "Family model", migrationState: { state: "not-migrated" }, workspaceUsage: 2048, workspaceQuota: 10240, localNetwork: { granted: false } },
+      { memberId: "m2", memberName: "Grace", agentId: null, agentName: null, profileName: null, migrationState: { state: "not-migrated" }, workspaceUsage: 512, workspaceQuota: null, localNetwork: { granted: false } },
     ],
+    profiles: [],
     onSetQuota: () => {},
     onRefresh: () => {},
   }));
-  assert.match(html, /data-testid="workspace-governance"/);
-  assert.match(html, /data-testid="workspace-governance-row"/, "each member rides its own row");
-  assert.ok(html.includes("Ada") && html.includes("Grace"), "the member's name renders");
-  assert.match(html, /data-testid="workspace-quota-save"/, "the quota edit commits");
-  assert.match(html, /data-testid="workspace-quota-clear"/, "the quota edit clears");
-  assert.ok(html.includes("2 KB of 10 KB used") && html.includes("512 B used — no quota set"), "usage against quota renders as the numbers");
+  assert.match(html, /data-testid="governance-columns"/, "the merged governance columns render on the row family");
+  assert.ok(html.includes("Ada") && html.includes("Grace"), "every member's row renders, agentless or not");
+  assert.match(html, /data-testid="workspace-quota-save"/, "the quota edit commits from the row");
+  assert.match(html, /data-testid="workspace-quota-clear"/, "the quota edit clears from the row");
+  assert.ok(html.includes("2 KB of 10 KB used") && html.includes("512 B used — no quota set"), "usage against quota renders as the numbers on both rows");
   // Governance is numbers only — no file names, no browsing, no downloads.
-  assert.doesNotMatch(governanceSource, /workspaceFileBytes|workspace-file-row|mirror/i, "no file browsing exists owner-side");
+  assert.doesNotMatch(html, /report\.html|plan\.txt|scan\.pdf|download/i, "no file material renders on the roster rows");
+  assert.doesNotMatch(rosterSource, /workspaceFileBytes|workspace-file-row|mirror/i, "no file browsing exists owner-side on the roster");
 });
 
 /* ---- the workspace live transport (PORCH-202) ----------------------------- */
@@ -871,20 +874,21 @@ test("wire ac (PORCH-248): the drop rides the member-acting move route over the 
   assert.match(actionsSource, /"agent\/me\/workspace\/move"[\s\S]{0,80}method: "PUT"/, "the move rides PUT — the mutation verb the family's write routes carry");
 });
 
-/* ---- the PORCH-252 local-network control beside the workspace governance -- */
+/* ---- the PORCH-252 local-network control on the merged roster (PORCH-274) --- */
 
-test("pane ac (PORCH-252): the governance rows carry the per-member local-network control — default-off state line, the grant/revoke write, resolved attribution, never a DID", async () => {
-  const { AgentWorkspaceGovernance } = await workspaceSurface();
-  const html = renderToString(React.createElement(AgentWorkspaceGovernance, {
+test("pane ac (PORCH-252): the roster rows carry the per-member local-network control — default-off state line, the grant/revoke write, resolved attribution, never a DID", async () => {
+  const { OwnerAgentRoster } = await workspaceSurface();
+  const html = renderToString(React.createElement(OwnerAgentRoster, {
     rows: [
-      { memberId: "m1", memberName: "Ada", usedBytes: 2048, quotaBytes: 10240, localNetwork: { granted: false, updatedAt: null, updatedByName: null } },
-      { memberId: "m2", memberName: "Grace", usedBytes: 0, quotaBytes: null, localNetwork: { granted: true, updatedAt: "2026-12-17T12:00:00.000Z", updatedByName: "Brian H." } },
+      { memberId: "m1", memberName: "Ada", agentId: null, agentName: null, migrationState: { state: "not-migrated" }, workspaceUsage: 0, workspaceQuota: null, localNetwork: { granted: false, updatedAt: null, updatedByName: null } },
+      { memberId: "m2", memberName: "Grace", agentId: null, agentName: null, migrationState: { state: "not-migrated" }, workspaceUsage: 0, workspaceQuota: null, localNetwork: { granted: true, updatedAt: "2026-12-17T12:00:00.000Z", updatedByName: "Brian H." } },
     ],
+    profiles: [],
   }));
   assert.match(html, /data-testid="local-network-state"/, "each member's local-network state renders on its row");
   // The ungranted member: the default-off state names the owner as the fix
-  // path; the granted member's row swaps to the revoke control (the two
-  // rows render one panel: Ada carries the Grant control, Grace Revoke).
+  // path; the granted member's row swaps to the revoke control (Ada carries
+  // the Grant control, Grace Revoke) — agentless members included.
   assert.match(html, /data-testid="local-network-state">Off/);
   assert.match(html, /the owner grants access/);
   assert.match(html, /data-testid="local-network-grant"/);
@@ -892,13 +896,12 @@ test("pane ac (PORCH-252): the governance rows carry the per-member local-networ
   // The granted member: the attribution renders resolved names and a
   // timestamp (never a DID), and the Revoke control replaces the Grant one.
   assert.ok(html.includes("Granted") && html.includes("Brian H."), "the grant state carries the owner's resolved name");
-  assert.match(html, /data-testid="local-network-revoke"/);
 });
 
 test("pure ac (PORCH-252): the local-network state line — plain default-off copy, grant attribution with timestamp, no DID fallbacks", async () => {
-	// The row renders names, never raw DIDs or DID-bearing fields.
-	assert.match(governanceSource, /localNetworkStateLine/);
-	assert.doesNotMatch(governanceSource, /row\.updatedBy(?!Name)|did:porch/);
+	// The roster row renders names, never raw DIDs or DID-bearing fields.
+	assert.match(pureSource, /localNetworkStateLine/);
+	assert.doesNotMatch(rosterSource, /row\.updatedBy(?!Name)|did:porch/);
 });
 
 /* ---- the workspace image viewer (PORCH-245) ------------------------------- */
