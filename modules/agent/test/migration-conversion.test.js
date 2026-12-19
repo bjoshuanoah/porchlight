@@ -316,3 +316,72 @@ test("ac-4: a conversion the engine refuses fails the whole import — nothing h
   );
   assert.equal(jobs.rows.length, 1, "a refused re-migration creates no second job");
 });
+
+// PORCH-276 (the real-world shape the Pepper workspace's memory exposed):
+// a bold-headed bullet ("- **Label** (anything): the rest…") derives its
+// entry label from the bold head alone (the head is the fact's own
+// naming), and a label carrying the facts store's namespace-hostile
+// characters lands under a sanitized key — the entry never drops, the
+// value rides verbatim, and the substitution ledger-records (never
+// silent).
+test("ac-1: bold-headed memory bullets label from the bold head and path-like labels land under sanitized keys with the ledger naming them", async () => {
+  const hub = conversionHub({ factsBackend: new MapBackend(), jobsResult: realJobsEngine() });
+  const mod = hub.mod;
+  await mod.memberAgentService.create({ actorDid: MEMBER, name: "Pepper" });
+  const memory = [
+    "# Long-term Memory",
+    "",
+    "### Family Household Systems (active)",
+    "- **Decorating Government**: Decorating Constitution delivered — five lottery zones filled in pen at a family meeting.",
+    "- **Décor Draft Night Protocol** (docs/decor-draft-protocol.html/.md/.rtf/.png — delivered via WhatsApp Nov 2026): the annual draft event stands on the calendar.",
+    "- plain headed item: water the planter Tuesday",
+    "- Milk/eggs plan: twice a week, Tuesday run.",
+    "",
+    "*This file is automatically updated by nanobot when important information should be remembered.*",
+  ].join("\n");
+  const zip = new AdmZip();
+  zip.addFile("pepper/runtime.json", Buffer.from(JSON.stringify({ runtime: "nanobot" })));
+  zip.addFile("pepper/workspace/memory/memory.md", Buffer.from(memory));
+  zip.addFile("pepper/workspace/SOUL.md", Buffer.from(SOUL_MD));
+  zip.addFile("pepper/sessions/09d0653e/main.jsonl", Buffer.from([
+    JSON.stringify({ _type: "metadata", key: "web:main.jsonl", created_at: "2026-12-16T10:00:00.000Z" }),
+    JSON.stringify({ role: "user", content: "water the planter notes", timestamp: "2026-12-16T10:00:01.000Z" }),
+    JSON.stringify({ role: "assistant", content: "The planter notes are ready.", timestamp: "2026-12-16T10:00:02.000Z" }),
+  ].join("\n") + "\n"));
+  const artifact = ingestWorkspaceZip(zip.toBuffer(), { memberId: MEMBER });
+  // The bold heads name the entries; the source's bold markers and their
+  // trailing detail text ride the VALUE verbatim, never the label.
+  assert.deepEqual(artifact.importantInfo.map((row) => row.label), [
+    "Decorating Government",
+    "Décor Draft Night Protocol",
+    "plain headed item",
+    "Milk/eggs plan",
+    // The prose tail under the section heading prose-flushes with the
+    // heading as its label and the line as its own value (the parser's
+    // prose law, unchanged).
+    "Family Household Systems (active)",
+  ]);
+  assert.ok(artifact.importantInfo.find((row) => row.label === "Décor Draft Night Protocol")?.value.includes("(docs/decor-draft-protocol.html/.md/.rtf/.png"), "the bullet's own detail rides the value verbatim");
+
+  const factsBackend = new MapBackend();
+  const hub2 = conversionHub({ factsBackend, jobsResult: realJobsEngine() });
+  await mod2Create(hub2.mod);
+  const landed = await hub2.mod.migrationService.importOne({ actorDid: ADMIN, isAdmin: true, export: artifact });
+  assert.equal(landed.state, "imported");
+  const facts = (await factsBackend.list(`member:${MEMBER}:facts:fact:`)).map((row) => row.value);
+  // Path-like characters never ride a facts key; the entry landed whole.
+  const decorated = facts.find((row) => row.key === "Décor Draft Night Protocol");
+  assert.ok(decorated?.value.includes("(docs/decor-draft-protocol.html/.md/.rtf/.png — delivered via WhatsApp Nov 2026)"), "the entry's value rides verbatim under the head's own clean label");
+  // A member label that itself carries the path-like class ("Milk/eggs
+  // plan") lands under the sanitized key, its words kept.
+  const grocery = facts.find((row) => row.key === "Milk·eggs plan");
+  assert.ok(grocery?.key, JSON.stringify(facts.map((row) => row.key)));
+  assert.ok(grocery.value.includes("twice a week, Tuesday run"), "the sanitized entry's own value rides verbatim");
+  const substituted = (landed.detail.flags ?? []).filter((flag) => String(flag.subject ?? "").includes("Milk/eggs plan"));
+  assert.equal(substituted.length, 1, "the sanitized-key substitution ledger-records (never silent)");
+  assert.match(substituted[0].reason, /path-like characters/);
+});
+
+async function mod2Create(mod) {
+  await mod.memberAgentService.create({ actorDid: MEMBER, name: "Pepper" });
+}

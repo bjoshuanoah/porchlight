@@ -257,8 +257,10 @@ test("ac-3: skill material converts into ACTIVE library records; an unparseable 
   const status = await mod.migrationService.statusFor({ actorDid: ADMIN, isAdmin: true, memberId: MEMBER });
   assert.ok(status.flags?.some((flag) => /not converted/.test(flag.reason)), "the migration row carries the flag");
 
-  // A persona-free, skill-free workspace: the honest zero, no flags, no
-  // invented skills.
+  // A persona-free, skill-free workspace: the honest zero for the
+  // conversions (no skill flags, no invented skills). The topic-analysis
+  // ledger row rides beside it (PORCH-276: the composition path the
+  // session walked — the date fallback keeps the conversation organized).
   const member2 = "did:porch:bob";
   await mod.memberAgentService.create({ actorDid: member2, name: "Rufus" });
   const free = ingestWorkspaceZip(personaWorkspace({ soul: null, user: null }), { memberId: member2 });
@@ -267,7 +269,7 @@ test("ac-3: skill material converts into ACTIVE library records; an unparseable 
   const landedFree = await mod.migrationService.importOne({ actorDid: ADMIN, isAdmin: true, export: free });
   assert.equal(landedFree.state, "imported");
   assert.equal(landedFree.counts.skills, 0, "the honest zero rides the counts");
-  assert.equal(landedFree.flags, undefined, "no flag rides the honest zero");
+  assert.ok(landedFree.flags?.every((flag) => flag.class === "analysis-unavailable" || flag.path), "no conversion flag rides the honest zero — only the composition's own topic-analysis ledger rows do");
 });
 
 test("ac-4: a conversion failure rolls the landing back whole; the retry updates in place rather than duplicating; attribution carries resolved names", async () => {

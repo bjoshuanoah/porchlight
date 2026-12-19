@@ -2,7 +2,7 @@ import AdmZip from "adm-zip";
 
 import { isMachineryTitle, isMachineryVocabulary } from "@porchlight/shared/title-hygiene";
 
-import { composeJobsFromWorkspace, composeSkillsFromWorkspace, composeImportantInfoFromWorkspace } from "./migration-composition.js";
+import { composeJobsFromWorkspace, composeSkillsFromWorkspace, composeImportantInfoFromWorkspace, plainDateOf } from "./migration-composition.js";
 import { migrationAdmittedFormat } from "./workspace-parse.js";
 
 const RUNTIMES = ["nanobot", "hermes", "openclaw"];
@@ -194,6 +194,15 @@ const CONSOLIDATION_PROMPT_PATTERNS = [
   /\bmemory\s+consolidation\s+engine\b/i,
   /\byou\s+are\s+(?:a|an|the)\b[^\n]{0,200}\bconsolidat(?:e|ion|ing|es|ed)\b/i,
   /\bconsolidat(?:e|ion|ing)\s+(?:your|the)\s+memor(?:y|ies)\b/i,
+  // PORCH-276 (the Pepper exemplar of record, Brian's Dec 18 exhibit): the
+  // live workspace's machinery prompt class — "YOU ARE RUNNING DREAM.
+  // CONSOLIDATE THE CONVERSATION HISTORY BELOW INTO CONCISE," — and its
+  // "you're running dream consolidation" message family. None of the
+  // original patterns matched the exhibit verbatim; the class carries.
+  /\byou\s+are\b[^\n]{0,40}\brunning\s+(?:a\s+)?dream\b/i,
+  /\byou(?:'|’)re\b[^\n]{0,40}\brunning\s+(?:a\s+)?dream\b/i,
+  /\brunning\s+dream\s+consolidation\b/i,
+  /\bconsolidat(?:e|ion|ing)\s+the\s+conversation\s+history\b/i,
 ];
 
 /** The setup-definition class ("you're a _ agent that does etc…", Brian, Dec 18): the old agent's own setup talk about the agent itself, not the member's history. */
@@ -268,6 +277,19 @@ function excerptLabel(text) {
 
 /** The source label placeholder class ("new conversation", Brian's live exemplar — never a name). */
 const PLACEHOLDER_LABEL = /^\s*(?:a\s+)?(?:new|untitled|unnamed)\s*(?:conversation|chat|thread|session)?\s*$/i;
+
+/**
+ * PORCH-276: the derived/candidate topic-name screen of record — the
+ * consolidation-prompt class (this module's own patterns) beside the
+ * shared machinery-vocabulary class. Machinery text never names, titles,
+ * or summaries a landed topic. (Placeholder labels screen at the caller.)
+ * @param {string | null | undefined} text
+ * @returns {boolean}
+ */
+export function isMachineryTopicName(text) {
+	const candidate = String(text ?? "");
+	return CONSOLIDATION_PROMPT_PATTERNS.some((pattern) => pattern.test(candidate)) || isMachineryVocabulary(candidate);
+}
 
 /**
  * The content-derived conversation name of record (PORCH-263 ac: every
@@ -397,6 +419,49 @@ function configOf(parsed, files = []) {
   const authoredSoul = soulOf(files);
   if (authoredSoul) result.soul = authoredSoul;
   return result;
+}
+
+/**
+ * PORCH-276: the topic-name hygiene of record over one session's kept
+ * entries — a machinery-named or placeholder-named topic group lands
+ * under a name derived from the group's own member content (the same
+ * role order the conversation naming uses), never under the machinery
+ * text; the group's own date names it only when every text candidate
+ * screens out. Same-artifact name collisions suffix, never merge.
+ * @param {Array<{role: string, text: string, topic: string, at: string}>} entries
+ * @returns {void} the entries' topic names are rewritten in place
+ */
+function screenTopicNames(entries) {
+	const raws = [...new Set(entries.map((entry) => entry.topic))];
+	const replacements = new Map();
+	const used = new Set();
+	for (const raw of raws) {
+		if (typeof raw !== "string" || !raw.trim() || (!PLACEHOLDER_LABEL.test(raw) && !isMachineryTopicName(raw))) {
+			used.add(raw.toLowerCase());
+			continue;
+		}
+		const group = entries.filter((entry) => entry.topic === raw);
+		let name = null;
+		for (const role of ["user", "agent"]) {
+			for (const entry of group.filter((candidate) => candidate.role === role)) {
+				const label = excerptLabel(entry.text);
+				if (label && !PLACEHOLDER_LABEL.test(label) && !isMachineryTopicName(label)) {
+					name = label;
+					break;
+				}
+			}
+			if (name) break;
+		}
+		if (!name) name = plainDateOf(group[0]?.at) ?? raw;
+		let final = name;
+		for (let n = 2; used.has(final.toLowerCase()); n += 1) final = `${name} (${n})`;
+		used.add(final.toLowerCase());
+		replacements.set(raw, final);
+	}
+	for (const entry of entries) {
+		const replacement = replacements.get(entry.topic);
+		if (replacement) entry.topic = replacement;
+	}
 }
 
 function topicRows(entries) {
@@ -683,6 +748,15 @@ function buildArtifactFromZip({ memberId, files, parsed, fileMaterial, fileExclu
       continue;
     }
     surviving.push({ src, entries: kept });
+  }
+  // PORCH-276: the topic-name hygiene of record — the source-carried
+  // topic names ride the landed topics as names, and a machinery-named or
+  // placeholder-named group never lands under that machinery text (the
+  // exhibit's single "YOU ARE RUNNING DREAM..." topic name recurs in no
+  // landed state). The group's own member content names it, the group's
+  // own date naming it only when every text candidate screens out.
+  for (const { entries: kept } of surviving) {
+    screenTopicNames(kept);
   }
   const single = surviving.length === 1;
   const sessionRows = surviving.map(({ src, entries: kept }, index) => ({
