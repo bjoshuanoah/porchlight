@@ -47,11 +47,11 @@ function inferenceDouble({ script = null } = {}) {
 }
 
 /** A runtime with the engine's timings made deterministic for tests. */
-function buildRuntime({ inference, backend, windowSize = 60, floor = 5, driftBatchSize = 5, summarizeDebounceMs = 0 } = {}) {
+function buildRuntime({ inference, backend, windowSize = 60, floor = 5, driftBatchSize = 5, summarizeDebounceMs = 0, carryBudgetChars = null } = {}) {
 	return new AgentRuntime({
 		inference,
 		...(backend ? { backend } : {}),
-		engine: { windowSize, floor, driftBatchSize, summarizeDebounceMs },
+		engine: { windowSize, floor, driftBatchSize, summarizeDebounceMs, ...(carryBudgetChars !== null ? { carryBudgetChars } : {}) },
 	});
 }
 
@@ -475,6 +475,94 @@ test("ac-8: curation change invalidates the carry cache — the next turn re-fet
 	const laterCall = inf.calls.find((c) => c.messages.some((m) => m.content === "new turn after the change"));
 	const ride = laterCall.messages[0].content.split("\n").filter((l) => l.startsWith("- ["));
 	assert.ok(ride.some((l) => l.includes("[DEPRECATED]") && l.includes("Weekend Plans") && !l.includes("Shed repainting.")), "the fresh carry-forward rides the new state — no stale-cache turn");
+});
+
+// PORCH-272: the bounded-prefix law of record — the remembered set's
+// promoted summaries compose under a budget, FIFO truncation with the
+// topicIds retained for lookup.
+test("PORCH-272 ac-1: the remembered set's carried rows truncate FIFO under the carry budget — ids retained, the all-topics ride cannot occur", async () => {
+	const inf = inferenceDouble();
+	const runtime = buildRuntime({ inference: inf.provider, carryBudgetChars: 400 });
+	const entity = runtime.agentFor("alice");
+
+	// Six promoted topics, each carrying a real summary of uniform ~190-char
+	// size: several rows together cost more than the 400-char budget, so the
+	// fill-from-newest pass must leave the oldest topics' summaries out of
+	// the prefix.
+	const names = [];
+	for (let i = 0; i < 6; i++) {
+		const topic = await entity.topics.ensure(`carry budget topic ${i}`);
+		await entity.topics.setFields(topic.id, { summary: `Stored summary of carry budget topic ${i}. ` + "This stored summary paragraph exists to cost real characters in the prefix. ".repeat(2) });
+		names.push(topic.name);
+	}
+	for (const name of names) await entity.memory.curate({ action: "remember", topic: name, actor: "member" });
+
+	// The direct ride: FIFO truncation, ids retained.
+	const ride = await entity.engine.carryRide();
+	const fullRows = ride.lines.filter((l) => l.startsWith("- [") && l.includes(" — ") && !l.includes("(no summary yet)") && !l.includes("[DEPRECATED]"));
+	const idOnlyRows = ride.lines.filter((l) => l.startsWith("- [") && !l.includes(" — "));
+	assert.ok(ride.lines.some((l) => l.includes("sit beyond the summary carry budget")), "the honest beyond-budget line composes");
+	assert.ok(idOnlyRows.length > 0, "the truncated topics ride by id");
+	assert.ok(fullRows.length > 0, "the newest summaries still ride in full");
+	// FIFO: only the OLDEST topics truncate. Every id-only (truncated)
+	// topic must be older than every carried (full-row) topic.
+	const oldestKeptSeq = Math.min(...fullRows.map((l) => Number(l.match(/\[t(\d+)-/)[1])));
+	for (const idRow of idOnlyRows) {
+		const seq = Number(idRow.match(/\[t(\d+)-/)[1]);
+		assert.ok(seq < oldestKeptSeq, `truncated topic t${seq} is older than every carried topic (FIFO, never an arbitrary drop)`);
+	}
+	// The driving turn composes the bounded prefix: the newest summary rides,
+	// the OLDEST promoted summary rides NOWHERE — the all-topics-unbounded
+	// composition cannot occur.
+	const topics = await entity.topics.list();
+	const oldest = topics.find((t) => t.name === names[0]);
+	const newest = topics.find((t) => t.name === names[5]);
+	await entity.sessions.create({ id: "budget-turn" });
+	await entity.sessions.setActiveTopic("budget-turn", "the active topic");
+	await entity.memory.append({ role: "user", text: "what do you remember?", topic: "the active topic", session: "budget-turn" });
+	const assembly = await entity.engine.assemble({ session: "budget-turn" });
+	const system = assembly.system;
+	assert.ok(system.includes(newest.summary.slice(0, 40)), "the newest promoted summary still rides the composed prefix");
+	assert.equal(system.includes(oldest.summary.slice(0, 40)), false, "the oldest promoted summary truncates FIFO out of the composed prefix");
+	assert.ok(system.includes(`[${oldest.id}]`), "the truncated topic's id stays in the prefix for lookup");
+});
+
+test("PORCH-272 ac-2: the truncation is assembly-side — the store keeps every word, the ids stay retrievable, the summaries change nowhere", async () => {
+	const inf = inferenceDouble();
+	const runtime = buildRuntime({ inference: inf.provider, carryBudgetChars: 300 });
+	const entity = runtime.agentFor("alice");
+
+	// Four promoted topics, each with stored entries a retrieval may pull.
+	const topics = [];
+	for (let i = 0; i < 4; i++) {
+		const topic = await entity.topics.ensure(`assembly side topic ${i}`);
+		await entity.topics.setFields(topic.id, { summary: `Stored summary of assembly side topic ${i}. ` + "This paragraph gives the row real cost. ".repeat(2) });
+		for (let j = 0; j < 3; j++) await entity.memory.append({ role: "user", text: `${topic.name}: stored word ${j}`, topic: topic.name, session: SESSION_DEFAULT });
+		topics.push(topic);
+	}
+	for (const topic of topics) await entity.memory.curate({ action: "remember", topic: topic.name, actor: "member" });
+
+	// The pre-composition snapshot of record: every topic record and the
+	// whole memory stream, exact JSON.
+	const storeBefore = JSON.stringify(await entity.topics.list());
+	const streamBefore = JSON.stringify(await entity.memory.bySession(SESSION_DEFAULT));
+
+	const assembly = await entity.engine.assemble({ session: SESSION_DEFAULT });
+	const system = assembly.system;
+
+	// The store is untouched: identical JSON, word for word.
+	assert.equal(JSON.stringify(await entity.topics.list()), storeBefore, "the topic records — summaries included — are byte-identical through the truncated composition");
+	assert.equal(JSON.stringify(await entity.memory.bySession(SESSION_DEFAULT)), streamBefore, "the memory stream is byte-identical through the truncated composition");
+
+	// Every truncated topic keeps its id in the prefix, and the id resolves
+	// the topic's stored words on demand.
+	const truncated = topics.filter((t) => !system.includes(t.summary.slice(0, 40)));
+	assert.ok(truncated.length > 0, "the small budget truncates the older summaries");
+	for (const topic of truncated) {
+		assert.ok(system.includes(`[${topic.id}]`), `the truncated topic ${topic.id} keeps its id in the prefix`);
+		const pulled = await entity.engine.executeMemoryTool("get_topic_messages", { topicId: topic.id }, { session: SESSION_DEFAULT });
+		assert.ok(pulled.messages.some((m) => m.text === `${topic.name}: stored word 0`), `the truncated summary's topic stays retrievable by id (get_topic_messages)`);
+	}
 });
 
 test("PORCH-269: the keep-in-memory analysis decides per topic — durable promotes, transient lands not-remembered, the member's guards win", async () => {

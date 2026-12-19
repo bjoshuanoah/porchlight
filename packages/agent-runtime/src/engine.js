@@ -76,6 +76,8 @@ export const ENGINE_DEFAULTS = Object.freeze({
 	summarizeDebounceMs: 5_000,
 	/** The summary bound of record (PORCH-271): every topic summary — at generation and wherever it composes into standing context — clamps to this many characters. */
 	summaryCarryMaxChars: 400,
+	/** The bounded-prefix budget of record (PORCH-272, the MC-I-064 law): the remembered set's carried rows compose within this many characters, filling from the newest topics first (copy only); the older topics' summaries truncate FIFO from the prefix and ride by id for lookup. Assembly-side only — the store's records never change to fit. */
+	carryBudgetChars: 20_000,
 	/** The identity scope's org segment when the hub injects none. */
 	orgId: "porchlight",
 	/** The always-on drift cycle — the per-settled-turn check. */
@@ -217,9 +219,13 @@ export class MemoryEngine {
 		const lines = [];
 		if (remembered.length > 0) {
 			lines.push("Topics you remember — their summaries ride with you across every conversation:");
-			for (const topic of remembered.sort((a, b) => a.name.localeCompare(b.name))) {
-				lines.push(`- [${topic.id}] ${topic.title ?? topic.name} — ${clampSummary(topic.summary ?? "(no summary yet)", this.#config.summaryCarryMaxChars)}`);
-			}
+			// The FIFO age order of record: topic creation order (the store's
+			// creation timestamps; the id's monotonically increasing sequence
+			// prefix breaks same-millisecond ties deterministically).
+			const ageOrder = [...remembered].sort(
+				(a, b) => String(a.createdAt ?? "").localeCompare(String(b.createdAt ?? "")) || String(a.id).localeCompare(String(b.id), "en", { numeric: true }),
+			);
+			lines.push(...this.#boundedSummaryRows(ageOrder));
 		}
 		if (retired.length > 0) {
 			lines.push("Topics the member retired — title only, never carried:");
@@ -229,6 +235,45 @@ export class MemoryEngine {
 		}
 		this.#carryCache = { scope: this.#carryScope(), lines, cachedAt: new Date().toISOString() };
 		return this.#carryCache;
+	}
+
+	/**
+	 * The bounded summary-segment composition of record (PORCH-272, the
+	 * MC-I-064 bounded-prefix law): a summaries block — the remembered
+	 * carry-forward or the session's prior topics — never rides unbounded.
+	 * The rows fill from the NEWEST entries until the carry budget is
+	 * spent; the OLDER topics' summaries truncate FIFO out of the prefix
+	 * and ride by id only — their topicIds stay in the prefix for
+	 * get_topic_messages lookup (ac-2's retrieval law). The newest summary
+	 * always rides even when it alone exceeds the budget: a single-row
+	 * segment never empties to zero. Assembly-side only (copy-only
+	 * composition): the store's topic records — summaries included — are
+	 * never written, clamped, or deleted by the truncation. The remembered
+	 * segment's result rides the carryRide cache: every summarization and
+	 * curation write invalidates it, so a summary that crosses the budget
+	 * boundary recomposes on the next turn.
+	 * @param {Array<object>} items the summary riders in FIFO age order (oldest first): {id, name, title?, summary?}
+	 * @returns {string[]} the composed rows (full summary rows plus, under pressure, an honest-count line and the retained-id rows)
+	 */
+	#boundedSummaryRows(items) {
+		const row = (item) => `- [${item.id}] ${item.title ?? item.name} — ${clampSummary(item.summary ?? "(no summary yet)", this.#config.summaryCarryMaxChars)}`;
+		const budget = Number(this.#config.carryBudgetChars);
+		let used = 0;
+		let take = 0;
+		for (let i = items.length - 1; i >= 0; i--) {
+			const cost = row(items[i]).length;
+			if (take > 0 && used + cost > budget) break;
+			used += cost;
+			take++;
+		}
+		const carried = items.slice(items.length - take); // the surviving newest, oldest kept first
+		const dropped = items.slice(0, items.length - take); // the FIFO-truncated oldest
+		if (dropped.length === 0) return items.map(row);
+		return [
+			...carried.map(row),
+			`Older topics (${dropped.length}) sit beyond the summary carry budget — their summaries are not carried; call get_topic_messages by [id] to pull one in full:`,
+			...dropped.map((item) => `- [${item.id}] ${item.title ?? item.name}`),
+		];
 	}
 
 	/** Invalidate the carry cache — every curation and summarization write calls this. */
@@ -292,20 +337,25 @@ export class MemoryEngine {
 
 	/**
 	 * The session's prior topics as summaries (the active window's dropped
-	 * prefix rides as title + summary + topicId, never raw entries).
+	 * prefix rides as title + summary + topicId, never raw entries) — under
+	 * the same bounded-prefix law of record as the carry-forward segment
+	 * (PORCH-272): the rows fill from the newest topics, the older ones'
+	 * summaries truncate FIFO and ride by id for lookup, and the store's
+	 * records never change to fit.
 	 * @returns {Promise<string[]>}
 	 */
 	async #sessionSummaries(session, activeName) {
 		const rows = await this.#memory.bySession(session);
-		const names = [...new Set(rows.map((e) => e.topic))];
-		const prior = [];
+		// The FIFO age order of record: the topics' first-appearance order in
+		// the session's stream (the order the dropped prefix accumulated).
+		const names = [...new Set(rows.map((e) => e.topic))].filter((name) => name !== activeName);
+		const riders = [];
 		for (const name of names) {
-			if (name === activeName) continue;
 			const topic = await this.#topics.byName(name);
 			if (!topic) continue;
-			prior.push(`- [${topic.id}] ${topic.title ?? topic.name} — ${clampSummary(topic.summary ?? "(no summary yet)", this.#config.summaryCarryMaxChars)}`);
+			riders.push({ id: topic.id, name: topic.name, title: topic.title ?? topic.name, summary: topic.summary ?? null });
 		}
-		return prior.sort();
+		return this.#boundedSummaryRows(riders);
 	}
 
 	// ——— topic boundaries + the PORCH-183 four-way drift funnel ————————————
