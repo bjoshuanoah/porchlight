@@ -17,21 +17,14 @@ import { quotaUsageLine, quotaByteValue, localNetworkStateLine } from "./agent-w
 
 const surface = { p: 2, mb: 1.5, borderRadius: 3, bgcolor: "var(--porch-surface)", border: "1px solid", borderColor: "var(--porch-border)" };
 
-function migrationCopy(state) {
+function migrationStateCopy(state) {
   if (state?.state === "migrated") {
-    const counts = state.counts ?? {};
-    // PORCH-249: what landed renders with what migrated — the composition
-    // counts (persona keys, profile keys, skills) and any unparseable
-    // skill flags render plainly on the row, never silently dropped.
-    const composition = [
-      ...(counts.personaKeys !== undefined ? [`${counts.personaKeys} persona keys`] : []),
-      ...(counts.profileKeys !== undefined ? [`${counts.profileKeys} profile keys`] : []),
-      ...(counts.skills !== undefined ? [`${counts.skills} skills`] : []),
-    ].join(", ");
-    const flags = (state.flags ?? []).map((flag) => flag.reason).join(" ");
-    return `Migrated${state.sourceRuntime ? ` from ${state.sourceRuntime}` : ""} · ${counts.sessions ?? 0} sessions · ${counts.topics ?? 0} topics · ${counts.entries ?? 0} entries${composition ? ` · ${composition}` : ""}${flags ? ` · ${flags}` : ""}`;
+    // PORCH-282: the row's one-line family-language state of record — the
+    // what-landed composition and the flagged ledger render only inside
+    // the migration view behind the "Migration info" affordance.
+    return `Migrated${state.sourceRuntime ? ` from ${state.sourceRuntime}` : ""}`;
   }
-  if (state?.state === "failed") return `Migration failed: ${state.reason} Retry with this member's workspace zip.`;
+  if (state?.state === "failed") return `Migration failed: ${state.reason}`;
   return "Not migrated yet";
 }
 
@@ -71,20 +64,23 @@ export function OwnerAgentRoster({ rows = [], profiles = [], error = "", migrati
                 Profile: {row.profileName ?? "Unassigned"}
               </Typography>
               <Box sx={{ minWidth: { md: 230 } }}>
-                <Button
-                  color="inherit"
-                  size="small"
-                  disabled={busy || typeof onViewMigration !== "function"}
-                  data-testid="migration-state-open"
-                  onClick={() => onViewMigration(row)}
-                  sx={{
-                    p: 0, minWidth: 0, textTransform: "none", fontWeight: 400, fontSize: "0.875rem",
-                    lineHeight: 1.43, textAlign: "left", justifyContent: "flex-start", color: "text.secondary",
-                    "&:hover": { bgcolor: "transparent", textDecoration: "underline" },
-                  }}
-                >
-                  {migrationCopy(row.migrationState)}
-                </Button>
+                <Stack direction="row" spacing={1} alignItems="baseline" sx={{ flexWrap: "wrap", rowGap: 0.5 }}>
+                  <Typography variant="body2" color="text.secondary">
+                    {migrationStateCopy(row.migrationState)}
+                  </Typography>
+                  {(row.migrationState?.state === "migrated" || row.migrationState?.state === "failed") && (
+                    <Button
+                      color="inherit"
+                      size="small"
+                      disabled={busy || typeof onViewMigration !== "function"}
+                      data-testid="migration-info-open"
+                      onClick={() => onViewMigration(row)}
+                      sx={{ p: 0, minWidth: 0, textTransform: "none", fontWeight: 600, fontSize: "0.875rem", lineHeight: 1.43, color: "primary.main" }}
+                    >
+                      Migration info
+                    </Button>
+                  )}
+                </Stack>
               </Box>
             </Stack>
             {migrationErrors[row.memberId] && (
