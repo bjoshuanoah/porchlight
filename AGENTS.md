@@ -96,6 +96,10 @@ This check runs in CI on every push and pull request (`.github/workflows/ci.yml`
 3. Open a pull request from the agent-owned branch onto `main`.
 4. CI runs `turbo run lint typecheck build test --affected` (Node 24) plus the boundary check; merge once green.
 
+Worktree policy: do not use git worktrees unless doing parallel work on the same machine; otherwise work directly in the repository checkout.
+
+Post-merge hygiene: after code merges, check out `main` and pull the latest so local dev testing is not affected by a stale tree — a local tree that predates merged work can mislead defect discrimination (staleness of the local tree against merged `main` is what this prevents).
+
 ## License surface
 
 MIT is the license of record. `LICENSE` sits at the repo root; every published package declares `"license": "MIT"` and `"publishConfig": { "access": "public" }`. Node engine floor is `>= 24` across the monorepo. Every `npm publish` runs with provenance (npm OIDC trusted publishing: the npm-publish workflow's `id-token: write` + the npmjs.com trusted-publisher binding; attested by the workflow's GitHub Actions OIDC token).
