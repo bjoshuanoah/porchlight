@@ -145,8 +145,11 @@ export function WhatLanded({ row }) {
             ))}
           </List>
           <Typography variant="body2" sx={{ color: "text.secondary" }}>
-            {flags.some((flag) => flag.disposition === "by-design")
+            {flags.some((flag) => flag.disposition === "by-design" && flag.kind !== "file")
               ? "The conversations listed here were skipped by design: they carried only the old agent's own machinery, never the member's history (the old agent's dream kind and machine-maintenance jobs included — nothing of theirs was lost)."
+              : ""}
+            {flags.some((flag) => flag.kind === "file")
+              ? "The workspace files listed here were curated out by design: the hub imports what the move needs — the member's persona, memory, conversations, skills, and media — and leaves the old runtime's caches, OS junk, and hidden working files behind."
               : ""}
             {flags.some((flag) => flag.disposition === "protected")
               ? "The entries listed here were not overwritten: their important info already holds something under the same name, and their own words stand."
@@ -154,7 +157,10 @@ export function WhatLanded({ row }) {
             {flags.some((flag) => flag.disposition === "source-shape")
               ? "The schedules listed here were not guessed into a different shape: the old agent's schedule carried a form this hub's job scheduler has no matching form for, so the item was left out rather than turned into something different."
               : ""}
-            {flags.some((flag) => flag.disposition !== "by-design" && flag.disposition !== "protected" && flag.disposition !== "source-shape")
+            {flags.some((flag) => flag.disposition === "unreadable")
+              ? "The records listed here could not be read: the hub refuses to guess at unreadable content, so each was left out with its reason and nothing was invented from what it could not read."
+              : ""}
+            {flags.some((flag) => flag.disposition !== "by-design" && flag.disposition !== "protected" && flag.disposition !== "source-shape" && flag.disposition !== "unreadable")
               ? "These are the hub's own fix work: the items were seen and skipped by the hub's moving machinery, and no re-zip of this workspace changes them. The fix happens on the hub's side, then a retry brings them over."
               : ""}
           </Typography>

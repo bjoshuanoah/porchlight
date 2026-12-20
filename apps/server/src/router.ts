@@ -1660,7 +1660,7 @@ export function createServer(options: ServerOptions) {
       const limitMiB = Math.ceil(workspaceUploadLimit / (1024 * 1024));
       return res.status(tooLarge ? 413 : 400).json({
         error: tooLarge
-          ? `This workspace zip is larger than the hub upload limit of ${limitMiB} MiB — nothing was imported. Choose a smaller zip and retry.`
+          ? `This workspace zip is larger than the hub upload limit of ${limitMiB} MiB — nothing was imported. The member's whole workspace zips as it stands, transient caches and everything included: the hub cleans up and only imports what's necessary, then deletes the zip. The upload limit itself is configurable on the hub side.`
           : "The workspace upload could not be read. Nothing was imported; choose the zip again and retry.",
         code: tooLarge ? "E_MIGRATION_UPLOAD_TOO_LARGE" : "E_MIGRATION_UPLOAD_READ_FAILED",
       });

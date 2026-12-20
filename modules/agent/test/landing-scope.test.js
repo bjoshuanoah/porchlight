@@ -197,7 +197,7 @@ test("ac-2: a workspace with no admitted material lands the honest zero — noth
   await hub.mod.memberAgentService.create({ actorDid: ADMIN, isAdmin: true, forMemberId: MEMBER, name: "Luna" });
   const landed = await hub.mod.migrationService.importOne({ actorDid: ADMIN, isAdmin: true, export: artifact });
   assert.equal(landed.state, "imported");
-  assert.deepEqual(landed.detail.landing.files, { landed: 0, excluded: { dot: 2, runtime: 1, conversion: 4, format: 0 }, machineryInference: 0, uncertain: 0 });
+  assert.deepEqual(landed.detail.landing.files, { landed: 0, excluded: { dot: 2, runtime: 1, conversion: 4, format: 0 }, unreadable: 0, machineryInference: 0, uncertain: 0 });
   assert.deepEqual(landedPaths(hub), []);
 });
 
@@ -212,7 +212,7 @@ test("ac-3: the landing writes only admitted material with landed beside exclude
   const landed = await hub.mod.migrationService.importOne({ actorDid: ADMIN, isAdmin: true, export: artifact });
   assert.equal(landed.state, "imported");
   // The row's detail: landed beside excluded, by class, never silent.
-  assert.deepEqual(landed.detail.landing.files, { landed: ADMITTED_PATHS.length, excluded: { dot: 3, runtime: 4, conversion: 7, format: 3 }, machineryInference: 0, uncertain: 0 });
+  assert.deepEqual(landed.detail.landing.files, { landed: ADMITTED_PATHS.length, excluded: { dot: 3, runtime: 4, conversion: 7, format: 3 }, unreadable: 0, machineryInference: 0, uncertain: 0 });
   assert.deepEqual(landedPaths(hub), [...ADMITTED_PATHS].sort(), "the tree carries exactly the admitted candidates");
   assert.equal(landedPaths(hub).some((path) => path.split("/").some((segment) => segment.startsWith("."))), false, "no dot-file or dot-directory rode the tree");
 });

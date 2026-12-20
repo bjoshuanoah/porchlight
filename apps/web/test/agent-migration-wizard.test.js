@@ -152,7 +152,10 @@ test("ac-2: the failed phase's resolution copy renders beside the reason in the 
   state = wizardAfterStageEvent(state, { type: "migration.stage", memberId: MEMBER, phase: "upload-and-detect", state: "failed", code: "E_MIGRATION_UPLOAD_TOO_LARGE", reason: "This workspace zip is larger than the hub upload limit." }, MEMBER);
   const html = await render(baseProps({ wizard: state }));
   assert.ok(html.includes("larger than the hub upload limit"), "the plain reason renders");
-  assert.ok(html.includes("the zip is over the hub's upload limit"), "the owner-fixable resolution heading renders");
+  // PORCH-297: the oversize class resolves hub-side (the cap is the
+  // hub's setting; the owner zips the whole workspace, never slims it).
+  assert.ok(html.includes("the hub's upload limit, not the zip"), "the hub-side resolution heading renders");
+  assert.ok(!/zip again smaller|choose a smaller/i.test(html), "no slimming advice renders");
 });
 
 /* ---- ac-3: migration-time agent naming ------------------------------------- */

@@ -162,9 +162,13 @@ test("a workspace whose every conversation is machinery migrates at the honest z
   assert.equal(landed.counts.entries, 0, "the honest zero: no conversation entries carried");
   assert.equal(landed.counts.sessions, 0);
   assert.deepEqual(landed.detail.landing.machinery, artifact.excluded, "the excluded counts ride the row's detail, never silent");
-  const skips = landed.detail.flags.filter((flag) => flag.disposition === "by-design");
+  const skips = landed.detail.flags.filter((flag) => flag.disposition === "by-design" && flag.kind !== "file");
   assert.deepEqual(skips.map((flag) => flag.subject), ["consolidation", "PERSONALITY SETUP AND TESTING"], "the flagged-item ledger records every skip with its reason and by-design disposition");
   assert.ok(skips.every((flag) => typeof flag.reason === "string" && flag.reason.length > 4));
+  // PORCH-297: the curated-out files ride the ledger as themselves —
+  // the persona conversion classes named beside their owner-zipped paths.
+  const curated = landed.detail.flags.filter((flag) => flag.kind === "file");
+  assert.deepEqual(curated.map((flag) => flag.subject).sort(), ["workspace/SOUL.md", "workspace/USER.md"], "every curated-out file carries its per-file row");
   assert.deepEqual(await landedTexts(backend, MEMBER), []);
   assert.equal(landed.soulIdentity, "Pepper, the Parker family agent.", "the soul document still lands beside the zero");
 });
