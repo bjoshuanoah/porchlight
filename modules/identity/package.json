@@ -1,7 +1,7 @@
 {
   "name": "@porchlight/identity",
-  "version": "1.0.0",
-  "description": "Porchlight identity domain \u2014 routes \u2192 controllers \u2192 services \u2192 models. Owns all identity models; shares zero models with social.",
+  "version": "1.0.1",
+  "description": "Porchlight identity domain — routes → controllers → services → models. Owns all identity models; shares zero models with social.",
   "license": "MIT",
   "author": "Brian Noah",
   "engines": {
@@ -14,7 +14,7 @@
     "./models": "./src/models.js"
   },
   "scripts": {
-    "build": "echo 'identity ships plain JS (no build) \u2014 use tsx for type-aware development'",
+    "build": "echo 'identity ships plain JS (no build) — use tsx for type-aware development'",
     "test": "node --test 'test/**/*.test.js'",
     "lint": "eslint ."
   },
@@ -30,7 +30,7 @@
     "directory": "modules/identity"
   },
   "dependencies": {
-    "@porchlight/shared": "1.0.0",
+    "@porchlight/shared": "1.0.1",
     "express": "^4.19.2"
   }
 }

@@ -1,6 +1,6 @@
 {
   "name": "@porchlight/config",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "Porchlight configuration console backend — zone/mask editor persistence, composition (union) resolver, speed calibration estimates, and configuration profiles (PORCH-135).",
   "license": "MIT",
@@ -19,11 +19,11 @@
     "build": "echo 'config ships plain JS (no build)'"
   },
   "dependencies": {
-    "@porchlight/recorder": "1.0.0",
+    "@porchlight/recorder": "1.0.1",
     "yaml": "^2.9.1"
   },
   "devDependencies": {
-    "@porchlight/transcript": "1.0.0"
+    "@porchlight/transcript": "1.0.1"
   },
   "repository": {
     "type": "git",

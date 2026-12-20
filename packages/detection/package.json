@@ -1,6 +1,6 @@
 {
   "name": "@porchlight/detection",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "Porchlight engine detection service — the pluggable InferenceProvider seam (PORCH-128): CoreML EP onnxruntime provider, Swift Vision helper provider, ByteTrack-style tracking, and normalized DetectedObject MQTT publishing.",
   "license": "MIT",
@@ -20,9 +20,9 @@
     "soak": "node soak/run-detect.mjs"
   },
   "dependencies": {
-    "@porchlight/hal": "1.0.0",
-    "@porchlight/config": "1.0.0",
-    "@porchlight/recorder": "1.0.0",
+    "@porchlight/hal": "1.0.1",
+    "@porchlight/config": "1.0.1",
+    "@porchlight/recorder": "1.0.1",
     "mqtt": "^5.16.1",
     "onnxruntime-node": "^1.31.1"
   },

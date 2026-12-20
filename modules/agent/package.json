@@ -1,6 +1,6 @@
 {
   "name": "@porchlight/agent",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Porchlight agent module — the hub-side agent domain: model profiles (InferenceProfile + ProfileAssignment), the three-part profile resolution chain (admin availability gate → parental narrowing → type/member assignment), live-apply profile-routed inference over @porchlight/agent-runtime's composition seam, provenance stamps, and never-silent degradation.",
   "license": "MIT",
   "author": "Brian Noah",
@@ -19,7 +19,7 @@
     "lint": "eslint ."
   },
   "devDependencies": {
-    "@porchlight/jobs": "1.0.0",
+    "@porchlight/jobs": "1.0.1",
     "typescript": "^5.6.3"
   },
   "publishConfig": {
@@ -31,8 +31,8 @@
     "directory": "modules/agent"
   },
   "dependencies": {
-    "@porchlight/agent-runtime": "1.0.0",
-    "@porchlight/shared": "1.0.0",
+    "@porchlight/agent-runtime": "1.0.1",
+    "@porchlight/shared": "1.0.1",
     "adm-zip": "^0.6.1",
     "express": "^4.19.2",
     "pdf-parse": "^2.4.5",

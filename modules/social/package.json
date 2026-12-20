@@ -1,7 +1,7 @@
 {
   "name": "@porchlight/social",
-  "version": "1.0.0",
-  "description": "Porchlight social domain \u2014 routes \u2192 controllers \u2192 services \u2192 models. Owns all social models; shares zero models with identity.",
+  "version": "1.0.1",
+  "description": "Porchlight social domain — routes → controllers → services → models. Owns all social models; shares zero models with identity.",
   "license": "MIT",
   "author": "Brian Noah",
   "engines": {
@@ -14,12 +14,12 @@
     "./models": "./src/models.js"
   },
   "scripts": {
-    "build": "echo 'social ships plain JS (no build) \u2014 use tsx for type-aware development'",
+    "build": "echo 'social ships plain JS (no build) — use tsx for type-aware development'",
     "test": "node --test 'test/**/*.test.js'",
     "lint": "eslint ."
   },
   "devDependencies": {
-    "@porchlight/config": "1.0.0",
+    "@porchlight/config": "1.0.1",
     "typescript": "^5.6.3"
   },
   "publishConfig": {
@@ -31,7 +31,7 @@
     "directory": "modules/social"
   },
   "dependencies": {
-    "@porchlight/shared": "1.0.0",
+    "@porchlight/shared": "1.0.1",
     "express": "^4.19.2",
     "opentype.js": "^1.3.4",
     "web-push": "^3.6.7"
