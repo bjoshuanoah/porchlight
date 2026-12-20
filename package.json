@@ -1,7 +1,7 @@
 {
   "name": "porchlight",
   "version": "1.0.0",
-  "description": "Porchlight — the family hub, one package, one install: setup, hub server, agents, reader, PDF, workspace, media.",
+  "description": "Porchlight \u2014 the family hub, one package, one install: setup, hub server, agents, reader, PDF, workspace, media.",
   "license": "MIT",
   "author": "Brian Noah",
   "engines": {
@@ -44,7 +44,8 @@
     "@huggingface/transformers": "^4.3.2",
     "ffmpeg-static": "^5.3.0",
     "ffprobe-static": "^3.1.0",
-    "mongodb-memory-server-core": "^11.3.0"
+    "mongodb-memory-server-core": "^11.3.0",
+    "sharp": "^0.35.5"
   },
   "repository": {
     "type": "git",
