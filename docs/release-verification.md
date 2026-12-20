@@ -11,6 +11,24 @@ verification key lives in the repo — the trust anchor is the Sigstore OIDC
 identity (`https://token.actions.githubusercontent.com` issuer) plus the
 Rekor transparency log entry bundled in the signature.
 
+## Gate replay on a published cut (the 3-OS post-publish surface)
+
+The publish route runs its 3-OS release gates once per cut, and the registry
+entry is immutable — a published cut cannot be re-gated by re-publishing. The
+re-runnable surface of record is the `release-verification` workflow
+(`workflow_dispatch` with a `version` input): on Ubuntu, macOS, and Windows it
+installs the PUBLISHED `porchlight@$version` from the registry (read-only — no
+publish, no unpublish, no repack) and replays the release gates from the
+checked-out HEAD scripts: the binary's self-reported version, the media op of
+record, the data-migration gate (the hub's migration class on this OS:
+`--migrate` entry import, the pdfjs-dist + `@napi-rs/canvas` parse exercise,
+the jobs-engine-cutover data migration — PORCH-295), and the working-browser
+gate.
+
+```bash
+gh workflow run release-verification --field version 1.0.2
+```
+
 ## Prerequisites
 
 - Node.js >= 24 (porchlight engines floor)

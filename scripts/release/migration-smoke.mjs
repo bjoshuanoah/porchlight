@@ -46,7 +46,11 @@ function fail(message) {
 
 let porchlightRoot = pkgFlag ?? null;
 if (porchlightRoot === null) {
-  const npmRoot = spawnSync("npm", ["root", "-g"], { encoding: "utf8" });
+  // Windows: Node ≥24 hardening rejects spawnSync of a .cmd/.bat without a
+  // shell (the class media-smoke hit on the first windows legs, PORCH-071) —
+  // spawn through the shell there; args are fixed literals so the shell adds
+  // no quoting surface. POSIX keeps the direct spawn.
+  const npmRoot = spawnSync("npm", ["root", "-g"], { encoding: "utf8", shell: process.platform === "win32" });
   const globalRoot = String(npmRoot.stdout ?? "").trim();
   porchlightRoot = globalRoot ? join(globalRoot, "porchlight") : null;
   if (!globalRoot || !porchlightRoot) fail("could not resolve the globally installed porchlight tree (pass --pkg <dir>)");
