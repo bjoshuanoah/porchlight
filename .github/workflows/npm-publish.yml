@@ -185,7 +185,7 @@ jobs:
       - name: Pack and gate the fold (fold-gate.mjs — the single-package route's gate)
         run: |
           set -euo pipefail
-          npm pack --loglevel silent --pack-destination pack-verify
+          npm pack --pack-destination pack-verify
           node scripts/release/fold-gate.mjs --tarball "pack-verify/porchlight-$VERSION.tgz"
           echo "Fold gate green on the packed cut."
       - name: Publish to npm (OIDC trusted publishing) — publish mode only
@@ -225,7 +225,7 @@ jobs:
             # says "may take a few minutes"); ETARGET until served — retry.
             packed=""
             for attempt in 1 2 3 4 5 6 7 8; do
-              if npm pack --loglevel silent "porchlight@$VERSION" --pack-destination registry-anchor; then
+              if npm pack "porchlight@\$VERSION" --pack-destination registry-anchor; then
                 if [ -f "registry-anchor/porchlight-$VERSION.tgz" ]; then packed="1"; break; fi
               fi
               echo "attempt $attempt: the registry has not served $VERSION yet — waiting 45s for propagation"
