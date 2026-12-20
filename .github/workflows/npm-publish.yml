@@ -296,7 +296,9 @@ jobs:
             # PORCH-071's tag-squat wart is dead by construction: the dry-run
             # release rides a -dryrun tag targeted at this run's SHA, so it
             # can never auto-mint the real cut's tag name. The v1.0.0 tag
-            # exists only as the real publish run.
+            # exists only as the real publish run. The dry-run artifact is
+            # disposable per run: a re-run deletes and re-mints it.
+            gh release delete "${TAG}-dryrun" --yes --cleanup-tag >/dev/null 2>&1 || true
             gh release create "${TAG}-dryrun" registry-anchor/* --prerelease --target "$GITHUB_SHA" --title "[dry-run] porchlight $TAG" --notes-file release-notes.md
           else
             gh release create "$TAG" registry-anchor/* --title "porchlight $TAG" --notes-file release-notes.md
