@@ -131,7 +131,7 @@ function detectRuntime(files, parsed, layoutRoot = null) {
     const runtime = runtimeFromValue(value.value);
     if (runtime) return runtime;
   }
-  throw new Error("The workspace structure could not be attributed to nanobot, hermes, or openclaw. Nothing was imported; choose a known runtime workspace and retry.");
+  throw new Error(`The workspace structure could not be attributed to nanobot, hermes, or openclaw (the hub examined the zip's layout under ${layoutRoot ? `"${layoutRoot}/"` : "the zip root"}, files including ${names.filter(Boolean).slice(0, 3).join(", ") || "none"}). Nothing was imported; choose a known runtime workspace and retry.`);
 }
 
 function roleOf(message) {
@@ -760,23 +760,32 @@ function buildArtifactFromZip({ memberId, files, parsed, fileMaterial, fileExclu
   // head, before any landing write.
   const importantInfo = composeImportantInfoFromWorkspace(files);
   const { jobRows, exclusions: cronExclusions, flags: cronFlags } = composeJobsFromWorkspace(parsed, files);
-  // PORCH-297: the whole-import refusal class the real family archives
-  // carried — an oversized user document refused the artifact at the
-  // schema's 4,000-character brief cap. Under the tolerance law an
-  // oversized document skips-and-flags as a curated file row instead:
-  // the reader never truncates material it did not land (nothing
-  // invented), and the import carries everything else. The cap mirrors
-  // the schema check of record (migration.service.js).
-  const USER_DESCRIPTION_MAX = 4000;
+  // PORCH-297 (the brevity-gates-retired ruling of record, Brian,
+  // migration shake-out, December 2026: "let the agent prune it. don't
+  // limit it on ingestion. my daughter has lots of info."): no
+  // per-document brevity gate exists at ingestion — an over-length user
+  // description LANDS WHOLE into the profile keys (never dropped), and
+  // its tidying is post-migration member or agent work through the
+  // update-my-user-profile seam. The retired cap's number lives on only
+  // as the ledger flag's marker: the import flags the over-length
+  // document with its reason and carries it verbatim.
   const described = userDescriptionOf(rawFiles, parsed);
-  const userDescription = described && described.text.length > USER_DESCRIPTION_MAX
-    ? (fileSkipFlags.push({
-        subject: described.origin ?? "their user document",
-        reason: `their user document runs over the landing's ${USER_DESCRIPTION_MAX}-character brief — it was not carried at all rather than guessed into a shorter version of it, and the rest of their material moved untouched`,
-      }) && null)
-    : (described ?? null);
+  if (described && described.text.length > 4000) {
+    fileSkipFlags.push({
+      subject: described.origin ?? "their user document",
+      reason: `their user document runs long (${described.text.length} characters) — it landed whole as written (never cut at the move), and its tidying is theirs or their agent's to do afterwards on the agent's settings`,
+      landed: true,
+    });
+  }
+  const userDescription = described ?? null;
   const sources = sourceSessions(parsed);
-  if (!sources.length) throw new Error(`The ${runtime} workspace contains no recognizable conversation sessions; nothing was imported.`);
+  if (!sources.length) {
+    // The refusal copy names the file(s) it examined (the owner could
+    // never tell which files the reader tripped on — the scope ruling of
+    // record, PORCH-297: every import refusal names what it examined).
+    const examined = files.slice(0, 4).map(({ name }) => name);
+    throw new Error(`The ${runtime} workspace contains no recognizable conversation sessions across ${files.length} files (examined: ${examined.join(", ") || "no readable record files"}); nothing was imported.`);
+  }
   // PORCH-263 (the landed-history composition): EXCLUSION RUNS FIRST.
   // Source-runtime machinery never reaches the landed history, and a
   // session with no member-authored exchange after the exclusion skips
@@ -883,9 +892,9 @@ function buildArtifactFromZip({ memberId, files, parsed, fileMaterial, fileExclu
     // PORCH-199 (pair 9): the user-description material of record — the
     // source runtime's user.md document (and its persona-of-the-user
     // equivalents) mapped into the member's starting description at the
-    // landing. Absent → the key never rides (unattributable material
-    // blocks nothing). PORCH-297: a document over the landing's brief
-    // cap skips-and-flags (below) instead of refusing the whole import.
+    // landing, whole and uncut for any length (the brevity-gates-retired
+    // ruling; the over-length case flags on the ledger above). Absent →
+    // the key never rides (unattributable material blocks nothing).
     ...(userDescription ? { userDescription } : {}),
     // PORCH-267 (the memory→important-info conversion): the memory
     // material's entries converted at the ingestion head — the MEMORY.md
