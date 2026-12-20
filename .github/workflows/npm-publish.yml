@@ -185,8 +185,10 @@ jobs:
       - name: Pack and gate the fold (fold-gate.mjs — the single-package route's gate)
         run: |
           set -euo pipefail
-          npm pack --pack-destination pack-verify
-          node scripts/release/fold-gate.mjs --tarball "pack-verify/porchlight-$VERSION.tgz"
+          mkdir -p "$RUNNER_TEMP/pack-verify"
+          npm pack --pack-destination "$RUNNER_TEMP/pack-verify"
+          ls -la "$RUNNER_TEMP/pack-verify"
+          node scripts/release/fold-gate.mjs --tarball "$RUNNER_TEMP/pack-verify/porchlight-$VERSION.tgz"
           echo "Fold gate green on the packed cut."
       - name: Publish to npm (OIDC trusted publishing) — publish mode only
         if: env.MODE == 'publish'
@@ -215,7 +217,7 @@ jobs:
           set -euo pipefail
           mkdir -p registry-anchor
           if [ "$MODE" = "dry-run" ]; then
-            cp pack-verify/porchlight-"$VERSION".tgz registry-anchor/
+            cp "$RUNNER_TEMP/pack-verify/porchlight-$VERSION.tgz" registry-anchor/
           else
             # Publish-before-release: the anchor ALWAYS mints from the
             # REGISTRY-served bytes (npm pack porchlight@$VERSION after the
