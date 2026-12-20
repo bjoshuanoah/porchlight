@@ -5,6 +5,15 @@ under its `## v` heading is the line of record the release workflow copies
 into that release's notes (the npm-publish workflow fails loudly if the
 heading is missing).
 
+## v1.0.2 — 2026-12-20
+
+**The cut that closes the 1.0.1 Mac migration crash at build time.** The 1.0.1 payload folded `@napi-rs/canvas` — the native canvas binding pdfjs-dist loads — with only the Linux platform trees (CI runs Linux), so the 1.0.1 data migration on a Mac died loading pdfjs-dist, the same defect family as 1.0.0's sharp. 1.0.2 retires the hand-maintained refusal list that let canvas through, sweeps the fold at build time, and proves the hub's data-migration class on every OS before a cut publishes.
+
+- **[fix]: Every dependency that carries platform-specific native binaries now resolves from the registry on YOUR machine — the PDF read path included.** The refusal rule is no longer a name list somebody had to remember to update (sharp was on it; `@napi-rs/canvas` was not): the build sweep screens every folded dependency tree for platform-bound binaries and refuses to pack any, so the PDF/Workspace reader's pdf chain (pdf-parse → pdfjs-dist → @napi-rs/canvas) installs its real trees for your exact platform at install, the way sharp has since 1.0.1. A hit refuses the cut loudly, by name, in build output — and a ledger of every screened package and its disposition prints with each build, so the next platform-binary carrier is caught at build time, never in the field.
+- **The release gate now runs a real data migration on every OS.** Fresh installs never run migrations, which is exactly why the 3-OS matrix passed the 1.0.1 cut while the field crashed. The publish gate now replays the migration class of record on Ubuntu, macOS, and Windows against each installed cut: the update-time `--migrate` entry import (the exact 1.0.1 crash point), the PDF exercise through pdfjs-dist and `@napi-rs/canvas` from the target's own install tree, and the jobs-engine cutover copying seeded legacy rows into the engine with the ledger's once-only law held on a re-run.
+- **The pack got lean for free:** the payload no longer carries the pdf engine's trees (17 MB, down from 58) — they resolve from your registry install instead.
+- **The update path is unchanged, as always:** `npm install -g porchlight` applies the new release live, runs the data migration, and restarts into the good bytes behind the version gate. No manual repair, no second step.
+
 ## v1.0.1 — 2026-12-20
 
 **The platform-fixed cut. Everything the 1.0 release promised, now proven to work on every OS we ship on.** porchlight@1.0.1 is the same one-install 1.0 family payload — one command, the whole first-party closure inside — re-cut from the platform-fixed build so the media engine actually installs and runs everywhere, with the release route itself now hardened so what the registry serves is provably what was built. 1.0.0 remains published as the mis-cut of released history (versions are immutable); every hub should update onto 1.0.1.

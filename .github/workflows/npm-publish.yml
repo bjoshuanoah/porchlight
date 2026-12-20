@@ -20,7 +20,12 @@ name: npm-publish
 # release-assets class stay retired. The first-party closure resolves from
 # inside the payload on every install; the heavy third-party class
 # (@matter/main, @huggingface/transformers, ffmpeg-static, ffprobe-static,
-# mongodb-memory-server-core) plus the tool-dependency substrate's engine
+# mongodb-memory-server-core) and every dependency of the folded closure that
+# carries platform-specific native binaries (the swept refuse-fold law,
+# PORCH-295: the fold gate screens every folded tree at pack time and refuses
+# any platform-binary carrier, so pdf-parse and its pdfjs-dist →
+# @napi-rs/canvas chain ride the root manifest's plain dependency class and
+# resolve per-OS from the registry) plus the tool-dependency substrate's engine
 # binary (chrome-headless-shell) and model weights resolve from the registry
 # or the sanctioned provisioning egress at install/boot time — they never
 # fold (the standing provision-fetch law, PORCH-067's platform law, and the
@@ -537,6 +542,19 @@ jobs:
           # loudly here — exactly the defect class PORCH-067 closes.
           node scripts/release/media-smoke.mjs
           echo "OK: hub media operation completed on ${{ matrix.os }}."
+      - name: Data-migration release gate — the installed closure runs the hub's data-migration class on this OS (PORCH-295)
+        run: |
+          set -euo pipefail
+          # Fresh installs never run migrations, which is why the 3-OS matrix
+          # passed the 1.0.1 cut while the field crashed: the 1.0.1
+          # update-time data migration on Brian's Mac died loading
+          # pdfjs-dist (@napi-rs/canvas had folded with Linux-only trees into
+          # the payload). The gate now exercises the class explicitly on
+          # every OS: the --migrate entry import, the pdfjs-dist +
+          # @napi-rs/canvas parse exercise, and the jobs-engine-cutover data
+          # migration against a real Mongo — all from the installed cut.
+          node scripts/release/migration-smoke.mjs
+          echo "OK: the migration-class release gate passed on ${{ matrix.os }}."
       - name: Working-browser release gate — the installed closure boots the reader end to end (PORCH-255 ac-5; PORCH-214 ac-12 live defect)
         run: |
           set -euo pipefail
