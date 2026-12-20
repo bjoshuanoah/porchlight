@@ -168,7 +168,11 @@ test("ac-3: owner-fixable classes render their concrete guidance beside the plai
   // The class's resolution path beside it — owner-fixable guidance.
   assert.match(html, /Fixable from your side/);
   assert.match(html, /workspace folder itself/i);
-  assert.match(html, /leave out the old agent.{0,7}s transient caches/i);
+  // PORCH-297: the whole-workspace input rules the copy — no prune
+  // guidance, the owner zips it as it stands and the hub curates.
+  assert.doesNotMatch(html, /leave out the old agent.{0,7}s transient caches/i);
+  assert.match(html, /transient caches and everything else included/i);
+  assert.match(html, /hub cleans up and only imports what.{0,10}s necessary/i);
   // And the retry affordance rides the view.
   assert.match(html, /Choose a workspace zip and retry/);
 });
@@ -183,10 +187,13 @@ test("ac-3: hub-side classes say the repair is the hub's work and never render r
   assert.match(html, /setup, not the zip/);
   assert.match(html, /workspace storage is not configured/);
   assert.match(html, /No re-zip of this workspace changes it/);
-  // No owner re-zip guidance rides a hub-side class.
-  assert.equal(/leave out the old agent.{0,7}s transient caches/i.test(html), false);
-  // The oversized class itself is owner-fixable.
-  assert.equal(failureClassFor("E_MIGRATION_UPLOAD_TOO_LARGE"), "owner-oversize");
+  // No owner re-zip guidance rides a hub-side class (PORCH-297: the
+  // oversized class is the hub's cap state — no slimming advice anywhere).
+  assert.doesNotMatch(html, /leave out the old agent.{0,7}s transient caches/i);
+  assert.doesNotMatch(html, /smaller zip/i);
+  // The oversized class resolves hub-side: the cap is the hub's setting.
+  assert.equal(failureClassFor("E_MIGRATION_UPLOAD_TOO_LARGE"), "hub-cap");
+  assert.equal(failureClassFor("E_MIGRATION_UPLOAD_TOO_LARGE", "This workspace zip is larger than the hub upload limit of 64 MiB — nothing was imported."), "hub-cap");
   assert.equal(failureClassFor("E_MIGRATION_NOT_CONFIGURED"), "hub-setup");
   assert.equal(failureClassFor("E_MIGRATION_FAILED"), "owner-retry");
   assert.equal(failureClassFor("E_MIGRATION_ALREADY_MIGRATED"), "already");

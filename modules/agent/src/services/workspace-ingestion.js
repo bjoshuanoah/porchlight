@@ -23,14 +23,6 @@ function textOf(value) {
   return "";
 }
 
-function parseJson(text, name) {
-  try {
-    return JSON.parse(text);
-  } catch (error) {
-    throw new Error(`The workspace file ${name} is not valid JSON: ${error.message}`);
-  }
-}
-
 function safeId(value, fallback) {
   const clean = String(value ?? "").trim().replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
   return clean || fallback;
@@ -546,6 +538,20 @@ export const FILE_EXCLUSION_CLASSES = Object.freeze({
   format: "not a supported media, document, or agent-authored plain-text/script format",
 });
 
+/**
+ * PORCH-297 (the archive tolerance): the per-file curator reasons of
+ * record. The class counts stay the honest accounting of the row's
+ * detail; every excluded file additionally rides the flagged-item ledger
+ * AS ITSELF — its own owner-zipped path beside its plain-language reason —
+ * so a skip is a legible curation verdict, never a silent count.
+ */
+const FILE_SKIP_REASONS = Object.freeze({
+  dot: "an OS or hidden working file (a dot-file or dot-directory) — not agent material, so it was left out",
+  runtime: "the source runtime's own machinery path (its config, operating ledgers, and run state), not member material, so it was left out",
+  conversion: "profile, skill, memory, persona, or credential material — it converts through the migration's own seams, so it did not land as a loose file",
+  format: "a file type this import does not carry — not agent material the landing needs, so it was left out",
+});
+
 /** Every path segment that is a dot-file or dot-directory is excluded, at any nesting depth. */
 const DOT_SEGMENT = /^\./;
 /**
@@ -648,11 +654,18 @@ export function ingestWorkspaceZip(input, { memberId } = {}) {
   // at the landing, before any write (PORCH-265 ac-3/ac-4).
   const fileMaterial = [];
   const fileExclusions = Object.fromEntries(Object.keys(FILE_EXCLUSION_CLASSES).map((className) => [className, 0]));
+  // PORCH-297 (the archive tolerance): every excluded file rides the
+  // flagged-item ledger itself — its own owner-zipped path beside its
+  // plain-language curator reason (the class counts above stay the row's
+  // honest accounting). A skip is a legible curation verdict, never a
+  // silent number and never import-fatal.
+  const fileSkipFlags = [];
   for (const entry of zipEntries) {
     if (/\.(json|jsonl|ndjson)$/i.test(entry.name)) continue;
     const denial = workspaceAdmissionDenial(entry.name);
     if (denial) {
       fileExclusions[denial.class] += 1;
+      fileSkipFlags.push({ subject: entry.name, reason: FILE_SKIP_REASONS[denial.class] });
       continue;
     }
     fileMaterial.push({
@@ -662,38 +675,78 @@ export function ingestWorkspaceZip(input, { memberId } = {}) {
     });
   }
   if (!files.length) throw new Error("The workspace zip contains no files; nothing was imported.");
-  let parsed = [];
-  try {
-    parsed = files.flatMap((file) => {
-      if (!/\.(json|jsonl|ndjson)$/i.test(file.name)) return [];
-      if (/\.(jsonl|ndjson)$/i.test(file.name)) {
-        return file.text.split(/\r?\n/).filter(Boolean).map((line) => ({ name: file.name, value: parseJson(line, file.name) }));
+  // PORCH-297 (the archive tolerance, the JSON-class rule): an unreadable
+  // record is a skip-and-flag, never an import refusal. A whole-file JSON
+  // record that cannot be read flags with its plain reason; inside a
+  // JSONL-class file the parseable lines land in member-authored order
+  // and each bad line flags individually; a file whose lines all fail
+  // flags whole. Every row is a recorded refusal to read — never an
+  // invented reading (nothing parses out of unreadable content).
+  const parsed = [];
+  const parseFlags = [];
+  for (const file of zipEntries) {
+    if (!/\.(json|jsonl|ndjson)$/i.test(file.name)) continue;
+    if (/\.(jsonl|ndjson)$/i.test(file.name)) {
+      const lines = file.text.split(/\r?\n/);
+      let landed = 0;
+      const failures = [];
+      for (const [index, line] of lines.entries()) {
+        if (!line.trim()) continue;
+        try {
+          parsed.push({ name: file.name, value: JSON.parse(line) });
+          landed += 1;
+        } catch {
+          failures.push(index + 1);
+        }
       }
-      return [{ name: file.name, value: parseJson(file.text, file.name) }];
-    });
-  } catch (error) {
-    // PORCH-258: a record that cannot be read is a rejection like any other
-    // — the checklist still records what the file names evidence about the
-    // detectors (an unreadable record evaluates every path marker, found
-    // from the owner's own zip, and the records-not-read marker stays honest).
-    error.evidence = detectionEvidence(rawFiles, [], layoutRoot);
-    throw error;
+      if (!landed && failures.length) {
+        // A file whose lines all fail flags whole: one recorded refusal to
+        // read, never per-line noise and never an invented reading.
+        parseFlags.push({ subject: file.name, reason: unreadableFileReason(file) });
+      } else {
+        for (const index of failures) {
+          parseFlags.push({ subject: `${file.name} line ${index}`, reason: "an unreadable record line — it was left out rather than read as something else, and its neighbouring lines landed in order" });
+        }
+      }
+    } else {
+      try {
+        parsed.push({ name: file.name, value: JSON.parse(file.text) });
+      } catch {
+        parseFlags.push({ subject: file.name, reason: unreadableFileReason(file) });
+      }
+    }
   }
   // PORCH-258: the detection evidence is computed before any evaluation so
   // a rejection (unattributable structure, no recognizable sessions or
-  // entries, an unreadable record) persists the checklist of record with
-  // the error; a NORMAL import carries no checklist at all.
+  // entries) persists the checklist of record with the error; a NORMAL
+  // import carries no checklist at all. Since PORCH-297 an unreadable
+  // JSON-class record is no longer a rejection class: it skips-and-flags
+  // (above), and the evidence reads only what could be read — the
+  // records-not-read marker stays honest.
   const evidence = detectionEvidence(rawFiles, parsed, layoutRoot);
   try {
-    return buildArtifactFromZip({ memberId, files, parsed, fileMaterial, fileExclusions, rawFiles, layoutRoot });
+    return buildArtifactFromZip({ memberId, files, parsed, fileMaterial, fileExclusions, fileSkipFlags, parseFlags, rawFiles, layoutRoot });
   } catch (error) {
     error.evidence = error.evidence ?? evidence;
     throw error;
   }
 }
 
+/**
+ * PORCH-297: the plain-language refusal of record for a JSON-class file
+ * the reader could not read — a recorded refusal (the honest content
+ * class named), never an invented reading of binary or foreign material.
+ */
+function unreadableFileReason(file) {
+  const head = file.bytes.subarray(0, 256);
+  let control = 0;
+  for (const byte of head) if (byte === 0 || (byte < 9) || (byte > 13 && byte < 32)) control += 1;
+  const contentClass = control > 8 ? "binary material" : "content this reader could not parse";
+  return `the file sits at a JSON-class path but carries ${contentClass} — the hub refuses to read it by guessing, so it was skipped whole with this flag and nothing was invented from it`;
+}
+
 /** The post-parse artifact build of record (the zip bytes never survive it). */
-function buildArtifactFromZip({ memberId, files, parsed, fileMaterial, fileExclusions, rawFiles, layoutRoot }) {
+function buildArtifactFromZip({ memberId, files, parsed, fileMaterial, fileExclusions, fileSkipFlags, parseFlags, rawFiles, layoutRoot }) {
   const runtime = detectRuntime(files, parsed, layoutRoot);
   const source = "nanobot-class";
   // PORCH-249 (the migration composition): the workspace's skill material
@@ -707,6 +760,21 @@ function buildArtifactFromZip({ memberId, files, parsed, fileMaterial, fileExclu
   // head, before any landing write.
   const importantInfo = composeImportantInfoFromWorkspace(files);
   const { jobRows, exclusions: cronExclusions, flags: cronFlags } = composeJobsFromWorkspace(parsed, files);
+  // PORCH-297: the whole-import refusal class the real family archives
+  // carried — an oversized user document refused the artifact at the
+  // schema's 4,000-character brief cap. Under the tolerance law an
+  // oversized document skips-and-flags as a curated file row instead:
+  // the reader never truncates material it did not land (nothing
+  // invented), and the import carries everything else. The cap mirrors
+  // the schema check of record (migration.service.js).
+  const USER_DESCRIPTION_MAX = 4000;
+  const described = userDescriptionOf(rawFiles, parsed);
+  const userDescription = described && described.text.length > USER_DESCRIPTION_MAX
+    ? (fileSkipFlags.push({
+        subject: described.origin ?? "their user document",
+        reason: `their user document runs over the landing's ${USER_DESCRIPTION_MAX}-character brief — it was not carried at all rather than guessed into a shorter version of it, and the rest of their material moved untouched`,
+      }) && null)
+    : (described ?? null);
   const sources = sourceSessions(parsed);
   if (!sources.length) throw new Error(`The ${runtime} workspace contains no recognizable conversation sessions; nothing was imported.`);
   // PORCH-263 (the landed-history composition): EXCLUSION RUNS FIRST.
@@ -799,6 +867,12 @@ function buildArtifactFromZip({ memberId, files, parsed, fileMaterial, fileExclu
     // class — the honest zero rides when nothing was excluded (never
     // silent). Layer 2's per-file verdict rows are the landing's ledger.
     fileExclusions,
+    // PORCH-297: the archive tolerance's per-file rows — every curated-out
+    // file as itself (path + plain reason) beside every unreadable
+    // JSON-class record. Absent keys ride the honest zero (nothing was
+    // skipped, nothing was unreadable; never silence, never invented rows).
+    ...(fileSkipFlags.length ? { fileSkipFlags } : {}),
+    ...(parseFlags.length ? { parseFlags } : {}),
     // PORCH-249 (the migration composition): the detected skill material
     // of record — each row a complete skill header the migration landing
     // converts into the member's ACTIVE library records; unparseable
@@ -810,8 +884,9 @@ function buildArtifactFromZip({ memberId, files, parsed, fileMaterial, fileExclu
     // source runtime's user.md document (and its persona-of-the-user
     // equivalents) mapped into the member's starting description at the
     // landing. Absent → the key never rides (unattributable material
-    // blocks nothing).
-    ...(userDescriptionOf(rawFiles, parsed) ? { userDescription: userDescriptionOf(rawFiles, parsed) } : {}),
+    // blocks nothing). PORCH-297: a document over the landing's brief
+    // cap skips-and-flags (below) instead of refusing the whole import.
+    ...(userDescription ? { userDescription } : {}),
     // PORCH-267 (the memory→important-info conversion): the memory
     // material's entries converted at the ingestion head — the MEMORY.md
     // class and per-runtime equivalents parsed structurally with the

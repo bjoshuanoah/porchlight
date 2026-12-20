@@ -13,12 +13,12 @@ export const MIGRATION_RESOLUTION = {
   "owner-zip": {
     ownerFixable: true,
     heading: "Fixable from your side.",
-    body: "Zip the member's workspace folder itself, or zip everything inside it — both layouts are accepted, and the zip is used once and never kept. Leave out the old agent's transient caches and anything that is not agent material: the agent's persona, memory, conversations, and skills are what move. What the hub actually looked for is listed with the refusal.",
+    body: "Zip the member's workspace folder itself, or zip everything inside it — both layouts are accepted, and the zip is used once and never kept. Zip it as it stands, transient caches and everything else included: the hub cleans up and only imports what's necessary, then deletes the zip. What the hub actually looked for is listed with the refusal.",
   },
-  "owner-oversize": {
-    ownerFixable: true,
-    heading: "Fixable from your side — the zip is over the hub's upload limit.",
-    body: "Leave out the old agent's transient caches and anything that is not agent material: the agent's persona, memory, conversations, and skills are what need to ride. Zip again smaller and retry. Nothing was imported.",
+  "hub-cap": {
+    ownerFixable: false,
+    heading: "This one is the hub's upload limit, not the zip.",
+    body: "The whole workspace zips as it stands — transient caches, media, anything present: the hub cleans up and only imports what's necessary. Nothing was imported because the zip ran over the hub's upload limit named above; that limit is a hub-side setting, so the fix lives on the hub's side, then you retry.",
   },
   "owner-retry": {
     ownerFixable: true,
@@ -49,7 +49,7 @@ export const MIGRATION_RESOLUTION = {
 
 export function failureClassFor(code, reason = "") {
   const text = String(reason ?? "");
-  if (code === "E_MIGRATION_UPLOAD_TOO_LARGE" || /upload limit/i.test(text)) return "owner-oversize";
+  if (code === "E_MIGRATION_UPLOAD_TOO_LARGE" || /upload limit/i.test(text)) return "hub-cap";
   if (code === "E_MIGRATION_NOT_CONFIGURED" || /not configured|workspace storage|setup reason/i.test(text)) return "hub-setup";
   if (code === "E_MIGRATION_ALREADY_MIGRATED" || /already migrated/i.test(text)) return "already";
   if (code === "E_HUB_UNREACHABLE") return "connection";

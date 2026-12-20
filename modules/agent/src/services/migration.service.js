@@ -56,7 +56,7 @@ export const MIGRATION_FORMAT = "porchlight-agent-migration/1";
 /** Source runtimes accepted by the owner workspace ingestion head. */
 export const MIGRATION_SOURCES = ["nanobot-class", "nanobot", "hermes", "openclaw"];
 
-const ARTIFACT_KEYS = new Set(["format", "source", "sourceRuntime", "memberId", "exportId", "exportedAt", "config", "memory", "sessions", "topics", "files", "userDescription", "skills", "skillFlags", "excluded", "sessionFlags", "fileExclusions", "importantInfo", "cronJobs", "cronExclusions", "cronFlags"]);
+const ARTIFACT_KEYS = new Set(["format", "source", "sourceRuntime", "memberId", "exportId", "exportedAt", "config", "memory", "sessions", "topics", "files", "userDescription", "skills", "skillFlags", "excluded", "sessionFlags", "fileExclusions", "fileSkipFlags", "parseFlags", "importantInfo", "cronJobs", "cronExclusions", "cronFlags"]);
 /** PORCH-267: the important-info entry row and the cron job row + exclusion/flag keys of record. */
 const IMPORTANT_INFO_KEYS = new Set(["label", "value"]);
 const CRON_JOB_KEYS = new Set(["title", "instructions", "spec", "tz", "kind"]);
@@ -74,6 +74,10 @@ const EXCLUDED_KEYS = new Set(MACHINERY_CLASSES);
 const SESSION_FLAG_KEYS = new Set(["subject", "reason"]);
 /** PORCH-265: the deterministic landing-scope exclusion class keys (the workspace arm's filter). */
 const FILE_EXCLUSION_KEYS = new Set(Object.keys(FILE_EXCLUSION_CLASSES));
+/** PORCH-297: the archive tolerance's per-file curator/unreadable rows — {subject, reason}, bounded. */
+const FILE_SKIP_FLAG_KEYS = new Set(["subject", "reason"]);
+const PARSE_FLAG_KEYS = new Set(["subject", "reason"]);
+const CURATION_ROW_LIMIT = 5000;
 /** The machinery-classification pass's bounded batch shape (per inference call). */
 const MACHINERY_BATCH = 4;
 /** PORCH-276: the topic-name screen of record (the consolidation-prompt class beside the shared machinery-vocabulary class). */
@@ -368,6 +372,40 @@ export function validateExport(doc) {
     }
   }
 
+  // PORCH-297 (the archive tolerance): the per-file rows of record —
+  // every curated-out file (OS/hidden junk, runtime machinery paths,
+  // conversion-class material, uncarried formats) and every unreadable
+  // JSON-class record as {subject, reason}, validated like the
+  // sessionFlags law (absent → the honest zero; never invented rows).
+  const fileSkipFlags = (doc.fileSkipFlags ?? []).map((flag, i) => {
+    if (!flag || typeof flag !== "object" || Array.isArray(flag)) {
+      return fail("E_MIGRATION_REJECTED", `fileSkipFlags[${i}] must be an object {subject, reason}.`);
+    }
+    const bad = Object.keys(flag).filter((k) => !FILE_SKIP_FLAG_KEYS.has(k));
+    if (bad.length) return fail("E_MIGRATION_REJECTED", `Unknown field(s) in fileSkipFlags[${i}]: ${plainKeys(bad)}.`);
+    if (typeof flag.subject !== "string" || !flag.subject.trim() || typeof flag.reason !== "string" || !flag.reason.trim()) {
+      return fail("E_MIGRATION_REJECTED", `fileSkipFlags[${i}] must name the skipped file (the owner's own zip path) and the plain-language reason it was left out.`);
+    }
+    return { subject: flag.subject.trim(), reason: flag.reason.trim() };
+  });
+  if (fileSkipFlags.length > CURATION_ROW_LIMIT) {
+    return fail("E_MIGRATION_REJECTED", `The export's per-file skip ledger exceeds ${CURATION_ROW_LIMIT} rows — the workspace carries too much curated-out material to name one by one.`);
+  }
+  const parseFlags = (doc.parseFlags ?? []).map((flag, i) => {
+    if (!flag || typeof flag !== "object" || Array.isArray(flag)) {
+      return fail("E_MIGRATION_REJECTED", `parseFlags[${i}] must be an object {subject, reason}.`);
+    }
+    const bad = Object.keys(flag).filter((k) => !PARSE_FLAG_KEYS.has(k));
+    if (bad.length) return fail("E_MIGRATION_REJECTED", `Unknown field(s) in parseFlags[${i}]: ${plainKeys(bad)}.`);
+    if (typeof flag.subject !== "string" || !flag.subject.trim() || typeof flag.reason !== "string" || !flag.reason.trim()) {
+      return fail("E_MIGRATION_REJECTED", `parseFlags[${i}] must name the unreadable record and the plain-language reason nothing was read from it.`);
+    }
+    return { subject: flag.subject.trim(), reason: flag.reason.trim() };
+  });
+  if (parseFlags.length > CURATION_ROW_LIMIT) {
+    return fail("E_MIGRATION_REJECTED", `The export's unreadable-record ledger exceeds ${CURATION_ROW_LIMIT} rows — the workspace carries too much unreadable material to name one by one.`);
+  }
+
   // PORCH-199 (pair 9): the user-description material of record — optional;
   // validated when present (one plain-language document, the source
   // runtime's user.md material). Absent → nothing lands, nothing blocks.
@@ -459,7 +497,7 @@ export function validateExport(doc) {
     return { subject: flag.subject.trim(), reason: flag.reason.trim() };
   });
 
-  return { memberId: doc.memberId, exportId: doc.exportId, source: doc.source, sourceRuntime: doc.sourceRuntime ?? null, exportedAt: doc.exportedAt, soul, keyset, entries, sessions, hasSessions: Array.isArray(doc.sessions), topics, files: doc.files ?? [], skills, skillFlags, excluded, sessionFlags, fileExclusions, importantInfo, cronJobs, cronExclusions, cronFlags, userDescription: userDescription ?? (doc.userDescription === undefined ? undefined : null) };
+  return { memberId: doc.memberId, exportId: doc.exportId, source: doc.source, sourceRuntime: doc.sourceRuntime ?? null, exportedAt: doc.exportedAt, soul, keyset, entries, sessions, hasSessions: Array.isArray(doc.sessions), topics, files: doc.files ?? [], skills, skillFlags, excluded, sessionFlags, fileExclusions, fileSkipFlags, parseFlags, importantInfo, cronJobs, cronExclusions, cronFlags, userDescription: userDescription ?? (doc.userDescription === undefined ? undefined : null) };
 }
 
 /**
@@ -1262,6 +1300,15 @@ export class MigrationService {
     // never hub fix work.
     const ledger = [
       ...(shape.sessionFlags ?? []).map((flag) => ({ subject: flag.subject, reason: flag.reason, disposition: "by-design" })),
+      // PORCH-297: the archive tolerance's curator rows — every file the
+      // ingestion curated out rides as itself (the owner's own zip path
+      // beside its plain reason, by-design: the hub-is-the-curator
+      // ruling), and every unreadable JSON-class record rides its own
+      // unreadable disposition (a recorded refusal to read, never an
+      // invented reading — and never a hub-fix claim: no re-zip advice
+      // and no hub work, the file is the source's own content).
+      ...(shape.fileSkipFlags ?? []).map((row) => ({ subject: row.subject, reason: row.reason, disposition: "by-design", kind: "file" })),
+      ...(shape.parseFlags ?? []).map((row) => ({ subject: row.subject, reason: row.reason, disposition: "unreadable" })),
       // PORCH-267: the crons conversions' ledger rows — the dream-class
       // and machinery exclusions ride BY-DESIGN (the owner's rulings of
       // record), the never-guessed schedule shapes ride their own class
@@ -1333,6 +1380,10 @@ export class MigrationService {
         files: {
           landed: workspaceLanded.length,
           excluded: { ...shape.fileExclusions },
+          // PORCH-297: the per-file tolerance accounting beside the class
+          // counts — unreadable JSON-class records (the parseFlags rows
+          // ride the flags ledger verbatim; never silent).
+          unreadable: (shape.parseFlags ?? []).length,
           machineryInference: machineryRows.length,
           uncertain: uncertainRows.length,
         },

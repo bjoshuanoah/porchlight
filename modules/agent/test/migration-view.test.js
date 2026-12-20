@@ -182,20 +182,26 @@ test("ac-4: an unattributable rejection persists the per-detector marker checkli
     // The owner-zipped file names (member-privacy class: their own contents).
     assert.ok(failedRow.detail.rejection.checklist.some((entry) => entry.markers.some((marker) => marker.found && marker.path.includes("pepper/"))));
 
-    // A zip whose record JSON is malformed: rejection records the checklist too.
+    // PORCH-297: a zip whose record JSON is malformed no longer refuses
+    // the import — the unreadable record skips-and-flags (the pinned
+    // regression: the pre-fix reader refused this whole import with a
+    // JSON-parse error), and the parseable material beside it still lands.
     const broken = new AdmZip();
     broken.addFile("openclaw/runtime.json", Buffer.from("{ not json"));
     broken.addFile("openclaw/sessions.json", Buffer.from(JSON.stringify({ sessions: [{ id: "main", messages: [{ role: "user", content: "hi" }] }] })));
-    const rejectedJson = await call(port, token, `/roster/${encodeURIComponent(ALICE)}/migrate`, {
+    const tolerant = await call(port, token, `/roster/${encodeURIComponent(ALICE)}/migrate`, {
       method: "POST",
       headers: { "content-type": "application/zip", "x-workspace-file-name": "broken.zip" },
       body: broken.toBuffer(),
     });
-    assert.equal(rejectedJson.status, 400);
+    assert.equal(tolerant.status, 200, "an unreadable record never refuses the import");
     const after = await call(port, token, `/roster/${encodeURIComponent(ALICE)}/migrations/all`);
-    const brokenRow = after.body.rows.find((row) => row.state === "failed" && /valid JSON/.test(row.reason));
-    assert.ok(brokenRow, "the malformed-record rejection rides its own failed row");
-    assert.ok(brokenRow.detail.rejection.checklist.some((entry) => entry.runtime === "openclaw" && entry.markers.some((marker) => marker.found)), "the checklist persists on the malformed-record rejection");
+    const landedBroken = after.body.rows.find((row) => row.state === "imported" && row.exportId !== failedRow.exportId);
+    assert.ok(landedBroken, "the beside-broken-record material still lands");
+    const unreadable = (landedBroken.detail.flags ?? []).find((flag) => flag.disposition === "unreadable");
+    assert.ok(unreadable, "the unreadable record rides the flagged-item ledger");
+    assert.match(unreadable.reason, /binary material|content this reader could not parse/);
+    assert.ok(!landedBroken.detail.rejection, "a completed import persists no checklist");
   } finally {
     server.close();
   }
