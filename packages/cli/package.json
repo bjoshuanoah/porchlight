@@ -1,6 +1,6 @@
 {
   "name": "porchlight",
-  "version": "0.5.3",
+  "version": "1.0.0",
   "description": "Porchlight CLI — the npm global install surface and the hub's one-command bring-up: setup, daemon supervision, tunnel, remote bootstrap.",
   "license": "MIT",
   "author": "Brian Noah",
@@ -16,16 +16,9 @@
     "src",
     "CHANGELOG.md"
   ],
-  "bundleDependencies": [
-    "@porchlight/server",
-    "@porchlight/shared",
-    "mongodb",
-    "redis",
-    "mongodb-memory-server"
-  ],
   "dependencies": {
-    "@porchlight/server": "0.5.3",
-    "@porchlight/shared": "0.5.3",
+    "@porchlight/server": "1.0.0",
+    "@porchlight/shared": "1.0.0",
     "mongodb": "^6.10.0",
     "redis": "^4.7.0",
     "mongodb-memory-server": "^11.3.0"
