@@ -69,11 +69,11 @@ test("ac-2: a newer release is applied through the shared path and completion is
   assert.equal(h.calls.apply, 1);
   assert.equal(h.calls.wait, 1);
   assert.deepEqual(h.calls.lines, [
-    "current release: v1.2.3\n",
+    "running release: v1.2.3 (the hub's processes)\n",
     "latest release:  v2.0.0 (npm registry)\n",
     "applying the update through the hub's update service...\n",
-    "update installed — the hub is restarting (v1.2.3 → v2.0.0)...\n",
-    "porchlight updated: v1.2.3 → v2.0.0 — the hub is serving again at http://127.0.0.1:8710\n",
+    "update applied — the installed disk reads v2.0.0; the hub is restarting (v1.2.3 → v2.0.0)...\n",
+    "porchlight updated: v1.2.3 → v2.0.0 — the hub serves v2.0.0 again at http://127.0.0.1:8710\n",
   ]);
   assert.equal(process.exitCode ?? 0, 0);
 });
@@ -101,11 +101,11 @@ test("porch-111 ac-3: the CLI prints the pending release's notes before any appl
     `release notes for v2.0.0 (from the GitHub release):\n`,
     "\n",
     `What v2.0.0 changes\n\n• Formatted release notes — markdown (https://example.com) and code.\n• second bullet\n\n`,
-    "current release: v1.2.3\n",
+    "running release: v1.2.3 (the hub's processes)\n",
     "latest release:  v2.0.0 (npm registry)\n",
     "applying the update through the hub's update service...\n",
-    "update installed — the hub is restarting (v1.2.3 → v2.0.0)...\n",
-    "porchlight updated: v1.2.3 → v2.0.0 — the hub is serving again at http://127.0.0.1:8710\n",
+    "update applied — the installed disk reads v2.0.0; the hub is restarting (v1.2.3 → v2.0.0)...\n",
+    "porchlight updated: v1.2.3 → v2.0.0 — the hub serves v2.0.0 again at http://127.0.0.1:8710\n",
   ]);
   assert.equal(h.calls.apply, 1);
   assert.equal(process.exitCode ?? 0, 0);
@@ -144,7 +144,7 @@ test("ac-2: the CLI reports the running version and an unreachable registry in p
   });
   await import("../src/update.mjs").then(({ run }) => run({ home: dir }, h.impl));
   assert.equal(h.calls.apply, 0);
-  assert.match(h.calls.lines.join(""), /current release: v1\.2\.3/);
+  assert.match(h.calls.lines.join(""), /running release: v1\.2\.3/);
   assert.match(h.calls.lines.join(""), /npm registry could not be reached/);
   assert.equal(process.exitCode, 1);
 });
@@ -156,14 +156,15 @@ test("ac-3: a failed apply reports the hub's plain-language state — nothing is
     statusBody: { release: { current: "1.2.3", latest: "2.0.0", updateAvailable: true } },
     applyBody: {
       status: "failed",
-      error: "the update to v2.0.0 could not be installed (npm EACCES). npm leaves the previous release in place on a failed install — the hub keeps serving v1.2.3 and was not restarted.",
+      error: "the update to v2.0.0 could not be installed (npm EACCES). npm leaves the previous release in place on a failed install — the installed tree reads v1.2.3 — the hub was NOT restarted and keeps serving v1.2.3.",
       release: { current: "1.2.3" },
+      installed: "1.2.3",
     },
   });
   await import("../src/update.mjs").then(({ run }) => run({ home: dir }, h.impl));
   assert.equal(h.calls.wait, 0);
   assert.match(h.calls.lines.join(""), /could not be installed \(npm EACCES\)/);
-  assert.match(h.calls.lines.join(""), /hub keeps serving v1\.2\.3/);
+  assert.match(h.calls.lines.join(""), /the hub was NOT restarted and keeps serving v1\.2\.3/);
   assert.equal(process.exitCode, 1);
 });
 
@@ -203,5 +204,106 @@ test("the command refuses without any credential and points at the console", asy
   assert.equal(h.calls.apply, 0);
   assert.match(h.calls.lines.join(""), /the hub refused this command/);
   assert.match(h.calls.lines.join(""), /owner console instead/);
+  assert.equal(process.exitCode, 1);
+});
+
+// PORCH-296 (ac-1/ac-3: the prod divergence and the 1.0.1 second face as the
+// regressions of record, plus the migration outcome and the divergence read).
+test("porch-296: a completed exit-0 update states its true reach — disk converged, hub rotated, migration outcome", async (t) => {
+  t.after(() => { process.exitCode = undefined; });
+  const dir = await tempHome(t);
+  const h = harness({
+    statusBody: { release: { current: "1.2.3", latest: "2.0.0", updateAvailable: true } },
+    applyBody: { status: "applied", release: { from: "1.2.3", to: "2.0.0" }, migration: 2 },
+  });
+  await import("../src/update.mjs").then(({ run }) => run({ home: dir }, h.impl));
+  const joined = h.calls.lines.join("");
+  // The old shape (silent converge, unreadable display) fails these: exit 0
+  // must state the disk's converged version, the hub's rotation, and the
+  // migration's outcome — readable without npm logs or process internals.
+  assert.match(joined, /update applied — the installed disk reads v2\.0\.0/);
+  assert.match(joined, /data migration: complete \(2 step\(s\) applied\)/);
+  assert.match(joined, /the hub serves v2\.0\.0 again/);
+  assert.equal(process.exitCode ?? 0, 0);
+});
+
+test("porch-296: an exit-1 apply at the data-migration step names both facts — the disk converged, the hub was not touched", async (t) => {
+  t.after(() => { process.exitCode = undefined; });
+  const dir = await tempHome(t);
+  const h = harness({
+    statusBody: { release: { current: "0.5.3", latest: "1.0.1", updateAvailable: true } },
+    applyBody: {
+      status: "failed",
+      error:
+        "the update to v1.0.1 installed — the disk converged to v1.0.1 — but its data migration could not complete " +
+        "(the canvas render crashed). The hub's running processes were NOT touched: the hub keeps serving v0.5.3. " +
+        "The completed steps are recorded once-only in the hub's migration ledger, and the set resumes exactly at " +
+        "the incomplete step on the next boot.",
+      release: { current: "0.5.3" },
+      installed: "1.0.1",
+    },
+  });
+  await import("../src/update.mjs").then(({ run }) => run({ home: dir }, h.impl));
+  const joined = h.calls.lines.join("");
+  assert.match(joined, /the disk converged to v1\.0\.1/);
+  assert.match(joined, /running processes were NOT touched/);
+  assert.match(joined, /data migration could not complete/);
+  assert.match(joined, /keeps serving v0\.5\.3/);
+  assert.equal(h.calls.wait, 0);
+  assert.equal(process.exitCode, 1);
+});
+
+test("porch-296: the CLI names the running-versus-installed divergence before the apply rides the hub", async (t) => {
+  t.after(() => { process.exitCode = undefined; });
+  const dir = await tempHome(t);
+  const h = harness({
+    statusBody: {
+      release: { current: "0.5.3", latest: "1.0.1", updateAvailable: true, installed: "1.0.1", diverged: true },
+    },
+    applyBody: { status: "applied", release: { from: "0.5.3", to: "1.0.1" } },
+  });
+  await import("../src/update.mjs").then(({ run }) => run({ home: dir }, h.impl));
+  const joined = h.calls.lines.join("");
+  assert.match(joined, /running release: v0\.5\.3 \(the hub's processes\)/);
+  assert.match(joined, /installed on disk: v1\.0\.1/);
+  assert.match(joined, /ahead of the running hub/);
+  assert.equal(h.calls.apply, 1);
+  assert.equal(process.exitCode ?? 0, 0);
+});
+
+test("porch-296: an already-latest hub still names the divergence — the plain-npm surface is never a silent state", async (t) => {
+  t.after(() => { process.exitCode = undefined; });
+  const dir = await tempHome(t);
+  const h = harness({
+    statusBody: {
+      release: { current: "0.5.3", latest: "1.0.1", updateAvailable: true, installed: "1.0.1", diverged: true },
+    },
+  });
+  // Force the already-latest arm: the registry reports 1.0.1, the RUNNING
+  // process is new-er — the divergence line alone carries the plain-npm fact.
+  h.impl.fetchStatus = async () => ({
+    status: 200,
+    body: { release: { current: "2.0.0", latest: "2.0.0", updateAvailable: false, installed: "1.9.0", diverged: true } },
+  });
+  await import("../src/update.mjs").then(({ run }) => run({ home: dir }, h.impl));
+  const joined = h.calls.lines.join("");
+  assert.match(joined, /hub's running processes serve v2\.0\.0/);
+  assert.match(joined, /the installed tree on disk reads v1\.9\.0/);
+  assert.equal(h.calls.apply, 0);
+  assert.equal(process.exitCode ?? 0, 0);
+});
+
+test("porch-296: the CLI verifies the hub came back serving the TARGET version — a mismatch is named, not claimed", async (t) => {
+  t.after(() => { process.exitCode = undefined; });
+  const dir = await tempHome(t);
+  const h = harness({
+    statusBody: { release: { current: "1.2.3", latest: "2.0.0", updateAvailable: true } },
+    applyBody: { status: "applied", release: { from: "1.2.3", to: "2.0.0" } },
+  });
+  h.impl.waitForHub = async () => ({ served: "1.2.3" });
+  await import("../src/update.mjs").then(({ run }) => run({ home: dir }, h.impl));
+  const joined = h.calls.lines.join("");
+  assert.match(joined, /came back healthy serving v1\.2\.3, not the target v2\.0\.0/);
+  assert.match(joined, /restart the hub to converge it/);
   assert.equal(process.exitCode, 1);
 });

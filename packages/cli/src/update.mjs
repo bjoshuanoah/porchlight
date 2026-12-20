@@ -72,12 +72,20 @@ export async function run(args = {}, impl = {}) {
 
   const release = check?.release ?? {};
   if (release.latest == null) {
-    write(`current release: v${release.current ?? "unknown"}\n`);
+    write(`running release: v${release.current ?? "unknown"} (the hub's processes)\n`);
+    if (release.diverged) {
+      write(`installed on disk: v${release.installed} — the running hub picks it up at its next restart\n`);
+    }
     fail([release.note ?? "the npm registry could not be reached — nothing was checked further"]);
     return;
   }
   if (!release.updateAvailable) {
-    write(`porchlight v${release.current} is the latest release — nothing to do.\n`);
+    write(
+      `porchlight v${release.current} is the latest release — nothing to do.\n` +
+        (release.diverged
+          ? `The hub's running processes serve v${release.current}; the installed tree on disk reads v${release.installed} — a hub restart applies it.\n`
+          : ""),
+    );
     return;
   }
 
@@ -105,7 +113,13 @@ export async function run(args = {}, impl = {}) {
     }
   }
 
-  write(`current release: v${release.current}\n`);
+  write(`running release: v${release.current} (the hub's processes)\n`);
+  if (release.diverged) {
+    write(
+      `installed on disk: v${release.installed} — the installed tree is ahead of the running hub ` +
+        "(this run's restart converges it)\n",
+    );
+  }
   write(`latest release:  v${release.latest} (npm registry)\n`);
   write("applying the update through the hub's update service...\n");
 
@@ -139,7 +153,10 @@ export async function run(args = {}, impl = {}) {
 
   const from = applied?.release?.from ?? release.current;
   const to = applied?.release?.to ?? release.latest;
-  write(`update installed — the hub is restarting (v${from} → v${to})...\n`);
+  write(`update applied — the installed disk reads v${to}; the hub is restarting (v${from} → v${to})...\n`);
+  if (applied?.migration != null) {
+    write(`data migration: complete (${applied.migration} step(s) applied)\n`);
+  }
 
   const cameBack = await (impl.waitForHub ??
     ((deadline) => waitUntilHealthy(config, deadline, delay)))(waitMs);
@@ -151,14 +168,24 @@ export async function run(args = {}, impl = {}) {
     ]);
     return;
   }
-  write(`porchlight updated: v${from} → v${to} — the hub is serving again at ${hubUrl(config)}\n`);
+  if (cameBack.served && cameBack.served !== to) {
+    fail([
+      `the hub came back healthy serving v${cameBack.served}, not the target v${to} — ` +
+        "the disk reads v" + to + ", so run `porchlight status` and restart the hub to converge it.",
+    ]);
+    return;
+  }
+  write(`porchlight updated: v${from} → v${to} — the hub serves v${to} again at ${hubUrl(config)}\n`);
 }
 
 /**
  * Poll the hub's health surface (no credentials, no tunnel dependency beyond
- * the CLI's own base resolution) until the restarted release answers. The
- * supervisor's readiness deadline is 90s; the wait is the apply-side mirror
- * of that budget, ending in a plain-language report either way.
+ * the CLI's own base resolution) until the restarted release answers, and
+ * return the release version the recovered hub names (PORCH-296: the served
+ * fact the CLI verifies against the target) — null when nothing came back or
+ * the hub predates the release field. The supervisor's readiness deadline is
+ * 90s; the wait is the apply-side mirror of that budget, ending in a
+ * plain-language report either way.
  */
 async function waitUntilHealthy(config, deadlineMs, delay) {
   const startedAt = Date.now();
@@ -166,10 +193,10 @@ async function waitUntilHealthy(config, deadlineMs, delay) {
     await delay(2000);
     try {
       const response = await hubJson(config, HEALTH_PATH);
-      if (response.status === 200) return true;
+      if (response.status === 200) return { served: response.body?.release ?? null };
     } catch {
       // still restarting
     }
-    if (Date.now() - startedAt >= deadlineMs) return false;
+    if (Date.now() - startedAt >= deadlineMs) return null;
   }
 }

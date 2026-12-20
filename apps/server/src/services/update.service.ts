@@ -52,6 +52,19 @@ export interface UpdateReleaseStatus {
   current: string | null;
   latest: string | null;
   updateAvailable: boolean;
+  /**
+   * The installed-on-disk release version, read fresh per call (PORCH-296
+   * ac-2). Null when the disk reader is unwired or the file is unreadable.
+   */
+  installed?: string | null;
+  /**
+   * True when the installed tree does not match the running process's
+   * release (the prod divergence class: npm converged the disk, the hub
+   * process still runs the older release in memory). The surfaces render
+   * both versions; the display never presents the running version as the
+   * state of the install.
+   */
+  diverged?: boolean;
   /** Plain-language note when the registry could not be reached. */
   note?: string;
   /**
@@ -82,8 +95,19 @@ export interface NotesResolvers {
 
 export type ApplyResult =
   | { status: "latest"; release: { current: string | null; latest: string | null } }
-  | { status: "applied"; release: { from: string | null; to: string } }
-  | { status: "failed"; error: string; release: { current: string | null } };
+  | {
+      status: "applied";
+      release: { from: string | null; to: string };
+      /** Data-migration outcome (PORCH-156/296): steps applied before the restart was scheduled. Null when no migrator is wired. */
+      migration?: number | null;
+    }
+  | {
+      status: "failed";
+      error: string;
+      release: { current: string | null };
+      /** The installed-on-disk release version at failure time (PORCH-296 ac-1): the converged/not-converged disk fact. */
+      installed?: string | null;
+    };
 
 /**
  * The update-time data-migration phase (PORCH-156). The freshly installed
@@ -122,6 +146,13 @@ export interface UpdateDeps {
   opsTokenFile: string | null;
   /** Graceful self-restart after a successful apply (server shutdown). */
   restart: () => void;
+  /**
+   * The installed-on-disk release version, read fresh per call (PORCH-296).
+   * The version gate reads this before scheduling the restart: the disk must
+   * read the named target version. Null/omitted leaves the restart ungated
+   * (dependency-less and test use); the production router always wires it.
+   */
+  diskVersion?: (() => string | null) | null;
   /**
    * The update-time data-migration phase (PORCH-156). Optional for
    * dependency-less use; when present the apply runs the pending migration
@@ -210,6 +241,26 @@ function execText(command: string, args: string[], timeout: number): Promise<str
       resolve(stdout);
     });
   });
+}
+
+/**
+ * The installed-on-disk release version, read FRESH on every call (PORCH-296
+ * ac-2/ac-4). The running process's version is static for its life (npm swaps
+ * the package between restarts), so a fresh re-read of the same server package
+ * file is the disk's current state: when it differs from the running version,
+ * the installed tree has converged while the hub process still runs the older
+ * release in memory (the prod class: disk 1.0.x, memory pre-1.0). Null when
+ * the package file is unreadable — never a synthesized version.
+ */
+export function readInstalledVersion(): string | null {
+  try {
+    const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as {
+      version?: string;
+    };
+    return pkg.version ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -422,6 +473,7 @@ export class UpdateService {
   readonly restartDelayMs: number;
   readonly migrate: UpdateMigrator | null;
   readonly log: ((line: string) => void) | null;
+  readonly diskVersion: (() => string | null) | null;
   #opsToken: string | null = null;
   #applying: Promise<ApplyResult> | null = null;
 
@@ -434,6 +486,7 @@ export class UpdateService {
     this.restart = deps.restart;
     this.restartDelayMs = deps.restartDelayMs ?? 250;
     this.migrate = deps.migrate ?? null;
+    this.diskVersion = deps.diskVersion ?? null;
     this.log = deps.log ?? null;
     if (this.opsTokenFile) this.#ensureOpsToken();
   }
@@ -461,10 +514,14 @@ export class UpdateService {
     }
     const updateAvailable = Boolean(latest && this.version && isNewerVersion(latest, this.version));
     const notes = updateAvailable && latest ? await this.#resolveNotes(latest) : undefined;
+    const installed = this.diskVersion ? this.diskVersion() : null;
+    const diverged = Boolean(installed && this.version && installed !== this.version);
     return {
       current: this.version,
       latest,
       updateAvailable,
+      installed,
+      diverged,
       ...(note ? { note } : {}),
       ...(notes ? { notes } : {}),
     };
@@ -543,9 +600,10 @@ export class UpdateService {
         status: "failed",
         error:
           `the update to v${latest} could not be installed (${(error as Error).message}). ` +
-          `npm leaves the previous release in place on a failed install — the hub keeps serving ` +
-          `v${current} and was not restarted.`,
+          `npm leaves the previous release in place on a failed install — the installed tree reads ` +
+          `v${(this.diskVersion?.() ?? "unknown")} — the hub was NOT restarted and keeps serving v${current}.`,
         release: { current },
+        installed: this.diskVersion ? this.diskVersion() : null,
       };
     }
     // PORCH-156: the update-time data migration. The freshly installed
@@ -554,19 +612,46 @@ export class UpdateService {
     // release keeps serving if the set cannot complete, and the set's
     // completed steps are recorded once-only in the hub's migration ledger
     // for the resume on the next boot.
+    let migrationSteps: number | null = null;
     if (this.migrate) {
       try {
         const migration = await this.migrate.run({ version: latest });
+        migrationSteps = migration.applied;
         for (const line of migration.lines) this.log?.(line);
         this.log?.(`update v${current} → v${latest}: data migration complete (${migration.applied} step(s) applied)`);
       } catch (error) {
+        const installed = this.diskVersion ? this.diskVersion() : null;
         return {
           status: "failed",
           error:
-            `the update to v${latest} installed, but its data migration could not complete (${(error as Error).message}). ` +
-            `The hub was NOT restarted and keeps serving v${current}: the completed steps are recorded once-only in the ` +
+            `the update to v${latest} installed — the disk converged to v${installed ?? "unknown"} — but its ` +
+            `data migration could not complete (${(error as Error).message}). The hub's running processes were ` +
+            `NOT touched: the hub keeps serving v${current}. The completed steps are recorded once-only in the ` +
             `hub's migration ledger, and the set resumes exactly at the incomplete step on the next boot.`,
           release: { current },
+          installed,
+        };
+      }
+    }
+    // The version gate (PORCH-296 ac-4, Branch A ruling: update converges the
+    // hub end to end). The restart is scheduled ONLY behind a disk that reads
+    // the named target version — an exit-0 apply never converges the disk
+    // silently or leaves the hub serving a version the disk does not carry,
+    // and a disk that does not read the target is never restarted. An
+    // unwired reader (tests and dependency-less use pass diskVersion: null)
+    // leaves the restart ungated; the production router always wires it.
+    if (this.diskVersion) {
+      const onDisk = this.diskVersion();
+      if (onDisk !== latest) {
+        return {
+          status: "failed",
+          error:
+            `the update to v${latest} was applied to npm, but the installed tree ` +
+            `${onDisk ? `reads v${onDisk}, not v${latest}` : "could not be read"} — the hub was NOT restarted ` +
+            `and keeps serving v${current}. A hub restart applies only an installed tree that reads the ` +
+            `named target version; verify the install before restarting.`,
+          release: { current },
+          installed: onDisk,
         };
       }
     }
@@ -579,7 +664,11 @@ export class UpdateService {
       this.log?.(`update v${current} → v${latest} installed — restarting the hub (supervisor respawn)`);
       this.restart();
     }, this.restartDelayMs);
-    return { status: "applied", release: { from: current, to: latest } };
+    return {
+      status: "applied",
+      release: { from: current, to: latest },
+      migration: migrationSteps,
+    };
   }
 
   /**

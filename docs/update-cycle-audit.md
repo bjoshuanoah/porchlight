@@ -114,18 +114,36 @@ shortcut:
   served from the hub origin, size-capped (~10 KB, oversized bodies truncated
   under the cap), and never gate or alter the apply path — notes unavailable
   still applies cleanly.
-- **Failed apply keeps the prior release serving.** A registry failure or an
-  install failure exits before the restart is ever scheduled; the hub never
-  leaves its request loop, and every failure names its state in plain
-  language — on the console (`502` with the service's message) and in the CLI
-  output (exit 1).
-- **The restart rides the install-time supervision.** On success the hub
-  performs its own graceful shutdown after the HTTP response flushes
-  (`index.ts` late-binds the same `shutdown` SIGTERM uses); the supervisor
-  respawns the freshly installed release on the same address (1s ready-reset
-  backoff). A new release that cannot reach readiness resolves into the named
-  crash-loop fallback (PORCH-016 ac-5) — the supervisor's plain-language
-  state with the recovery line, never a silent unreachable hub.
+- **Failed apply keeps the prior release serving.** A registry failure, an
+  install failure, a failed data migration, or a version-gate refusal exits
+  before the restart is ever scheduled; the hub never leaves its request
+  loop, and every failure names its state in plain language — the converged
+  disk version (when the install or migration had already landed bytes), the
+  touched/untouched hub processes, and the migration's outcome — on the
+  console (`502` with the service's message) and in the CLI output (exit 1).
+- **The restart rides the install-time supervision, behind the version gate
+  (PORCH-296, Brian Dec 20, 2026 Branch A ruling: update converges the hub
+  end to end).** On success the hub schedules its own graceful shutdown only
+  after a fresh read of the installed tree shows the named target version
+  (`readInstalledVersion()`) — a disk that does not read the target is never
+  restarted, and the prod class (two exit-0 runs with zero process rotation,
+  the hub serving a release the disk had long replaced) closes by
+  construction: exit 0 reaches the restart path, and migration resume stays
+  the boot's law. The hub performs the shutdown after the HTTP response
+  flushes (`index.ts` late-binds the same `shutdown` SIGTERM uses); the
+  supervisor respawns the freshly installed release on the same address (1s
+  ready-reset backoff). A new release that cannot reach readiness resolves
+  into the named crash-loop fallback (PORCH-016 ac-5) — the supervisor's
+  plain-language state with the recovery line, never a silent unreachable hub.
+- **The displays never claim a version the hub is not running (PORCH-296
+  ac-2).** The update status surface carries `installed` (the fresh
+  on-disk read) and `diverged`; the console's Updates card and the CLI name
+  the running process's version as the running version and render the
+  installed-on-disk version separately whenever the two diverge (the plain
+  `npm install -g` path stays legible the same way). The health doc carries
+  `release` — the version the running hub process actually serves — and the
+  CLI verifies the hub came back serving the target version before it
+  reports convergence.
 - **Perimeter.** Two keys open the surface and nothing else: the owner's
   Bearer membership session (console) and the machine-local ops token the
   hub minted at boot (`<home>/state/ops-token.json`, mode 0600, sent as
