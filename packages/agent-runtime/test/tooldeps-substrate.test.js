@@ -3,8 +3,9 @@
 // install closure: the engine's npm seam is playwright-core (browser-engine.js
 // resolves it from this package; the PDF print path rides the same engine),
 // and the parsers of record are pdf-parse and xlsx (workspace-parse; CSV and
-// text ride Node's stdlib). The release-cut machinery (bundle-cli.mjs) gates
-// the packed porchlight closure on exactly this manifest's declared
+// text ride Node's stdlib). The release-cut machinery (scripts/release/
+// fold-gate.mjs, the single-package folded route) gates the packed porchlight
+// closure on exactly this manifest's declared
 // production dependencies — the live Dec 16 class (the published v0.5.3 cut
 // predates these declarations, so no installed 0.5.3 hub can ever provision
 // the engine or load the reader) is what this pin and the cut gate retire.

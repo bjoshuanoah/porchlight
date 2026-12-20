@@ -20,7 +20,7 @@ This block is written and re-added by `turbo` before repository-scoped commands 
 ```
 porchlight/
 ├── apps/
-│   ├── server/     # Hub runtime: Express API transport + thin system vertical (health, bootstrap) — @porchlight/server (published: the install closure of the global CLI)
+│   ├── server/     # Hub runtime: Express API transport + thin system vertical (health, bootstrap) — @porchlight/server (never published to the registry: the single-package fold (PORCH-255) carries it inside the porchlight payload via bundleDependencies)
 │   └── web/        # Static SPA shell placeholder — @porchlight/web (private)
 ├── modules/
 │   ├── identity/   # Identity domain: routes → controllers → services → models — @porchlight/identity (public)
@@ -48,7 +48,7 @@ porchlight/
 
 Every domain module owns its complete route → controller → service → model path. Endpoints are traceable to exactly one owning module:
 
-- `apps/server` routes/controllers call into `@porchlight/identity`, `@porchlight/social`, and `@porchlight/home`; it performs no domain logic. It is published (`@porchlight/server`) because the global `porchlight` CLI carries the hub runtime as its install-closure dependency (PORCH-003: `npm install -g porchlight` must be dependency-complete); the CLI spawns it as the hub child process and imports no domain code.
+- `apps/server` routes/controllers call into `@porchlight/identity`, `@porchlight/social`, and `@porchlight/home`; it performs no domain logic. It is never published to the registry: the single-package fold (PORCH-255, Brian's ruling of record) packs `@porchlight/server` — with its whole first-party closure and the tool-dependency substrate — inside the one published `porchlight` payload via the root manifest's `bundleDependencies`, and NO @porchlight/* registry entry is ever created; the CLI spawns it as the hub child process and imports no domain code (PORCH-003: `npm install -g porchlight` must be dependency-complete).
 - `@porchlight/identity` owns all identity models and identity-only service logic.
 - `@porchlight/social` owns all social models and social-only service logic.
 - `@porchlight/home` owns all home models and home-only service logic (homes, areas, devices/scenes/automations, the home audit trail, and the device adapter seam); identity is referenced only through injected callbacks, and the engine (PORCH-I-009) stays a separate service boundary.
@@ -102,7 +102,7 @@ Post-merge hygiene: after code merges, check out `main` and pull the latest so l
 
 ## License surface
 
-MIT is the license of record. `LICENSE` sits at the repo root; every published package declares `"license": "MIT"` and `"publishConfig": { "access": "public" }`. Node engine floor is `>= 24` across the monorepo. Every `npm publish` runs with provenance (npm OIDC trusted publishing: the npm-publish workflow's `id-token: write` + the npmjs.com trusted-publisher binding; attested by the workflow's GitHub Actions OIDC token).
+MIT is the license of record. `LICENSE` sits at the repo root and rides the published payload; the one published package (`porchlight`, the root manifest) declares `"license": "MIT"` and `"publishConfig": { "access": "public" }`. Node engine floor is `>= 24` across the monorepo. Every `npm publish` runs with provenance (npm OIDC trusted publishing: the npm-publish workflow's `id-token: write` + the npmjs.com trusted-publisher binding; attested by the workflow's GitHub Actions OIDC token).
 
 ## Non-binding note
 

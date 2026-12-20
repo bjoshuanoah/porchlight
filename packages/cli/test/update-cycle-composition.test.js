@@ -11,8 +11,9 @@
 //   C  hard-stopped disk volume + owner-run update (ac-3 + ac-4)
 //   E  crash-loop resolves to a named fallback under launchd (ac-5)
 //
-// Releases are REAL porchlight install tarballs built by
-// scripts/release/bundle-cli.mjs (previous release, a known-good release,
+// Releases are REAL porchlight install tarballs packed by npm's own packing
+// of the committed checkout (the single-package folded route,
+// scripts/release/fold-gate.mjs — previous release, a known-good release,
 // a deliberately broken release), installed with `npm install -g --prefix`
 // exactly like the README's release-tarball update path.
 //
@@ -44,7 +45,6 @@ const SKIP_REASON = enabled
 	? false
 	: "runs only with PORCHLIGHT_E2E=1 (real daemons and npm install of real release tarballs)";
 const REPO = fileURLToPath(new URL("../../..", import.meta.url));
-const BUNDLE_CLI = join(REPO, "scripts", "release", "bundle-cli.mjs");
 const DARWIN = process.platform === "darwin";
 
 // --- canonical device-signed payload helpers (same canonicalization the hub verifies) ---
@@ -623,9 +623,17 @@ test("stage: build the release tarballs and the daemon template", { skip: SKIP_R
 	staged.runRoot = mkdtempSync(join(tmpdir(), "porch16-run-"));
 	const relDir = join(staged.runRoot, "releases");
 	mkdirSync(relDir, { recursive: true });
-	execFileSync(process.execPath, [BUNDLE_CLI, "0.1.0", "--out", relDir], { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
-	staged.prevTgz = join(relDir, "porchlight-0.1.0.tgz");
-	assert.ok(existsSync(staged.prevTgz));
+	// The stage release is npm's own packing of the committed checkout — the
+	// single-package folded route (scripts/release/fold-gate.mjs's shape). No
+	// hand-assembled closure anywhere; the harness re-stamps versions into
+	// its variants from these packed bytes.
+	const stagePack = spawnSync("npm", ["pack", "--pack-destination", relDir], { cwd: REPO, encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
+	assert.equal(stagePack.status, 0, `checkout pack failed: ${stagePack.stderr}`);
+	const checkoutVersion = JSON.parse(readFileSync(join(REPO, "package.json"), "utf8")).version;
+	const packedTgz = join(relDir, `porchlight-${checkoutVersion}.tgz`);
+	assert.ok(existsSync(packedTgz), `the packed checkout tarball is absent: ${packedTgz}`);
+	staged.prevTgz = variantOf(packedTgz, "0.1.0");
+	rmSync(packedTgz, { force: true });
 	staged.goodTgz = variantOf(staged.prevTgz, "0.3.0");
 	staged.brokenTgz = variantOf(staged.prevTgz, "0.2.0-broken", { broken: true });
 	assert.ok(existsSync(staged.goodTgz) && existsSync(staged.brokenTgz));

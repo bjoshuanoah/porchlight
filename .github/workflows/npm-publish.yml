@@ -1,11 +1,33 @@
 name: npm-publish
 
-# npm publish pipeline (PORCH-002 ac-2, PORCH-062): version → build → npm
-# publish via OIDC trusted publishing → GitHub Release with signed artifacts.
+# npm publish pipeline (PORCH-002 ac-2, PORCH-062, PORCH-255): version → build
+# → fold gate → npm publish via OIDC trusted publishing → GitHub Release
+# anchor minted from registry-served bytes.
 # npm is the ONLY install surface (Brian, Oct 13, 2026 — brew/curl ruled out
 # of V1); npm publish runs first, GitHub Releases are the signed supply-chain
 # anchor of record per Distribution and Licensing (Porchlight Server TS 2).
 # All steps run on GitHub-hosted runners only (Brian, Oct 8, 2026).
+#
+# The SINGLE-PACKAGE FOLD (Brian's ruling, Dec 2026 — "we're setting npm as
+# the ONLY installation tool right now... we Will NEVER have 9 sub modules
+# like that"; "everything we're delivering is pure code... and npm packages
+# it as needed. The install and update grabs any dependency as needed"):
+# the product ships as ONE public package, `porchlight`, whose tarball is
+# npm's own packing of the committed checkout with the ten first-party
+# @porchlight/* workspace packages folded inside via the root manifest's
+# bundleDependencies. There is NO pre-staged closure, NO staged zips, NO
+# scoped-package publishing anywhere; scripts/release/bundle-cli.mjs and the
+# release-assets class stay retired. The first-party closure resolves from
+# inside the payload on every install; the heavy third-party class
+# (@matter/main, @huggingface/transformers, ffmpeg-static, ffprobe-static,
+# mongodb-memory-server-core) plus the tool-dependency substrate's engine
+# binary (chrome-headless-shell) and model weights resolve from the registry
+# or the sanctioned provisioning egress at install/boot time — they never
+# fold (the standing provision-fetch law, PORCH-067's platform law, and the
+# registry size wall both hold because of it). scripts/release/fold-gate.mjs
+# gates the packed cut before anything publishes: the first-party closure,
+# the substrate of record, zero symlinks, the README/LICENSE/CHANGELOG ride,
+# the size wall, and a clean isolated install resolving the whole closure.
 #
 # Authentication is npm OIDC trusted publishing (PORCH-062 ac-1): the
 # id-token: write permission lets npm exchange the GitHub OIDC token for a
@@ -19,21 +41,18 @@ name: npm-publish
 # NODE_AUTH_TOKEN / authToken entry would make npm skip the OIDC exchange
 # and fail with ENEEDAUTH (setup-node #1551, npm documentation #1960).
 #
-# Package coverage: `porchlight` always publishes (binding-covered package of
-# record). The @porchlight/* scoped packages publish only when the registry
-# already has them — npm OIDC trusted publishing requires the package to
-# EXIST before its first OIDC publish plus a per-package trusted-publisher
-# binding on npmjs.com, so a never-published scope cannot be created by this
-# workflow; skipping is loud (::warning::) and the owner seeds those
-# packages out-of-band (same one-time human step as porchlight's own
-# registration, PORCH-062 trail).
+# Package coverage: `porchlight` is the one package (binding-covered package
+# of record). NO @porchlight/* scoped package is ever created or published:
+# the registry probe of record (every first-party name 404) runs in both
+# modes on every cut.
 #
 # Triggers:
 #   - push of a `v*` tag → full deploy (publish).
 #   - workflow_dispatch with mode=dry-run → the identical flow minus the
-#     npm publish (pack, Sigstore keyless signing, prerelease, cross-platform
-#     tarball install, self-verification). Used to exercise the release path
-#     without touching the registry.
+#     npm publish (pack, fold gate, Sigstore keyless signing, prerelease,
+#     cross-platform tarball install, self-verification). A dry-run NEVER
+#     mints the real cut's tag: its release rides a `-dryrun` tag targeting
+#     the run's own SHA (the PORCH-071 tag-squat wart, dead by construction).
 #
 # The cut version is committed on main (PORCH-071 ac-2: an explicit bump
 # precedes the tag). The gate step fails the workflow loudly when the
@@ -50,12 +69,12 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version to release (e.g. 0.1.0, 0.1.0-dryrun.1)"
+        description: "Version to release (e.g. 1.0.0, 1.0.0-dryrun.1)"
         required: true
-        default: "0.1.0"
+        default: "1.0.0"
         type: string
       mode:
-        description: "publish = real npm publish + stable release; dry-run = pack/sign/release without npm publish"
+        description: "publish = real npm publish + stable release; dry-run = pack/gate/sign/release without npm publish"
         required: false
         default: "dry-run"
         type: choice
@@ -77,30 +96,20 @@ defaults:
 
 jobs:
   release:
-    name: version → build → publish → signed release
+    name: version → build → fold gate → publish → signed anchor
     runs-on: ubuntu-latest
     outputs:
       mode: ${{ steps.env.outputs.mode }}
       tag: ${{ steps.env.outputs.tag }}
       version: ${{ steps.env.outputs.version }}
     env:
-      # Porchlight is the binding-covered package of record (trusted-publisher
-      # binding: package porchlight → repo bjoshuanoah/porchlight → workflow
-      # npm-publish.yml) and always publishes. Its tarball is npm's own packing of
-      # the repo checkout: bundle-cli.mjs pre-stages the runtime closure (bundles
-      # + sharp platform trees + pruned ffprobe) under the workspace package
-      # directory and packs with `npm pack -w packages/cli`, so the registry
-      # manifest carries the README and every declared file; the same tarball is
-      # the GitHub release asset (one payload, registry and release never diverge;
-      # PORCH-071). The retired route — a hand-assembled staging tarball published
-      # with `npm publish <release-assets tarball>` of a detached tree — must not
-      # come back.
-      #
-      # @porchlight/* scoped package set: each publishes only if the registry
-      # already has the package (npm OIDC trusted publishing cannot create a
-      # first publish; the owner seeds it out-of-band per the PORCH-062
-      # trail). @porchlight/web remains private.
-      SCOPED: "@porchlight/shared @porchlight/identity @porchlight/social @porchlight/server"
+      # The first-party closure of record: the ten @porchlight/* workspace
+      # packages the hub runtime (and the CLI) require at install time — the
+      # nine @porchlight/* dependencies of @porchlight/server plus the
+      # recognition plane the hub's code imports. The root manifest carries
+      # each as a dependency and a bundleDependency; npm's own packing folds
+      # them (npm-packlist's bundle walk) under the payload's node_modules.
+      FIRST_PARTY: "@porchlight/agent @porchlight/agent-runtime @porchlight/home @porchlight/identity @porchlight/jobs @porchlight/overwatch @porchlight/recognition @porchlight/server @porchlight/shared @porchlight/social"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -138,7 +147,7 @@ jobs:
             TAG="v$VERSION"
             case "$VERSION" in v*) echo "::error::version must not carry the 'v' prefix (got: $VERSION)"; exit 1;; esac
           fi
-          echo "TAG=$TAG"        >> "$GITHUB_ENV"
+          echo "TAG=$TAG        " >> "$GITHUB_ENV"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "MODE=$MODE"       >> "$GITHUB_ENV"
           echo "mode=$MODE"       >> "$GITHUB_OUTPUT"
@@ -157,65 +166,83 @@ jobs:
             exit 1
           fi
           echo "cut ${TAG}: committed manifests agree (root ${rootVersion}, packages/cli ${cliVersion})"
+      - name: Registry probe of record — every first-party scope 404s before the cut (zero entries ever)
+        run: |
+          set -euo pipefail
+          for name in $FIRST_PARTY; do
+            if npm view "$name" version >/dev/null 2>&1; then
+              echo "::error::$name EXISTS on registry.npmjs.org — the single-package fold of record (PORCH-255, Brian: 'we Will NEVER have 9 sub modules like that') requires zero @porchlight/* registry entries; the route would only publish ONE package. A seeded scope means the retired registry route crept back."
+              exit 1
+            fi
+            echo "$name: 404 (not on the registry — of record)"
+          done
       - name: npm ci
         run: npm ci
       - name: Version (all workspaces → $VERSION, idempotent re-stamp)
         run: node scripts/release/version.mjs "$VERSION"
       - name: Build
         run: npm run build
-      - name: Pack release assets
+      - name: Pack and gate the fold (fold-gate.mjs — the single-package route's gate)
         run: |
           set -euo pipefail
-          mkdir -p release-assets
-          for ws in $SCOPED; do
-            npm pack -w "$ws" --pack-destination release-assets
-          done
-          # The porchlight tarball is npm's own packing of the repo checkout
-          # (PORCH-071 ac-1): bundle-cli.mjs pre-stages the runtime closure
-          # under the workspace package directory (bundles + sharp platform
-          # trees + pruned ffprobe) and packs via `npm pack -w packages/cli`,
-          # gates the tarball (README/LICENSE/bin surface, no symlinks, no
-          # dropped closure trees, size cap) and verifies a clean isolated
-          # install before anything publishes.
-          # Remove only the workspace-packed porchlight tarball by its exact
-          # name: a `porchlight-*` glob also eats the scoped packages' packed
-          # tarballs (porchlight-server-<v>.tgz … all start with "porchlight-")
-          # — the first v0.1.1 cut lost every scoped asset to that glob.
-          rm -f release-assets/porchlight-"$VERSION".tgz
-          node scripts/release/bundle-cli.mjs --out release-assets
-          (cd release-assets && shasum -a 256 -- *.tgz > SHA256SUMS)
-          echo "Packed:" && ls -la release-assets
-      - name: Sign SHA256SUMS (Sigstore keyless)
-        run: |
-          set -euo pipefail
-          cd release-assets
-          cosign sign-blob --yes --output-file /dev/null --bundle SHA256SUMS.bundle SHA256SUMS
+          npm pack --loglevel silent --pack-destination pack-verify
+          node scripts/release/fold-gate.mjs --tarball "pack-verify/porchlight-$VERSION.tgz"
+          echo "Fold gate green on the packed cut."
       - name: Publish to npm (OIDC trusted publishing) — publish mode only
         if: env.MODE == 'publish'
         run: |
           set -euo pipefail
-          # porchlight first, always: the binding covers this package. The
-          # tarball is npm's own packing of the repo checkout (bundle-cli,
-          # PORCH-071) — self-contained (bundled closure carries the whole
-          # install path) and gated+verified before this step runs. Its
-          # manifest version equals the committed package.json version (the
-          # gate above proved both equal the tag). The ./ spec prefix is
-          # load-bearing: a bare relative path parses as a git URL to npm,
-          # not a file. Provenance is automatic under trusted
-          # publishing — no flag, and .npmrc must carry no authToken.
-          npm publish "./release-assets/porchlight-$VERSION.tgz" --access public
-          # Scoped packages only when the registry already has them — npm
-          # requires a package to exist (plus its per-package trusted
-          # publisher) before it can publish via OIDC, so a never-published
-          # scope cannot be created here. Skipping is a loud warning, not a
-          # silent pass.
-          for ws in $SCOPED; do
-            if npm view "$ws" version >/dev/null 2>&1; then
-              npm publish --access public -w "$ws"
-            else
-              echo "::warning::$ws is not on registry.npmjs.org — npm OIDC trusted publishing requires the package to exist first (owner seeds it out-of-band, PORCH-062 trail) plus its trusted-publisher binding; $ws@$VERSION not published this cut."
+          # The one package, porchlight, from the root — npm's own packing of
+          # the committed checkout with the manifest-declared bundled
+          # first-party closure (PORCH-255). Its manifest version equals the
+          # committed package.json version (the gate above proved both equal
+          # the tag). Provenance is automatic under trusted publishing — no
+          # flag, and .npmrc must carry no authToken (repo .npmrc carries
+          # publish-provenance=true, which the OIDC context satisfies).
+          npm publish --access public
+      - name: Registry probe of record — every first-party scope 404s after the cut (zero entries ever)
+        run: |
+          set -euo pipefail
+          for name in $FIRST_PARTY; do
+            if npm view "$name" version >/dev/null 2>&1; then
+              echo "::error::$name EXISTS on registry.npmjs.org AFTER the cut — something published a scoped package; the fold publishes porchlight only."
+              exit 1
             fi
+            echo "$name: 404 (after the cut)"
           done
+      - name: "Mint the release anchor (publish mode: registry-served bytes; dry-run: the pack-gated cut)"
+        run: |
+          set -euo pipefail
+          mkdir -p registry-anchor
+          if [ "$MODE" = "dry-run" ]; then
+            cp pack-verify/porchlight-"$VERSION".tgz registry-anchor/
+          else
+            # Publish-before-release: the anchor ALWAYS mints from the
+            # REGISTRY-served bytes (npm pack porchlight@$VERSION after the
+            # publish) — registry and release can never diverge, and nothing
+            # post-publish is publish input (PORCH-230's route of record).
+            # Registry propagation can lag the publish by minutes (packager
+            # says "may take a few minutes"); ETARGET until served — retry.
+            packed=""
+            for attempt in 1 2 3 4 5 6 7 8; do
+              if npm pack --loglevel silent "porchlight@$VERSION" --pack-destination registry-anchor; then
+                if [ -f "registry-anchor/porchlight-$VERSION.tgz" ]; then packed="1"; break; fi
+              fi
+              echo "attempt $attempt: the registry has not served $VERSION yet — waiting 45s for propagation"
+              sleep 45
+            done
+            if [ -z "$packed" ]; then
+              echo "::error::the registry never served porchlight@$VERSION — publish-before-release ordering broken or propagation stalled"
+              exit 1
+            fi
+          fi
+          (cd registry-anchor && shasum -a 256 -- *.tgz > SHA256SUMS)
+          echo "Anchor:" && ls -la registry-anchor
+      - name: Sign SHA256SUMS (Sigstore keyless)
+        run: |
+          set -euo pipefail
+          cd registry-anchor
+          cosign sign-blob --yes --output-file /dev/null --bundle SHA256SUMS.bundle SHA256SUMS
       - name: Release notes
         run: |
           set -euo pipefail
@@ -223,10 +250,10 @@ jobs:
             echo "# porchlight $TAG"
             if [ "$MODE" = "dry-run" ]; then
               echo ""
-              echo "> ⚠️ DRY-RUN: npm publish was skipped (workflow_dispatch mode=dry-run). Artifacts below are the exact release set minus registry publication."
+              echo "> ⚠️ DRY-RUN: npm publish was skipped (workflow_dispatch mode=dry-run). The tarball below is npm's own packed cut, minus registry publication."
             fi
             echo ""
-            echo "npm is the deploy and install surface: \`npm install -g porchlight\`."
+            echo "npm is the deploy and install surface: \`npm install -g porchlight\` — ONE package; the whole first-party closure rides the payload (no @porchlight/* registry entry exists or is ever created)."
             echo ""
             echo "## Changelog"
             echo ""
@@ -243,7 +270,7 @@ jobs:
             echo ""
             echo "## License"
             echo ""
-            echo "MIT — https://github.com/bjoshuanoah/porchlight/blob/main/LICENSE (every published package ships MIT)."
+            echo "MIT — https://github.com/bjoshuanoah/porchlight/blob/main/LICENSE (the published package ships MIT)."
             echo ""
             echo "## Verify"
             echo ""
@@ -256,27 +283,31 @@ jobs:
             echo ""
             echo "## Assets"
             echo ""
-            for f in release-assets/*.tgz; do echo "- $(basename "$f") — MIT, mirrors the npm-published tarball"; done
-            echo "- SHA256SUMS — sha256 of every tarball"
+            for f in registry-anchor/*.tgz; do echo "- $(basename "$f") — MIT, the registry-served payload itself (npm pack porchlight@$VERSION)"; done
+            echo "- SHA256SUMS — sha256 of the payload tarball"
             echo "- SHA256SUMS.bundle — Sigstore keyless signature of SHA256SUMS (identity pinned to npm-publish.yml)"
           } > release-notes.md
-      - name: Create GitHub release
+      - name: "Create GitHub release (publish mode: the real tag; dry-run: NEVER the real tag)"
         run: |
           set -euo pipefail
           if [ "$MODE" = "dry-run" ]; then
-            gh release create "$TAG" release-assets/* --prerelease --title "[dry-run] porchlight $TAG" --notes-file release-notes.md
+            # PORCH-071's tag-squat wart is dead by construction: the dry-run
+            # release rides a -dryrun tag targeted at this run's SHA, so it
+            # can never auto-mint the real cut's tag name. The v1.0.0 tag
+            # exists only as the real publish run.
+            gh release create "${TAG}-dryrun" registry-anchor/* --prerelease --target "$GITHUB_SHA" --title "[dry-run] porchlight $TAG" --notes-file release-notes.md
           else
-            gh release create "$TAG" release-assets/* --title "porchlight $TAG" --notes-file release-notes.md
+            gh release create "$TAG" registry-anchor/* --title "porchlight $TAG" --notes-file release-notes.md
           fi
         env:
           GH_TOKEN: ${{ github.token }}
       - name: Self-verify — positive + loud negative
         run: |
           set -euo pipefail
-          node scripts/release/verify-release.mjs --dir release-assets
+          node scripts/release/verify-release.mjs --dir registry-anchor
           echo ""
           echo "=== negative fixture 1: unsigned (signature removed) ==="
-          rm -rf neg-unsigned && mkdir -p neg-unsigned && cp release-assets/* neg-unsigned/ && rm neg-unsigned/SHA256SUMS.bundle
+          rm -rf neg-unsigned && mkdir -p neg-unsigned && cp registry-anchor/* neg-unsigned/ && rm neg-unsigned/SHA256SUMS.bundle
           if node scripts/release/verify-release.mjs --dir neg-unsigned >neg-unsigned.log 2>&1; then
             echo "::error::unsigned release assets PASSED verification — verification must fail loudly"
             cat neg-unsigned.log
@@ -286,7 +317,7 @@ jobs:
           cat neg-unsigned.log
           echo ""
           echo "=== negative fixture 2: tampered tarball (checksum mismatch) ==="
-          rm -rf neg-tamper && mkdir -p neg-tamper && cp release-assets/* neg-tamper/
+          rm -rf neg-tamper && mkdir -p neg-tamper && cp registry-anchor/* neg-tamper/
           printf 'tampered' >> neg-tamper/$(ls neg-tamper | grep -v SHA256 | sed -n 1p)
           if node scripts/release/verify-release.mjs --dir neg-tamper >neg-tamper.log 2>&1; then
             echo "::error::tampered release assets PASSED verification — verification must fail loudly"
@@ -311,8 +342,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      # The media smoke rides the repo's release script at the same tag, so
-      # the evidence source matches the bundler's own verify step on every OS.
+      # The release scripts ride the repo's release surface at the same tag,
+      # so the evidence source matches the route's own gates on every OS.
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.release.outputs.tag }}
@@ -320,7 +351,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$MODE" = "dry-run" ]; then
-            gh release download "$TAG" --pattern "porchlight-*.tgz" --dir "$RUNNER_TEMP/install" --repo "$GITHUB_REPOSITORY"
+            gh release download "${TAG}-dryrun" --pattern "porchlight-*.tgz" --dir "$RUNNER_TEMP/install" --repo "$GITHUB_REPOSITORY" --clobber
             npm install -g "$RUNNER_TEMP"/install/porchlight-*.tgz
           else
             # Registry propagation can lag the publish by minutes on a fresh
@@ -337,7 +368,7 @@ jobs:
             # fails (ETARGET) until this cut has actually propagated, and the
             # installed binary must self-report exactly the cut version.
             installed=""
-            for attempt in 1 2 3 4 5 6; do
+            for attempt in 1 2 3 4 5 6 7 8; do
               got="$(npm install -g "porchlight@$VERSION" >/dev/null 2>&1 && porchlight --version 2>/dev/null | grep -oE 'v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?' | head -1 | sed 's/^v//' || true)"
               if [ -n "$got" ] && [ "$got" = "$VERSION" ]; then installed="1"; break; fi
               echo "attempt $attempt failed (install or binary run, got version ${got:-none}, want $VERSION) — waiting 45s for registry propagation"
@@ -356,10 +387,21 @@ jobs:
       - name: sharp platform smoke — real hub media operation through the installed platform binary (PORCH-067)
         run: |
           set -euo pipefail
-          # The bundled closure must run hub media operations on this OS, not
+          # The folded closure must run hub media operations on this OS, not
           # just carry the tree. The smoke drives the hub's own rendition
           # encoder (imageMetadata + ladder rungs, rotate → resize → webp)
           # from the INSTALLED porchlight tree, so a platform mismatch fails
           # loudly here — exactly the defect class PORCH-067 closes.
           node scripts/release/media-smoke.mjs
           echo "OK: hub media operation completed on ${{ matrix.os }}."
+      - name: Working-browser release gate — the installed closure boots the reader end to end (PORCH-255 ac-5; PORCH-214 ac-12 live defect)
+        run: |
+          set -euo pipefail
+          # From the INSTALLED cut: the boot-time ensure provisions the engine
+          # row (chrome-headless-shell through the sanctioned provisioning
+          # egress class) and the parsers row, then the hub's own reader
+          # service opens the engine and reads a JS-heavy page's rendered
+          # content. This check holds the release — the 0.5.3 cut's
+          # "playwright-core is not installed" refusal cannot recur here.
+          node scripts/release/browser-smoke.mjs
+          echo "OK: the working-browser release gate passed on ${{ matrix.os }}."

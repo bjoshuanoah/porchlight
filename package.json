@@ -1,13 +1,51 @@
 {
   "name": "porchlight",
-  "version": "0.5.3",
-  "description": "Porchlight public monorepo — one codebase, two separable domains (identity, social).",
+  "version": "1.0.0",
+  "description": "Porchlight — the family hub, one package, one install: setup, hub server, agents, reader, PDF, workspace, media.",
   "license": "MIT",
   "author": "Brian Noah",
   "engines": {
     "node": ">= 24"
   },
   "packageManager": "npm@10.9.8",
+  "bin": {
+    "porchlight": "packages/cli/bin/porchlight.mjs"
+  },
+  "files": [
+    "packages/cli/bin",
+    "packages/cli/src",
+    "packages/cli/package.json",
+    "CHANGELOG.md"
+  ],
+  "bundleDependencies": [
+    "@porchlight/agent",
+    "@porchlight/agent-runtime",
+    "@porchlight/home",
+    "@porchlight/identity",
+    "@porchlight/jobs",
+    "@porchlight/overwatch",
+    "@porchlight/recognition",
+    "@porchlight/server",
+    "@porchlight/shared",
+    "@porchlight/social"
+  ],
+  "dependencies": {
+    "@porchlight/agent": "1.0.0",
+    "@porchlight/agent-runtime": "1.0.0",
+    "@porchlight/home": "1.0.0",
+    "@porchlight/identity": "1.0.0",
+    "@porchlight/jobs": "1.0.0",
+    "@porchlight/overwatch": "1.0.0",
+    "@porchlight/recognition": "1.0.0",
+    "@porchlight/server": "1.0.0",
+    "@porchlight/shared": "1.0.0",
+    "@porchlight/social": "1.0.0",
+    "@matter/main": "^0.18.2",
+    "@huggingface/transformers": "^4.3.2",
+    "ffmpeg-static": "^5.3.0",
+    "ffprobe-static": "^3.1.0",
+    "mongodb-memory-server-core": "^11.3.0"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/bjoshuanoah/porchlight.git"
