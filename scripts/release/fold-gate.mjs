@@ -161,6 +161,22 @@ if (substrateMissing.length > 0) {
   );
 }
 
+// ---- platform-binary class (the media machinery) ----------------------------
+// The platform-binary class of the fold resolves from the REGISTRY at install:
+// a bundled sharp/@img tree carries only the pack runner's platform binaries,
+// and npm treats a bundled node's own optionals as claimed by the payload, so
+// every other install OS loads an empty placeholder tree (the media smoke of
+// the 3-OS matrix caught exactly this on the dry-run's darwin and win32
+// legs). sharp therefore rides the root manifest's registry class, and the
+// packed payload must carry NO @img tree and no folded sharp.
+for (const name of foldedTops.keys()) {
+  if (name === "sharp" || name === "@img") {
+    gateFailure(
+      `the fold carries the platform-binary class name ${name} — the payload's binary trees would be the pack runner's platform only, and the installer would never fetch the per-OS trees (bundled optionals are claimed by the payload); move the class to the root manifest's registry dependencies so every install OS fetches its own platform trees`,
+    );
+  }
+}
+
 // ---- 4. README / LICENSE / CHANGELOG at package root ------------------------
 const rootRide = [
   ["README.md", "the registry page renders the tarball's README (PORCH-071 ac-3) — the README v1 of PORCH-253 must ride"],
@@ -222,6 +238,7 @@ if (!skipInstall) {
       "ffmpeg-static",
       "ffprobe-static",
       "mongodb-memory-server-core",
+      "sharp",
     ];
     const resolution = spawnSync("node", ["-e", resolver, JSON.stringify(resolutionNames)], { encoding: "utf8" });
     if (resolution.status !== 0) {
@@ -230,6 +247,15 @@ if (!skipInstall) {
       );
     }
     process.stdout.write(`clean install: binary self-reports ${cutVersion}; ${resolution.stdout.trim()}\n`);
+    // The media op of record runs from the INSTALLED tree — the platform-binary
+    // class (sharp + its per-OS trees) just resolved at install; the gate
+    // proves the real webp rung on the install bytes (the 3-OS matrix repeats
+    // it on the published cut).
+    const media = spawnSync("node", [join(repoRoot, "scripts", "release", "media-smoke.mjs"), "--pkg", installedRoot], { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
+    if (media.status !== 0) {
+      installFailure(`the installed closure's hub media operation failed on this OS:\n  ${(media.stderr || media.stdout || "").trim()}`);
+    }
+    process.stdout.write(`clean install: ${(media.stdout ?? "").trim().split("\n").at(-1)}\n`);
   }
 }
 
