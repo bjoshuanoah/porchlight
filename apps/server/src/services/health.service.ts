@@ -12,6 +12,14 @@ export interface HealthDoc {
   mode: { deploymentMode: string; socialServingEnabled: boolean; identityServingEnabled: boolean };
   hubUrl: string | null;
   /**
+   * PORCH-296: the release version the RUNNING hub process serves — static
+   * for the process's life (read from the server package at boot; npm swaps
+   * it between restarts). The update surfaces and the CLI's post-restart
+   * verification read this to state honestly what the hub is serving; the
+   * installed-on-disk version rides the update status surface instead.
+   */
+  release: string | null;
+  /**
    * PORCH-065: the hub's instance identity (config.hub.instanceId, minted
    * once at first run) — the marker the console address action's pre-commit
    * verification consults cross-origin: reachable AND serving this hub.
@@ -45,6 +53,7 @@ export class HealthService {
   private readonly hubUrl: () => string | null;
   private mediaStatus: (() => Promise<MediaReadiness>) | null = null;
   private instanceProvider: (() => string | null) | null = null;
+  private releaseProvider: (() => string | null) | null = null;
 
   constructor(
     probes: { mongo: Probe; redis: Probe },
@@ -75,6 +84,15 @@ export class HealthService {
     this.instanceProvider = provider;
   }
 
+  /**
+   * PORCH-296: the running release rides the server package read at boot —
+   * wired late like the instance identity so the health surface always names
+   * the version the hub process is actually serving.
+   */
+  setReleaseProvider(provider: (() => string | null) | null) {
+    this.releaseProvider = provider;
+  }
+
   async getHealth(): Promise<HealthDoc> {
     const deps = { mongo: await this.probes.mongo(), redis: await this.probes.redis() };
     return {
@@ -87,6 +105,7 @@ export class HealthService {
         identityServingEnabled: this.phase.identityServingEnabled,
       },
       hubUrl: this.hubUrl(),
+      release: this.releaseProvider ? this.releaseProvider() : null,
       instanceId: this.instanceProvider ? this.instanceProvider() : null,
       media: this.mediaStatus ? await this.mediaStatus() : null,
     };

@@ -15,10 +15,17 @@ export function updateCardModel(release) {
     return { state: "unavailable", lines: [] };
   }
   const current = release.current ?? null;
+  // PORCH-296 ac-2: the surface renders the RUNNING process's version honestly
+  // (static for the process's life) and names the installed-on-disk version
+  // separately whenever the two diverge — the never-silent-divergence law.
+  const diverged = Boolean(release.installed && current && release.installed !== current);
+  const divergence = diverged
+    ? [`The hub's running processes serve v${current}; the installed tree on disk reads v${release.installed} — a hub restart applies it.`]
+    : [];
   if (release.latest == null) {
     return {
       state: "unavailable",
-      lines: [`Current release: ${current ? `v${current}` : "unknown"}`],
+      lines: [...divergence, `Running release: ${current ? `v${current}` : "unknown"}`],
       note: release.note || "The npm registry could not be reached, so the latest release is unknown. Nothing was fetched or changed.",
     };
   }
@@ -26,14 +33,15 @@ export function updateCardModel(release) {
     return {
       state: "latest",
       lines: [
-        `Current release: v${current}`,
+        `Running release: v${current}`,
+        ...divergence,
         current ? `porchlight v${current} is the latest release.` : "The npm registry reports no newer release.",
       ],
     };
   }
   return {
     state: "newer",
-    lines: [`Current release: v${current}`, `Newer release available: v${release.latest}.`],
+    lines: [`Running release: v${current}`, ...divergence, `Newer release available: v${release.latest}.`],
     applyTo: release.latest,
     // PORCH-077: the pending release's notes ride the same owner-initiated
     // check — verbatim published content or the named-unavailable line.

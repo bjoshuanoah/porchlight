@@ -6,10 +6,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { updateCardModel, waitUntilHubHealthy } from "../src/update.js";
 
-test("the card reflects an available newer release — current and latest, one owner action follows", () => {
+test("the card reflects an available newer release — running and latest, one owner action follows", () => {
   const card = updateCardModel({ current: "1.2.3", latest: "2.0.0", updateAvailable: true });
   assert.equal(card.state, "newer");
-  assert.deepEqual(card.lines, ["Current release: v1.2.3", "Newer release available: v2.0.0."]);
+  assert.deepEqual(card.lines, ["Running release: v1.2.3", "Newer release available: v2.0.0."]);
   assert.equal(card.applyTo, "2.0.0");
   assert.equal(card.notes, null); // no notes yet — the card renders exactly what the check reported
 });
@@ -37,7 +37,10 @@ test("porch-077 ac-3: the card renders the named-unavailable notes line — neve
 test("the card states already-latest as a version statement only", () => {
   const card = updateCardModel({ current: "2.0.0", latest: "2.0.0", updateAvailable: false });
   assert.equal(card.state, "latest");
-  assert.deepEqual(card.lines, ["Current release: v2.0.0", "porchlight v2.0.0 is the latest release."]);
+  assert.deepEqual(card.lines, [
+    "Running release: v2.0.0",
+    "porchlight v2.0.0 is the latest release.",
+  ]);
   assert.equal(card.applyTo, undefined);
 });
 
@@ -50,11 +53,51 @@ test("the card turns an unreachable registry into plain language — nothing was
   });
   assert.equal(card.state, "unavailable");
   assert.match(card.note, /could not be reached/);
-  assert.deepEqual(card.lines, ["Current release: v1.2.3"]);
+  assert.deepEqual(card.lines, ["Running release: v1.2.3"]);
 });
 
 test("the card degrades plainly when the surface is absent", () => {
   assert.deepEqual(updateCardModel(null), { state: "unavailable", lines: [] });
+});
+
+// PORCH-296 (ac-2: the honest display; the prod class as the test of record).
+test("porch-296: the card renders the prod divergence — the running version and the installed-on-disk version, both named", () => {
+  const card = updateCardModel({
+    current: "0.5.3",
+    latest: "1.0.1",
+    updateAvailable: true,
+    installed: "1.0.1",
+    diverged: true,
+  });
+  assert.equal(card.state, "newer");
+  assert.deepEqual(card.lines, [
+    "Running release: v0.5.3",
+    "The hub's running processes serve v0.5.3; the installed tree on disk reads v1.0.1 — a hub restart applies it.",
+    "Newer release available: v1.0.1.",
+  ]);
+  assert.equal(card.applyTo, "1.0.1");
+});
+
+test("porch-296: no divergence carries no divergence line — the running release reads as the install's state", () => {
+  const card = updateCardModel({
+    current: "1.2.3",
+    latest: "2.0.0",
+    updateAvailable: true,
+    installed: "1.2.3",
+    diverged: false,
+  });
+  assert.deepEqual(card.lines, ["Running release: v1.2.3", "Newer release available: v2.0.0."]);
+});
+
+test("porch-296: an unreadable installed tree renders no divergence line — never a synthesized version", () => {
+  const card = updateCardModel({
+    current: "1.2.3",
+    latest: "2.0.0",
+    updateAvailable: true,
+    installed: null,
+    diverged: false,
+  });
+  assert.deepEqual(card.lines, ["Running release: v1.2.3", "Newer release available: v2.0.0."]);
 });
 
 test("the post-apply wait returns on the first healthy restarted hub — not on a timer", async () => {

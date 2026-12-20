@@ -27,7 +27,7 @@ import { loadConfig, saveConfig, loadToolDependencyManifest, ensureToolDependenc
 import { createBootTooldepsEnsure, type BootTooldepsEnsureOutcome } from "./services/tooldeps-boot.service.js";
 import { createBootProjectWorkspaceSeed, type BootProjectWorkspaceSeedOutcome } from "./services/projects-seed-boot.service.js";
 import { HealthService } from "./services/health.service.js";
-import { UpdateService, npmInstaller, npmRegistry } from "./services/update.service.js";
+import { UpdateService, npmInstaller, npmRegistry, readInstalledVersion } from "./services/update.service.js";
 import { spawnMigrator } from "./services/migration.service.js";
 import { ReauthService } from "./services/reauth.service.js";
 import { loadVapidKeys } from "./services/push-keys.js";
@@ -313,6 +313,11 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
     migrate: spawnMigrator({ entry: fileURLToPath(new URL("./index.js", import.meta.url)) }),
     opsTokenFile: options.homeRoot ? join(options.homeRoot, "state", "ops-token.json") : null,
     restart: options.restart ?? (() => process.exit(0)),
+    // PORCH-296: the version gate. The fresh disk read is the restart's
+    // precondition — the hub is restarted only behind an installed tree that
+    // reads the named target version, and the status surface carries the
+    // running-versus-installed divergence for the owner-facing displays.
+    diskVersion: readInstalledVersion,
     log: options.log ?? null,
   });
   const system = {
@@ -1452,6 +1457,9 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       fetchImpl: options.verifyFetchImpl ?? null,
     });
     hub.setInstanceProvider(() => reauthService?.instanceId() ?? null);
+    // PORCH-296: the running release rides the health doc for the honest
+    // display surfaces and the CLI's post-restart served-version check.
+    hub.setReleaseProvider(() => options.version ?? SERVER_PACKAGE_VERSION);
     // PORCH-010: the SPA front door spans both domains (member identity
     // birth + owner-routed device links); composition routes stay transport-
     // level and mount only when both serving domains are enabled. The

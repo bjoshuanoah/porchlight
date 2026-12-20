@@ -34,6 +34,7 @@ function fakes({
   migrate: migrateSeam = null,
   migrateError = null,
   migrateSteps = 2,
+  diskVersions = null,
 }: {
   latest?: string;
   installError?: string;
@@ -44,8 +45,10 @@ function fakes({
   migrate?: UpdateMigrator | null;
   migrateError?: string | null;
   migrateSteps?: number;
+  /** PORCH-296: versions the fake disk reports per fresh read, or null for the unwired default. */
+  diskVersions?: string[] | null;
 } = {}) {
-  const calls: { registry: number; install: string[]; restart: number; notesGithub: number; notesChangelog: number; notesVersions: string[]; migrateRuns: number; migrateVersions: string[] } = {
+  const calls: { registry: number; install: string[]; restart: number; notesGithub: number; notesChangelog: number; notesVersions: string[]; migrateRuns: number; migrateVersions: string[]; diskReads: number } = {
     registry: 0,
     install: [],
     restart: 0,
@@ -54,6 +57,7 @@ function fakes({
     notesVersions: [],
     migrateRuns: 0,
     migrateVersions: [],
+    diskReads: 0,
   };
   const restarted = Promise.withResolvers<void>();
   let migrate: UpdateMigrator;
@@ -115,6 +119,14 @@ function fakes({
         restarted.resolve();
       },
       restartDelayMs: 0,
+      ...(diskVersions
+        ? {
+            diskVersion: () => {
+              calls.diskReads += 1;
+              return diskVersions[calls.diskReads - 1] ?? diskVersions[diskVersions.length - 1];
+            },
+          }
+        : {}),
     } satisfies UpdateDeps,
   };
 }
@@ -149,6 +161,8 @@ test("ac-4: the release check reads the registry only inside the owner's request
     current: "1.0.0",
     latest: "2.0.0",
     updateAvailable: true,
+    installed: null, // no disk reader wired — the divergence fact is absent, never synthesized
+    diverged: false,
     notes: { source: "github-release", text: "Stub release notes for the pending release" },
   });
   assert.equal(calls.notesVersions[0], "2.0.0"); // notes resolve for the SHOWN target version
@@ -213,7 +227,7 @@ test("ac-1/2: a failed install keeps the prior release and names its state in pl
   assert.equal(result.status, "failed");
   assert.match(result.error, /update to v2\.0\.0 could not be installed/);
   assert.match(result.error, /npm leaves the previous release in place on a failed install/);
-  assert.match(result.error, /the hub keeps serving v1\.0\.0 and was not restarted/);
+  assert.match(result.error, /the hub was NOT restarted and keeps serving v1\.0\.0/);
   assert.deepEqual(calls.install, ["2.0.0"]); // npm's own atomic step ran; npm rolled it back
   assert.equal(calls.restart, 0); // no handoff attempt on a failed install
 });
@@ -444,7 +458,7 @@ test("PORCH-156: a failed data migration keeps the prior release serving — no 
   assert.equal(result.status, "failed");
   assert.match(result.error, /its data migration could not complete/);
   assert.match(result.error, /the data migration step v2 \(broken\) failed/);
-  assert.match(result.error, /The hub was NOT restarted and keeps serving v1\.0\.0/);
+  assert.match(result.error, /The hub's running processes were NOT touched: the hub keeps serving v1\.0\.0/);
   assert.deepEqual(calls.install, ["2.0.0"], "npm had already swapped the release");
   assert.equal(calls.restart, 0, "no restart is scheduled — the prior release keeps serving");
   assert.equal(calls.migrateRuns, 1, "the runner ran and refused to complete");
@@ -457,4 +471,63 @@ test("PORCH-156: no migrate seam means the boot gate on the new release carries 
   assert.equal(result.status, "applied");
   await restarted.promise;
   assert.equal(calls.restart, 1);
+});
+
+// PORCH-296 (ac-1/ac-2/ac-4): the disk facts and the version-gated restart.
+test("porch-296: the status surface names the installed-on-disk release and the divergence from the running process", async () => {
+  const { deps } = fakes({ diskVersions: ["1.0.1"] });
+  const service = new UpdateService(deps);
+  const status = await service.status();
+  assert.equal(status.current, "1.0.0");
+  assert.equal(status.installed, "1.0.1");
+  assert.equal(status.diverged, true);
+  // Unreadable disk is a named absence, never a synthesized version.
+  const unreadable = new UpdateService({ ...deps, diskVersion: () => null });
+  const clean = await unreadable.status();
+  assert.equal(clean.installed, null);
+  assert.equal(clean.diverged, false);
+});
+
+test("porch-296 ac-4: a disk that reads the target gates the restart in — the applied flow always rotates the hub", async () => {
+  const { calls, deps, restarted } = fakes({ diskVersions: ["2.0.0", "2.0.0"] });
+  const service = new UpdateService(deps);
+  const result = await service.apply();
+  assert.equal(result.status, "applied");
+  assert.equal(result.migration, 2, "the migration outcome rides the applied result");
+  assert.equal(calls.diskReads, 1, "the gate is one fresh read between the migration and the restart");
+  await restarted.promise;
+  assert.equal(calls.restart, 1, "exit 0 always reaches the restart — no silent disk-only converge");
+});
+
+test("porch-296 ac-4: the hub is never restarted behind a disk that does not read the target version", async () => {
+  const { calls, deps } = fakes({ diskVersions: ["1.0.0"] });
+  const service = new UpdateService(deps);
+  const result = await service.apply();
+  assert.equal(result.status, "failed");
+  assert.match(result.error, /installed tree reads v1\.0\.0, not v2\.0\.0/);
+  assert.match(result.error, /the hub was NOT restarted and keeps serving v1\.0\.0/);
+  assert.equal(result.installed, "1.0.0");
+  assert.deepEqual(calls.install, ["2.0.0"]);
+  assert.equal(calls.restart, 0, "the deviating shape: update exits 0 only behind a target-reading disk");
+});
+
+test("porch-296 ac-4: an unreadable installed tree refuses the restart — never a silent converge", async () => {
+  const { calls, deps } = fakes({ diskVersions: [] });
+  const service = new UpdateService(deps);
+  const result = await service.apply();
+  assert.equal(result.status, "failed");
+  assert.match(result.error, /could not read the file|could not be read/);
+  assert.equal(result.installed, undefined);
+  assert.equal(calls.restart, 0);
+});
+
+test("porch-296: a migration failure carries the converged disk fact — the 1.0.1 second face of record", async () => {
+  const { deps } = fakes({ migrateError: "canvas render crashed", diskVersions: ["2.0.0"] });
+  const service = new UpdateService(deps);
+  const result = await service.apply();
+  assert.equal(result.status, "failed");
+  assert.match(result.error, /the disk converged to v2\.0\.0/);
+  assert.match(result.error, /canvas render crashed/);
+  assert.match(result.error, /keeps serving v1\.0\.0/);
+  assert.equal(result.installed, "2.0.0");
 });
