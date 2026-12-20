@@ -160,7 +160,10 @@ export function WhatLanded({ row }) {
             {flags.some((flag) => flag.disposition === "unreadable")
               ? "The records listed here could not be read: the hub refuses to guess at unreadable content, so each was left out with its reason and nothing was invented from what it could not read."
               : ""}
-            {flags.some((flag) => flag.disposition !== "by-design" && flag.disposition !== "protected" && flag.disposition !== "source-shape" && flag.disposition !== "unreadable")
+            {flags.some((flag) => flag.disposition === "landed")
+              ? "The items listed here landed whole with their flag: the hub carried their material as written — any later tidying is theirs (or their agent's) to do on the agent's settings, never a migration prune."
+              : ""}
+            {flags.some((flag) => flag.disposition !== "by-design" && flag.disposition !== "protected" && flag.disposition !== "source-shape" && flag.disposition !== "unreadable" && flag.disposition !== "landed")
               ? "These are the hub's own fix work: the items were seen and skipped by the hub's moving machinery, and no re-zip of this workspace changes them. The fix happens on the hub's side, then a retry brings them over."
               : ""}
           </Typography>

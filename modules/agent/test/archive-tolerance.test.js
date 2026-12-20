@@ -189,7 +189,63 @@ test("ac-3: runtime caches, OS zip junk, binary non-agent material, and non-agen
 // the hub-side cap class — live beside the surface that renders them in
 // apps/web/test/agent-migration-view.test.js.)
 
-// ── the pre-fix refusal classes that stay refusals (design, not regression) ─
+// ── the brevity-gates-retired ruling (over-length user description) ─────────
+
+test("an over-length user description lands whole into the profile keys, flagged on the ledger — never a refusal, never a cut", async () => {
+  const longUser = `# User\n\n${"Their porch notes run long. ".repeat(300)}`;
+  const zip = glacierClassZip();
+  zip.updateFile("glacier/workspace/USER.md", Buffer.from(longUser));
+  const artifact = ingestWorkspaceZip(zip.toBuffer(), { memberId: MEMBER });
+  assert.ok(artifact.userDescription, "the over-length description lands whole");
+  assert.equal(artifact.userDescription.text, longUser.trim(), "verbatim, uncut");
+  assert.ok(artifact.userDescription.text.length > 4000, "no per-document brevity gate at ingestion");
+  const flagged = artifact.fileSkipFlags.find((row) => row.landed && /USER\.md$/.test(row.subject));
+  assert.ok(flagged, "the ledger flags the over-length document");
+  assert.match(flagged.reason, /landed whole/);
+  assert.doesNotMatch(flagged.reason, /not carried at all/, "the retired refusal class rides out of the copy");
+  // The validator accepts it (the gate retired) and the landing renders
+  // the landed flag on the migration row.
+  const { validateExport } = await import("../src/index.js");
+  const shape = validateExport(artifact);
+  assert.equal(shape.userDescription.text.length, longUser.trim().length, "the schema check carries the whole document");
+  const root = freshRoot("long-desc");
+  const hub = makeAgentHub({ admins: [ADMIN], migrationBackend: new MapBackend(), workspaceRoot: root });
+  try {
+    const landed = await hub.mod.migrationService.importOne({ actorDid: ADMIN, isAdmin: true, export: artifact });
+    assert.equal(landed.state, "imported", "an over-length description never refuses the import");
+    const landedFlag = landed.detail.flags.find((flag) => flag.disposition === "landed");
+    assert.ok(landedFlag && /USER\.md$/.test(landedFlag.subject), "the landed flag renders on the row");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// ── the refusal copies name the files they examined ─────────────────────────
+
+test("an unattributable rejection and a no-sessions refusal carry the examined file names in the copy", () => {
+  const junk = new AdmZip();
+  junk.addFile("random/notes.txt", Buffer.from("not an agent workspace"));
+  junk.addFile("random/other.txt", Buffer.from("still not one"));
+  try {
+    ingestWorkspaceZip(junk.toBuffer(), { memberId: MEMBER });
+    assert.fail("the unattributable workspace must refuse");
+  } catch (error) {
+    assert.match(error.message, /examined the zip's layout under "random\/"/);
+    assert.match(error.message, /notes\.txt, other\.txt/, "the examined file names ride the refusal copy");
+  }
+  const sessionless = new AdmZip();
+  sessionless.addFile("nanobot-workspace/config.json", Buffer.from(JSON.stringify({ runtime: "nanobot" })));
+  sessionless.addFile("nanobot-workspace/README.txt", Buffer.from("no conversations in here"));
+  try {
+    ingestWorkspaceZip(sessionless.toBuffer(), { memberId: MEMBER });
+    assert.fail("a session-less workspace must refuse");
+  } catch (error) {
+    assert.match(error.message, /no recognizable conversation sessions across 2 files/);
+    assert.match(error.message, /examined: config\.json, README\.txt/, "the examined file names ride the no-sessions refusal copy");
+  }
+});
+
+
 
 test("a genuinely unattributable workspace and a zip of nothing still refuse plainly — tolerance never invents an import", () => {
   const junk = new AdmZip();

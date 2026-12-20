@@ -63,7 +63,6 @@ const CRON_JOB_KEYS = new Set(["title", "instructions", "spec", "tz", "kind"]);
 const CRON_EXCLUSION_CLASSES = new Set(["dream", "machinery"]);
 const CRON_EXCLUSION_KEYS = new Set(["subject", "reason", "class"]);
 const DESCRIPTION_KEYS = new Set(["text", "at", "origin"]);
-const USER_DESCRIPTION_MAX = 4000;
 const CONFIG_KEYS = new Set(["soul", "keyset"]);
 /** PORCH-249: the skill record keys + caps of record — the library's own caps, mirrored at the schema check. */
 const SKILL_KEYS = new Set(["name", "description", "whenToUse", "instructions"]);
@@ -74,8 +73,8 @@ const EXCLUDED_KEYS = new Set(MACHINERY_CLASSES);
 const SESSION_FLAG_KEYS = new Set(["subject", "reason"]);
 /** PORCH-265: the deterministic landing-scope exclusion class keys (the workspace arm's filter). */
 const FILE_EXCLUSION_KEYS = new Set(Object.keys(FILE_EXCLUSION_CLASSES));
-/** PORCH-297: the archive tolerance's per-file curator/unreadable rows — {subject, reason}, bounded. */
-const FILE_SKIP_FLAG_KEYS = new Set(["subject", "reason"]);
+/** PORCH-297: the archive tolerance's per-file curator rows — {subject, reason, landed?}, bounded. */
+const FILE_SKIP_FLAG_KEYS = new Set(["subject", "reason", "landed"]);
 const PARSE_FLAG_KEYS = new Set(["subject", "reason"]);
 const CURATION_ROW_LIMIT = 5000;
 /** The machinery-classification pass's bounded batch shape (per inference call). */
@@ -386,7 +385,10 @@ export function validateExport(doc) {
     if (typeof flag.subject !== "string" || !flag.subject.trim() || typeof flag.reason !== "string" || !flag.reason.trim()) {
       return fail("E_MIGRATION_REJECTED", `fileSkipFlags[${i}] must name the skipped file (the owner's own zip path) and the plain-language reason it was left out.`);
     }
-    return { subject: flag.subject.trim(), reason: flag.reason.trim() };
+    if (flag.landed !== undefined && typeof flag.landed !== "boolean") {
+      return fail("E_MIGRATION_REJECTED", `fileSkipFlags[${i}].landed must be a boolean when present (the material landed whole and the row flags it, never curates it out).`);
+    }
+    return { subject: flag.subject.trim(), reason: flag.reason.trim(), ...(flag.landed ? { landed: true } : {}) };
   });
   if (fileSkipFlags.length > CURATION_ROW_LIMIT) {
     return fail("E_MIGRATION_REJECTED", `The export's per-file skip ledger exceeds ${CURATION_ROW_LIMIT} rows — the workspace carries too much curated-out material to name one by one.`);
@@ -420,9 +422,12 @@ export function validateExport(doc) {
     if (typeof ud.text !== "string" || ud.text.trim().length === 0) {
       return fail("E_MIGRATION_REJECTED", "The export's userDescription.text must be the plain-language document (non-empty).");
     }
-    if (ud.text.trim().length > USER_DESCRIPTION_MAX) {
-      return fail("E_MIGRATION_REJECTED", `The export's userDescription.text is too long — keep the document brief (${USER_DESCRIPTION_MAX} characters).`);
-    }
+    // PORCH-297 (the brevity-gates-retired ruling of record): no
+    // per-document brevity gate exists at ingestion — an over-length user
+    // description lands whole into the profile keys (never dropped,
+    // never refused), flagged on the flagged-item ledger; its tidying is
+    // post-migration member or agent work through the
+    // update-my-user-profile seam.
     if (ud.at !== undefined && !isIso(ud.at)) {
       return fail("E_MIGRATION_REJECTED", "The export's userDescription.at must be an ISO-8601 timestamp when present.");
     }
@@ -1307,7 +1312,9 @@ export class MigrationService {
       // unreadable disposition (a recorded refusal to read, never an
       // invented reading — and never a hub-fix claim: no re-zip advice
       // and no hub work, the file is the source's own content).
-      ...(shape.fileSkipFlags ?? []).map((row) => ({ subject: row.subject, reason: row.reason, disposition: "by-design", kind: "file" })),
+      ...(shape.fileSkipFlags ?? []).map((row) => row.landed
+        ? ({ subject: row.subject, reason: row.reason, disposition: "landed" })
+        : ({ subject: row.subject, reason: row.reason, disposition: "by-design", kind: "file" })),
       ...(shape.parseFlags ?? []).map((row) => ({ subject: row.subject, reason: row.reason, disposition: "unreadable" })),
       // PORCH-267: the crons conversions' ledger rows — the dream-class
       // and machinery exclusions ride BY-DESIGN (the owner's rulings of
