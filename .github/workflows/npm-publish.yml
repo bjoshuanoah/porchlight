@@ -345,10 +345,12 @@ jobs:
         with:
           node-version: 24
       # The release scripts ride the repo's release surface at the same tag,
-      # so the evidence source matches the route's own gates on every OS.
+      # so the evidence source matches the route's own gates on every OS. A
+      # dry-run's assets under the -dryrun tag (it can never mint the real
+      # tag); a publish cut checks out the cut's own tag.
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.release.outputs.tag }}
+          ref: ${{ needs.release.outputs.mode == 'dry-run' && format('{0}-dryrun', needs.release.outputs.tag) || needs.release.outputs.tag }}
       - name: Install globally + smoke run (binary runs from PATH, no further setup)
         run: |
           set -euo pipefail
