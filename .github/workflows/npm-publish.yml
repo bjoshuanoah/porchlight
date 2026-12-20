@@ -236,13 +236,23 @@ jobs:
             # post-publish is publish input (PORCH-230's route of record).
             # Registry propagation can lag the publish by minutes (packager
             # says "may take a few minutes"); ETARGET until served — retry.
+            # The window rides the payload's real first-served latency: the
+            # 58 MB v1.0.1 payload's publish read + porchlight@1.0.1 at
+            # 09:00:45Z while its 8×45s attempt budget was exhausted at
+            # 09:06:52Z (run 50604695077) and the tarball only served minutes
+            # after that — the cut's own bytes sat anchor-less on an
+            # immutable entry no re-run could ever bind (a re-run re-packs a
+            # build that is not byte-deterministic across runs: .turbo logs
+            # churn their timestamps and the SPA build re-hashes its assets).
+            # 20×60s gives propagation ~2.7× more patience than the payload's
+            # observed first-served lag without touching the route contract.
             packed=""
-            for attempt in 1 2 3 4 5 6 7 8; do
+            for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
               if npm pack "porchlight@$VERSION" --pack-destination registry-anchor; then
                 if [ -f "registry-anchor/porchlight-$VERSION.tgz" ]; then packed="1"; break; fi
               fi
-              echo "attempt $attempt: the registry has not served $VERSION yet — waiting 45s for propagation"
-              sleep 45
+              echo "attempt $attempt: the registry has not served $VERSION yet — waiting 60s for propagation"
+              sleep 60
             done
             if [ -z "$packed" ]; then
               echo "::error::the registry never served porchlight@$VERSION — publish-before-release ordering broken or propagation stalled"
