@@ -147,9 +147,9 @@ jobs:
             TAG="v$VERSION"
             case "$VERSION" in v*) echo "::error::version must not carry the 'v' prefix (got: $VERSION)"; exit 1;; esac
           fi
-          echo "TAG=$TAG        " >> "$GITHUB_ENV"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-          echo "MODE=$MODE"       >> "$GITHUB_ENV"
+          echo "MODE=$MODE" >> "$GITHUB_ENV"
           echo "mode=$MODE"       >> "$GITHUB_OUTPUT"
           echo "tag=$TAG"         >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
