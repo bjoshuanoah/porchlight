@@ -201,7 +201,18 @@ jobs:
           # the tag). Provenance is automatic under trusted publishing — no
           # flag, and .npmrc must carry no authToken (repo .npmrc carries
           # publish-provenance=true, which the OIDC context satisfies).
-          npm publish --access public
+          # Idempotency of record: a re-run of an already-published cut does
+          # not re-publish (registry versions are immutable) — it continues
+          # ONLY when the registry serves exactly this version, and the
+          # anchor's byte-match below proves it serves THIS cut's bytes.
+          if ! npm publish --access public; then
+            published="$(npm view "porchlight@$VERSION" version 2>/dev/null || true)"
+            if [ "$published" != "$VERSION" ]; then
+              echo "::error::the npm publish failed and the registry does not serve porchlight@$VERSION (registry serves: ${published:-nothing})"
+              exit 1
+            fi
+            echo "the registry already serves porchlight@$VERSION — idempotent cut re-run; the anchor step proves the served bytes are this cut's"
+          fi
       - name: Registry probe of record — every first-party scope 404s after the cut (zero entries ever)
         run: |
           set -euo pipefail
@@ -227,7 +238,7 @@ jobs:
             # says "may take a few minutes"); ETARGET until served — retry.
             packed=""
             for attempt in 1 2 3 4 5 6 7 8; do
-              if npm pack "porchlight@\$VERSION" --pack-destination registry-anchor; then
+              if npm pack "porchlight@$VERSION" --pack-destination registry-anchor; then
                 if [ -f "registry-anchor/porchlight-$VERSION.tgz" ]; then packed="1"; break; fi
               fi
               echo "attempt $attempt: the registry has not served $VERSION yet — waiting 45s for propagation"
@@ -237,6 +248,19 @@ jobs:
               echo "::error::the registry never served porchlight@$VERSION — publish-before-release ordering broken or propagation stalled"
               exit 1
             fi
+            # The one-payload law: the anchor can only mint from bytes that
+            # are THIS cut's. The registry-served tarball must byte-match the
+            # pack the fold gate just proved. A mismatch means a different
+            # payload of the same version is already published — the route
+            # holds rather than anchoring foreign bytes (the registry is
+            # immutable; only the owner can unpublish and re-run the route).
+            gateSha="$(shasum -a 256 "$RUNNER_TEMP/pack-verify/porchlight-$VERSION.tgz" | awk '{print $1}')"
+            registrySha="$(shasum -a 256 "registry-anchor/porchlight-$VERSION.tgz" | awk '{print $1}')"
+            if [ "$gateSha" != "$registrySha" ]; then
+              echo "::error::the registry-served bytes of porchlight@$VERSION do not match this checkout's packed cut (gate pack sha256 $gateSha vs registry-served sha256 $registrySha) — a different payload of the same version is already published; the immutable registry entry must be unpublished by the package owner before this checkout's bytes can publish (PORCH-255: the release anchor mints only from the cut's own bytes)"
+              exit 1
+            fi
+            echo "byte-match: the registry-served payload equals this checkout's packed cut ($registrySha)"
           fi
           (cd registry-anchor && shasum -a 256 -- *.tgz > SHA256SUMS)
           echo "Anchor:" && ls -la registry-anchor
