@@ -1,6 +1,6 @@
 {
   "name": "@porchlight/recorder",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "Porchlight engine segment recorders — per-camera ffmpeg daemons (VideoToolbox hwaccel, fMP4 segments, finalize-on-crash), gap audit, rolling retention, and the endurance soak harness (PORCH-127).",
   "license": "MIT",
@@ -22,7 +22,7 @@
     "build": "echo 'recorder ships plain JS (no build)'"
   },
   "dependencies": {
-    "@porchlight/hal": "1.0.0",
+    "@porchlight/hal": "1.0.1",
     "yaml": "^2.9.1",
     "mqtt": "^5.16.1"
   },

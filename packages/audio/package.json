@@ -1,6 +1,6 @@
 {
   "name": "@porchlight/audio",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "Porchlight engine audio event detection — per-camera local audio classification riding the stream-serving path (PORCH-153): windowed PCM classification through the AudioProvider seam, AudioEvent publishing in the detections bus family, per-camera off-by-default enablement, and never-silent consumer-loss degradation.",
   "license": "MIT",
@@ -19,12 +19,12 @@
     "build": "echo 'audio ships plain JS (no build)'"
   },
   "dependencies": {
-    "@porchlight/hal": "1.0.0",
+    "@porchlight/hal": "1.0.1",
     "mqtt": "^5.16.1",
     "onnxruntime-node": "^1.31.1"
   },
   "devDependencies": {
-    "@porchlight/detection": "1.0.0",
+    "@porchlight/detection": "1.0.1",
     "aedes": "^1.2.0"
   },
   "repository": {
