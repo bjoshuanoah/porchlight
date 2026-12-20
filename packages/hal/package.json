@@ -1,6 +1,6 @@
 {
   "name": "@porchlight/hal",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "private": true,
   "description": "Porchlight platform HAL — the thin native integration layer (PORCH-132): one portable backend contract every engine service consumes; macOS implementation (VideoToolbox decode/encode, CoreML inference, Swift Vision helper) plus the first-cut Linux backend. OS frameworks are imported here and nowhere else.",
   "license": "MIT",

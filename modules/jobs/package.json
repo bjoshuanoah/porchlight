@@ -1,6 +1,6 @@
 {
   "name": "@porchlight/jobs",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Porchlight Jobs: one shared job engine for agent jobs and home automations — the jobs/run model, the per-job-timezone scheduler with ordinal rules, the trigger envelope fire path, the agent completion surface, run history, and the jobs audit trail (PORCH-201).",
   "type": "module",
   "main": "src/index.js",
@@ -17,7 +17,7 @@
     "lint": "eslint ."
   },
   "dependencies": {
-    "@porchlight/shared": "1.0.1",
+    "@porchlight/shared": "1.0.2",
     "express": "^4.19.2"
   },
   "devDependencies": {
