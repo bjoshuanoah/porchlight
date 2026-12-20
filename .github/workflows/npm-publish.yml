@@ -53,6 +53,15 @@ name: npm-publish
 #     cross-platform tarball install, self-verification). A dry-run NEVER
 #     mints the real cut's tag: its release rides a `-dryrun` tag targeting
 #     the run's own SHA (the PORCH-071 tag-squat wart, dead by construction).
+#   - workflow_dispatch with mode=recover → rebuild the anchor trail of a
+#     PUBLISHED version (PORCH-294): the run packs NOTHING of the checkout
+#     (builds are not byte-deterministic across runs, so a fresh pack can
+#     never byte-match the published bytes). Bytes of record: the publish
+#     run's persisted tarball artifact; for cuts predating persistence
+#     (1.0.1) the registry-served published bytes, which are then persisted
+#     themselves and verified against the registry's own integrity record.
+#     The registry is READ-ONLY in recover mode: no unpublish, no deprecate,
+#     no access change, no publish — ever.
 #
 # The cut version is committed on main (PORCH-071 ac-2: an explicit bump
 # precedes the tag). The gate step fails the workflow loudly when the
@@ -74,13 +83,14 @@ on:
         default: "1.0.0"
         type: string
       mode:
-        description: "publish = real npm publish + stable release; dry-run = pack/gate/sign/release without npm publish"
+        description: "publish = real npm publish + stable release; dry-run = pack/gate/sign/release without npm publish; recover = rebuild a published cut's anchor trail from persisted published bytes (no publish, no repack — PORCH-294)"
         required: false
         default: "dry-run"
         type: choice
         options:
           - dry-run
           - publish
+          - recover
 
 permissions:
   contents: write   # create the GitHub release
@@ -157,6 +167,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
       - name: Gate — committed manifests must carry the cut version (one version everywhere, PORCH-071 ac-2)
+        if: env.MODE != 'recover'
         run: |
           set -euo pipefail
           rootVersion="$(node -e 'console.log(require("./package.json").version)')"
@@ -167,6 +178,7 @@ jobs:
           fi
           echo "cut ${TAG}: committed manifests agree (root ${rootVersion}, packages/cli ${cliVersion})"
       - name: Registry probe of record — every first-party scope 404s before the cut (zero entries ever)
+        if: env.MODE != 'recover'
         run: |
           set -euo pipefail
           for name in $FIRST_PARTY; do
@@ -177,12 +189,16 @@ jobs:
             echo "$name: 404 (not on the registry — of record)"
           done
       - name: npm ci
+        if: env.MODE != 'recover'
         run: npm ci
       - name: Version (all workspaces → $VERSION, idempotent re-stamp)
+        if: env.MODE != 'recover'
         run: node scripts/release/version.mjs "$VERSION"
       - name: Build
+        if: env.MODE != 'recover'
         run: npm run build
       - name: Pack and gate the fold (fold-gate.mjs — the single-package route's gate)
+        if: env.MODE != 'recover'
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/pack-verify"
@@ -190,6 +206,15 @@ jobs:
           ls -la "$RUNNER_TEMP/pack-verify"
           node scripts/release/fold-gate.mjs --tarball "$RUNNER_TEMP/pack-verify/porchlight-$VERSION.tgz"
           echo "Fold gate green on the packed cut."
+      - name: Persist the published tarball as a durable, version-addressable artifact (the run's own gate-proved bytes — PORCH-294 ac-1)
+        if: env.MODE != 'recover'
+        uses: actions/upload-artifact@v4
+        with:
+          name: published-tarball-${{ env.TAG }}
+          path: ${{ runner.temp }}/pack-verify/porchlight-${{ env.VERSION }}.tgz
+          retention-days: 90
+          overwrite: true
+          if-no-files-found: error
       - name: Publish to npm (OIDC trusted publishing) — publish mode only
         if: env.MODE == 'publish'
         run: |
@@ -223,11 +248,64 @@ jobs:
             fi
             echo "$name: 404 (after the cut)"
           done
-      - name: "Mint the release anchor (publish mode: registry-served bytes; dry-run: the pack-gated cut)"
+      - name: "Acquire the anchor bytes (publish: registry-served vs the gate pack; dry-run: the pack-gated cut; recover: persisted published bytes — never a fresh pack, PORCH-294)"
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           mkdir -p registry-anchor
-          if [ "$MODE" = "dry-run" ]; then
+          if [ "$MODE" = "recover" ]; then
+            # PORCH-294: the recovered trail anchors the PUBLISHED bytes only.
+            # The checkout is never packed and no build runs — builds are not
+            # byte-deterministic across runs (.turbo logs churn timestamps,
+            # the SPA build re-hashes its assets), so a fresh pack can never
+            # match a prior run's published bytes. Sources of record, in
+            # order:
+            #   1. The persisted publish-run artifact (published-tarball-$TAG)
+            #      — the gate-proved bytes the cut's own run persisted.
+            #   2. For cuts predating persistence (1.0.1's run never uploaded
+            #      an artifact): the REGISTRY-served bytes. What npm serves
+            #      for porchlight@$VERSION IS the published payload by
+            #      definition; below it is verified against the registry's
+            #      own integrity record (dist.integrity) and then persisted
+            #      as a durable artifact itself.
+            # The registry is READ-ONLY here: no publish, no unpublish, no
+            # deprecate, no access change — 1.0.0 and every prior cut remain
+            # immutable history (Brian's no-unpublish ruling, PORCH-294 ac-3).
+            artifactJson="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=published-tarball-$TAG&status=completed" 2>/dev/null || true)"
+            artifactId="$(printf '%s' "$artifactJson" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{try{const j=JSON.parse(d);if(j.artifacts&&j.artifacts.length)process.stdout.write(String(j.artifacts[0].id))}catch{}})')"
+            if [ -n "$artifactId" ]; then
+              echo "recover: anchoring the persisted publish-run bytes (published-tarball-$TAG, artifact id $artifactId)"
+              gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifactId/zip" > "$RUNNER_TEMP/persisted-tarball.zip"
+              unzip -o "$RUNNER_TEMP/persisted-tarball.zip" -d registry-anchor
+              rm -f registry-anchor/.DS_Store
+            else
+              echo "recover: no persisted publish-run artifact for $TAG (a cut predating persistence) — consuming the registry-served published bytes"
+              packed=""
+              for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+                if npm pack "porchlight@$VERSION" --pack-destination registry-anchor; then
+                  if [ -f "registry-anchor/porchlight-$VERSION.tgz" ]; then packed="1"; break; fi
+                fi
+                echo "recover attempt $attempt: the registry is not serving porchlight@$VERSION yet — waiting 60s"
+                sleep 60
+              done
+              if [ -z "$packed" ]; then
+                echo "::error::recovery failed — no persisted publish-run artifact exists for $TAG and the registry does not serve porchlight@$VERSION. Without the published bytes the trail cannot be rebuilt; the registry was left untouched."
+                exit 1
+              fi
+            fi
+            # Integrity of record: the anchor bytes must equal the payload the
+            # registry attests for porchlight@$VERSION — the anchored tarball
+            # checksum-matches the published bytes exactly (PORCH-294 ac-2).
+            anchorTarball="registry-anchor/porchlight-$VERSION.tgz"
+            want="$(npm view "porchlight@$VERSION" dist.integrity)"
+            got="$(node -e 'const{createHash}=require("node:crypto");const fs=require("fs");const h=createHash("sha512");h.update(fs.readFileSync(process.argv[1]));console.log("sha512-"+h.digest("base64"))' "$anchorTarball")"
+            if [ "$got" != "$want" ]; then
+              echo "::error::the anchor bytes do NOT match the registry's integrity record for porchlight@$VERSION (recovered $got vs registry-attested $want) — refusing to anchor foreign bytes"
+              exit 1
+            fi
+            echo "integrity-match: the anchor bytes equal the registry-attested porchlight@$VERSION payload ($want)"
+          elif [ "$MODE" = "dry-run" ]; then
             cp "$RUNNER_TEMP/pack-verify/porchlight-$VERSION.tgz" registry-anchor/
           else
             # Publish-before-release: the anchor ALWAYS mints from the
@@ -279,6 +357,15 @@ jobs:
           set -euo pipefail
           cd registry-anchor
           cosign sign-blob --yes --output-file /dev/null --bundle SHA256SUMS.bundle SHA256SUMS
+      - name: Persist the recovered published bytes as the version-addressable artifact (recover mode — PORCH-294 ac-1)
+        if: env.MODE == 'recover'
+        uses: actions/upload-artifact@v4
+        with:
+          name: published-tarball-${{ env.TAG }}
+          path: ${{ github.workspace }}/registry-anchor/porchlight-${{ env.VERSION }}.tgz
+          retention-days: 90
+          overwrite: true
+          if-no-files-found: error
       - name: Release notes
         run: |
           set -euo pipefail
@@ -287,6 +374,10 @@ jobs:
             if [ "$MODE" = "dry-run" ]; then
               echo ""
               echo "> ⚠️ DRY-RUN: npm publish was skipped (workflow_dispatch mode=dry-run). The tarball below is npm's own packed cut, minus registry publication."
+            fi
+            if [ "$MODE" = "recover" ]; then
+              echo ""
+              echo "> 🛠 RECOVERY: this trail was rebuilt from the PUBLISHED bytes of porchlight@$VERSION (workflow_dispatch mode=recover, PORCH-294). npm publish never ran in this workflow — no unpublish, no deprecate; the registry entry is the original, untouched."
             fi
             echo ""
             echo "npm is the deploy and install surface: \`npm install -g porchlight\` — ONE package; the whole first-party closure rides the payload (no @porchlight/* registry entry exists or is ever created)."
@@ -335,7 +426,19 @@ jobs:
             gh release delete "${TAG}-dryrun" --yes --cleanup-tag >/dev/null 2>&1 || true
             gh release create "${TAG}-dryrun" registry-anchor/* --prerelease --target "$GITHUB_SHA" --title "[dry-run] porchlight $TAG" --notes-file release-notes.md
           else
-            gh release create "$TAG" registry-anchor/* --title "porchlight $TAG" --notes-file release-notes.md
+            # Idempotent trail completion (PORCH-294): a missing release is
+            # created; an existing (partial or fully anchored) release gets
+            # its assets re-uploaded clobber-fashion — the anchor bytes are
+            # proven identical to the published payload, so this completes a
+            # partially anchored trail and is a byte-level no-op for a full
+            # one. A missing-or-not release of a cut whose anchor never
+            # landed is recovered without touching the registry.
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" registry-anchor/* --clobber
+              echo "release $TAG already existed — assets uploaded in place (clobber with proven-identical bytes)"
+            else
+              gh release create "$TAG" registry-anchor/* --title "porchlight $TAG" --notes-file release-notes.md
+            fi
           fi
         env:
           GH_TOKEN: ${{ github.token }}
