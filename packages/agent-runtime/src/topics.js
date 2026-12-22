@@ -17,6 +17,56 @@
 import { randomUUID } from "node:crypto";
 
 /**
+ * The topic-name charset gate of record (PORCH-300, seam encoding): a
+ * topic's name rides key segments raw in the runtime's notes seam —
+ * `note:<topic>:<id>` (engine.js #topicNotes and the [Notes] ride) — and
+ * the storage seam's guard (store.js) fail-closes any key carrying a
+ * traversal fragment (".."), a path separator ("/"), a leading namespace
+ * separator, or a forged member-namespace fragment ("member:"). A name
+ * carrying any of those fragments poisoned every compose of the
+ * conversation that names it (the Dec 21 dead sends, PORCH-299). The
+ * seam normalizes the name AT THE WRITE so no write surface — topic
+ * creation (ensure) or a session's active-topic pointer
+ * (SessionsStore.setActiveTopic) — ever takes a raw form the guard must
+ * refuse. Idempotent for already-safe names.
+ * @param {string} name the raw topic name
+ * @returns {string} the key-safe name of record
+ */
+export function safeTopicName(name) {
+	const safe = String(name ?? "")
+		// Dot runs collapse to a single dot — the traversal fragment
+		// ("..") is the fragment that poisoned s000002-ef35ec1d, and
+		// "...." reads to the guard exactly as a traversal attempt.
+		.replace(/\.{2,}/g, ".")
+		// Path separators never stay in a topic name — a space keeps the
+		// sentence readable.
+		.replace(/\//g, " ")
+		// A forged member-namespace fragment loses only its separator.
+		.replace(/member:/gi, "member")
+		// A leading namespace separator is refused by the guard outright.
+		.replace(/^[ \t.:]+/, "")
+		.trim();
+	return safe;
+}
+
+/**
+ * The gate of record (PORCH-300): a normalized name may still be unusable
+ * — empty, or every fragment reduced away — and that refuses in plain
+ * family language at the write seam, never silently.
+ * @param {string} name the raw topic name
+ * @returns {string} the key-safe name
+ */
+export function ensureSafeTopicName(name) {
+	const safe = safeTopicName(name);
+	if (!safe || safe === "." || safe === ":") {
+		throw new TypeError(
+			"Topic names stay readable — this one carried only separator fragments (like \"..\" or \"/\") and had no words left to keep. Give the topic a plain name.",
+		);
+	}
+	return safe;
+}
+
+/**
  * @typedef {object} Topic
  * @property {string} id
  * @property {string} name
@@ -83,14 +133,20 @@ export class TopicsStore {
 		if (typeof name !== "string" || !name.trim()) {
 			throw new TypeError("TopicsStore.ensure: topic name required");
 		}
-		const existing = (await this.list()).find((t) => t.name === name);
+		// PORCH-300: the charset gate of record — a name carries its words
+		// but never a key-poisoning fragment ("..", "/", "member:", a
+		// leading separator); the write seam encodes it before the record
+		// or any composed key takes it. An all-fragments name refuses in
+		// plain language.
+		const safe = ensureSafeTopicName(name);
+		const existing = (await this.list()).find((t) => t.name === safe);
 		if (existing) return existing;
 		const topic = {
 			id: await this.#nextId(),
-			name,
+			name: safe,
 			entryCount: 0,
 			createdAt: new Date().toISOString(),
-			title: name,
+			title: safe,
 			summary: null,
 			keepInMemory: false,
 			keepInMemoryManuallySet: false,

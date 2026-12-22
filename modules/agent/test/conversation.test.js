@@ -237,15 +237,19 @@ test("ac-3: a degraded provider names the state (E_PROVIDER_DEGRADED), the user 
   // The emitted stream: the user's entry rides the loop's append itself
   // (PORCH-236: the observational onUserEntry seam — the entry surfaces at
   // the append, before the round's composing state), the thinking event
-  // opens the round, and the failed turn settles with the settled+empty
-  // turn_end (PORCH-182) — the member's surface folds its composing state
-  // and streaming bubble (no stuck Stop control, no lingering Thinking
-  // row). No answer, no provenance, no fake settled turn: the fold carries
-  // the honest empty end.
-  assert.deepEqual(events.map((row) => row.event.type), ["conversation.entry", "conversation.thinking", "conversation.turn_end"]);
+  // opens the round, the failed compose renders its NAMED degradation
+  // (PORCH-300: the failure class rides the pane, never a silent die), and
+  // the turn settles with the settled+empty turn_end (PORCH-182) — the
+  // member's surface folds its composing state and streaming bubble (no
+  // stuck Stop control, no lingering Thinking row). No answer, no
+  // provenance, no fake settled turn: the fold carries the honest empty
+  // end beside its named degradation.
+  assert.deepEqual(events.map((row) => row.event.type), ["conversation.entry", "conversation.thinking", "conversation.degradation", "conversation.turn_end"]);
   assert.equal(events[0].event.entry.role, "user");
-  assert.equal(events[2].event.reason, "settled");
-  assert.equal(events[2].event.empty, true);
+  assert.equal(events[2].event.code, "E_PROVIDER_DEGRADED", "the degradation carries the failure class");
+  assert.match(events[2].event.message, /Your agent could not compose this turn/);
+  assert.equal(events[3].event.reason, "settled");
+  assert.equal(events[3].event.empty, true);
 });
 
 test("ac-9 (PORCH-182): a leftover steer lands as its own turn when the live turn settles before the next boundary — the member's queued words are never lost", async () => {
@@ -1424,4 +1428,68 @@ test("PORCH-242: a delivered post refuses closed — a foreign session never min
   );
   const after = (await mod.conversationService.conversations(MEMBER)).conversations.length;
   assert.equal(after, before, "a refused delivery never mints a session");
+});
+
+// PORCH-300 (never-silent compose degradation): a compose-stage failure
+// (the storage-seam refusal at assembly, an isolation refusal, any typed
+// failure) renders a NAMED, family-facing degradation carrying the failure
+// class on the member's pane, a log row records the class, and the turn
+// keeps its settled+empty activity fold — never a silent empty turn_end
+// with no response and no rendered reason.
+test("PORCH-300: a failed compose renders the named degradation in the scroll with the failure class", async () => {
+  // The typed provider failure of record: the envelope carries the typed
+  // class (E_PROVIDER_DEGRADED), the pane renders the family line, and the
+  // fold still settles honestly.
+  const { mod } = await setupHub({ providers: failingStub("connection refused") });
+  await assert.rejects(() => mod.conversationService.send({ did: MEMBER, text: "say hi" }));
+  const events = sessions[0].map((row) => row.event);
+  const degradation = events.find((event) => event.type === "conversation.degradation");
+  const turnEnd = events.find((event) => event.type === "conversation.turn_end");
+  assert.ok(degradation, "the named degradation rode the pane envelope");
+  assert.ok(turnEnd, "the activity fold still settles honestly");
+  assert.equal(degradation.code, "E_PROVIDER_DEGRADED", "a typed compose failure carries its own class");
+  assert.match(degradation.message, /Your agent could not compose this turn/);
+  assert.match(degradation.message, /connection refused/);
+  assert.match(degradation.message, /Your message stays on this conversation's record/);
+  assert.equal(turnEnd.reason, "settled");
+  assert.equal(turnEnd.empty, true);
+  // The degradation lands BEFORE the fold: the row survives the pane's
+  // composing-state collapse.
+  assert.ok(events.indexOf(degradation) < events.indexOf(turnEnd), "the degradation renders before the empty settle");
+  // The member's own words stay on the record (the user row landed before
+  // the failure; only the reply is absent).
+  const entries = (await mod.conversationService.surface(MEMBER)).entries;
+  assert.deepEqual(
+    entries.filter((entry) => entry.role === "user").map((entry) => entry.text),
+    ["say hi"],
+  );
+  assert.equal(entries.some((entry) => entry.role === "agent"), false, "no reply row was invented for a dead compose");
+
+  // A code-less compose failure (a storage write that dies inside the
+  // turn, before the inference call) names the compose-degradation class
+  // of record — the exact class the s000002-ef35ec1d dead sends rode
+  // (the compose died between the user append and the inference call).
+  const streamed = [];
+  class PoisonedStreamBackend extends MapBackend {
+    async set(key, value) {
+      if (String(key).includes(":memory:entry:") && String(key).includes("entry")) {
+        throw new Error("the stream's store refused the write");
+      }
+      return super.set(key, value);
+    }
+  }
+  const streamHub = makeAgentHub({
+    admins: [ADMIN],
+    memberBackend: new PoisonedStreamBackend(),
+    conversationEmit: (did, event) => streamed.push({ did, event }),
+    inferenceProviders: { "local-server": streamingStub().provider },
+  });
+  const streamMod = streamHub.mod;
+  const streamProfile = await streamMod.profileService.define({ actorDid: ADMIN, isAdmin: true, name: "Family GLM", providerClass: "local-server", modelId: "glm-5.3", endpointRef: "endpoint_secret_ref" });
+  await streamMod.assignmentService.assign({ actorDid: ADMIN, isAdmin: true, target: { agentType: "household-member" }, profileId: streamProfile._id });
+  await streamMod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
+  await assert.rejects(() => streamMod.conversationService.send({ did: MEMBER, text: "compose should die" }));
+  const streamDegradation = streamed.map((row) => row.event).find((event) => event.type === "conversation.degradation");
+  assert.equal(streamDegradation.code, "E_TURN_COMPOSE_FAILED", "a code-less compose failure carries the compose class");
+  assert.match(streamDegradation.message, /Your agent could not compose this turn/);
 });

@@ -1706,13 +1706,32 @@ export class ConversationService {
         ...(this.#loopCap !== null ? { maxToolTurns: await this.#loopCap(did) } : this.#loopCapNumber !== null ? { maxToolTurns: this.#loopCapNumber } : {}),
       });
     } catch (failure) {
-      // A failed turn (the provider's refusal at resolution, an inference
-      // failure) still settles honestly for the member's surface: the
-      // activity family's turn_end rides the existing settled+empty shape,
-      // so the pane folds its composing state and streaming bubble — a
+      // PORCH-300 (never-silent compose degradation): a failed compose
+      // (the storage-seam refusal at assembly, an isolation refusal, a
+      // provider refusal at resolution) renders a NAMED, family-facing
+      // degradation on the member's pane — the failure class rides the
+      // envelope, a log row records the class on the runtime's trail —
+      // and the activity family's turn_end keeps its settled+empty shape
+      // so the pane folds its composing state and streaming bubble (a
       // refused turn never leaves a stuck Stop control or a lingering
-      // Thinking row. The typed degradation rides the send ack; the
-      // member-facing refusal render is the ack's, never invented here.
+      // Thinking row). The member's own words never sit in the record
+      // with silence where a plain-language failure should be.
+      const code = typeof failure?.code === "string" && failure.code ? failure.code : "E_TURN_COMPOSE_FAILED";
+      const composeReason = typeof failure?.message === "string" && failure.message.trim() ? failure.message.trim() : "unknown failure";
+      this.#runtime.logLine(did, `turn compose degradation (${failure?.name ?? "Error"}/${code}): ${composeReason}`);
+      sink({
+        type: "conversation.degradation",
+        did,
+        session,
+        turnId,
+        code,
+        message: `Your agent could not compose this turn (${code}) — ${composeReason}. Your message stays on this conversation's record; sending it again is safe. Nothing was saved as a reply.`,
+      });
+      // A failed turn still settles honestly for the member's surface: the
+      // activity family's turn_end rides the existing settled+empty shape,
+      // so the pane folds its composing state and streaming bubble. The
+      // named degradation rides the pane above; the throw keeps the typed
+      // carrier for the scheduled-turn paths' own audit rows.
       sink({ type: "conversation.turn_end", did, session, turnId, reason: "settled", empty: true });
       throw failure;
     } finally {

@@ -13,8 +13,44 @@ import { AgentIsolationError } from "./errors.js";
 export const STORE_SCOPES = ["memory", "topics", "keyset", "soul", "sessions", "notes", "facts"];
 
 /**
+ * The refusal copy of record (PORCH-300, ac-3): a shape defect names the
+ * shape in plain language; the cross-member copy is reserved for a
+ * GENUINE cross-member attempt — a key that claims the member namespace
+ * pattern at its head (`member:<id>:…`, the direction a forged
+ * namespace-scoped key composes). A namespace fragment riding inside a
+ * key (a topic name carrying "member:", say) is still refused — fail
+ * closed, unchanged (ac-1) — but honestly, as a shape defect, never a
+ * false cross-member accusation against the acting member.
+ * @param {string} op
+ * @param {string} key
+ * @returns {string} the plain-language refusal
+ */
+function refusalCopy(op, key) {
+	const defects = [];
+	const genuineCrossMember = typeof key === "string" && key.startsWith("member:");
+	if (typeof key !== "string") defects.push("the key is not a string");
+	else if (key.length === 0) defects.push("the key is empty");
+	else {
+		if (key.includes("..")) defects.push('a traversal fragment ("..")');
+		if (key.includes("/")) defects.push('a path separator ("/")');
+		if (key.startsWith(":")) defects.push('a leading namespace separator (":")');
+		if (!genuineCrossMember && key.includes("member:")) defects.push('a namespace fragment ("member:")');
+	}
+	const scope = `refused ${op}`;
+	if (genuineCrossMember) {
+		return `${scope}: the key claims another member's namespace (it names the member: namespace pattern at its head) — cross-member state access fails closed`;
+	}
+	return `${scope}: the key is not a valid member key — it carries ${defects.length > 0 ? defects.join(" and ") : "an unacceptable shape"} — the write stays inside the member's own namespace (fail closed)`;
+}
+
+/**
  * Reject a key that attempts to escape (or forge) a member namespace.
  * Fail closed, with the refusal logged through the injected callback.
+ * The refusal copy splits the defect classes of record (PORCH-300):
+ * a key-shape defect (traversal fragment, separator, malformed segment)
+ * names the shape; only a genuine cross-member attempt — a key claiming
+ * the member namespace pattern at its head — carries the cross-member
+ * copy. Verification rides member-scoped fixtures only.
  *
  * @param {{ memberId: string, scope: string, refuse: (attempt: object) => void }} ctx
  * @param {string} op    get|set|delete|list
@@ -35,10 +71,7 @@ function assertMemberKey(ctx, op, key) {
 		key.includes("member:");
 	if (!bad) return;
 	ctx.refuse(attempt);
-	throw new AgentIsolationError(
-		`refused ${op} on ${ctx.scope} for member ${ctx.memberId}: key does not stay inside the member's own namespace (cross-member state access fails closed)`,
-		attempt,
-	);
+	throw new AgentIsolationError(refusalCopy(op, key), attempt);
 }
 
 /** One persistent view inside exactly one member's namespace. */

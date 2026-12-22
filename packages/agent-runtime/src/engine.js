@@ -43,6 +43,10 @@
 
 import { randomUUID } from "node:crypto";
 
+// PORCH-300: the topic-name charset gate — key composition normalizes
+// through the ensured record's name of record.
+import { ensureSafeTopicName } from "./topics.js";
+
 import {
 	DRIFT_BATCH_SIZE,
 	DRIFT_FORCE_FORK_CEILING,
@@ -500,12 +504,17 @@ export class MemoryEngine {
 	async resolveTopic({ session, explicitTopic }) {
 		const current = await this.activeTopicName(session);
 		if (typeof explicitTopic === "string" && explicitTopic.trim() && explicitTopic !== current) {
+			// PORCH-300: the pointer write normalizes the name — the
+			// boundary's truth is the RECORD's name of record (the
+			// key-safe form), never the raw argument.
 			const record = await this.#sessions.setActiveTopic(session, explicitTopic);
-			if (record && record.activeTopic === explicitTopic) {
-				this.#runtime.logLine(this.memberId, `topic boundary: ${JSON.stringify(current)} → ${JSON.stringify(explicitTopic)} (manual)`);
+			const boundaryTopic = record?.activeTopic ?? ensureSafeTopicName(explicitTopic);
+			const moved = Boolean(record) && boundaryTopic !== current;
+			if (moved) {
+				this.#runtime.logLine(this.memberId, `topic boundary: ${JSON.stringify(current)} → ${JSON.stringify(boundaryTopic)} (manual)`);
 				await this.scheduleSummarize({ topic: current, reason: "manual-new-topic" });
 			}
-			return { topic: explicitTopic, boundary: Boolean(record) };
+			return { topic: boundaryTopic, boundary: Boolean(record) };
 		}
 		return { topic: current, boundary: false };
 	}
@@ -769,7 +778,10 @@ export class MemoryEngine {
 				memberId: this.memberId,
 				rows: priorRows.slice(-DRIFT_RECENT_MESSAGES),
 			});
-			const next = (await this.#uniqueTopicName(generated)) || deriveFallbackTitle(priorRows);
+			// PORCH-300: the fork's name normalizes at birth — every write
+			// below (relocation's topic rewrite, the topic record, the
+			// pointer) rides the key-safe form and composes clean keys.
+			const next = ensureSafeTopicName((await this.#uniqueTopicName(generated)) || deriveFallbackTitle(priorRows));
 			// Boundary scan-back: the semantic boundary inside the trailing
 			// window (capped), with no-empty guards and turn-pair snapping.
 			const windowStart = Math.max(0, priorRows.length - DRIFT_SCAN_BACK_CAP);
@@ -859,7 +871,12 @@ export class MemoryEngine {
 				// own content (the trailing rows' last member line) — the
 				// positional-ghost fallback ("Later in this conversation") never
 				// names a topic.
-				const next = (await this.#uniqueTopicName(deriveFallbackTitle(priorRows))) || deriveFallbackTitle(priorRows);
+				// PORCH-300: the name normalizes at birth — the relocation's
+				// topic rewrite, the record, and the pointer ride the key-safe
+				// form and compose clean keys.
+				const next = ensureSafeTopicName(
+					(await this.#uniqueTopicName(deriveFallbackTitle(priorRows))) || deriveFallbackTitle(priorRows),
+				);
 				const carried = (await this.#topics.byName(topicName))?.summary ?? null;
 				await this.#memory.relocate({ ids: priorRows.slice(relocateFromIdx).map((e) => e.id), from: topicName, to: next });
 				const nextTopic = await this.#topics.ensure(next);
@@ -1314,26 +1331,30 @@ export class MemoryEngine {
 			(typeof args.topicId === "string" ? (await this.#topics.get(args.topicId.trim()))?.name : undefined) ||
 			(await this.activeTopicName(await this.#resolveSessionFor(session)));
 		if (!topicName) throw new Error("A note names a topic — pass the topic or its [id] from the [Memory] section.");
-		await this.#topics.ensure(topicName);
+		// PORCH-300: the notes keys compose from the record's name of
+		// record — the charset gate normalized the write, the keys ride
+		// the normalized form.
+		const safeTopic = (await this.#topics.ensure(topicName));
+		const keyTopic = safeTopic.name;
 		if (args.mode === "set") {
 			assertArgs(args, { text: "string" });
 			assertNoteTextFreeOfPixels(args.text);
-			const note = { id: `n-${randomUUID().slice(0, 8)}`, topic: topicName, text: args.text, at: new Date().toISOString() };
-			await this.#notes.set(`note:${topicName}:${note.id}`, note);
+			const note = { id: `n-${randomUUID().slice(0, 8)}`, topic: keyTopic, text: args.text, at: new Date().toISOString() };
+			await this.#notes.set(`note:${keyTopic}:${note.id}`, note);
 			return { set: note };
 		}
 		if (args.mode === "update") {
 			assertArgs(args, { noteId: "string", text: "string" });
 			assertNoteTextFreeOfPixels(args.text);
-			const key = `note:${topicName}:${args.noteId}`;
+			const key = `note:${keyTopic}:${args.noteId}`;
 			const existing = await this.#notes.get(key);
-			if (!existing) throw new Error(`No note carries id ${JSON.stringify(args.noteId)} on topic ${JSON.stringify(topicName)} — read first to list the notes of record.`);
+			if (!existing) throw new Error(`No note carries id ${JSON.stringify(args.noteId)} on topic ${JSON.stringify(keyTopic)} — read first to list the notes of record.`);
 			existing.text = args.text;
 			existing.updatedAt = new Date().toISOString();
 			await this.#notes.set(key, existing);
 			return { updated: existing };
 		}
-		const rows = (await this.#notes.list(`note:${topicName}:`)).map((r) => r.value);
+		const rows = (await this.#notes.list(`note:${keyTopic}:`)).map((r) => r.value);
 		return { notes: rows };
 	}
 
