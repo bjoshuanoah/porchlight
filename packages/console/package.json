@@ -1,6 +1,6 @@
 {
   "name": "@porchlight/console",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "private": true,
   "description": "Porchlight admin console SPA — camera zones, composition, speed calibration, profiles",
   "license": "MIT",
@@ -24,7 +24,7 @@
     "react-dom": "^19.1.0"
   },
   "devDependencies": {
-    "@porchlight/config": "1.0.2",
+    "@porchlight/config": "1.0.3",
     "vite": "^7.1.0"
   }
 }
