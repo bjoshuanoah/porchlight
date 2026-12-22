@@ -5,6 +5,17 @@ under its `## v` heading is the line of record the release workflow copies
 into that release's notes (the npm-publish workflow fails loudly if the
 heading is missing).
 
+## v1.0.3 — 2026-12-22
+
+**The patch-level bug-fix cut.** v1.0.3 carries the fix waves that landed on main since v1.0.2 — no feature surface, no minor bump. The composition of record is the merged-on-main diff since v1.0.2, computed at cut time (PORCH-301): PRs #402, #403, #404, #405, and #406. Every rider below is a defect fix under the patch contract — the one product-surface wave that is not a straight defect fix (the migration ingestion's tolerant-archive reader, PRs #404/#405) rides under Brian's explicit 12/22/26 disposition ruling, same class as the update-flow disposition.
+
+- **[fix]: The migration gate's npm resolve uses the Windows `.cmd` spawn law — and the post-publish gate replay lands as the re-runnable 3-OS surface (PORCH-295, PR #402).** The migration release gate's npm resolution never misses on Windows spawn semantics again, and the publish gate's data-migration replay runs as its own re-runnable workflow surface on Ubuntu, macOS, and Windows.
+- **[fix]: Update states its true reach (PORCH-296, PR #403).** The updater's output says what it actually reached; the running-versus-installed version divergence is named honestly on every surface instead of claimed applied while stale, and the hub's restart is gated on the installed version actually matching the cut — the prod exit-0/zero-rotation deviation closes.
+- **[fix]: The migration ingestion is the sole curator of the whole-workspace archive (PORCH-297, PRs #404/#405).** Real nanobot archives tolerate one unreadable record instead of refusing the whole import, and the brevity gates retire at the ingestion boundary — an over-length user description lands whole, flagged, and every refusal copy names the files it examined. Ships as fix-wave surface under Brian's 12/22/26 ruling of record.
+- **[fix]: Topic names stay key-safe (PORCH-300, PR #406).** The charset gate encodes traversal, separator, and namespace fragments at the write seam (ensure + pointer + forks + notes keys); the storage guard's refusal copy splits shape from genuine cross-member; and a failed notes compose degrades never-silently on the pane as `conversation.degradation` — with a regression pin holding the class.
+
+**The update path is unchanged, as always:** `npm install -g porchlight` applies the new release live, runs the data migration, and restarts into the good bytes behind the version gate. No manual repair, no second step.
+
 ## v1.0.2 — 2026-12-20
 
 **The cut that closes the 1.0.1 Mac migration crash at build time.** The 1.0.1 payload folded `@napi-rs/canvas` — the native canvas binding pdfjs-dist loads — with only the Linux platform trees (CI runs Linux), so the 1.0.1 data migration on a Mac died loading pdfjs-dist, the same defect family as 1.0.0's sharp. 1.0.2 retires the hand-maintained refusal list that let canvas through, sweeps the fold at build time, and proves the hub's data-migration class on every OS before a cut publishes.
