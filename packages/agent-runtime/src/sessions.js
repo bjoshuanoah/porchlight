@@ -15,6 +15,8 @@
 // is rewritten.
 
 import { randomUUID } from "node:crypto";
+// PORCH-300: the topic-name charset gate — the pointer write normalizes.
+import { ensureSafeTopicName } from "./topics.js";
 
 /**
  * @typedef {object} Session
@@ -129,7 +131,10 @@ export class SessionsStore {
 	async setActiveTopic(id, topic) {
 		const session = await this.get(id);
 		if (!session) return null;
-		session.activeTopic = String(topic);
+		// PORCH-300: the pointer never takes a name whose raw form composes
+		// a key the storage guard must refuse — the write seam normalizes
+		// (the topic-name charset gate, topics.js safeTopicName).
+		session.activeTopic = ensureSafeTopicName(String(topic));
 		await this.#store.set(`session:${id}`, session);
 		return session;
 	}

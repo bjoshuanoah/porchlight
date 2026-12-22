@@ -28,6 +28,11 @@ export const CONVERSATION_EVENT_TYPES = [
   // agent's audited description write announces itself in the pane the
   // turn it happens.
   "conversation.notice",
+  // PORCH-300: the never-silent compose degradation of record — the
+  // agent could not compose the turn; the failure class and plain reason
+  // render in the scroll (a degradation row, never a store entry: a
+  // reload renders the history's own records).
+  "conversation.degradation",
   // PORCH-288: the member's delete of record announces itself on the SAME
   // fan-out channel (both subscribed sessions' handlers receive it). It is
   // a lifecycle fact — rows, projects panel, the open pane's entry law —
@@ -409,6 +414,21 @@ export function applyConversationEvent(state, envelope) {
     return {
       ...state,
       entries: [...state.entries, { noticeId, entry: { id: noticeId, notice: true, noticeKind: envelope.notice ?? "updated", text, at: envelope.at ?? null } }],
+    };
+  }
+  // PORCH-300: the never-silent compose degradation — a compose-stage
+  // failure renders NAMED in the scroll (the failure class + the hub's
+  // own plain-language line), never a silent empty settle: the row lands
+  // before the turn_end folds the composing state, and a replay appends
+  // nothing (idempotent on the turn).
+  if (envelope.type === "conversation.degradation") {
+    const turnId = typeof envelope.turnId === "string" ? envelope.turnId : null;
+    const text = typeof envelope.message === "string" ? envelope.message.trim() : "";
+    const degradationId = turnId ? `degradation-${turnId}` : `degradation-${envelope.at ?? "unknown"}`;
+    if (!text || state.entries.some((row) => row.degradationId === degradationId)) return state; // replay: idempotent
+    return {
+      ...state,
+      entries: [...state.entries, { degradationId, entry: { id: degradationId, degradation: true, code: typeof envelope.code === "string" ? envelope.code : null, text, at: envelope.at ?? null } }],
     };
   }
   if (envelope.type === "conversation.entry") {

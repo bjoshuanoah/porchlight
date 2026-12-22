@@ -417,6 +417,19 @@ function MessageRow({ row, agent, showModelLine, onReply, onFileAction = null, o
       </Box>
     );
   }
+  // PORCH-300: the never-silent compose degradation — a compose-stage
+  // failure renders NAMED in the scroll (the failure class + the hub's
+  // plain-language line), never a silent empty settle (a centered
+  // warning line, never a store entry).
+  if (entry.degradation) {
+    return (
+      <Box data-testid="degradation-notice" role="alert" sx={{ alignSelf: "center", maxWidth: "85%", textAlign: "center" }}>
+        <Typography variant="caption" sx={{ color: "warning.main", border: "1px solid", borderColor: "warning.main", borderRadius: "8px", px: "10px", py: "4px", display: "inline-block", bgcolor: "var(--porch-surface)", whiteSpace: "pre-wrap" }}>
+          {entry.text}
+        </Typography>
+      </Box>
+    );
+  }
   const isUser = entry.role === "user";
   // PORCH-233 (pair 14): the message block's spacing of record — a 10px 0
   // vertical margin on every agent and user message block (Brian's
