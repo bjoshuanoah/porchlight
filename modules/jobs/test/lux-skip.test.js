@@ -15,7 +15,7 @@ const NOW = "2026-12-15T17:00:00.000Z";
 const CLOSED = "did:porch:alice";
 const OPEN = "did:porch:bob";
 
-function perMemberClosed({ closed = [CLOSED], fire = null } = {}) {
+function perMemberClosed({ closed = [CLOSED] } = {}) {
 	return async (memberId) => (memberId && closed.includes(memberId) ? false : true);
 }
 
