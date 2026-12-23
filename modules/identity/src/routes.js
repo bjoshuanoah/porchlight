@@ -92,6 +92,10 @@ export function createIdentityRouter(controllers) {
   router.post("/families/:familyId/members/remove", (req, res) => void controllers.family.removeMember(req, res));
   router.post("/families/:familyId/parents", (req, res) => void controllers.family.addParent(req, res));
   router.post("/families/:familyId/parents/remove", (req, res) => void controllers.family.removeParent(req, res));
+  // PORCH-310: the administration/parenting seam — the family's rename write
+  // and the appended designation-history read (parents + administrator).
+  router.post("/families/:familyId/rename", (req, res) => void controllers.family.rename(req, res));
+  router.get("/families/:familyId/audit", (req, res) => void controllers.family.designationAudit(req, res));
 
   // Cross-hub verification (OIDC shape): code path with nonce + PKCE —
   // session-bound to the did (a member authorizes only their own identity)

@@ -68,7 +68,7 @@ function makeHouseholdHub({ families = [noahFamily()], homes = HOMES, homesByDid
 		familiesForActor: async (did) => {
 			if (familiesFail) throw new Error("family seam down");
 			return state.families
-				.filter((f) => f.parentIdentityRefs.includes(did) || f.memberIdentityRefs.includes(did))
+				.filter((f) => f.parentIdentityRefs.includes(did) || f.memberIdentityRefs.includes(did) || f.createdBy === did)
 				.map((f) => ({ ...f, parentIdentityRefs: [...f.parentIdentityRefs], memberIdentityRefs: [...f.memberIdentityRefs] }));
 		},
 		memberBackend: new MapBackend(),
@@ -104,7 +104,7 @@ test("household block: a member's households, roles, stated relationships, and r
 	const system = systemOf(calls.at(-1));
 	// The household line, beside the identity line (PORCH-184's own note).
 	assert.match(system, /Noah household — you are a governed member of this household/, "the member's role in the household rides the block");
-	assert.match(system, /its family creators \(the household's parents of record\): Brian/, "the stated relationship of record (the household's creator rides beside the member)");
+	assert.match(system, /its designated parents: Brian/, "the stated relationship of record (the household's designated parents ride beside the member)");
 	// The homes line: names and access classes, never scope strings.
 	assert.match(system, /The homes you can reach right now: Maple House \(the home's owner\), Beach Cottage \(an individual visit grant\)/, "the homes the member's access records resolve, in family words");
 	assert.doesNotMatch(system, /home:home_beach/, "no scope string ever rides the standing context");
@@ -134,7 +134,7 @@ test("household block: awareness without telling — the daughter's agent is tol
 	assert.equal((await mod.conversationService.memberEntity(KID).memory.all()).length, 0, "no history exists to teach the agent the family from");
 	await mod.conversationService.send({ did: KID, text: "hello" });
 	const system = systemOf(calls.at(-1));
-	assert.match(system, /Noah household — you are a governed member of this household; its family creators \(the household's parents of record\): Brian\./, "the records' own relationship rides the first turn's context");
+	assert.match(system, /Noah household — you are a governed member of this household; its designated parents: Brian\./, "the records' own relationship rides the first turn's context");
 });
 
 test("household block: a member with no household membership or reachable home composes no block — nothing invented (ac-3)", async () => {
@@ -183,14 +183,31 @@ test("household block: unreachable family seam never errors a turn — the block
 	assert.equal(typeof result.user.id, "string");
 });
 
-test("household block: a creator composes their governing words beside the governed members (ac-1)", async () => {
-	const { mod, calls, ready } = makeHouseholdHub({ families: [noahFamily({ parents: [DAD, MOM], members: [KID, SIS] })] });
+test("household block: the administration/parenting seam — a creator who designated no parent renders as administrator, never as parent (PORCH-310 ac-3)", async () => {
+	const { mod, calls, ready } = makeHouseholdHub({
+		families: [{ _id: "fam_noah", name: "Noah", parentIdentityRefs: [MOM], memberIdentityRefs: [KID, SIS], createdBy: DAD }],
+	});
 	await ready;
 	await mod.memberAgentService.create({ actorDid: DAD, name: "The Family Agent" });
 	await mod.conversationService.send({ did: DAD, text: "hello" });
 	const system = systemOf(calls.at(-1));
-	assert.match(system, /Noah household — you are a family creator — a governing parent of record of this household/, "the creator's role of record rides");
-	assert.match(system, /its other family creators \(parents of record\): Priya/, "the co-creator rides by name");
+	assert.match(system, /you administer this household as its creator \(you are not a parent of it\)/, "the creator-administrator role of record rides");
+	assert.match(system, /its designated parents: Priya/, "the designated parents — the sole governing authority — ride by name");
+	assert.match(system, /its members: April, Sunny/, "the household's members ride by name");
+	assert.doesNotMatch(system, /did:porch:dad/, "the actor's own DID never rides");
+	assert.doesNotMatch(system, /governing parent of record/, "the shipped creator-as-parent wording is gone");
+});
+
+test("household block: a designated parent composes their governing words beside the governed members (ac-3)", async () => {
+	const { mod, calls, ready } = makeHouseholdHub({
+		families: [{ _id: "fam_noah", name: "Noah", parentIdentityRefs: [DAD, MOM], memberIdentityRefs: [KID, SIS], createdBy: MOM }],
+	});
+	await ready;
+	await mod.memberAgentService.create({ actorDid: DAD, name: "The Family Agent" });
+	await mod.conversationService.send({ did: DAD, text: "hello" });
+	const system = systemOf(calls.at(-1));
+	assert.match(system, /Noah household — you are a designated parent of this household/, "the designated parents' authority rides designation, never creation");
+	assert.match(system, /its designated parents: Priya/, "the co-parent rides by name");
 	assert.match(system, /its members: April, Sunny/, "the household's members ride by name");
 	assert.doesNotMatch(system, /did:porch:dad/, "the actor's own DID never rides");
 });

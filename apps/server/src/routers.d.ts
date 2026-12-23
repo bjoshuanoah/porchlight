@@ -34,7 +34,7 @@ declare module "@porchlight/identity" {
       familyById(familyId: string): Promise<{ _id: string; name: string; [key: string]: unknown } | null>;
       /** The governed members a family grant resolves against. */
       familiesForMember(did: string): Promise<Array<{ _id: string; name: string; [key: string]: unknown }>>;
-      /** PORCH-196: the actor's own families by role (creator or governed member) — the household standing-context resolve. */
+      /** PORCH-196: the actor's own families by role (designated parent, governed member, or the administering creator — PORCH-310) — the household standing-context resolve. */
       familiesForActor(did: string): Promise<Array<{ _id: string; name: string; [key: string]: unknown }>>;
     };
     /** PORCH-070: the member avatar plane (service + its routes' controller). */

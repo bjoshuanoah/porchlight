@@ -1267,7 +1267,8 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
         familiesForMember: (did: string) => identityModule!.familyService.familiesForMember(did),
         // PORCH-196 (pair 3): the household standing-context block's
         // family resolve beside the identity line — the actor's own
-        // households by role (creator or governed member), resolved fresh
+        // households by holding role (designated parent, governed member,
+        // or the administering creator — PORCH-310), resolved fresh
         // per turn.
         familiesForActor: (did: string) => identityModule!.familyService.familiesForActor(did),
       },
