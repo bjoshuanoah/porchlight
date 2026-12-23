@@ -16,3 +16,11 @@ export { TrustService } from "./services/trust.service.js";
  * boundary (no identity internals imported by social, CI-enforced) holds.
  */
 export { treatAvatar, AVATAR_MAX_UPLOAD_BYTES } from "./services/avatar.treatment.js";
+/**
+ * PORCH-307: the compliance sweep — zero hostname-encoded identity refs.
+ * Exported on the published entry so any store-sweeping surface (tests,
+ * scripts, future CI tooling) runs the assertion of record without reaching
+ * into identity internals.
+ */
+export { checkIdentityRef, sweepIdentityReferences } from "./services/compliance.service.js";
+export { AddressTransferService } from "./services/address-transfer.service.js";

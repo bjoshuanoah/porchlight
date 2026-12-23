@@ -18,6 +18,7 @@ import { request, loadFeeds, setUnauthorizedHandler, connectionForPostOrigin, ma
 import { cachedTimeline, hiddenPosts, hidePost, connectionsStorageKey, readConnections, readLocal, saveConnections, saveTimeline, unhidePost, writeLocal } from "./store.js";
 import { createCustody } from "./session-sync.js";
 import { reCredentialPlanes, mergeSessionAdoptions } from "./session-credentials.js";
+import { fetchHubState, rekeyConnectionFromHubState } from "./hub-state.js";
 import { createDeviceRegistration, openDeviceSession, getDeviceKey, getDeviceJwk, signDeviceMessage, signDevicePayload } from "./device.js";
 import { sha256Hex } from "./device-crypto.js";
 import { resolveStoredNames } from "./name-heal.js";
@@ -583,6 +584,17 @@ function App() {
       // re-serve chain; only that chain's exhaustion renders the state.
       if (!bootHoldRef.current) startConnectivityRecovery();
       return false;
+    }
+    // PORCH-307: a device that successfully contacts the hub reads its
+    // stored-state update — the /.well-known/porchlight-hub-state record —
+    // and re-keys the stored hub address to the current one when the instance
+    // identity matches. Sessions survive (server-side; nothing to invalidate);
+    // the restart case reads the same record and writes nothing. A failed
+    // read never fails the renewal.
+    const hubStateDoc = await fetchHubState(next.url);
+    if (hubStateDoc) {
+      const rekey = rekeyConnectionFromHubState(next, hubStateDoc);
+      if (rekey.rekeyed || rekey.adopted) Object.assign(next, rekey.row);
     }
     next.renewedAt = membershipFailed ? undefined : Date.now();
     const revised = live.map((item) => item.identity?.id === target.identity.id ? next : item);

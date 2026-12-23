@@ -13,7 +13,7 @@ import CheckOutlined from '@mui/icons-material/CheckOutlined';
 import LogoutOutlined from '@mui/icons-material/LogoutOutlined';
 import { hubOrigin, joinLinkMismatch, parseDeviceGrant, parseJoinCode, readJoinQuery, splitJoinLink, verifyFailure } from './frontdoor.js';
 import { selfGrantArrival } from './front-state.js';
-import { addressPanelModel, draftHost, addressConsequences, addressIntro, addressRerunNote, redirectTarget, arrivalBeatCopy } from './address-panel.js';
+import { addressPanelModel, draftHost, addressConsequences, addressIntro, addressRerunNote, redirectTarget, arrivalBeatCopy, transferPartialLine } from './address-panel.js';
 import { joinNameErrors, resumedDetail } from './setup-state.js';
 import { currentSetupStep, assistantUnlocked, wantsAssistantPanel } from './setup-model.js';
 import { SetupAccessStep, SetupModelStep, SetupPathChooser, SetupProgressList, AssistantSetupPanel } from './setup-paths.jsx';
@@ -1691,6 +1691,7 @@ export function OwnerConsole({ data, actions, navigate, initialTab = 'invitation
           {panel.residue.length > 0 && <Typography color="text.secondary" sx={{ mt: 1 }}>
             {panel.residue.length === 1 ? 'One hub record' : `${panel.residue.length} hub records`} still name{panel.residue.length === 1 ? 's' : ''} an older address ({panel.residue.map(row => row.kind).join(', ')}). Serving is unaffected — submitting the address again clears it.
           </Typography>}
+          {transferPartialLine(panel.lastTransfer) && <Alert severity="warning" sx={{ mt: 2 }}>{transferPartialLine(panel.lastTransfer)}</Alert>}
         </>;
       })()}
       <Typography color="text.secondary" sx={{ mt: 2 }}>{addressIntro}</Typography>

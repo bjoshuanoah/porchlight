@@ -36,6 +36,23 @@ export interface PorchlightConfig {
      * until the first address move. Read by `porchlight reauth status`.
      */
     lastRepoint?: { origin: string; at: string; surface: string } | null;
+    /**
+     * PORCH-307: last owner-driven address transfer — the audited step
+     * record with honest partial state ({transferId, from, to, at, surface,
+     * status, remainingStep?, steps}); null until the first transfer.
+     * Read by `porchlight reauth status`, the console panel, and the
+     * /.well-known/porchlight-hub-state record.
+     */
+    lastTransfer?: {
+      transferId: string;
+      from: string | null;
+      to: string;
+      at: string;
+      surface: string;
+      status: "complete" | "partial";
+      remainingStep?: string;
+      steps: Array<{ step: string; applied: boolean; before: string | null; after: string | null }>;
+    } | null;
   };
   /** PORCH-026: second-hub identity adoption is flag-hidden (default off). */
   identity: {

@@ -576,6 +576,10 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       // service needs both modules.
       onDeviceLinkConsumed: (event: { did: string; purpose: string | null; serveOrigin?: string | null }) =>
         reauthService?.handleSelfGrantConsumed({ did: event.did, purpose: event.purpose, serveOrigin: event.serveOrigin ?? null }) ?? null,
+      // PORCH-307: the /.well-known/porchlight-hub-state provider, late-bound
+      // to the re-auth orchestrator (which owns the config of record — the
+      // address, the instance identity, and the last transfer record).
+      hubState: () => reauthService?.hubState() ?? null,
     });
     identityModule = identity;
     router.use("/identity", identity.api);
@@ -1747,6 +1751,11 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       },
       deviceService: identityModule.deviceService,
       didService: identityModule.didService,
+      // PORCH-307: the address-move issuer transitions land in the identity
+      // module's recorded transitions (the re-pin claims verify against them).
+      addressTransfer: {
+        recordTransition: (options) => identityModule.addressTransferService.recordTransition(options),
+      },
       audit: (record) => socialModule!.auditService.record(record as never),
       hubUrl,
       // PORCH-065: the instance identity rides the health doc — the instance

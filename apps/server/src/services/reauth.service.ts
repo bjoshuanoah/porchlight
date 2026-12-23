@@ -58,6 +58,15 @@ interface ReauthDidService {
   staleServiceEntries(options: { hubUrl: string }): Promise<Array<{ kind: string; ref: string; endpoint: string | null }>>;
 }
 
+/**
+ * PORCH-307: the identity module's address-transfer surface (the recorded
+ * issuer transitions of this hub's owner-driven address moves). Absent in
+ * narrow test assemblies; the composition layer wires it late.
+ */
+interface ReauthAddressTransferService {
+  recordTransition(options: { transferId: string; from: string; to: string; at: string; status: string }): Promise<unknown>;
+}
+
 export interface ReauthDeps {
   /** Hub home root — config.json lives at configPath(root). */
   configDir: string;
@@ -75,6 +84,8 @@ export interface ReauthDeps {
   verifyTimeoutMs?: number;
   /** Injectable clock (idempotency bookkeeping reads this). */
   now?: () => Date;
+  /** PORCH-307: the identity transfer surface — transition recording. */
+  addressTransfer?: ReauthAddressTransferService | null;
 }
 
 /** A rejected re-auth step: typed for the route mapping, plain-language message. */
@@ -104,6 +115,27 @@ function sameOrigin(a: string | null, b: string): boolean {
   return normalizeOrigin(a) === normalizeOrigin(b);
 }
 
+/** One audited orchestration step: owner-attributed before/after, honestly partial. */
+export interface TransferStep {
+  step: "config" | "network" | "did_documents" | "issuer_transition";
+  applied: boolean;
+  before: string | null;
+  after: string | null;
+}
+
+/** The last owner-driven address transfer, reported honestly by state. */
+export interface TransferRecord {
+  transferId: string;
+  from: string | null;
+  to: string;
+  at: string;
+  surface: string;
+  status: "complete" | "partial";
+  /** Status "partial" only: the step the transfer stopped at, named plainly. */
+  remainingStep?: TransferStep["step"];
+  steps: Array<TransferStep>;
+}
+
 export interface RepointResult {
   from: string | null;
   to: string;
@@ -112,12 +144,15 @@ export interface RepointResult {
   configRepointed: boolean;
   networkRecorded: boolean;
   didDocumentsRepointed: number;
+  transferId: string;
+  steps: Array<TransferStep>;
 }
 
 export interface ReauthStatus {
   servingOrigin: string | null;
   networkHubUrl: string | null;
   lastRepoint: { origin: string; at: string; surface: string } | null;
+  lastTransfer: TransferRecord | null;
   residue: Array<{ kind: string; ref: string; endpoint: string | null }>;
   instanceId: string | null;
 }
@@ -222,13 +257,22 @@ export class ReauthService {
   }
 
   /**
-   * The one idempotent self-reference re-point (both surfaces). Every
+   * The one idempotent self-reference re-point (both surfaces), orchestrated
+   * in the transfer order of record (PORCH-307): address record (config) →
+   * network row → DID document service entries → issuer transition. Every
    * reference converges: config hub.tunnel.url, the network row's hubUrl,
    * every homed identity's DID-document service entries — each write skips
    * when the recorded value already matches, so a second re-point never
-   * double-applies a mutation. The op record (config lastRepoint + audit
-   * line) moves on every run — status surfaces the LAST re-point, whichever
-   * surface ran it.
+   * double-applies a mutation. Nothing identity-adjacent ever moves here:
+   * the DID never changed because it never was a domain name.
+   *
+   * The op record moves on every run — config lastRepoint (the standing
+   * status surface) and config lastTransfer (the PORCH-307 audited record:
+   * owner-attributed steps with before/after values, honest partial state).
+   * A step failure stops the transfer there: what applied stays applied
+   * (every write is idempotent, a re-run never double-applies), the record
+   * names the remaining step plainly, and the error surfaces it to the
+   * owner surface — never a silent half-apply.
    */
   async repoint({ newOrigin, surface, actorDid = null, actorKind = null }: {
     newOrigin: string;
@@ -250,34 +294,84 @@ export class ReauthService {
     }
     const from = current.hub.tunnel.url ?? null;
     const at = (this.deps.now ?? (() => new Date()))().toISOString();
-    let configRepointed = false;
-    if (!sameOrigin(current.hub.tunnel.url ?? null, to)) {
-      saveConfig(this.deps.configDir, {
-        ...current,
-        hub: { ...current.hub, tunnel: { ...current.hub.tunnel, url: to } },
-      });
-      configRepointed = true;
-    }
-    let networkRecorded = false;
-    if (!sameOrigin(network.hubUrl ?? null, to)) {
-      await this.deps.networks.recordHubUrl(to);
-      networkRecorded = true;
-    }
-    const didDocs = await this.deps.didService.repointAllDocuments({ hubUrl: to });
-    // The op record moves on every run (the self-references above never
-    // double-apply) — status surfaces the last re-point and which surface
-    // ran it, regardless of path.
+    const transferId = randomUUID();
+    const steps: Array<TransferStep> = [];
+
+    const runStep = async (step: TransferStep["step"], before: string | null, apply: () => Promise<string | null>): Promise<void> => {
+      try {
+        const after = await apply();
+        // `applied` means the step mutated state: an idempotent re-run that
+        // finds every self-reference already converged applies nothing.
+        steps.push({ step, applied: after !== null, before, after });
+      } catch (error) {
+        steps.push({ step, applied: false, before, after: null });
+        await this.recordTransfer({ transferId, from, to, at, surface, steps, actorDid, actorKind, status: "partial", remainingStep: step });
+        throw new ReauthError(
+          "E_TRANSFER_PARTIAL",
+          `the address transfer stopped at "${step}" — everything before it is applied and safe; fix the cause and submit the same address again (the change never applies twice). Reason: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    };
+
+    const config = current;
+    await runStep("config", config.hub.tunnel.url ?? null, async () => {
+      if (!sameOrigin(config.hub.tunnel.url ?? null, to)) {
+        saveConfig(this.deps.configDir, {
+          ...config,
+          hub: { ...config.hub, tunnel: { ...config.hub.tunnel, url: to } },
+        });
+        return to;
+      }
+      return null;
+    });
+    await runStep("network", network.hubUrl ?? null, async () => {
+      if (!sameOrigin(network.hubUrl ?? null, to)) {
+        await this.deps.networks.recordHubUrl(to);
+        return to;
+      }
+      return null;
+    });
+    const didDocs = { repointed: 0, hubUrl: to };
+    await runStep("did_documents", null, async () => {
+      didDocs.repointed = (await this.deps.didService.repointAllDocuments({ hubUrl: to })).repointed;
+      return String(didDocs.repointed);
+    });
+
+    // The issuer transition (PORCH-307): issuer = serving origin, so the
+    // origin change IS the issuer change. Recorded with the identity module
+    // when the surface is wired — the record that lets re-pinning networks
+    // claim a fresh handoff attestation (verifyHandoff's standing contract).
+    await runStep("issuer_transition", from, async () => {
+      if (from && !sameOrigin(from, to) && this.deps.addressTransfer) {
+        await this.deps.addressTransfer.recordTransition({ transferId, from, to, at, status: "complete" });
+        return to;
+      }
+      return null;
+    });
+    const transitionRecorded = steps.some((step) => step.step === "issuer_transition" && step.applied && step.after === to);
+
+    // Op records: lastRepoint (standing shape) and lastTransfer (the
+    // PORCH-307 audited transfer) both move on every run.
     const after = this.config() ?? current;
+    const record: TransferRecord = {
+      transferId,
+      from,
+      to,
+      at,
+      surface,
+      status: "complete",
+      steps,
+    };
     saveConfig(this.deps.configDir, {
       ...after,
-      hub: { ...after.hub, lastRepoint: { origin: to, at, surface } },
+      hub: { ...after.hub, lastRepoint: { origin: to, at, surface }, lastTransfer: record },
     });
     await this.deps
       .audit({
         networkId: String(network._id),
         did: actorDid ?? null,
         action: "address_repoint",
-        detail: { from, to, surface, actorKind, at, didDocuments: didDocs.repointed },
+        detail: { transferId, from, to, surface, actorKind, at, steps, didDocuments: didDocs.repointed, transitionRecorded, status: "complete" },
       })
       .catch(() => null);
     return {
@@ -285,10 +379,51 @@ export class ReauthService {
       to,
       at,
       surface,
-      configRepointed,
-      networkRecorded,
+      configRepointed: steps.find((step) => step.step === "config")?.applied ?? false,
+      networkRecorded: steps.find((step) => step.step === "network")?.applied ?? false,
       didDocumentsRepointed: didDocs.repointed,
+      transferId,
+      steps,
     };
+  }
+
+  /**
+   * Write (or overwrite) the transfer record for a PARTIAL run: what applied
+   * stays applied, the remaining step is named plainly in the record the
+   * owner surface reads.
+   */
+  private async recordTransfer({ transferId, from, to, at, surface, steps, actorDid, actorKind, status, remainingStep }: {
+    transferId: string;
+    from: string | null;
+    to: string;
+    at: string;
+    surface: string;
+    steps: Array<TransferStep>;
+    actorDid: string | null;
+    actorKind: string | null;
+    status: "partial";
+    remainingStep: TransferStep["step"];
+  }): Promise<void> {
+    try {
+      const current = this.config();
+      if (!current) return;
+      const record: TransferRecord = { transferId, from, to, at, surface, status, remainingStep, steps };
+      saveConfig(this.deps.configDir, {
+        ...current,
+        hub: { ...current.hub, lastTransfer: record },
+      });
+      await this.deps
+        .audit({
+          networkId: null,
+          did: actorDid ?? null,
+          action: "address_repoint",
+          detail: { transferId, from, to, surface, actorKind, at, steps, status, remainingStep },
+        })
+        .catch(() => null);
+    } catch {
+      // The record write itself failed: the thrown E_TRANSFER_PARTIAL still
+      // carries the remaining step to the caller's surface.
+    }
   }
 
   /**
@@ -408,8 +543,10 @@ export class ReauthService {
   async status(): Promise<ReauthStatus> {
     const servingOrigin = this.deps.hubUrl() ?? null;
     const network = await this.deps.networks.get().catch(() => null);
-    const lastRepoint = this.config()?.hub?.lastRepoint ?? null;
-    const referenceOrigin = servingOrigin ?? this.config()?.hub?.tunnel?.url ?? null;
+    const current = this.config();
+    const lastRepoint = current?.hub?.lastRepoint ?? null;
+    const lastTransfer = (current?.hub?.lastTransfer ?? null) as TransferRecord | null;
+    const referenceOrigin = servingOrigin ?? current?.hub?.tunnel?.url ?? null;
     const didResidue = referenceOrigin
       ? await this.deps.didService.staleServiceEntries({ hubUrl: referenceOrigin }).catch(() => [])
       : [];
@@ -421,8 +558,30 @@ export class ReauthService {
       servingOrigin,
       networkHubUrl: network?.hubUrl ?? null,
       lastRepoint,
+      lastTransfer,
       residue,
       instanceId: this.instanceId(),
+    };
+  }
+
+  /**
+   * The /.well-known/porchlight-hub-state payload (PORCH-307): the address
+   * of record (config hub.tunnel.url — the hub the family should contact),
+   * the live issuer (issuer = serving origin), the stable instance identity
+   * (the same-hub proof a device's stored-address re-key checks against),
+   * and the last owner-driven transfer (steps, honest partial state).
+   * Null fields ride the record as null; the well-known controller refuses
+   * to serve when neither address source is captured.
+   */
+  hubState(): { hubUrl: string | null; issuer: string | null; instanceId: string | null; transfer: TransferRecord | null } {
+    const current = this.config();
+    const hubUrl = current?.hub?.tunnel?.url ?? null;
+    const issuer = this.deps.hubUrl() ?? hubUrl;
+    return {
+      hubUrl,
+      issuer,
+      instanceId: this.instanceId(),
+      transfer: (current?.hub?.lastTransfer ?? null) as TransferRecord | null,
     };
   }
 }

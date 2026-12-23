@@ -111,6 +111,14 @@ async function showStatus({ paths, config, impl, fail, write }) {
   } else {
     write("last re-point:  none recorded\n");
   }
+  // PORCH-307: honest partial state — a transfer that stopped names its
+  // remaining step plainly in the owner surface; a complete one rides the
+  // last re-point line above, and nothing identity-bearing ever moves.
+  const transfer = report.lastTransfer;
+  if (transfer?.status === "partial") {
+    const stepName = String(transfer.remainingStep ?? "").replace(/_/g, " ") || "its next step";
+    write(`address change: waiting at ${stepName} — everything before it applied and its change never applies twice. Fix the cause, then submit the same address again to finish.\n`);
+  }
   const residues = report.residue ?? [];
   if (residues.length === 0) {
     write("residue:        none — every hub-held self-reference carries the current origin\n");

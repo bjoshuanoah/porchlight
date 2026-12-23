@@ -134,6 +134,18 @@ are pinned by tests (see `docs/launch-audit.md` for the full evidence table):
 - **OS-layer traffic**: NTP/mDNS/launchd traffic is OS-managed and outside the
   hub's process tree; the egress audit's claim covers app-level traffic only
   (captured by construction — see `docs/launch-audit.md`).
+- **Re-pin claim surface (PORCH-307)**: the address-change re-pin claim
+  (`POST /api/identity/migration/address-handoff/claim`) is unauthenticated —
+  a remote network re-pins its pinned issuer against a fresh did-doc-plane
+  attestation with no session at this hub. It mints only against an
+  owner-recorded address transition (`address_transitions`, written by the
+  re-point orchestrator) with the identity still homed here, and the token's
+  proof of truth rides its EdDSA signature: the claiming network verifies
+  against the OLD issuer's published did-doc keys (`TrustService.verifyHandoff`),
+  which only the real hub could have signed. Exposure is bounded to metadata
+  (member DIDs and the old/new issuer pair); no key material and no trust
+  artifact beyond the attestations the hub can prove. Family-scale endpoints
+  (the perimeter of record) bound abuse volume in practice.
 
 ## How to verify (for reviewers)
 

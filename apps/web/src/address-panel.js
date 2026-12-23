@@ -19,8 +19,21 @@ export function addressPanelModel({ reauth, server, networkName } = {}) {
     name: networkName ?? null,
     url: reauth?.servingOrigin || server?.url || null,
     lastRepoint: reauth?.lastRepoint || null,
+    lastTransfer: reauth?.lastTransfer || null,
     residue: reauth?.residue || [],
   };
+}
+
+/**
+ * PORCH-307: honest partial state in the owner surface. A transfer that
+ * stopped before finishing names its remaining step plainly — never a
+ * silent half-apply. Returns null when there is nothing honest to say
+ * (no transfer, or a complete one).
+ */
+export function transferPartialLine(lastTransfer) {
+  if (!lastTransfer || lastTransfer.status !== 'partial') return null;
+  const stepName = String(lastTransfer.remainingStep ?? '').replace(/_/g, ' ');
+  return `The address change is waiting at ${stepName || 'its next step'} — everything before that step applied and its change never applies twice. Fix the cause, then submit the same address again to finish.`;
 }
 
 /**
@@ -52,7 +65,15 @@ export const addressConsequences = [
 	{ kind: 'notifications', line: 'Where a member turned notifications on, they reconnect at the new address on their own.' },
 	{ kind: 'clientState', line: 'Each device keeps its own small choices — display style, hidden posts, the optional screen PIN — at the address, so these start fresh.' },
 	{ kind: 'orphanedDevices', line: 'Devices left behind at the old address can be removed from the Members tab for tidiness.' },
+	// PORCH-307: the honest bounded case — a device holding only the retired
+	// address cannot self-heal (nothing to contact); it lands on the owner-
+	// routed device link / re-pair path within the grace window (30 days,
+	// the confirmed-at-build duration). Never data loss, never silent.
+	{ kind: 'retiredDevices', line: 'A device still showing the old address fixes itself the next time it reaches the hub. One that cannot reach us needs a fresh device link from the Members tab — send one within about 30 days and the device is itself again; nothing is ever lost, it just needs a hand one time.' },
 ];
+
+/** The retired-address grace window in days (PORCH-307, confirmed at build). */
+export const retiredAddressGraceDays = 30;
 
 /** The consequence kinds the guidance must cover, in render order (ac-4). */
 export const addressConsequenceNames = addressConsequences.map((item) => item.kind);

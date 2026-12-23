@@ -120,6 +120,51 @@ test("status: shows the serving origin, the last re-point, and clean residue", a
   t.after(() => (process.exitCode = undefined));
 });
 
+test("status: a partially applied transfer names its remaining step plainly (PORCH-307)", async (t) => {
+  const dir = await tempHome(t);
+  const h = harness({
+    status: response(200, {
+      servingOrigin: "https://new.porch.love",
+      networkHubUrl: "https://new.porch.love",
+      lastRepoint: { origin: "https://new.porch.love", at: "2026-12-23T10:00:00.000Z", surface: "console" },
+      lastTransfer: {
+        transferId: "xfer_1", from: "https://porch.love", to: "https://new.porch.love",
+        at: "2026-12-23T10:00:00.000Z", surface: "console", status: "partial",
+        remainingStep: "did_documents",
+        steps: [],
+      },
+      residue: [],
+      instanceId: "iid-x",
+    }),
+  });
+  await import("../src/reauth.mjs").then(({ run }) => run({ home: dir, _: ["status"] }, h.impl));
+  const out = h.lines.join("");
+  assert.match(out, /address change: waiting at did documents/);
+  assert.match(out, /never applies twice/);
+  t.after(() => (process.exitCode = undefined));
+});
+
+test("status: a completed transfer adds no partial-state line (PORCH-307)", async (t) => {
+  const dir = await tempHome(t);
+  const h = harness({
+    status: response(200, {
+      servingOrigin: "https://new.porch.love",
+      networkHubUrl: "https://new.porch.love",
+      lastRepoint: { origin: "https://new.porch.love", at: "2026-12-23T10:00:00.000Z", surface: "console" },
+      lastTransfer: {
+        transferId: "xfer_1", from: "https://porch.love", to: "https://new.porch.love",
+        at: "2026-12-23T10:00:00.000Z", surface: "console", status: "complete",
+        steps: [],
+      },
+      residue: [],
+      instanceId: "iid-x",
+    }),
+  });
+  await import("../src/reauth.mjs").then(({ run }) => run({ home: dir, _: ["status"] }, h.impl));
+  assert.ok(!h.lines.join("").includes("waiting at"), h.lines.join(""));
+  t.after(() => (process.exitCode = undefined));
+});
+
 test("status: residue lines are printed as diagnostics, never failures", async (t) => {
   const dir = await tempHome(t);
   const h = harness({
