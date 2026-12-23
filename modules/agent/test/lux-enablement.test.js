@@ -25,7 +25,7 @@ import express from "express";
 
 import { MapBackend } from "@porchlight/agent-runtime";
 
-import { makeAgentHub, assertDenied } from "./helpers/fixture.js";
+import { makeAgentHub } from "./helpers/fixture.js";
 import { LuxService } from "../src/services/lux.service.js";
 import { AgentAuditService } from "../src/services/audit.service.js";
 import { HeartbeatService } from "../src/services/heartbeat.service.js";
@@ -220,10 +220,6 @@ test("ac-6: repeated toggle cycles per member and globally are byte-identical â€
     await srv.mod.conversationService.conversations(KATE);
     await srv.mod.conversationService.conversations(AMANDA);
 
-    const snapshot = () => JSON.stringify({
-      agents: srv.hub.store.collection("member_agents").find({}),
-      backend: [...srv.hub.mod.memberWorkspaceService ? [] : []],
-    });
     // The store snapshot of record: every collection the agent module owns,
     // plus the member memory backend (the conversation history store).
     const fullSnapshot = () => JSON.stringify({
