@@ -17,7 +17,9 @@ test("ac-1: every console area is named by exactly one ruled item's section list
 	assert.deepEqual(settingsGroups.map((group) => group.id), ["platform", "ai", "social", "home"]);
 	assert.deepEqual(settingsGroups.find((g) => g.id === "platform").items.map((i) => i.id), ["server", "setup", "storage", "updates", "address"]);
 	assert.deepEqual(settingsGroups.find((g) => g.id === "social").items.map((i) => i.id), ["invitations", "members", "families"]);
-	assert.deepEqual(settingsGroups.find((g) => g.id === "home").items.map((i) => i.id), ["homes", "camera", "devices", "overwatch", "watchlists", "people"]);
+	// PORCH-308: the merged People & Things registry item replaces the
+	// standalone watchlists and people items.
+	assert.deepEqual(settingsGroups.find((g) => g.id === "home").items.map((i) => i.id), ["homes", "camera", "devices", "overwatch", "registry"]);
 	assert.deepEqual(settingsGroups.find((g) => g.id === "ai").items.map((i) => i.id), ["agents", "tools", "llm-settings"]);
 });
 

@@ -40,6 +40,7 @@ function entry() {
 export { SettingsShell, UserSettingsShell, SettingsDrawer, SettingsDrawerNav } from "./src/settings-shell.jsx";
 export { MemberAgentSettings } from "./src/agent.jsx";
 export { SecurityShell } from "./src/security-shell.jsx";
+export { Registry } from "./src/registry.jsx";
 export { ExplainedEmpty } from "./src/empty-state.jsx";
 export { AddUserPicker } from "./src/picker.jsx";
 `, resolveDir: webRoot, loader: "jsx", sourcefile: "entry.jsx" },
@@ -94,7 +95,10 @@ test("the side-nav renders the four ruled groups with their items and the active
   assert.match(html, /Members/);
   assert.match(html, /Families/);
   assert.match(html, /Overwatch/);
-  assert.match(html, /Watchlists/);
+  // PORCH-308: the merged People & Things registry item replaces the
+  // standalone Watchlists and People items.
+  assert.match(html, /People &amp; Things/);
+  assert.doesNotMatch(html, />Watchlists</, "the standalone Watchlists item retires from the side-nav");
   assert.match(html, /LLM Settings/, "the ruled LLM Settings item renders");
   // The deep-linked item is the active one.
   assert.match(html, /aria-current="true"/);
@@ -163,8 +167,12 @@ test("the Security surface renders the shared components with deep-linkable sub-
   assert.match(cameras, /Opening your homes…|Your family's homes/, "the everyday cameras surface mounts");
   const overwatch = render(surfaces.SecurityShell, { item: "overwatch", data, actions, navigate });
   assert.match(overwatch, /aria-controls="security-panel-overwatch"/);
-  const watchlists = render(surfaces.SecurityShell, { item: "watchlists", data, actions, navigate });
-  assert.match(watchlists, /aria-controls="security-panel-watchlists"/);
+  // PORCH-308: the registry tab replaces the standalone Watchlists tab — the
+  // merged People & Things surface mounts there.
+  const registry = render(surfaces.SecurityShell, { item: "registry", data, actions, navigate });
+  assert.match(registry, /aria-controls="security-panel-registry"/);
+  assert.match(registry, /One trainable registry/, "the merged registry surface mounts under Security");
+  assert.doesNotMatch(registry, /security-panel-watchlists/, "the standalone watchlists panel retires");
 });
 
 test("the shared picker and the explained empty keep the DID out of the render", () => {
@@ -274,9 +282,10 @@ test("PORCH-163 ac-3: cold deep links on mobile resolve the item full-page with 
   const root = render(surfaces.SettingsShell, { data, actions, navigate, form: "mobile" });
   assert.match(root, /aria-label="Open settings navigation"/);
   assert.match(root, /aria-label="Settings — Server"/);
-  // No route restructure: the deep-link route contract and its form source carry verbatim.
+  // No route restructure: the deep-link route contract and its form source
+  // carry verbatim (PORCH-308 resolves the retired item names into settingsItem).
   const mainSource = readFileSync(join(webRoot, "src", "main.jsx"), "utf8");
-  assert.match(mainSource, /<SettingsShell \{\.\.\.props\} form=\{settingsForm\} group=\{parts\[1\]\} item=\{parts\[2\]\} \/>/);
+  assert.match(mainSource, /<SettingsShell \{\.\.\.props\} form=\{settingsForm\} group=\{parts\[1\]\} item=\{settingsItem\} \/>/);
   assert.match(mainSource, /window\.matchMedia\(`\(max-width: \$\{MOBILE_CLASS_MAX\}px\)`\)/, "the settings form rides the app's one mobile matchMedia line (899.95px)");
 });
 

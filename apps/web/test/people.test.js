@@ -414,7 +414,9 @@ test("screen: with an empty hub the surface opens honestly empty", async () => {
   const { People } = await (await screenSurface());
   const { actions, calls } = stubActions({});
   const html = renderToString(React.createElement(People, { data: { server: { url: "https://hub.family" } }, actions }));
-  assert.match(html, /People &amp; Things</);
+  // PORCH-308: the section screens render headless — the ONE registry
+  // surface (registry.jsx) carries the heading and the intro.
+  assert.doesNotMatch(html, /<h4/, "no standalone surface heading renders on the section screen");
   assert.match(html, />Faces</);
   assert.match(html, />Vehicles</);
   assert.match(html, /No faces enrolled yet\./);
@@ -574,15 +576,18 @@ test("wire ac: every recognition route rides request() with the exact path, meth
 
 /* ---- the wiring of record ---------------------------------------------- */
 
-test("wiring ac: the People & Things surface mounts exactly where the ruled IA places it", () => {
-  // PORCH-159: People & Things leaves the top level into Settings (the
-  // ruled Nov 28 placement); the registry's actions spread stays in the
-  // shell's shared actions set.
+test("wiring ac: the People & Things surface mounts inside the merged registry surface", () => {
+  // PORCH-308: the merged registry (registry.jsx) composes the People and
+  // Watchlists screens under one heading — the merge duplicates no handlers;
+  // the registry renders under Settings → Home Management and top-level
+  // Security.
   assert.match(mainSource, /import \{ createPeopleActions \} from "\.\/people-actions\.js";/);
   assert.match(mainSource, /\.\.\.createPeopleActions\(\{ active, navigate \}\)/);
-  assert.match(settingsShellSource, /import \{ People \} from "\.\/people\.jsx";/);
-  assert.match(settingsShellSource, /case 'home\/people':/);
-  assert.match(settingsShellSource, /case 'home\/people':\n {6}return <People data=\{data\} actions=\{actions\} navigate=\{navigate\} \/>;/);
+  assert.match(settingsShellSource, /import \{ Registry \} from "\.\/registry\.jsx";/);
+  assert.match(settingsShellSource, /case 'home\/registry':/);
+  assert.match(settingsShellSource, /case 'home\/registry':[\s\S]*?return <Registry data=\{data\} actions=\{actions\} navigate=\{navigate\} \/>;/);
+  assert.match(settingsShellSource, /import \{ Registry \} from "\.\/registry\.jsx";/, "the sections mount through the registry, never standalone");
+  assert.doesNotMatch(settingsShellSource, /from "\.\/people\.jsx"|from "\.\/watchlists\.jsx"/);
   // The nav of record: Timeline first, Groups, Compose, Home, Security, the
   // member agent by name — no People & Things entry at the top level.
   assert.match(mainSource, /const primary = \["\/timeline", "\/groups", "\/compose", "\/home", "\/security", "\/agent"\];/);

@@ -19,7 +19,7 @@ function requireConnection(active) {
   // server-side, so every watchlist call presents the identity's own token
   // (the agent-actions pattern), not the membership session.
   if (!active?.url || !active.identityToken || !active.identity?.id) {
-    throw new Error("Connect this device to your family's hub to manage Watchlists.");
+    throw new Error("Connect this device to your family's hub to train things.");
   }
   return { ...active, token: active.identityToken };
 }
