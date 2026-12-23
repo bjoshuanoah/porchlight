@@ -1,8 +1,8 @@
 // PORCH-148 ac-5: never-silent degradation — when the assigned profile's
 // provider cannot answer, the state is NAMED: the failure is recorded on the
 // provenance trail, the session and admin surfaces carry it, and no model
-// fallback happens beyond the primary profile's own declared fallback set
-// (fallbackProfileRefs — the ordered walk of record, PORCH-281).
+// fallback happens beyond the primary profile's own declared backup entries
+// (fallbackEntries — the ordered walk of record, PORCH-305's rework).
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -24,14 +24,11 @@ async function setup({ fallback = false } = {}) {
   });
   let fallbackProfile = null;
   if (fallback) {
-    fallbackProfile = await mod.profileService.define({
-      actorDid: admin,
-      isAdmin: true,
-      name: "Kids MLX",
-      providerClass: "native-mlx",
-      modelId: "gemma4:e2b-mlx",
+    fallbackProfile = { modelId: "gemma4:e2b-mlx" };
+    await mod.profileService.updateFallbackSet({
+      actorDid: admin, isAdmin: true, profileId: primary._id,
+      fallbackEntries: [{ providerClass: "native-mlx", modelId: "gemma4:e2b-mlx", endpointRef: null }],
     });
-    await mod.profileService.profiles.updateOne({ _id: primary._id }, { $set: { fallbackProfileRefs: [fallbackProfile._id] } });
   }
   const runtime = new AgentRuntime({
     inference: mod.createProfileInference({
@@ -101,7 +98,7 @@ test("an explicitly configured, rendered fallback rides when the primary is down
   assert.equal(result.provenance.providerClass, "native-mlx", "the fallback's class answered");
   assert.match(result.text, /gemma4:e2b-mlx/);
   const logs = runtime.logsForMember("did:porch:alice").map((l) => l.line);
-  assert.ok(logs.some((l) => l.includes("fallback profile Kids MLX") && l.includes("primary provider down, fallback explicitly configured")), "the fallback ride is rendered as a fallback in the agent's own log");
+  assert.ok(logs.some((l) => l.includes("rode fallback profile gemma4:e2b-mlx (native-mlx)") && l.includes("primary provider down, fallback explicitly configured")), "the backup ride is rendered as a fallback in the agent's own log");
 
   const trail = await mod.provenanceService.forMember({ memberId: "did:porch:alice" });
   const fallbackRows = trail.rows.filter((r) => r.fallback);
@@ -112,21 +109,23 @@ test("an explicitly configured, rendered fallback rides when the primary is down
   // fallback — nothing renders as a silent model switch.
   const view = await mod.resolutionService.memberModelView({ memberId: "did:porch:alice", agentType: "household-member", provenance: mod.provenanceService });
   assert.equal(view.state, "degraded");
-  assert.match(view.reason, /Running the explicitly configured fallback \(Kids MLX\)/);
-  assert.equal(view.fallback.profileName, "Kids MLX");
+  assert.match(view.reason, /Running the explicitly configured fallback \(gemma4:e2b-mlx \(native-mlx\)\)/);
+  assert.equal(view.fallback.profileName, "gemma4:e2b-mlx (native-mlx)");
 });
 
-test("a fallback set entry whose profile record is gone never silently degrades the answer — the walk names it", async () => {
+test("a stored profile-reference set never rides: the walk reads only the typed entries and degrades honestly when none exist", async () => {
   const { mod, runtime } = await setup({ fallback: true });
-  // Plant a set entry that does not exist → no fallback ride.
+  // Replace the typed entries with the retired profile-reference shape
+  // (unconverted stored data) → the walk has NOTHING to walk; the honest
+  // degraded state lands, no reference ever resolves.
   const resolved = await mod.resolutionService.resolve({ memberId: "did:porch:alice", agentType: "household-member" });
-  await mod.profileService.profiles.updateOne({ _id: resolved.profile._id }, { $set: { fallbackProfileRefs: ["iprofile_missing"] } });
+  await mod.profileService.profiles.updateOne({ _id: resolved.profile._id }, { $set: { fallbackEntries: [], fallbackProfileRefs: ["iprofile_missing"] } });
   await assert.rejects(
     () => runtime.agentFor("did:porch:alice").runTurn({ text: "hi" }),
     (error) => {
       assert.equal(error.code, "E_PROVIDER_DEGRADED");
-      assert.match(error.message, /The fallback walk tried every configured backup and none could answer/);
-      assert.match(error.message, /The fallback profile does not exist/);
+      assert.match(error.message, /could not answer/);
+      assert.doesNotMatch(error.message, /tried every configured backup/, "an entry-less profile never claims a walk happened");
       return true;
     },
   );

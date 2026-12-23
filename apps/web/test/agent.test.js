@@ -21,7 +21,8 @@ import { renderToString } from "react-dom/server";
 
 import {
   PROVIDER_CLASSES, advancedFormReady, agentTypeLabel, assignmentPayload, assignmentTargetLabel,
-  candidatePayload, discoveryShape, fallbackCandidates, fallbackSetPayload, learnedCapabilities,
+  candidatePayload, discoveryShape, fallbackEntriesPayload, fallbackEntryReady, learnedCapabilities,
+  newFallbackEntry,
   memberModelChoiceVisible, memberStateCopy, moveFallbackRow, narrowingPayload, profileFormReady,
   providerClassLabel,
 } from "../src/agent-model.js";
@@ -48,7 +49,7 @@ let FamilySurface = null;
 async function screenSurface() {
   if (Surface) return Surface;
   await build({
-    stdin: { contents: 'export { Agent, MyAgentCard, ProfilesAdmin, TypeAssignmentState, AssignForm, CreateProfileDialog, FallbackSetControl, FallbackSetDialog, AssignmentRow, MemberAgentEntry, DiscoveryCandidateList } from "./src/agent.jsx";', resolveDir: webRoot, loader: "jsx", sourcefile: "entry.jsx" },
+    stdin: { contents: 'export { Agent, MyAgentCard, ProfilesAdmin, EndpointsAdmin, TypeAssignmentState, AssignForm, CreateProfileDialog, FallbackSetControl, FallbackSetDialog, AssignmentRow, MemberAgentEntry, DiscoveryCandidateList } from "./src/agent.jsx";', resolveDir: webRoot, loader: "jsx", sourcefile: "entry.jsx" },
     bundle: true, format: "esm", jsx: "automatic", platform: "neutral",
     external: EXTERNALS,
     outfile: join(tmpRoot, "screen.built.mjs"), logLevel: "silent",
@@ -99,11 +100,13 @@ const memberStateCopyFixtures = {
 
 /* ---- the model ----------------------------------------------------------- */
 
-test("model ac: the three compute classes label honestly; the form gates on field presence only", () => {
-  assert.deepEqual(PROVIDER_CLASSES, ["native-mlx", "openai-spec", "local-server"]);
+test("model ac: the compute classes of record label honestly; the form gates on field presence only", () => {
+  assert.deepEqual(PROVIDER_CLASSES, ["native-mlx", "openai-spec", "local-server", "connected-oauth"]);
   assert.equal(providerClassLabel("native-mlx"), "Native on-device (MLX)");
   assert.equal(providerClassLabel("openai-spec"), "OpenAI-spec endpoint");
   assert.equal(providerClassLabel("local-server"), "Ollama-class server (local or Ollama Cloud)");
+  assert.equal(providerClassLabel("connected-oauth"), "Connected provider (OAuth)",
+    "PORCH-305: the owner-connected Big-3 provider gets the family label");
   assert.equal(providerClassLabel("bogus"), "bogus");
 
   const base = { name: "Kids", providerClass: "native-mlx", modelId: "gemma4:e2b-mlx", endpointRef: "" };
@@ -440,8 +443,8 @@ async function bundledActions() {
   // stdin harness's resolveDir is the web root, so the in-source relative
   // path re-points at src/agent-model.js for the bundle.
   const withModel = seeded.replace(
-    /import \{ fallbackSetPayload \} from "\.\/agent-model\.js";/,
-    'import { fallbackSetPayload } from "./src/agent-model.js";',
+    /import \{ fallbackEntriesPayload \} from "\.\/agent-model\.js";/,
+    'import { fallbackEntriesPayload } from "./src/agent-model.js";',
   );
   const outfile = join(tmpRoot, "actions.built.mjs");
   await build({
@@ -553,9 +556,15 @@ test("wiring ac: the wire file carries the full contract of routes", () => {
     ["loadAdminProfiles", /"agent\/profiles"/],
     ["defineProfile", /"agent\/profiles"/],
     ["setProfileAvailability", /`agent\/profiles\/\$\{enc\(profileId\)\}\/availability`/],
-    // PORCH-281: the fallback-set write of record rides the same governance
-    // vertical.
+    // PORCH-281 → PORCH-305: the fallback-set write of record rides the
+    // same governance vertical, beside the conversion review and the
+    // connected providers.
     ["setProfileFallback", /`agent\/profiles\/\$\{enc\(profileId\)\}\/fallback-set`/],
+    ["loadFallbackConversions", /"agent\/profiles\/fallback-conversions"/],
+    ["applyFallbackConversions", /"agent\/profiles\/fallback-conversions"/],
+    ["loadConnectedProviders", /"agent\/connected-providers"/],
+    ["connectProvider", /`agent\/connected-providers\/\$\{enc\(providerId\)\}\/connect`/],
+    ["removeConnectedProvider", /`agent\/connected-providers\/\$\{enc\(providerId\)\}`/],
     ["loadAssignments", /`agent\/assignments/],
     ["assignProfile", /"agent\/assignments"/],
     ["revokeAssignment", /`agent\/assignments\/\$\{enc\(assignmentId\)\}`/],
@@ -600,7 +609,7 @@ test("model ac: the discovery scan shapes candidates apart from degraded rows; t
   // capability ships unusable) and carrying an explicit declaration through.
   assert.deepEqual(
     candidatePayload({ name: "Ollama GLM", candidate: shaped.candidates[0], modelId: "glm-5.3", endpointRef: "endpoint_9", memberSelectable: true }),
-    { name: "Ollama GLM", providerClass: "local-server", modelId: "glm-5.3", endpointRef: "endpoint_9", memberSelectable: true, visionInput: false, capabilitySource: "hand", fallbackProfileRefs: [] },
+    { name: "Ollama GLM", providerClass: "local-server", modelId: "glm-5.3", endpointRef: "endpoint_9", memberSelectable: true, visionInput: false, capabilitySource: "hand", fallbackEntries: [] },
   );
   assert.equal(candidatePayload({ name: "Studio", candidate: shaped.candidates[0], modelId: "qwen4", endpointRef: "endpoint_9", visionInput: true }).visionInput, true);
   // PORCH-251: the define payload records where the declarations came from —
@@ -765,151 +774,316 @@ test("PORCH-207 ac-5: the agent surface resolves the deep-linked conversation me
 
 /* ---- PORCH-281: the ordered fallback set (backup models) ----------------- */
 
-test("PORCH-281 model ac: the fallback helpers shape the ordered rows, candidates, and payload", () => {
-  // The payload helper: ordered profile references only — strings ride as-is,
-  // profile objects reduce to their id, blanks fall out. Never a model id,
-  // never an endpoint reference (each entry resolves its own provider hub-side).
-  assert.deepEqual(fallbackSetPayload(["p_b", { _id: "p_c", name: "Gamma", endpointRef: "engine:x" }, ""]), ["p_b", "p_c"]);
-  assert.deepEqual(fallbackSetPayload(null), []);
-  // One reorder on the ordered rows; the boundaries hold.
-  assert.deepEqual(moveFallbackRow(["a", "b", "c"], "b", -1), ["b", "a", "c"]);
-  assert.deepEqual(moveFallbackRow(["a", "b", "c"], "c", 1), ["a", "b", "c"]);
-  assert.deepEqual(moveFallbackRow(["a"], "a", -1), ["a"]);
-  // Candidates: the admin profile list of record minus self — a set never
-  // names its own profile (a define flow without a stored id excludes nothing).
-  const profiles = [{ _id: "p_a", name: "Alpha" }, { _id: "p_b", name: "Beta" }];
-  assert.deepEqual(fallbackCandidates(profiles, "p_a"), [{ _id: "p_b", name: "Beta" }]);
-  assert.deepEqual(fallbackCandidates(profiles, null), profiles);
-  assert.deepEqual(fallbackCandidates(null, "p_a"), []);
-  // The picked-candidate define payload carries the ordered set (ids only).
-  const defined = candidatePayload(
-    { name: "Kids", candidate: { providerClass: "native-mlx" }, modelId: "gemma4:e2b-mlx", endpointRef: "e_1", fallbackProfileRefs: [{ _id: "p_b" }, "p_c"] },
+test("PORCH-305 model ac: the fallback helpers shape the ordered entries, the payload, and the presence law", () => {
+  // The payload helper: ordered {providerClass, modelId, endpointRef} entries
+  // typed like the primary — an empty endpointRef and a missing one both ride
+  // null (the native entry's shape of record); models trim; the retired
+  // profile-reference shape never shapes itself back (a stored set rides the
+  // conversion review, never this editor).
+  assert.deepEqual(
+    fallbackEntriesPayload([
+      { providerClass: "local-server", modelId: " glm-5.3 ", endpointRef: "e_1" },
+      { providerClass: "native-mlx", modelId: "gemma4:e2b-mlx", endpointRef: "" },
+    ]),
+    [
+      { providerClass: "local-server", modelId: "glm-5.3", endpointRef: "e_1" },
+      { providerClass: "native-mlx", modelId: "gemma4:e2b-mlx", endpointRef: null },
+    ],
   );
-  assert.deepEqual(defined.fallbackProfileRefs, ["p_b", "p_c"]);
+  assert.deepEqual(fallbackEntriesPayload(null), []);
+  assert.deepEqual(fallbackEntriesPayload(["p_b"]), [], "profile strings are not entries — nothing shapes them through");
+  // One reorder on the ordered entries; the boundaries hold.
+  assert.deepEqual(moveFallbackRow(["a", "b", "c"], 1, -1), ["b", "a", "c"]);
+  assert.deepEqual(moveFallbackRow(["a", "b", "c"], 2, 1), ["a", "b", "c"]);
+  assert.deepEqual(moveFallbackRow(["a", "b", "c"], 7, 1), ["a", "b", "c"], "an out-of-range index holds the boundaries");
+  // The fresh-row default of record: Ollama-class, empty model, no endpoint yet.
+  assert.deepEqual(newFallbackEntry(), { providerClass: "local-server", modelId: "", endpointRef: "" });
+  // Presence law: class + model, and an endpoint of record for every class
+  // except native-mlx — presence only; every deeper law stays hub-side and
+  // its refusal renders verbatim.
+  assert.equal(fallbackEntryReady({ providerClass: "local-server", modelId: "glm-5.3", endpointRef: "e_1" }), true);
+  assert.equal(fallbackEntryReady({ providerClass: "local-server", modelId: "glm-5.3", endpointRef: "" }), false);
+  assert.equal(fallbackEntryReady({ providerClass: "openai-spec", modelId: "gpt-5.2" }), false);
+  assert.equal(fallbackEntryReady({ providerClass: "native-mlx", modelId: "gemma4:e2b-mlx", endpointRef: null }), true);
+  assert.equal(fallbackEntryReady({ providerClass: "native-mlx", modelId: "" }), false);
+  assert.equal(fallbackEntryReady({ providerClass: "weird", modelId: "x", endpointRef: "e_1" }), false);
+  assert.equal(fallbackEntryReady(null), false);
+  assert.equal(fallbackEntryReady({ providerClass: "connected-oauth", modelId: "gpt-5.2", endpointRef: "e_2" }), true,
+    "the connected class is a class of record and resolves against its endpoint");
 });
 
-test("PORCH-281 wire ac: the fallback-set save rides request() with the exact PUT shape; the define payload carries the ordered set", async () => {
+test("PORCH-305 wire ac: the fallback-set save rides request() with the exact PUT shape; the define payload carries the ordered entries", async () => {
   const { createAgentActions, record } = await bundledActions();
   const active = { url: "https://hub.family", token: "device-token", identityToken: "identity-session", identity: { id: "did:porchlight:parent" } };
   const actions = createAgentActions({ active });
   record.length = 0;
-  // The fallback-set write of record: PUT with the ordered references in the
-  // body, riding the identity session token like every other agent action.
-  await actions.setProfileFallback("p_a", ["p_b", "p_c"]);
+  // The fallback-set write of record: PUT with the ordered provider/model/
+  // endpoint ENTRIES in the body, riding the identity session token like
+  // every other agent action.
+  await actions.setProfileFallback("p_a", [
+    { providerClass: "local-server", modelId: "glm-5.3", endpointRef: "e_1" },
+    { providerClass: "native-mlx", modelId: "gemma4:e2b-mlx", endpointRef: "" },
+  ]);
   let call = record.pop();
   assert.equal(call.url, "https://hub.family/api/agent/profiles/p_a/fallback-set");
   assert.equal(call.method, "PUT");
-  assert.deepEqual(call.body, { fallbackProfileRefs: ["p_b", "p_c"] });
+  assert.deepEqual(call.body, { fallbackEntries: [
+    { providerClass: "local-server", modelId: "glm-5.3", endpointRef: "e_1" },
+    { providerClass: "native-mlx", modelId: "gemma4:e2b-mlx", endpointRef: null },
+  ] });
   assert.equal(call.connection.token, "identity-session", "the fallback-set write rides the identity session token");
-  // Rows ride through the payload helper — profile objects reduce to ids.
-  await actions.setProfileFallback("p_a", [{ _id: "p_b", name: "Beta" }]);
-  assert.deepEqual(record.pop().body, { fallbackProfileRefs: ["p_b"] });
-  // The define payload carries the ordered set when the dialog holds one…
-  await actions.defineProfile({ name: "Kids", providerClass: "native-mlx", modelId: "gemma4:e2b-mlx", fallbackProfileRefs: ["p_b", "p_c"] });
+  // An emptied editor still submits the explicit empty set.
+  await actions.setProfileFallback("p_a", []);
+  assert.deepEqual(record.pop().body, { fallbackEntries: [] });
+  // The define payload carries the ordered entries when the dialog holds one…
+  await actions.defineProfile({
+    name: "Kids", providerClass: "native-mlx", modelId: "gemma4:e2b-mlx",
+    fallbackEntries: [{ providerClass: "local-server", modelId: "glm-5.3", endpointRef: "e_1" }],
+  });
   call = record.pop();
   assert.equal(call.method, "POST");
   assert.equal(call.url, "https://hub.family/api/agent/profiles");
   assert.deepEqual(call.body, {
     name: "Kids", providerClass: "native-mlx", modelId: "gemma4:e2b-mlx", endpointRef: null,
-    memberSelectable: true, visionInput: false, capabilitySource: "hand", fallbackProfileRefs: ["p_b", "p_c"],
+    memberSelectable: true, visionInput: false, capabilitySource: "hand",
+    fallbackEntries: [{ providerClass: "local-server", modelId: "glm-5.3", endpointRef: "e_1" }],
   });
   // …and the shipped define body is unchanged when it holds none (the
   // server's own default is the empty set — the wire does not invent it).
   await actions.defineProfile({ name: "Kids", providerClass: "native-mlx", modelId: "gemma4:e2b-mlx", endpointRef: "" });
-  assert.ok(!("fallbackProfileRefs" in record.pop().body));
+  assert.ok(!("fallbackEntries" in record.pop().body));
   assert.equal(record.length, 0, "each fallback write rode exactly one request");
 });
 
-test("PORCH-281 screen ac: the fallback-set control renders ordered rows with explicit reorder — self excluded, no typed model id, no endpoint picker", async () => {
-  const { FallbackSetControl } = await (await screenSurface());
-  const ALPHA = { _id: "p_a", name: "Alpha", modelId: "glm-5.3", providerClass: "local-server", endpointRef: "engine:alpha-endpoint" };
-  const BETA = { _id: "p_b", name: "Beta", modelId: "gemma4:e2b-mlx", providerClass: "native-mlx", fallbackProfileRefs: [] };
-  const GAMMA = { _id: "p_c", name: "Gamma", modelId: "qwen4", providerClass: "openai-spec", fallbackProfileRefs: [] };
-  const DELTA = { _id: "p_d", name: "Delta", modelId: "qwen3:small", providerClass: "native-mlx", fallbackProfileRefs: [] };
-  const control = renderToString(React.createElement(FallbackSetControl, {
-    candidates: [BETA, GAMMA, DELTA], rows: ["p_c", "p_b"], busy: false,
-    onAdd: () => {}, onRemove: () => {}, onMove: () => {},
-  }));
-  // The control names itself and renders the stored walk order as
-  // {name · model · provider class} rows, positional.
-  assert.match(control, /Backup models \(fallback set\)/);
-  assert.match(control, /1\. Gamma · qwen4 · OpenAI-spec endpoint/);
-  assert.match(control, /2\. Beta · gemma4:e2b-mlx · Native on-device \(MLX\)/);
-  assert.ok(control.indexOf("1. Gamma") < control.indexOf("2. Beta"), "the rows render in the stored order — the walk's order is the rows' order");
-  // Explicit order control on every row: per-row remove plus up/down.
-  assert.match(control, /aria-label="Move Gamma up"/);
-  assert.match(control, /aria-label="Move Beta down"/);
-  assert.match(control, /aria-label="Move Gamma down"/);
-  assert.match(control, /aria-label="Move Beta up"/);
-  assert.match(control, /Remove/);
-  // The add rides a select dropdown, never a typed field: profiles are
-  // picked, never typed, and already-chosen candidates are not re-offered.
-  assert.match(control, /aria-label="Add a backup model to the fallback set"/);
-  // The profile the set belongs to never renders anywhere in its own control:
-  // the caller filters with fallbackCandidates (self excluded), so the rows
-  // and the add options alike never offer it.
-  const selfHtml = renderToString(React.createElement(FallbackSetControl, {
-    candidates: fallbackCandidates([ALPHA, BETA, GAMMA], "p_a"), rows: ["p_c"], busy: false,
-    onAdd: () => {}, onRemove: () => {}, onMove: () => {},
-  }));
-  assert.ok(!selfHtml.includes("Alpha"), "a set never names its own profile — self excluded from rows and options alike");
-  // Privacy sweep on the fallback rows: names/ids/classes only — never the
-  // endpoint reference, a host string, a DID, or a token.
-  for (const needle of ["engine:", "http", "did:", "token", "Bearer"]) {
-    assert.ok(!selfHtml.includes(needle), `${needle} never rides the fallback rows`);
-  }
-  // Nothing chosen yet: the honest zero names the degraded state it implies
-  // and says when nothing can be added.
-  const empty = renderToString(React.createElement(FallbackSetControl, {
-    candidates: [], rows: [], busy: false, onAdd: () => {}, onRemove: () => {}, onMove: () => {},
-  }));
-  assert.match(empty, /No backups configured — with none, an outage lands the honest degraded state\./);
-  assert.match(empty, /No other profiles are defined yet — define one to add it as a backup\./);
-  // Source-level control law: no typed model field and no endpoint picker —
-  // candidates are picked from the profile store of record.
-  const controlSource = agentSource.slice(
-    agentSource.indexOf("export function FallbackSetControl"),
-    agentSource.indexOf("export function FallbackSetDialog"),
-  );
-  assert.doesNotMatch(controlSource, /TextField/, "candidates are picked, never typed");
-  assert.doesNotMatch(controlSource, /endpointRef|serviceAddress|credential/, "no endpoint picker — entries resolve their provider hub-side");
+test("PORCH-305 wire ac: the conversion review applies and the connected providers ride their exact contract routes", async () => {
+  const { createAgentActions, record } = await bundledActions();
+  const active = { url: "https://hub.family", token: "device-token", identityToken: "identity-session", identity: { id: "did:porchlight:parent" } };
+  const actions = createAgentActions({ active });
+  record.length = 0;
+  // The conversion review: the pending read, and the ONE apply that carries
+  // ONLY the reviewed rows (each audited hub-side).
+  await actions.loadFallbackConversions();
+  let call = record.pop();
+  assert.equal(call.url, "https://hub.family/api/agent/profiles/fallback-conversions");
+  assert.equal(call.method, "GET");
+  assert.equal(call.connection.token, "identity-session");
+  await actions.applyFallbackConversions([
+    { profileId: "p_a", entries: [
+      { providerClass: "local-server", modelId: "glm-5.3", endpointRef: "e_1" },
+      { providerClass: "openai-spec", modelId: "gpt-5.2", endpointRef: "" },
+    ] },
+    { profileId: "p_b", entries: [] },
+  ]);
+  call = record.pop();
+  assert.equal(call.method, "PUT");
+  assert.equal(call.url, "https://hub.family/api/agent/profiles/fallback-conversions");
+  assert.deepEqual(call.body, { conversions: [
+    { profileId: "p_a", entries: [
+      { providerClass: "local-server", modelId: "glm-5.3", endpointRef: "e_1" },
+      { providerClass: "openai-spec", modelId: "gpt-5.2", endpointRef: null },
+    ] },
+    { profileId: "p_b", entries: [] },
+  ] });
+  // The connected providers: the honest rows read, the connect (openai/xai
+  // carry no clientId; anthropic carries the owner's registered OAuth client
+  // id), and the guarded removal.
+  await actions.loadConnectedProviders();
+  call = record.pop();
+  assert.equal(call.url, "https://hub.family/api/agent/connected-providers");
+  assert.equal(call.method, "GET");
+  await actions.connectProvider("openai");
+  call = record.pop();
+  assert.equal(call.url, "https://hub.family/api/agent/connected-providers/openai/connect");
+  assert.equal(call.method, "POST");
+  assert.deepEqual(call.body, {}, "xai and openai connect with no clientId");
+  await actions.connectProvider("anthropic", "client_a");
+  call = record.pop();
+  assert.equal(call.url, "https://hub.family/api/agent/connected-providers/anthropic/connect");
+  assert.deepEqual(call.body, { clientId: "client_a" },
+    "anthropic carries the owner's registered OAuth client id");
+  await actions.removeConnectedProvider("xai");
+  call = record.pop();
+  assert.equal(call.method, "DELETE");
+  assert.equal(call.url, "https://hub.family/api/agent/connected-providers/xai");
+  assert.equal(record.length, 0, "each PORCH-305 action rode exactly one request");
 });
 
-test("PORCH-281 screen ac: the define flow and the per-profile editor carry the control; the refusal renders verbatim, fail closed", () => {
+test("PORCH-305 screen ac: the fallback-set control renders ordered ENTRY rows with class, model, and endpoint of record — explicit reorder, model select where the endpoint speaks", async () => {
+  const { FallbackSetControl } = await (await screenSurface());
+  const ENDPOINTS = [
+    { _id: "e_1", name: "Studio Ollama", providerClass: "local-server", models: ["glm-5.3", "qwen3:small"] },
+    { _id: "e_2", name: "Sleepy gateway", providerClass: "openai-spec", models: [] },
+    { _id: "e_3", name: "OpenAI (Codex)", providerClass: "connected-oauth", models: ["gpt-5.2-codex"] },
+  ];
+  const control = renderToString(React.createElement(FallbackSetControl, {
+    endpoints: ENDPOINTS,
+    rows: [
+      { providerClass: "openai-spec", modelId: "gpt-5.2", endpointRef: "e_2" },
+      { providerClass: "local-server", modelId: "glm-5.3", endpointRef: "e_1" },
+      { providerClass: "connected-oauth", modelId: "gpt-5.2-codex", endpointRef: "e_3" },
+    ],
+    busy: false,
+    onAdd: () => {}, onUpdate: () => {}, onRemove: () => {}, onMove: () => {},
+  }));
+  // The control names itself and renders the stored walk order positionally,
+  // named by each entry's class of record.
+  assert.match(control, /Backup models \(fallback set\)/);
+  assert.match(control, /1\. OpenAI-spec endpoint/);
+  assert.match(control, /2\. Ollama-class server \(local or Ollama Cloud\)/);
+  assert.match(control, /3\. Connected provider \(OAuth\)/);
+  assert.ok(control.indexOf("1. OpenAI-spec endpoint") < control.indexOf("2. Ollama-class server")
+    && control.indexOf("2. Ollama-class server") < control.indexOf("3. Connected provider"),
+    "the entries render in the stored order — the walk's order is the entries' order");
+  // Every entry row: class select, model (typed where the chosen endpoint
+  // lists none), and the endpoint of record select (native entries carry
+  // none), plus per-row remove and explicit up/down reorder.
+  assert.match(control, /aria-label="Choose the provider class of backup 1"/);
+  assert.match(control, /aria-label="Type the model of backup 1"/, "an endpoint enumerating no models lets the model be typed");
+  assert.match(control, /aria-label="Choose the model of backup 2"/, "an endpoint that carries discovered models enumerates them");
+  assert.match(control, /aria-label="Choose the endpoint of record of backup 1"/);
+  assert.match(control, /aria-label="Move backup 1 up"/);
+  assert.match(control, /aria-label="Move backup 2 down"/);
+  assert.match(control, /aria-label="Remove backup 1 from the fallback set"/);
+  assert.match(control, /aria-label="Add a backup model entry to the fallback set"/);
+  // A native entry rides the platform's own runtime — no endpoint select.
+  const nativeControl = renderToString(React.createElement(FallbackSetControl, {
+    endpoints: ENDPOINTS, rows: [{ providerClass: "native-mlx", modelId: "gemma4:e2b-mlx", endpointRef: null }],
+    busy: false,
+    onAdd: () => {}, onUpdate: () => {}, onRemove: () => {}, onMove: () => {},
+  }));
+  assert.ok(!nativeControl.includes("Choose the endpoint of record of backup 1"), "a native entry carries no endpoint");
+  // Privacy sweep on the entry editor: names/classes/models only — never an
+  // address, a DID, a credential, or a token.
+  for (const needle of ["http", "did:", "serviceAddress", "credential", "token", "Bearer"]) {
+    assert.ok(!control.includes(needle), `${needle} never rides the fallback entry editor`);
+  }
+  // Nothing chosen yet: the honest zero names the degraded state it implies
+  // and says when nothing can be backed by yet.
+  const empty = renderToString(React.createElement(FallbackSetControl, {
+    endpoints: [], rows: [], busy: false,
+    onAdd: () => {}, onUpdate: () => {}, onRemove: () => {}, onMove: () => {},
+  }));
+  assert.match(empty, /No backups configured — with none, an outage lands the honest degraded state\./);
+  assert.match(empty, /No endpoint records of record yet — add one in the LLM endpoints section to back a backup entry\./);
+});
+
+test("PORCH-305 screen ac: the define flow and the per-profile editor carry the entry control; the refusal renders verbatim, fail closed", () => {
   // The define dialog carries the control on BOTH definition flows (pick and
-  // advanced) beside the capability declarations — one shared ordered state.
-  assert.match(agentSource, /export function CreateProfileDialog\(\{ open, busy, error, onClose, onSubmit, loadDiscovery, confirmDiscoveryEndpoint, profiles = \[\] \}\)/,
-    "the define dialog takes the admin profile list of record as its candidate source");
-  assert.match(agentSource, /const fallbackOptions = useMemo\(\(\) => fallbackCandidates\(profiles, null\), \[profiles\]\)/);
+  // advanced) beside the capability declarations — one shared ordered state
+  // of ENTRIES, fed by the admin endpoint store of record.
+  assert.match(agentSource, /export function CreateProfileDialog\(\{ open, busy, error, onClose, onSubmit, loadDiscovery, confirmDiscoveryEndpoint, endpoints = \[\] \}\)/,
+    "the define dialog takes the admin endpoint store of record as its entry source");
   assert.equal((agentSource.match(/<FallbackSetControl/g) || []).length, 3,
     "the control renders on the pick flow, the advanced flow, and the per-profile editor");
-  // The ordered rows ride both define payloads unchanged.
-  assert.match(agentSource, /capabilitySource: pick\.capabilitySource, fallbackProfileRefs: fallbackRows \}\)\)/,
-    "the picked-candidate define payload carries the ordered rows");
-  assert.match(agentSource, /submit\(event, \{ \.\.\.draft, fallbackProfileRefs: fallbackRows \}\)/,
-    "the advanced define payload carries the ordered rows");
+  assert.match(agentSource, /const addFallbackRow = \(\) => setFallbackRows\(\(current\) => \[\.\.\.current, newFallbackEntry\(\)\]\)/,
+    "add appends the fresh-row default of record");
+  // The ordered entries ride both define payloads unchanged.
+  assert.match(agentSource, /capabilitySource: pick\.capabilitySource, fallbackEntries: fallbackRows \}\)\)/,
+    "the picked-candidate define payload carries the ordered entries");
+  assert.match(agentSource, /submit\(event, \{ \.\.\.draft, fallbackEntries: fallbackRows \}\)/,
+    "the advanced define payload carries the ordered entries");
   // The per-profile editor: opened from the row's "Fallback set" affordance,
-  // pre-filled from the profile's stored set, saved through the wire.
+  // pre-filled from the profile's stored entries, saved through the wire.
   assert.match(agentSource, /Fallback set\s*<\/Button>/, "every profile row renders the edit affordance");
-  assert.match(agentSource, /export function ProfilesAdmin\(\{ profiles, error, busy, deleteError, onAvailability, onVision, onOpenCreate, onDelete, onFallback \}\)/);
   assert.match(agentSource, /onFallback=\{onFallback\}/, "the profiles card passes the affordance to its rows");
-  assert.match(agentSource, /if \(open\) setRows\(Array\.isArray\(profile\?\.fallbackProfileRefs\) \? profile\.fallbackProfileRefs : \[\]\)/,
-    "the editor pre-fills from the profile's stored ordered set");
-  assert.match(agentSource, /onSave=\{\(refs\) => saveFallbackSet\(fallbackTarget, refs\)\}/);
-  assert.match(agentSource, /await actions\.setProfileFallback\(profile\._id, refs\)/,
+  assert.match(agentSource, /if \(open\) setRows\(Array\.isArray\(profile\?\.fallbackEntries\) \? profile\.fallbackEntries : \[\]\)/,
+    "the editor pre-fills from the profile's stored ordered entries");
+  assert.match(agentSource, /onSave=\{\(entries\) => saveFallbackSet\(fallbackTarget, entries\)\}/);
+  assert.match(agentSource, /await actions\.setProfileFallback\(profile\._id, entries\)/,
     "the editor's save rides the fallback-set write of record");
   assert.match(agentSource, /await reloadAdmin\(\);\s*return true;/,
-    "a clean save refreshes the list so the candidates (and the stored row state) stay current");
+    "a clean save refreshes the list so the stored counts stay current");
   // The refusal renders verbatim in place and a refused save keeps the
   // editor open — fail closed, nothing invented client-side.
   const dialogSource = agentSource.slice(agentSource.indexOf("export function FallbackSetDialog"), agentSource.indexOf("/** PORCH-164: one endpoint row"));
   assert.match(dialogSource, /\{error && <Alert severity="warning" sx=\{\{ m: 2, mt: 0 \}\}>\{error\}<\/Alert>\}/,
     "the hub's refusal renders verbatim inside the editor");
-  assert.match(dialogSource, /const ok = await onSave\(fallbackSetPayload\(rows\)\);\s*if \(ok\) onClose\(\);/,
+  assert.match(dialogSource, /const ok = await onSave\(fallbackEntriesPayload\(rows\)\);\s*if \(ok\) onClose\(\);/,
     "a refused save never closes the editor — the refusal renders until it is resolved");
-  assert.doesNotMatch(agentSource, /cannot name itself|would create a fallback loop|appears more than once/,
+  assert.doesNotMatch(agentSource, /cannot point at other profiles|would create a fallback loop|appears more than once/,
     "refusal text is the hub's — the client pins no stand-in refusal copy");
   assert.match(agentSource, /const \[fallbackTarget, setFallbackTarget\] = useState\(null\)/);
   assert.match(agentSource, /setFallbackError\(""\); setFallbackTarget\(profile\)/,
     "opening a profile's editor clears any prior refusal");
+});
+
+test("PORCH-305 screen ac: the conversion review renders at the source law — flagged rows never convert, ONLY reviewed rows land", () => {
+  assert.match(agentSource, /export function FallbackConversionDialog/);
+  const dialogSource = agentSource.slice(
+    agentSource.indexOf("export function FallbackConversionDialog"),
+    agentSource.indexOf("/** One assignment row"),
+  );
+  // The reviewed table is a local working copy: flagged proposals ride their
+  // flag and NO concrete entry (they render the flag verbatim and are never
+  // appliable); unflagged proposals carry their converted entry.
+  assert.match(dialogSource, /flag: item\?\.flag \?\? null/);
+  assert.match(dialogSource, /entry: item\?\.flag \? null : \(item\?\.convertedEntry \?\? null\)/);
+  // The drop affordance exists per reviewed row — the admin edits before the
+  // apply.
+  assert.match(dialogSource, /aria-label=\{`Drop \$\{row\.profileName\} backup \$\{itemIndex \+ 1\} from the conversion`\}/);
+  // ONLY reviewed rows ride the apply, and the confirm copy names the audit
+  // and the replacement law.
+  assert.match(dialogSource, /const ok = await onApply\(table\);\s*if \(ok\) onClose\(\);/,
+    "a refused apply never closes the review — the refusal renders until resolved");
+  assert.match(dialogSource, /Applying lands ONLY the rows you reviewed/);
+  assert.match(dialogSource, /the write is audited/);
+  assert.match(dialogSource, /replaced by its reviewed entries/);
+  assert.match(dialogSource, /Flagged rows never convert/);
+  // No stand-in flag copy: the hub's own flag text rides verbatim (the
+  // proposal table renders item.flag as-is).
+  assert.doesNotMatch(dialogSource, /no longer exists|named itself/);
+  // The affordance rides the profiles card only while the proposal read says
+  // pending; the dialog mounts in the Agent surface wired to the reviewed
+  // apply.
+  assert.match(agentSource, /conversionsPending && \(/, "the review affordance appears only while conversions are pending");
+  assert.match(agentSource, /conversionsPending=\{conversionsPending\}/);
+  assert.match(agentSource, /onOpenConversions=\{\(\) => \{ setConversionError\(""\); setConversionOpen\(true\); \}\}/);
+  assert.match(agentSource, /<FallbackConversionDialog/);
+  assert.match(agentSource, /onApply=\{applyConversions\}/);
+  assert.match(agentSource, /setConversionsPending\(Boolean\(preview\?\.pending\)\)/,
+    "the mount read drives the affordance from the hub's own pending verdict");
+  assert.match(agentSource, /await actions\.applyFallbackConversions\(table\)/,
+    "the apply rides the conversion write of record");
+});
+
+test("PORCH-305 screen ac: the connected providers render honest rows — states, verbatim reasons and flags, model counts; no token material anywhere", async () => {
+  const { EndpointsAdmin } = await (await screenSurface());
+  const OPENAI_ROW = { _id: "conn_1", provider: "openai", state: "connected", clientId: "client_public_1",
+    endpointName: "OpenAI (Codex)", models: ["gpt-5.2", "gpt-5.2-mini"], flags: [], reason: null };
+  const XAI_ROW = { _id: "conn_2", provider: "xai", state: "flagged",
+    reason: "The provider's published terms cannot verify the training opt-out.",
+    flags: [{ term: "Training on workspace content", detail: "unverified against the published docs" }] };
+  // SSR escapes quotes and apostrophes in rendered text — sweep through a
+  // de-escaped copy of the markup (the llm-endpoints htmlOf pattern).
+  const html = renderToString(React.createElement(EndpointsAdmin, {
+    endpoints: [], error: "", busy: false, deleteError: "",
+    connected: [OPENAI_ROW, XAI_ROW],
+    connectedError: "",
+    connectError: "",
+    removeError: "The OpenAI connection can't be removed yet — these model profiles still use it: Premium. Remove or reassign those profiles first.",
+    onConnect: async () => null,
+    onRemoveConnected: async () => false,
+    onRecheckConnected: async () => null,
+  })).replace(/&#x27;/g, "'").replace(/&quot;/g, '"');
+  assert.match(html, /Connected providers/);
+  assert.match(html, /OpenAI \(Codex\)/, "the connected endpoint's name of record renders");
+  assert.match(html, /2 models/, "the endpoint's model count renders");
+  assert.match(html, /Connected/, "the connected row names its state");
+  assert.match(html, /Flagged/, "the flagged row names the state the hub resolved");
+  assert.match(html, /The provider's published terms cannot verify the training opt-out\./,
+    "the flagged row speaks the hub's verbatim reason");
+  assert.match(html, /Training on workspace content: unverified against the published docs/,
+    "every contract flag renders verbatim: term and detail");
+  assert.match(html, /can't be removed yet/, "the guarded removal's refusal renders verbatim in the section");
+  assert.match(html, /Premium/, "the removal refusal names the referencing profiles");
+  // The Big-3 connect affordance names its provider; a provider already
+  // carrying a row (flagged) renders its state instead of a connect.
+  assert.match(html, /aria-label="Connect anthropic"/, "a Big-3 provider with no row offers its connect");
+  assert.ok(!html.includes("Connect xai"), "a flagged provider never offers connect — its flags render verbatim instead");
+  assert.match(html, /aria-label="Remove openai"/);
+  // Privacy sweep: the OAuth material lives in the hub's secrets handling as
+  // references — no token, bearer, or credential text ever rides this DOM.
+  for (const needle of ["Bearer", "eyJ", "sk-", "accessToken", "refresh_token", "did:"]) {
+    assert.ok(!html.includes(needle), `${needle} never rides the connected surface`);
+  }
 });

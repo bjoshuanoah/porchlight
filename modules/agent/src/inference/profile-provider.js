@@ -12,18 +12,16 @@
  *  - a provider that cannot answer names the degraded state: the failure is
  *    recorded on the provenance trail and rethrown typed, the session and
  *    admin surfaces carry it — no silent model fallback beyond the primary
- *    profile's own declared fallback set (`fallbackProfileRefs`, PORCH-281).
- *    The set is an ordered walk over the profile store of record ONLY (the
- *    primary itself excluded, never a typed model id, never an endpoint
- *    picker): each entry resolves the acting member's enforcement first
- *    (the injected evaluateEntry — parental narrowing only; availability
- *    never gates an admin-configured fallback fire), an excluded entry is
- *    skipped with its provenance row, a down entry advances the walk with
- *    its provenance row, the first responder serves provenance-marked as a
- *    fallback, and an exhausted walk lands the honest degraded state naming
- *    every attempt and its reason — nothing invents an answer. The walk is
- *    bounded: only the primary's own declared set, never re-entering
- *    assignment resolution or another profile's set.
+ *    profile's own declared backup entries (`fallbackEntries`, PORCH-305's
+ *    rework of record). The set is an ordered list of provider/model/endpoint
+ *    entries typed like the primary (never a profile reference, never an
+ *    endpoint picker): each entry rides its own provider class and endpoint
+ *    selection from the endpoint store of record, a down entry advances the
+ *    walk with its provenance row, the first responder serves
+ *    provenance-marked as a fallback, and an exhausted walk lands the honest
+ *    degraded state naming every attempt and its reason — nothing invents an
+ *    answer. The walk is bounded: only the primary's own ordered entries,
+ *    walked once — entries reference nothing, so nothing re-enters.
  */
 import { PROVIDER_CLASSES } from "@porchlight/agent-runtime";
 import { fail, typed } from "../services/errors.js";
@@ -60,21 +58,25 @@ export const AGENT_TYPE_HOUSEHOLD_MEMBER = "household-member";
  *   resolve: ResolutionService["resolve"],
  *   providers: Partial<Record<ProviderClass, import("…types.js").InferenceProvider>>,
  *     The per-class provider implementations (the engine's InferenceProvider
- *     family: native MLX, OpenAI-spec, local server) injected by the hub;
- *     the resolved profile's modelId (and endpointRef reference, where one
- *     exists) rides the request as inference context.
+ *     family: native MLX, OpenAI-spec, local server, and PORCH-305's
+ *     connected OAuth class) injected by the hub; the resolved profile's
+ *     modelId (and endpointRef reference, where one exists) rides the
+ *     request as inference context.
  *   provenance: import("../services/provenance.service.js").ProvenanceService,
- *   profiles: import("../services/profiles.service.js").ProfileService,
- *     The profile store of record — the fallback walk's entries (the
- *     primary profile's `fallbackProfileRefs`, PORCH-281) resolve through
- *     it, never a typed model id, never an endpoint picker.
- *   evaluateEntry?: ({ memberId: string, profile: object }) =>
+ *   endpoints?: import("@porchlight/shared").CollectionLike | null,
+ *     The endpoint store of record — the backup walk's fire-time capability
+ *     filtering (a declared capability serves through an entry exactly when
+ *     that entry's provider demonstrates it, PORCH-305) reads the entry's
+ *     endpoint record's discovered learning through it. Absent → entries
+ *     with endpoint-backed classes never demonstrate media (the honest
+ *     zero: the hop composes text, never pixels).
+ *   evaluateEntry?: ({ memberId: string, entry: object }) =>
  *     Promise<{ permitted: boolean, reason?: string }> | null,
- *     The fallback walk's per-entry enforcement seam (PORCH-281) — the
- *     resolution service's evaluateFallbackEntry. The acting member's
- *     parental narrowing is the ONLY gate: an excluded entry is skipped
- *     (its provenance row lands, the walk advances); memberSelectable
- *     (availability) NEVER gates an admin-configured fallback fire.
+ *     The fallback walk's per-entry enforcement seam — the resolution
+ *     service's evaluateFallbackEntry. Admin-configured backup entries
+ *     carry no profile identity (PORCH-305's rework of record), so no
+ *     member-selection gate rides the hops; the seam stays as the ONE
+ *     per-entry verdict path for the walk.
  *     Required to be a function when provided.
  *   agentTypeFor?: (memberId: string) => string | Promise<string>,
  *   log?: (memberId: string, line: string) => void,
@@ -83,7 +85,7 @@ export const AGENT_TYPE_HOUSEHOLD_MEMBER = "household-member";
  *   now?: () => string,
  * }}
  */
-export function createProfileInferenceProvider({ resolve, providers, provenance, profiles, evaluateEntry = null, agentTypeFor = null, log = null, now = defaultNow, contextBudget = null, windowBound = null }) {
+export function createProfileInferenceProvider({ resolve, providers, provenance, endpoints = null, evaluateEntry = null, agentTypeFor = null, log = null, now = defaultNow, contextBudget = null, windowBound = null }) {
   if (typeof resolve !== "function") {
     throw new TypeError("createProfileInferenceProvider: resolve (the one resolution function) is required — no parallel path");
   }
@@ -93,8 +95,8 @@ export function createProfileInferenceProvider({ resolve, providers, provenance,
   if (!provenance || typeof provenance.record !== "function") {
     throw new TypeError("createProfileInferenceProvider: provenance service required — every inference is recorded");
   }
-  if (!profiles || typeof profiles.get !== "function") {
-    throw new TypeError("createProfileInferenceProvider: profiles service required — the configured fallback resolves through the store of record");
+  if (endpoints != null && typeof endpoints.findOne !== "function") {
+    throw new TypeError("createProfileInferenceProvider: endpoints (the endpoint store of record) must carry findOne when given — the backup entries' fire-time capability filtering resolves through it");
   }
   // PORCH-280 (pair 15): the context measurement seam — the assembled
   // request measures HERE (the final provider payload inspection), once
@@ -118,6 +120,18 @@ export function createProfileInferenceProvider({ resolve, providers, provenance,
       throw new TypeError(`createProfileInferenceProvider: unknown provider class "${providerClass}" (the engine's three compute classes)`);
     }
   }
+  // PORCH-305: the backup walk's fire-time capability filter — a declared
+  // capability serves through an entry exactly when that entry's provider
+  // DEMONSTRATES it against the endpoint record's own discovered learning
+  // (PORCH-251; never guessed, honest zero stays zero). Native entries ride
+  // the platform's own runtime, which demonstrates directly.
+  const entryDemonstratesVision = async (entry) => {
+    if (!endpoints) return false;
+    const row = await endpoints.findOne({ _id: entry.endpointRef });
+    const learned = row?.modelCapabilities?.[entry.modelId];
+    return Array.isArray(learned) && learned.includes("vision");
+  };
+
   return {
     name: PROFILE_PROVIDER_NAME,
     providerClasses: [...PROVIDER_CLASSES],
@@ -277,38 +291,49 @@ export function createProfileInferenceProvider({ resolve, providers, provenance,
         // typed paths name and record their own states.
         if (error?.code) throw error;
 
-        // PORCH-281: the ordered fallback walk. The degraded primary attempt
+        // PORCH-305: the ordered fallback walk. The degraded primary attempt
         // ALWAYS lands its provenance row first (hop row 1), then the
-        // primary's own declared set walks IN ORDER: each entry resolves the
-        // acting member's enforcement first (parental narrowing only —
-        // availability never gates an admin-configured fallback fire), an
-        // excluded entry is skipped with its row, a down entry advances the
-        // walk, and the first responder serves provenance-marked as a
-        // fallback with the full hop ledger. Bounded: only this primary's
-        // own set — never re-entering assignment resolution or another
-        // profile's set. Nothing invents an answer.
+        // primary's own declared backup entries walk IN ORDER: each entry
+        // {providerClass, modelId, endpointRef} is typed like the primary —
+        // it never references another profile (PORCH-305's rework of
+        // record), rides its own provider class and endpoint selection from
+        // the endpoint store of record, and the first responder serves
+        // provenance-marked as a fallback with the full hop ledger.
+        // Bounded (ac-6): only this primary's own ordered list, walked once,
+        // with no recursion and nothing to re-enter — entries reference no
+        // set of their own, so the walk can never loop. Nothing invents an
+        // answer.
         const reason = `This profile's provider (${primary.providerClass} model ${primary.modelId}) could not answer: ${String(error?.message ?? "unreachable")}`;
         await recordDegraded(provenance, request, primary, reason);
 
-        const set = Array.isArray(primary.fallbackProfileRefs) ? primary.fallbackProfileRefs : [];
+        const set = Array.isArray(primary.fallbackEntries) ? primary.fallbackEntries : [];
         // An empty set is the shipped never-silent degraded state, unchanged:
         // the degradation is recorded and rethrown — no invented default.
         if (set.length === 0) {
           throw fail("E_PROVIDER_DEGRADED", reason);
         }
         const hops = [];
-        for (const ref of set) {
-          const entryProfile = await profiles.get(ref);
-          if (!entryProfile) {
-            // The entry's profile record is gone: the honest row names the
-            // state (a minimal shape keeps recordDegraded working), the walk
-            // advances — never silent, never invented.
-            const hopReason = "The fallback profile does not exist.";
-            hops.push({ profileId: ref, profileName: ref, disposition: "down", reason: hopReason });
-            await recordDegraded(provenance, request, { _id: ref, name: ref, providerClass: "unknown" }, `Down — ${hopReason}`);
-            continue;
-          }
-          const verdict = evaluateEntry ? await evaluateEntry({ memberId, profile: entryProfile }) : { permitted: true };
+        for (const entry of set) {
+          const entryPosition = set.indexOf(entry);
+          const entryProfile = {
+            _id: `backup_${entryPosition}`,
+            name: `${entry.modelId} (${entry.providerClass})`,
+            providerClass: entry.providerClass,
+            modelId: entry.modelId,
+            endpointRef: entry.endpointRef ?? null,
+            // Capability filtering (the rework's law of record): a declared
+            // capability serves through a backup entry exactly when that
+            // entry's provider demonstrates it at fire time — the entry's
+            // endpoint record's own learning (PORCH-251's discovered
+            // capabilities, never guessed) must demonstrate vision before
+            // this hop receives the turn's media. Native entries ride the
+            // platform's own runtime, which demonstrates directly. An empty
+            // learning is the honest zero: the hop composes text, never
+            // pixels.
+            visionInput: primary.visionInput === true
+              && (entry.providerClass === "native-mlx" || (await entryDemonstratesVision(entry))),
+          };
+          const verdict = evaluateEntry ? await evaluateEntry({ memberId, entry }) : { permitted: true };
           if (verdict?.permitted === false) {
             hops.push({ profileId: entryProfile._id, profileName: entryProfile.name, disposition: "skipped", reason: verdict.reason });
             await recordDegraded(provenance, request, entryProfile, `Skipped — ${verdict.reason}`);
@@ -322,7 +347,7 @@ export function createProfileInferenceProvider({ resolve, providers, provenance,
               hops,
             });
           } catch (entryError) {
-            const entryReason = `The fallback entry (${entryProfile.name}) also could not answer: ${String(entryError?.message ?? "unreachable")}`;
+            const entryReason = `The backup (${entryProfile.name}) also could not answer: ${String(entryError?.message ?? "unreachable")}`;
             hops.push({ profileId: entryProfile._id, profileName: entryProfile.name, disposition: "down", reason: entryReason });
             await recordDegraded(provenance, request, entryProfile, `Down — ${entryReason}`);
           }

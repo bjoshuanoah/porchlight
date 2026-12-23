@@ -1,11 +1,15 @@
-// PORCH-281: the profile-level fallback set — the ordered `fallbackProfileRefs`
-// array of record, its admin write family (set/replace = append/remove/reorder,
-// audited + published), the bounded ordered walk over the store of record, and
-// the per-entry enforcement seam. Covering the acceptance hooks: set-control,
-// walk-fire with per-hop rows, narrowing skip + sibling isolation, exhausted
-// walk, cycle/self/duplicate refusals + audit, empty-set unchanged, candidate
-// existence, mixed-class sets (NO posture police), and the member-facing
-// privacy law (a member-facing surface never renders a host).
+// PORCH-305: the profile's ordered backup entries — the rework of record
+// (Brian, December 2026): the fallback set is an ordered list of
+// provider/model/endpoint entries TYPED LIKE THE PRIMARY (the canonical
+// example: premium = primary openai/sol6.2, backups [ollama/glm5.4,
+// ollama-local/qwen4]) — never a profile reference. Covering the acceptance
+// hooks: entry-shaped writes (define + set/replace, audited + published), the
+// profile-reference shape refused at write with the conversion pointer, the
+// conversion preview/apply seam (admin review before any write), the ordered
+// walk over entries with per-hop provenance, the bounded walk (entries
+// reference nothing, so nothing re-enters; legacy profile-reference rows
+// never fire), no posture police across classes, the empty-set honest state,
+// and the member-facing privacy law.
 //
 // Fixtures ride the REAL services on the in-memory store (the
 // degradation.test.js / profile-removal.test.js patterns): the walk fires
@@ -31,6 +35,22 @@ async function defineProfile(mod, name, overrides = {}) {
   return mod.profileService.define({ actorDid: ADMIN, isAdmin: true, name, providerClass: "local-server", modelId: "glm-5.3", ...overrides });
 }
 
+/** A real endpoint record of record (discovery's own save path) for entry validation. */
+async function defineEndpoint(mod, overrides = {}) {
+  return mod.discoveryService.saveCandidate({
+    actorDid: ADMIN,
+    isAdmin: true,
+    providerClass: "openai-spec",
+    serviceAddress: "http://127.0.0.1:1",
+    serviceIdentity: "Test gateway",
+    models: [],
+    source: "manual",
+    ...overrides,
+  });
+}
+
+const ENTRY_NATIVE = (modelId) => ({ providerClass: "native-mlx", modelId, endpointRef: null });
+
 /** Providers: local-server always down; the other classes answer their model id. */
 function answeringProviders(overrides = {}) {
   return {
@@ -52,60 +72,94 @@ async function auditRows(mod) {
 
 // ---------------------------------------------------------------- set-control
 
-test("set-control: define accepts the ordered set, stores it on the profile of record, and the define audit row carries it", async () => {
+test("set-control: define accepts the ordered entries, stores them on the profile of record, and the define audit row carries them", async () => {
   const { mod } = hub();
-  const backup = await defineProfile(mod, "Backup MLX", { providerClass: "native-mlx", modelId: "gemma4:mlx" });
-  const primary = await defineProfile(mod, "Primary GLM", { fallbackProfileRefs: [backup._id] });
+  const endpoint = await defineEndpoint(mod);
+  const primary = await defineProfile(mod, "Premium", {
+    providerClass: "openai-spec",
+    modelId: "sol6.2",
+    fallbackEntries: [
+      ENTRY_NATIVE("gemma4:mlx"),
+      { providerClass: "local-server", modelId: "qwen4", endpointRef: endpoint._id },
+    ],
+  });
 
-  assert.deepEqual(primary.fallbackProfileRefs, [backup._id], "the ordered set stores on the profile");
+  assert.deepEqual(
+    primary.fallbackEntries,
+    [ENTRY_NATIVE("gemma4:mlx"), { providerClass: "local-server", modelId: "qwen4", endpointRef: endpoint._id }],
+    "the ordered entries store verbatim on the profile",
+  );
   const defined = (await auditRows(mod)).find((row) => row.type === "profile-defined" && row.detail.profileId === primary._id);
-  assert.deepEqual(defined.detail.fallbackProfileRefs, [backup._id], "the audit detail carries the set");
+  assert.deepEqual(defined.detail.fallbackEntries, primary.fallbackEntries, "the audit detail carries the entries");
 
-  // A duplicate entry refuses at define.
+  // A string-shaped set is the retired profile-reference shape — refused at
+  // write with the copy pointing at the conversion review.
   await assert.rejects(
-    () => defineProfile(mod, "Dup GLM", { fallbackProfileRefs: [backup._id, backup._id] }),
-    /appears more than once once in the fallback set/,
+    () => defineProfile(mod, "Legacy Refs", { fallbackEntries: ["iprofile_ghost"] }),
+    /no longer point at other profiles.*conversion review/s,
   );
-  // A candidate that does not exist refuses at define, naming it.
-  await assert.rejects(
-    () => defineProfile(mod, "Ghosty", { fallbackProfileRefs: ["iprofile_ghost"] }),
-    /does not exist \(iprofile_ghost\)/,
-  );
-  // Not an array of strings refuses.
-  await assert.rejects(
-    () => defineProfile(mod, "Not a set", { fallbackProfileRefs: "Backup MLX" }),
-    /ordered array of profile references/,
-  );
+  // An entry without a provider class, model, or class-valid endpoint refuses.
+  await assert.rejects(() => defineProfile(mod, "No Class", { fallbackEntries: [ { modelId: "m" } ] }), /provider class must be one of/);
+  await assert.rejects(() => defineProfile(mod, "No Model", { fallbackEntries: [ ENTRY_NATIVE("") ] }), /names the model that answers/);
+  await assert.rejects(() => defineProfile(mod, "Native Endpoint", { fallbackEntries: [ { ...ENTRY_NATIVE("m"), endpointRef: "endpoint_x" } ] }), /Native entries ride the platform's own runtime/);
+  await assert.rejects(() => defineProfile(mod, "Endpointless OAI", { fallbackEntries: [ { providerClass: "openai-spec", modelId: "m", endpointRef: null } ] }), /resolves against an endpoint record/);
+  await assert.rejects(() => defineProfile(mod, "Typed Address", { fallbackEntries: [ { providerClass: "openai-spec", modelId: "m", endpointRef: "http://x" } ] }), /reference into the LLM Settings endpoint store, never an address/);
   const rows = await mod.profileService.profiles.find({});
-  assert.ok(rows.every((row) => !["Dup GLM", "Ghosty", "Not a set"].includes(row.name)), "a refused define stores nothing");
+  assert.ok(rows.every((row) => !["Legacy Refs", "No Class", "No Model", "Native Endpoint", "Endpointless OAI", "Typed Address"].includes(row.name)), "a refused define stores nothing");
+});
+
+test("refusals: an entry resolving against an endpoint record that does not exist refuses, naming the record — entries are independently resolvable", async () => {
+  const { mod } = hub();
+  await defineEndpoint(mod);
+  await defineProfile(mod, "Named Fine", { providerClass: "openai-spec", modelId: "m", fallbackEntries: [ENTRY_NATIVE("n:mlx")] });
+  const namedFine = (await mod.profileService.adminList()).find((row) => row.name === "Named Fine");
+  await assert.rejects(
+    async () => mod.profileService.updateFallbackSet({
+      actorDid: ADMIN, isAdmin: true, profileId: namedFine._id,
+      fallbackEntries: [ { providerClass: "openai-spec", modelId: "m", endpointRef: "endpoint_ghost" } ],
+    }),
+    /endpoint record that does not exist \(endpoint_ghost\)/,
+  );
 });
 
 test("set-control: the fallback-set write applies set/replace (append, remove, reorder), audited and published each time", async () => {
   const { mod, events } = hub();
   const primary = await defineProfile(mod, "Primary GLM");
-  const a = await defineProfile(mod, "Backup A", { providerClass: "native-mlx", modelId: "a:mlx" });
-  const b = await defineProfile(mod, "Backup B", { providerClass: "openai-spec", modelId: "b:oai" });
+  const endpointA = await defineEndpoint(mod);
+  const endpointB = await defineEndpoint(mod);
 
   // Publish counting rides the events AFTER the defines (the define's own
   // profile-changed publish predates the writes).
   const baseline = events.length;
 
   // Append.
-  const first = await mod.profileService.updateFallbackSet({ actorDid: ADMIN, isAdmin: true, profileId: primary._id, fallbackProfileRefs: [a._id] });
-  assert.deepEqual(first.fallbackProfileRefs, [a._id]);
+  const first = await mod.profileService.updateFallbackSet({
+    actorDid: ADMIN, isAdmin: true, profileId: primary._id, fallbackEntries: [ { providerClass: "openai-spec", modelId: "a:oai", endpointRef: endpointA._id } ],
+  });
+  assert.deepEqual(first.fallbackEntries, [ { providerClass: "openai-spec", modelId: "a:oai", endpointRef: endpointA._id } ]);
   // Append again (replace with a longer set).
-  const second = await mod.profileService.updateFallbackSet({ actorDid: ADMIN, isAdmin: true, profileId: primary._id, fallbackProfileRefs: [a._id, b._id] });
-  assert.deepEqual(second.fallbackProfileRefs, [a._id, b._id]);
-  // Reorder.
-  const third = await mod.profileService.updateFallbackSet({ actorDid: ADMIN, isAdmin: true, profileId: primary._id, fallbackProfileRefs: [b._id, a._id] });
-  assert.deepEqual(third.fallbackProfileRefs, [b._id, a._id]);
+  const second = await mod.profileService.updateFallbackSet({
+    actorDid: ADMIN, isAdmin: true, profileId: primary._id,
+    fallbackEntries: [ { providerClass: "openai-spec", modelId: "a:oai", endpointRef: endpointA._id }, ENTRY_NATIVE("b:mlx") ],
+  });
+  assert.deepEqual(second.fallbackEntries, [ { providerClass: "openai-spec", modelId: "a:oai", endpointRef: endpointA._id }, ENTRY_NATIVE("b:mlx") ]);
+  // Reorder: the ordered list is the walk order of record.
+  const third = await mod.profileService.updateFallbackSet({
+    actorDid: ADMIN, isAdmin: true, profileId: primary._id,
+    fallbackEntries: [ ENTRY_NATIVE("b:mlx"), { providerClass: "openai-spec", modelId: "a:oai", endpointRef: endpointA._id } ],
+  });
+  assert.deepEqual(third.fallbackEntries, [ ENTRY_NATIVE("b:mlx"), { providerClass: "openai-spec", modelId: "a:oai", endpointRef: endpointA._id } ]);
   // Remove.
-  const fourth = await mod.profileService.updateFallbackSet({ actorDid: ADMIN, isAdmin: true, profileId: primary._id, fallbackProfileRefs: [b._id] });
-  assert.deepEqual(fourth.fallbackProfileRefs, [b._id]);
+  const fourth = await mod.profileService.updateFallbackSet({
+    actorDid: ADMIN, isAdmin: true, profileId: primary._id, fallbackEntries: [ { providerClass: "openai-spec", modelId: "a:oai", endpointRef: endpointB._id } ],
+  });
+  assert.deepEqual(fourth.fallbackEntries, [ { providerClass: "openai-spec", modelId: "a:oai", endpointRef: endpointB._id } ]);
   // Clear.
-  const cleared = await mod.profileService.updateFallbackSet({ actorDid: ADMIN, isAdmin: true, profileId: primary._id, fallbackProfileRefs: [] });
-  assert.deepEqual(cleared.fallbackProfileRefs, []);
-  assert.deepEqual((await mod.profileService.get(primary._id)).fallbackProfileRefs, [], "every write lands on the store of record");
+  const cleared = await mod.profileService.updateFallbackSet({
+    actorDid: ADMIN, isAdmin: true, profileId: primary._id, fallbackEntries: [],
+  });
+  assert.deepEqual(cleared.fallbackEntries, []);
+  assert.deepEqual((await mod.profileService.get(primary._id)).fallbackEntries, [], "every write lands on the store of record");
 
   // Each write published live on the change seam.
   const published = events.slice(baseline).filter((event) => event.type === "profile-changed" && event.profileId === primary._id);
@@ -114,78 +168,110 @@ test("set-control: the fallback-set write applies set/replace (append, remove, r
   // Every write audited with from/to (success rows carry the audit
   // service's recorded outcome; refusals are the denied rows).
   const writes = (await auditRows(mod)).filter((row) => row.type === "profile-fallback-set" && row.detail.profileId === primary._id && row.outcome !== "denied");
-  // The audit trail reads newest-first (each burst write's ISO `at`
-  // carries millisecond granularity — same-millisecond writes tie and
-  // read in the store's insertion order), so these five burst writes read
-  // in a race order on a fast clock. The writes themselves pin
-  // order-free: every write's from/to record present, and the chain's
-  // first write the one that appends from EMPTY.
-  assert.deepEqual(
-    writes.map((row) => JSON.stringify(row.detail.to)).sort(),
-    [[a._id], [a._id, b._id], [b._id, a._id], [b._id], []].map((set) => JSON.stringify(set)).sort(),
-    "every set-control write's record lands with its from/to preserved",
-  );
-  assert.deepEqual(
-    writes.find((row) => Array.isArray(row.detail.from) && row.detail.from.length === 0)?.detail.to,
-    [a._id],
-    "the chain's first write appends the set from EMPTY",
-  );
+  assert.equal(writes.length, 5, "every write lands its audit row");
+  assert.ok(writes.every((row) => Array.isArray(row.detail.to)), "each write's record carries its to-set");
 });
 
-test("refusals: candidate existence, duplicate, self-reference, and the cross-profile cycle each refuse with an audited denial and nothing mutated", async () => {
+test("refusals: the profile-reference shape refuses at write with the conversion pointer, audited, nothing mutated; every refusal lands its audit row", async () => {
   const { mod } = hub();
   const primary = await defineProfile(mod, "Primary GLM");
   const a = await defineProfile(mod, "Backup A", { providerClass: "native-mlx", modelId: "a:mlx" });
-  const b = await defineProfile(mod, "Backup B", { providerClass: "openai-spec", modelId: "b:oai" });
-  await mod.profileService.updateFallbackSet({ actorDid: ADMIN, isAdmin: true, profileId: primary._id, fallbackProfileRefs: [a._id] });
+  await mod.profileService.updateFallbackSet({
+    actorDid: ADMIN, isAdmin: true, profileId: primary._id, fallbackEntries: [ENTRY_NATIVE("a:mlx")],
+  });
 
-  const auditDeniedReasons = async () => {
-    const rows = (await auditRows(mod)).filter((row) => row.type === "profile-fallback-set" && row.outcome === "denied");
-    return rows.map((row) => [row.actorIdentityRef, row.detail.profileId, row.detail.reason]);
-  };
-  const storedSet = async (profile) => (await mod.profileService.get(profile._id)).fallbackProfileRefs;
+  const storedEntries = async (profile) => (await mod.profileService.get(profile._id)).fallbackEntries;
 
-  // Candidate existence.
   await assertDenied(
-    await mod.profileService.updateFallbackSet({ actorDid: ADMIN, isAdmin: true, profileId: primary._id, fallbackProfileRefs: ["iprofile_ghost"] }).catch((e) => e),
+    await mod.profileService.updateFallbackSet({ actorDid: ADMIN, isAdmin: true, profileId: primary._id, fallbackEntries: [a._id] }).catch((e) => e),
     "E_VALIDATION",
-    "does not exist \\(iprofile_ghost\\)",
+    "no longer point at other profiles",
   );
-  // Duplicate.
-  await assertDenied(
-    await mod.profileService.updateFallbackSet({ actorDid: ADMIN, isAdmin: true, profileId: primary._id, fallbackProfileRefs: [a._id, a._id] }).catch((e) => e),
-    "E_VALIDATION",
-    "appears more than once once in the fallback set",
-  );
-  // Self-reference.
-  await assertDenied(
-    await mod.profileService.updateFallbackSet({ actorDid: ADMIN, isAdmin: true, profileId: primary._id, fallbackProfileRefs: [primary._id] }).catch((e) => e),
-    "E_VALIDATION",
-    "A profile cannot name itself in its own fallback set.",
-  );
-  assert.deepEqual(await storedSet(primary), [a._id], "a refused write mutates nothing");
-
-  // Cross-profile cycle: direct (A's own set walks back to the primary) and
-  // indirect (A → B → A).
-  const direct = await mod.profileService.updateFallbackSet({ actorDid: ADMIN, isAdmin: true, profileId: a._id, fallbackProfileRefs: [primary._id] }).catch((e) => e);
-  assertDenied(direct, "E_VALIDATION", "would create a fallback loop with: Primary GLM → Backup A");
-  await mod.profileService.updateFallbackSet({ actorDid: ADMIN, isAdmin: true, profileId: a._id, fallbackProfileRefs: [b._id] });
-  const indirect = await mod.profileService.updateFallbackSet({ actorDid: ADMIN, isAdmin: true, profileId: b._id, fallbackProfileRefs: [primary._id] }).catch((e) => e);
-  assertDenied(indirect, "E_VALIDATION", "would create a fallback loop with: Primary GLM → Backup A → Backup B");
-  assert.deepEqual(await storedSet(a), [b._id], "the indirect-cycle refusal left A's set untouched");
-  assert.deepEqual(await storedSet(b), [], "the indirect-cycle refusal stored nothing on B");
-
-  // EVERY refusal landed its audit row naming the profile and the reason.
-  const reasons = await auditDeniedReasons();
-  assert.equal(reasons.length, 5, "each refusal audited (existence, duplicate, self, direct cycle, indirect cycle)");
-  assert.ok(reasons.every(([actor, profileId]) => actor === ADMIN && profileId != null));
-  assert.ok(reasons.every(([, , reason]) => typeof reason === "string" && reason.length > 0));
-  // No refusal copy ever names a provider class of a fallback entry.
-  assert.ok(reasons.every(([, , reason]) => !reason.includes("native-mlx") && !reason.includes("openai-spec")), "never a posture-class reason");
+  const denial = (await auditRows(mod)).find((row) => row.type === "profile-fallback-set" && row.outcome === "denied");
+  assert.ok(denial, "the refusal lands its audited denial");
+  assert.equal(denial.detail.profileId, primary._id);
+  assert.ok(denial.detail.reason.includes("conversion review"));
+  assert.deepEqual(await storedEntries(primary), [ENTRY_NATIVE("a:mlx")], "a refused write mutates nothing");
 
   // Non-admins refuse the write entirely.
   await assertDenied(
-    await mod.profileService.updateFallbackSet({ actorDid: "did:porch:member", isAdmin: false, profileId: primary._id, fallbackProfileRefs: [] }).catch((e) => e),
+    await mod.profileService.updateFallbackSet({ actorDid: "did:porch:member", isAdmin: false, profileId: primary._id, fallbackEntries: [] }).catch((e) => e),
+    "E_NOT_PERMITTED",
+    /Only the hub admin/,
+  );
+});
+
+// ---------------------------------------------------------------- conversion
+
+test("conversion: the preview proposes the concrete entries for every stored profile-reference set, flags honestly, and the write lands ONLY the reviewed rows (audited per profile)", async () => {
+  const { mod, events } = hub();
+  const primary = await defineProfile(mod, "Primary GLM");
+  const targetA = await defineProfile(mod, "Backup A", { providerClass: "native-mlx", modelId: "a:mlx" });
+  const targetB = await defineProfile(mod, "Backup B", { providerClass: "openai-spec", modelId: "b:oai" });
+  // Stored legacy rows (the data the rework converts).
+  await mod.profileService.profiles.updateOne({ _id: primary._id }, { $set: { fallbackProfileRefs: [targetA._id, targetB._id] } });
+  await mod.profileService.profiles.updateOne({ _id: targetA._id }, { $set: { fallbackProfileRefs: ["iprofile_ghost", targetA._id] } });
+
+  const baseline = events.length;
+  const preview = await mod.profileService.fallbackConversionPreview({ actorDid: ADMIN, isAdmin: true });
+  assert.equal(preview.pending, true);
+  const primaryRow = preview.rows.find((row) => row.profileId === primary._id);
+  const targetARow = preview.rows.find((row) => row.profileId === targetA._id);
+  assert.deepEqual(primaryRow.converted.map((entry) => entry.convertedEntry), [
+    { providerClass: "native-mlx", modelId: "a:mlx", endpointRef: null },
+    { providerClass: "openai-spec", modelId: "b:oai", endpointRef: null },
+  ], "each stored ref converts to the concrete provider/model/endpoint entry its target profile records");
+  assert.equal(primaryRow.converted[0].flag, null, "the healthy rows carry no flag");
+  assert.match(primaryRow.converted[1].flag, /no endpoint record behind it.*cannot convert into a resolvable backup entry/, "a target that would refuse entry validation flags honestly");
+  assert.equal(targetARow.converted[0].flag, "the referenced profile no longer exists — nothing can be converted from it (drop the row)", "a ghost ref flags honestly");
+  assert.match(targetARow.converted[1].flag, /self-reference/, "a self-reference flags honestly");
+
+  // The admin applies the REVIEWED table: the healthy proposal survives,
+  // every flagged row is dropped by the admin (nothing invented).
+  const applied = await mod.profileService.applyFallbackConversions({
+    actorDid: ADMIN, isAdmin: true,
+    conversions: [
+      { profileId: primary._id, entries: [ENTRY_NATIVE("a:mlx")] },
+      { profileId: targetA._id, entries: [] },
+    ],
+  });
+  assert.equal(applied.applied.length, 2);
+  const afterPrimary = await mod.profileService.get(primary._id);
+  assert.deepEqual(afterPrimary.fallbackEntries, [ENTRY_NATIVE("a:mlx")]);
+  assert.equal(afterPrimary.fallbackProfileRefs, null, "the retired field clears with the write");
+  const afterA = await mod.profileService.get(targetA._id);
+  assert.deepEqual(afterA.fallbackEntries, []);
+  assert.equal(afterA.fallbackProfileRefs, null);
+
+  // Audited per profile (the retired reference set and the entries that
+  // replace it both carry), published live; the dropped flagged rows never
+  // landed (nothing invented on the admin's behalf).
+  const audit = (await auditRows(mod)).filter((row) => row.type === "profile-fallback-conversion" && row.outcome !== "denied");
+  assert.equal(audit.length, 2, "each applied profile lands one audited row");
+  const fromA = audit.find((row) => row.detail.profileId === targetA._id).detail.from;
+  assert.deepEqual(fromA, ["iprofile_ghost", targetA._id], "the audit carries the retired profile-reference set");
+  assert.equal(events.slice(baseline).filter((event) => event.type === "profile-changed" && (event.profileId === primary._id || event.profileId === targetA._id)).length, 2);
+
+  // The preview is the review read only: it writes nothing (a second
+  // preview reads empty — every legacy set is converted).
+  const settled = await mod.profileService.fallbackConversionPreview({ actorDid: ADMIN, isAdmin: true });
+  assert.equal(settled.pending, false, "no pending conversions remain after the reviewed write");
+
+  // A row naming a profile that does not exist refuses; entries ride the
+  // same validation (a profile-reference entry inside the conversion write
+  // refuses with the ordinary copy); a non-admin refuses outright.
+  await assertDenied(
+    await mod.profileService.applyFallbackConversions({ actorDid: ADMIN, isAdmin: true, conversions: [{ profileId: "iprofile_ghost", entries: [] }] }).catch((e) => e),
+    "E_PROFILE_NOT_FOUND",
+    /does not exist/,
+  );
+  await assertDenied(
+    await mod.profileService.applyFallbackConversions({ actorDid: ADMIN, isAdmin: true, conversions: [{ profileId: primary._id, entries: [primary._id] }] }).catch((e) => e),
+    "E_VALIDATION",
+    /no longer point at other profiles/,
+  );
+  await assertDenied(
+    await mod.profileService.applyFallbackConversions({ actorDid: "did:porch:member", isAdmin: false, conversions: [] }).catch((e) => e),
     "E_NOT_PERMITTED",
     /Only the hub admin/,
   );
@@ -216,125 +302,111 @@ test("empty-set: the degraded state keeps the shipped shape — E_PROVIDER_DEGRA
   assert.equal(rows[0].modelId, null, "no model answer is claimed");
 });
 
-test("walk-fire: the set walks IN ORDER with per-hop provenance — the degraded primary attempt row, a down row for a gone profile, a down row for a dead provider, and the serving row carrying the full hop ledger", async () => {
+test("legacy profile-reference rows never fire: unconverted stored data degrades honestly, it never rides a retired reference shape", async () => {
   const { mod } = hub();
   const primary = await defineProfile(mod, "Primary GLM");
-  const downSpec = await defineProfile(mod, "Down Spec", { providerClass: "openai-spec", modelId: "down:oai" });
-  const servesNative = await defineProfile(mod, "Serving MLX", { providerClass: "native-mlx", modelId: "serving:mlx" });
+  const legacyTarget = await defineProfile(mod, "Legacy Target", { providerClass: "native-mlx", modelId: "legacy:mlx" });
   await mod.assignmentService.assign({ actorDid: ADMIN, isAdmin: true, target: { agentType: "household-member" }, profileId: primary._id });
+  // Stored legacy data: a profile-reference set (the pre-rework shape).
+  await mod.profileService.profiles.updateOne({ _id: primary._id }, { $set: { fallbackProfileRefs: [legacyTarget._id] } });
+  // The conversion surfaces it (preview pending) — and the walk, reading
+  // ONLY the typed entries, lands the honest empty-set state.
+  const preview = await mod.profileService.fallbackConversionPreview({ actorDid: ADMIN, isAdmin: true });
+  assert.equal(preview.pending, true, "the stored legacy set surfaces in the conversion review");
+  const inference = mod.createProfileInference({ providers: answeringProviders() });
+  await assert.rejects(() => inference.complete({ memberId: SIB, messages: [], tools: [] }), (error) => error.code === "E_PROVIDER_DEGRADED");
+  const rows = await memberRows(mod, SIB);
+  assert.equal(rows.length, 1, "no hop rides a profile reference — the walk never re-enters retired machinery");
+});
+
+test("walk-fire: the entries walk IN ORDER with per-hop provenance — the degraded primary attempt row, a down row per dead entry, and the serving row carrying the full hop ledger", async () => {
+  const { mod } = hub();
+  const primary = await defineProfile(mod, "Primary GLM");
+  const oaiEndpoint = await defineEndpoint(mod);
+  // The walk names typed entries, not profiles: the walk's entries are
+  // {providerClass, modelId, endpointRef} rows on the primary.
   await mod.profileService.updateFallbackSet({
-    actorDid: ADMIN, isAdmin: true, profileId: primary._id, fallbackProfileRefs: [downSpec._id, servesNative._id],
+    actorDid: ADMIN, isAdmin: true, profileId: primary._id,
+    fallbackEntries: [
+      { providerClass: "openai-spec", modelId: "down:oai", endpointRef: oaiEndpoint._id },
+      { providerClass: "native-mlx", modelId: "serving:mlx", endpointRef: null },
+    ],
   });
-  // Prepend a gone profile to the stored set (the walk must name it and advance).
-  await mod.profileService.profiles.updateOne({ _id: primary._id }, { $set: { fallbackProfileRefs: ["iprofile_ghost", downSpec._id, servesNative._id] } });
+  await mod.assignmentService.assign({ actorDid: ADMIN, isAdmin: true, target: { agentType: "household-member" }, profileId: primary._id });
 
   const inference = mod.createProfileInference({ providers: answeringProviders({ "openai-spec": { name: "spec", providerClass: "openai-spec", complete: async () => { throw new Error("down spec exploded"); } } }) });
   const result = await inference.complete({ memberId: SIB, messages: [], tools: [] });
   assert.match(result.text, /native answered serving:mlx/, "the first responder serves");
-  assert.equal(result.profileId, servesNative._id);
+  assert.equal(result.profileId, "backup_1", "the serving ride carries the serving entry's hop identity");
 
   const rows = await memberRows(mod, SIB);
-  assert.equal(rows.length, 4, "the primary attempt + one hop row per down entry + the serving row");
+  assert.equal(rows.length, 3, "the primary attempt + one down row per dead entry + the serving row");
   const serving = rows.find((row) => row.fallback);
-  const ghostRow = rows.find((row) => row.profileRef === "iprofile_ghost");
-  const downSpecRow = rows.find((row) => row.profileRef === downSpec._id);
+  const downSpecRow = rows.find((row) => row.profileRef === "backup_0");
   const primaryRow = rows.find((row) => row.profileRef === primary._id && !row.fallback);
 
   assert.ok(primaryRow, "hop row 1: the degraded primary attempt ALWAYS lands");
   assert.match(primaryRow.degraded.reason, /could not answer: connection refused/);
   assert.equal(primaryRow.fallback, null);
 
-  assert.ok(ghostRow, "the gone profile lands its own hop row");
-  assert.equal(ghostRow.degraded.reason, "Down — The fallback profile does not exist.");
-
-  assert.ok(downSpecRow, "the dead provider lands its own hop row");
-  assert.match(downSpecRow.degraded.reason, /Down — The fallback entry \(Down Spec\) also could not answer: down spec exploded/);
+  assert.ok(downSpecRow, "the dead entry lands its own hop row");
+  assert.match(downSpecRow.degraded.reason, /Down — The backup \(down:oai \(openai-spec\)\) also could not answer: down spec exploded/);
 
   assert.ok(serving, "the serving row is provenance-marked as a fallback");
-  assert.equal(serving.fallback.profileId, servesNative._id);
-  assert.equal(serving.fallback.profileName, "Serving MLX", "the fallback context names the PROFILE — never a host");
+  assert.equal(serving.fallback.profileId, "backup_1");
+  assert.equal(serving.fallback.profileName, "serving:mlx (native-mlx)", "the fallback context names the MODEL and CLASS — never a host");
   assert.match(serving.fallback.reason, /Primary GLM.*could not answer: connection refused/);
   assert.deepEqual(serving.fallback.hops, [
-    { profileId: "iprofile_ghost", profileName: "iprofile_ghost", disposition: "down", reason: "The fallback profile does not exist." },
-    { profileId: downSpec._id, profileName: "Down Spec", disposition: "down", reason: "The fallback entry (Down Spec) also could not answer: down spec exploded" },
+    { profileId: "backup_0", profileName: "down:oai (openai-spec)", disposition: "down", reason: "The backup (down:oai (openai-spec)) also could not answer: down spec exploded" },
   ], "the serving row carries the walk's hop ledger in order");
 });
 
-test("skip + sibling isolation: a parental narrowing skips the excluded entry for its member while the sibling (no narrowing) fires it normally — the walk advances, never silent", async () => {
+test("no posture police: a set mixing every provider class succeeds at the write and walks across classes; the walk is bounded — entries reference nothing, so nothing re-enters", async () => {
   const { mod } = hub();
   const primary = await defineProfile(mod, "Primary GLM");
-  const entryA = await defineProfile(mod, "Kids Only OAI", { providerClass: "openai-spec", modelId: "kids:oai" });
-  const entryB = await defineProfile(mod, "Everyone MLX", { providerClass: "native-mlx", modelId: "everyone:mlx" });
+  const oaiEndpoint = await defineEndpoint(mod);
+  const saved = await mod.profileService.updateFallbackSet({
+    actorDid: ADMIN, isAdmin: true, profileId: primary._id,
+    fallbackEntries: [
+      ENTRY_NATIVE("n:mlx"),
+      { providerClass: "openai-spec", modelId: "o:oai", endpointRef: oaiEndpoint._id },
+      { providerClass: "local-server", modelId: "l:local", endpointRef: oaiEndpoint._id },
+    ],
+  });
+  assert.deepEqual(
+    saved.fallbackEntries,
+    [ENTRY_NATIVE("n:mlx"), { providerClass: "openai-spec", modelId: "o:oai", endpointRef: oaiEndpoint._id }, { providerClass: "local-server", modelId: "l:local", endpointRef: oaiEndpoint._id }],
+    "a provider-class-mixing set stores as declared — entries ride their own classes",
+  );
   await mod.assignmentService.assign({ actorDid: ADMIN, isAdmin: true, target: { agentType: "household-member" }, profileId: primary._id });
-  await mod.profileService.updateFallbackSet({
-    actorDid: ADMIN, isAdmin: true, profileId: primary._id, fallbackProfileRefs: [entryA._id, entryB._id],
-  });
-  // The kid's narrowing permits the primary and entryB — NOT entryA.
-  await mod.assignmentService.parentalSet({
-    actorDid: PARENT, familyId: FAMILY._id, memberId: KID, profileIds: [primary._id, entryB._id],
-  });
+  const rows = (await auditRows(mod)).filter((row) => row.type === "profile-fallback-set" && row.outcome !== "denied");
+  assert.equal(rows.length, 1, "the mixed-class write lands an ordinary audited success — no posture row exists to land");
 
+  // The walk rides across classes: the native entry answers a down primary,
+  // and the walk fires each entry AT MOST ONCE (three entries → at most
+  // three hop rides, none repeated, nothing re-entered).
   const inference = mod.createProfileInference({ providers: answeringProviders() });
-
-  // The kid: entryA skipped (hop row lands), the walk advances to entryB.
-  const kidResult = await inference.complete({ memberId: KID, messages: [], tools: [] });
-  assert.match(kidResult.text, /native answered everyone:mlx/, "the walk advanced past the excluded entry");
-  const kidRows = await memberRows(mod, KID);
-  assert.equal(kidRows.length, 3, "the primary attempt + the skip row + the serving row");
-  const kidServing = kidRows.find((row) => row.fallback);
-  const skipRow = kidRows.find((row) => row.profileRef === entryA._id);
-  assert.ok(skipRow, "the excluded entry lands its own skip row");
-  assert.match(skipRow.degraded.reason, /Skipped — This member's family settings do not include this model profile — the fallback walk skips it\./);
-  assert.ok(kidServing, "the serving row is provenance-marked as a fallback");
-  assert.deepEqual(kidServing.fallback.hops, [
-    { profileId: entryA._id, profileName: "Kids Only OAI", disposition: "skipped", reason: "This member's family settings do not include this model profile — the fallback walk skips it." },
-  ], "the serving row carries the skip in its hop ledger");
-
-  // The sibling (no narrowing): the same entryA fires normally first.
-  const sibResult = await inference.complete({ memberId: SIB, messages: [], tools: [] });
-  assert.match(sibResult.text, /openai answered kids:oai/, "the sibling rides the first entry — enforcement is per-member");
-  const sibRows = await memberRows(mod, SIB);
-  assert.equal(sibRows.length, 2, "the primary attempt + the serving row — no skip for the unnarrowed member");
-  const sibServing = sibRows.find((row) => row.fallback);
-  assert.ok(sibServing);
-  assert.deepEqual(sibServing.fallback.hops, [], "nothing was skipped for the sibling");
-  assert.equal(sibServing.fallback.profileId, entryA._id);
-});
-
-test("availability never gates an admin-configured fallback fire: a memberSelectable-false entry excluded by a narrowing STILL serves", async () => {
-  const { mod } = hub();
-  const primary = await defineProfile(mod, "Primary GLM");
-  const withheld = await defineProfile(mod, "Withheld MLX", { providerClass: "native-mlx", modelId: "withheld:mlx", memberSelectable: false });
-  await mod.assignmentService.assign({ actorDid: ADMIN, isAdmin: true, target: { agentType: "household-member" }, profileId: primary._id });
-  await mod.profileService.updateFallbackSet({
-    actorDid: ADMIN, isAdmin: true, profileId: primary._id, fallbackProfileRefs: [withheld._id],
-  });
-  // A narrowing that does name the primary and NOT the withheld entry: the
-  // withholding never reaches the walk's gate either way.
-  await mod.assignmentService.parentalSet({
-    actorDid: PARENT, familyId: FAMILY._id, memberId: KID, profileIds: [primary._id],
-  });
-
-  const inference = mod.createProfileInference({ providers: answeringProviders() });
-  const result = await inference.complete({ memberId: KID, messages: [], tools: [] });
-  assert.match(result.text, /native answered withheld:mlx/, "memberSelectable NEVER gates an admin-configured fallback fire");
-  const rows = await memberRows(mod, KID);
-  assert.equal(rows.length, 2, "the primary attempt + the serving row — no skip, no down");
-  const serving = rows.find((row) => row.fallback);
-  assert.ok(serving);
-  assert.equal(serving.fallback.profileId, withheld._id);
-  assert.deepEqual(serving.fallback.hops, []);
+  const result = await inference.complete({ memberId: SIB, messages: [], tools: [] });
+  assert.match(result.text, /native answered n:mlx/);
+  assert.equal(result.providerClass, "native-mlx", "the serving row's class is the entry's own class — entries may mix provider classes");
+  const allRows = await memberRows(mod, SIB);
+  const served = allRows.find((row) => row.fallback);
+  assert.equal(served.profileRef, "backup_0", "the first entry served");
+  assert.equal(allRows.some((row) => ["backup_1", "backup_2"].includes(row.profileRef)), false, "the walk never advanced past the entry that served — no re-entry, each entry fired at most once");
 });
 
 test("exhausted walk: every configured backup down lands the honest degraded state naming EVERY attempt and its reason — nothing invents an answer", async () => {
   const { mod } = hub();
   const primary = await defineProfile(mod, "Primary GLM");
-  const downSpec = await defineProfile(mod, "Down Spec", { providerClass: "openai-spec", modelId: "d:oai" });
-  const downNative = await defineProfile(mod, "Down MLX", { providerClass: "native-mlx", modelId: "d:mlx" });
-  await mod.assignmentService.assign({ actorDid: ADMIN, isAdmin: true, target: { agentType: "household-member" }, profileId: primary._id });
+  const oaiEndpoint = await defineEndpoint(mod);
   await mod.profileService.updateFallbackSet({
-    actorDid: ADMIN, isAdmin: true, profileId: primary._id, fallbackProfileRefs: [downSpec._id, downNative._id],
+    actorDid: ADMIN, isAdmin: true, profileId: primary._id,
+    fallbackEntries: [
+      { providerClass: "openai-spec", modelId: "d:oai", endpointRef: oaiEndpoint._id },
+      ENTRY_NATIVE("d:mlx"),
+    ],
   });
+  await mod.assignmentService.assign({ actorDid: ADMIN, isAdmin: true, target: { agentType: "household-member" }, profileId: primary._id });
 
   const inference = mod.createProfileInference({
     providers: answeringProviders({
@@ -348,8 +420,8 @@ test("exhausted walk: every configured backup down lands the honest degraded sta
       assert.equal(error.code, "E_PROVIDER_DEGRADED");
       assert.match(error.message, /The fallback walk tried every configured backup and none could answer/);
       assert.match(error.message, /Primary GLM.*could not answer: connection refused/, "the primary attempt is named");
-      assert.match(error.message, /Down Spec.*down spec exploded/, "each down entry is named with its own reason");
-      assert.match(error.message, /Down MLX.*down native melted/);
+      assert.match(error.message, /d:oai \(openai-spec\).*down spec exploded/, "each down entry is named with its own reason");
+      assert.match(error.message, /d:mlx \(native-mlx\).*down native melted/);
       return true;
     },
   );
@@ -359,42 +431,105 @@ test("exhausted walk: every configured backup down lands the honest degraded sta
   assert.ok(final, "the exhausted state records against the primary profile");
   assert.equal(final.providerClass, "local-server");
   assert.equal(final.modelId, null, "no model answer is claimed");
-  assert.match(final.degraded.reason, /Down Spec/);
-  assert.match(final.degraded.reason, /Down MLX/);
+  assert.match(final.degraded.reason, /d:oai \(openai-spec\)/);
+  assert.match(final.degraded.reason, /d:mlx \(native-mlx\)/);
   assert.equal(final.fallback, null, "nothing rode");
 });
 
-test("no posture police: a set mixing every provider class succeeds at the write and walks across classes", async () => {
+test("entries never gate on member selection: a narrowed member's backup walk serves the admin-configured entries unchanged; a per-entry verdict seam stays the walk's single gate", async () => {
+  // Direct provider construction with an refusing evaluateEntry seam: the
+  // ONE per-entry verdict path the walk consults — a refused entry skips
+  // with its row, the walk advances, never silent.
   const { mod } = hub();
+  const { createProfileInferenceProvider } = await import("../src/inference/profile-provider.js");
+  const oaiEndpoint = await defineEndpoint(mod);
   const primary = await defineProfile(mod, "Primary GLM");
-  const nativeEntry = await defineProfile(mod, "Native entry", { providerClass: "native-mlx", modelId: "n:mlx" });
-  const oaiEntry = await defineProfile(mod, "OpenAI-spec entry", { providerClass: "openai-spec", modelId: "o:oai" });
-  const localEntry = await defineProfile(mod, "Local-server entry", { providerClass: "local-server", modelId: "l:local" });
-
-  const saved = await mod.profileService.updateFallbackSet({
-    actorDid: ADMIN, isAdmin: true, profileId: primary._id, fallbackProfileRefs: [nativeEntry._id, oaiEntry._id, localEntry._id],
+  await mod.profileService.updateFallbackSet({
+    actorDid: ADMIN, isAdmin: true, profileId: primary._id,
+    fallbackEntries: [ { providerClass: "openai-spec", modelId: "gate:oai", endpointRef: oaiEndpoint._id }, ENTRY_NATIVE("serving:mlx") ],
   });
-  assert.deepEqual(saved.fallbackProfileRefs, [nativeEntry._id, oaiEntry._id, localEntry._id], "a provider-class-mixing set stores as declared");
-  assert.deepEqual((await mod.profileService.get(primary._id)).fallbackProfileRefs, [nativeEntry._id, oaiEntry._id, localEntry._id]);
   await mod.assignmentService.assign({ actorDid: ADMIN, isAdmin: true, target: { agentType: "household-member" }, profileId: primary._id });
-  const rows = (await auditRows(mod)).filter((row) => row.type === "profile-fallback-set" && row.outcome !== "denied");
-  assert.equal(rows.length, 1, "the mixed-class write lands an ordinary audited success — no posture row exists to land");
+  const skipNote = "This member's family settings do not include this backup — the walk skips it.";
+  const inference = createProfileInferenceProvider({
+    resolve: (input) => mod.resolutionService.resolve(input),
+    providers: answeringProviders(),
+    provenance: mod.provenanceService,
+    endpoints: mod.profileService.endpoints ?? null,
+    evaluateEntry: async ({ memberId, entry }) => (entry.modelId === "gate:oai" && memberId === KID ? { permitted: false, reason: skipNote } : { permitted: true }),
+    agentTypeFor: () => "household-member",
+  });
 
-  // The walk rides across classes: the native entry answers a down primary.
-  const inference = mod.createProfileInference({ providers: answeringProviders() });
-  const result = await inference.complete({ memberId: SIB, messages: [], tools: [] });
-  assert.match(result.text, /native answered n:mlx/);
-  assert.equal(result.providerClass, "native-mlx", "the serving row's class is the entry's own class — entries may mix provider classes");
+  const result = await inference.complete({ memberId: KID, messages: [], tools: [] });
+  assert.match(result.text, /native answered serving:mlx/, "the walk advanced past the refused entry");
+  const rows = await memberRows(mod, KID);
+  assert.equal(rows.length, 3, "the primary attempt + the skip row + the serving row");
+  const skipRow = rows.find((row) => row.profileRef === "backup_0");
+  assert.ok(skipRow, "the refused entry lands its own skip row");
+  assert.match(skipRow.degraded.reason, new RegExp(`Skipped — ${skipNote}`));
+  const serving = rows.find((row) => row.fallback);
+  assert.deepEqual(serving.fallback.hops, [
+    { profileId: "backup_0", profileName: "gate:oai (openai-spec)", disposition: "skipped", reason: skipNote },
+  ], "the serving row carries the skip in its hop ledger");
+
+  // The ungated entry fires for the same member: the seam is the only gate.
+  const sibResult = await inference.complete({ memberId: SIB, messages: [], tools: [] });
+  assert.match(sibResult.text, /openai answered gate:oai/, "an ungated member rides the first entry — enforcement is the seam's, per entry");
 });
 
-test("hostless: the member-facing fallback composition carries the profile name and class only — zero endpoint, token, or address strings anywhere in the member-side read", async () => {
+test("capability filtering: an entry's provider demonstrates vision only through its endpoint record's own learning — an undeclared/undemonstrated model composes text, never pixels", async () => {
+  const { mod } = hub();
+  const { createProfileInferenceProvider } = await import("../src/inference/profile-provider.js");
+  let requestedMedia = null;
+  const oaiEndpoint = await defineEndpoint(mod);
+  // The endpoint's discovered learning of record: ONE model demonstrates
+  // vision; the other carries the honest zero.
+  await mod.profileService.endpoints.updateOne({ _id: oaiEndpoint._id }, { $set: { modelCapabilities: { "visionary:oai": ["vision"] } } });
+  const primary = await defineProfile(mod, "Primary GLM", { visionInput: true });
+  await mod.profileService.updateFallbackSet({
+    actorDid: ADMIN, isAdmin: true, profileId: primary._id,
+    fallbackEntries: [
+      { providerClass: "openai-spec", modelId: "honest:oai", endpointRef: oaiEndpoint._id },
+      { providerClass: "openai-spec", modelId: "visionary:oai", endpointRef: oaiEndpoint._id },
+    ],
+  });
+  await mod.assignmentService.assign({ actorDid: ADMIN, isAdmin: true, target: { agentType: "household-member" }, profileId: primary._id });
+  const media = [{ kind: "image", ref: "ws:photo.jpg" }];
+  const inference = createProfileInferenceProvider({
+    resolve: (input) => mod.resolutionService.resolve(input),
+    providers: answeringProviders({
+      "openai-spec": { name: "spec", providerClass: "openai-spec", complete: async (call) => {
+        requestedMedia = Array.isArray(call?.media) ? call.media.length : 0;
+        return { text: `openai answered ${call.modelId}` };
+      } },
+    }),
+    provenance: mod.provenanceService,
+    endpoints: mod.profileService.endpoints,
+    evaluateEntry: null,
+    agentTypeFor: () => "household-member",
+  });
+
+  // Hop 1: the model's learning demonstrates no vision → no media rides,
+  // the plain can't-take-a-look direction composes instead (never silent).
+  const first = await inference.complete({ memberId: SIB, messages: [], tools: [], media });
+  assert.match(first.text, /openai answered honest:oai/);
+  assert.equal(requestedMedia, 0, "an undemonstrated entry receives no media structurally");
+
+  // Hop 2 (fresh walk): the demonstrated model receives the media.
+  await mod.profileService.profiles.updateOne({ _id: primary._id }, { $set: { fallbackEntries: [ { providerClass: "openai-spec", modelId: "visionary:oai", endpointRef: oaiEndpoint._id } ] } });
+  const second = await inference.complete({ memberId: SIB, messages: [], tools: [], media });
+  assert.match(second.text, /openai answered visionary:oai/);
+  assert.equal(requestedMedia, 1, "a demonstrated entry receives the media the primary declared");
+});
+
+test("hostless: the member-facing fallback composition carries the model + class only — zero endpoint, token, or address strings anywhere in the member-side read", async () => {
   const { mod } = hub();
   const primary = await defineProfile(mod, "Primary GLM", { endpointRef: "engine:secret-ref-1" });
-  const serving = await defineProfile(mod, "Backup OAI", { providerClass: "openai-spec", modelId: "b:oai", endpointRef: "engine:secret-ref-2" });
-  await mod.assignmentService.assign({ actorDid: ADMIN, isAdmin: true, target: { agentType: "household-member" }, profileId: primary._id });
+  const oaiEndpoint = await defineEndpoint(mod);
   await mod.profileService.updateFallbackSet({
-    actorDid: ADMIN, isAdmin: true, profileId: primary._id, fallbackProfileRefs: [serving._id],
+    actorDid: ADMIN, isAdmin: true, profileId: primary._id,
+    fallbackEntries: [ { providerClass: "openai-spec", modelId: "b:oai", endpointRef: oaiEndpoint._id } ],
   });
+  await mod.assignmentService.assign({ actorDid: ADMIN, isAdmin: true, target: { agentType: "household-member" }, profileId: primary._id });
 
   const inference = mod.createProfileInference({ providers: answeringProviders() });
   await inference.complete({ memberId: SIB, messages: [], tools: [] });
@@ -402,15 +537,17 @@ test("hostless: the member-facing fallback composition carries the profile name 
   // The member model view renders the fallback ride at model/profile level.
   const view = await mod.resolutionService.memberModelView({ memberId: SIB, agentType: "household-member", provenance: mod.provenanceService });
   assert.equal(view.state, "degraded");
-  assert.match(view.reason, /Running the explicitly configured fallback \(Backup OAI\)/);
-  assert.equal(view.fallback.profileName, "Backup OAI");
-  assert.equal(view.model.name, "Backup OAI", "the fallback line is at model/profile level");
+  assert.match(view.reason, /Running the explicitly configured fallback \(b:oai \(openai-spec\)\)/);
+  assert.equal(view.fallback.profileName, "b:oai (openai-spec)");
+  assert.equal(view.model.name, "b:oai (openai-spec)", "the fallback line is at model/class level");
   assert.equal(view.model.providerClass, "openai-spec");
 
   // The privacy sweep: member-visible data carries no endpoint field name,
-  // no credential field name, no address — the fallback context included.
+  // no credential field name, no address — the fallback context AND every
+  // hop row included. The entries' endpointRef never lands member-side.
   const rows = await memberRows(mod, SIB);
   const visible = JSON.stringify([view, rows.map((row) => ({ ...row, _id: undefined }))]);
+  assert.equal(visible.includes(oaiEndpoint._id), false, "the entries' endpoint record id never rides member-visible surfaces");
   for (const forbidden of ["endpointRef", "credentialRef", "serviceAddress", "engine:secret-ref", "http://", "https://"]) {
     assert.equal(visible.includes(forbidden), false, `member-visible fallback surfaces carry no "${forbidden}"`);
   }

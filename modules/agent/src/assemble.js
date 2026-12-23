@@ -13,6 +13,11 @@ import { MemberController } from "./controllers/member.controller.js";
 import { createAgentRouter, createWorkspaceServingRouter } from "./routes.js";
 import { createProfileInferenceProvider, AGENT_TYPE_HOUSEHOLD_MEMBER } from "./inference/profile-provider.js";
 import { createHubInferenceProviders } from "./inference/providers.js";
+// PORCH-305, the December 2026 rework of record, Brian: the Big-3 connected
+// providers — the service of record over `connected_providers` plus the
+// per-class transport.
+import { ConnectedProvidersService } from "./services/connected-providers.service.js";
+import { createConnectedOauthProvider } from "./inference/connected-oauth.js";
 import { ConversationService } from "./services/conversation.service.js";
 import { ContentSafetyPostureService, ContentSafetyGateService } from "./services/content-safety.service.js";
 import { HouseholdContextService } from "./services/household.service.js";
@@ -159,6 +164,17 @@ import { HeartbeatService } from "./services/heartbeat.service.js";
  *     network providers (tests, or a hub that routes a class elsewhere).
  *     Absent → the hub builds createHubInferenceProviders over the
  *     inference_endpoints collection of record.
+ *   connectedProvidersSeam?: {
+ *     fetchImpl?: typeof fetch,
+ *     listener?: (opts: { ports: number[], path: string, onCallback: (query: object) => void }) =>
+ *       Promise<{ port: number, close: () => void }>,
+ *   },
+ *     PORCH-305: the Big-3 connected providers' transport seam — the OAuth
+ *     fetch and the loopback callback listener ride the hub's own transport
+ *     layer (the agent module imports no socket transport, boundary law
+ *     PORCH-189). Absent → the connect write refuses plainly (fail closed)
+ *     while complete({code, state}) stays testable through the injected
+ *     exchange seam.
  *   log?: (memberId: string, line: string) => void | null,
  *     The member-tagged log sink the profile router rides. Zero telemetry
  *     default (null).
@@ -211,6 +227,10 @@ export function assembleAgentModule(store, options = {}) {
   // text lives HERE, rides the probe and the Authorization header, and
   // renders nowhere (member surfaces never touch this collection).
   const inferenceSecrets = collection("inference_secrets");
+  // PORCH-305, the December 2026 rework of record, Brian: the Big-3
+  // connected providers — one row per provider (openai/anthropic/xai);
+  // token refs only, tokens themselves live in inference_secrets.
+  const connectedProviders = collection("connected_providers");
   // PORCH-205 (pair 10): the backbone's one collection family of record —
   // todos and goals on the member agent; no new indexes beyond
   // memberId+agentId+status (the reads lead with that triple).
@@ -326,6 +346,11 @@ export function assembleAgentModule(store, options = {}) {
   const skills = new SkillsService(agentSkills, audit, agents, now);
   const profiles = new ProfileService(inferenceProfiles, audit, {
     publishChange,
+    // PORCH-305: the endpoint store of record — every provider/model/
+    // endpoint backup entry resolves against one endpoint record here at
+    // write time (entries are independently resolvable; fail closed when
+    // the store is unreachable).
+    endpoints: inferenceEndpoints,
     // PORCH-169: the removal guardrail's reference stores — the assignment
     // rows, the parental narrowing rows, the agent entities, and the
     // identity-plane member-name seam (refusals name members, never DIDs).
@@ -335,6 +360,18 @@ export function assembleAgentModule(store, options = {}) {
       agents,
       memberNames: typeof options.memberNames === "function" ? options.memberNames : null,
     },
+  }, now);
+  // PORCH-305, the December 2026 rework of record, Brian: the Big-3
+  // connected providers' service of record — connect flows (xAI flagged,
+  // never a flow), token refs, the refresh/revocation machinery, the
+  // guarded removal. The seam (listener + fetch) rides `options`
+  // connectedProvidersSeam so tests drive the exchange through
+  // complete({code, state}) without any real network.
+  const connectedProvidersService = new ConnectedProvidersService(connectedProviders, audit, {
+    endpoints: inferenceEndpoints,
+    secrets: inferenceSecrets,
+    profiles: inferenceProfiles,
+    ...(options.connectedProvidersSeam ?? {}),
   }, now);
   const isAdmin = options.adminFacts?.isAdmin ?? (() => false);
   const assignments = new AssignmentService(
@@ -640,10 +677,13 @@ export function assembleAgentModule(store, options = {}) {
       resolve: (input) => resolution.resolve({ ...input, agentType: input.agentType ?? (torchAwareAgentTypeFor ? torchAwareAgentTypeFor(input.memberId) : null) }),
       providers,
       provenance,
-      profiles,
-      // PORCH-281: the fallback walk's per-entry enforcement seam — the
-      // acting member's parental narrowing is the only gate; availability
-      // never gates an admin-configured fallback fire.
+      // PORCH-305: the endpoint store of record — the backup walk's
+      // fire-time capability filtering reads the entries' endpoint records
+      // through it.
+      endpoints: inferenceEndpoints,
+      // PORCH-305: the backup walk's per-entry enforcement seam — entries
+      // carry no profile identity, so no member-selection gate rides the
+      // hops; the seam stays the walk's single per-entry verdict path.
       evaluateEntry: (input) => resolution.evaluateFallbackEntry(input),
       agentTypeFor: torchAwareAgentTypeFor,
       log,
@@ -667,7 +707,19 @@ export function assembleAgentModule(store, options = {}) {
   // The assembly's ONE profile-routed inference seam of record: the
   // conversation's turns ride it and the image family's model-file-output
   // shape rides the same seam (no parallel inference path anywhere).
-  const conversationProviders = options.inferenceProviders ?? createHubInferenceProviders({ endpoints: inferenceEndpoints, secrets: inferenceSecrets, log: null });
+  // PORCH-305, the December 2026 rework of record, Brian: the
+  // "connected-oauth" class joins the per-class providers here — the
+  // profile router validates class names against PROVIDER_CLASSES, which
+  // already carries the connected class.
+  const connectedOAuthProvider = createConnectedOauthProvider({
+    connectedService: connectedProvidersService,
+    endpoints: inferenceEndpoints,
+    fetchImpl: options.connectedProvidersSeam?.fetchImpl ?? fetch,
+  });
+  const conversationProviders = options.inferenceProviders ?? {
+    ...createHubInferenceProviders({ endpoints: inferenceEndpoints, secrets: inferenceSecrets, log: null }),
+    "connected-oauth": connectedOAuthProvider,
+  };
   const profileInferenceSeam = createProfileInference({ providers: conversationProviders, log: options.log ?? null });
 
   // PORCH-208 (pair 12): the whole-loop content-safety gate — the hub-wide
@@ -956,7 +1008,7 @@ export function assembleAgentModule(store, options = {}) {
   }
 
   const controllers = {
-    governance: new GovernanceController({ profiles, assignments, provenance, migration, discovery, agents, roster, toolGates, toolProvision, workspace, networkGrants, verifySession: options.verifySession }),
+    governance: new GovernanceController({ profiles, assignments, provenance, migration, discovery, agents, roster, toolGates, toolProvision, workspace, networkGrants, connectedProviders: connectedProvidersService, verifySession: options.verifySession }),
     member: new MemberController({ profiles, assignments, resolution, provenance, agents, conversations: conversationService, memory: memberMemory, personality: memberPersonality, importantInfo: memberImportantInfo, workspace: memberWorkspace, projects: projectsService, verifySession: options.verifySession }),
     // PORCH-303: the Torch surface (null without a wired Torch hub seam —
     // the router registers zero Torch routes in that case).
@@ -976,6 +1028,8 @@ export function assembleAgentModule(store, options = {}) {
     contentSafetyPosture,
     contentSafetyGate,
     auditService: audit,
+    /** PORCH-305, the December 2026 rework of record, Brian: the Big-3 connected providers' service of record (connect/complete/list/remove; tests reach it here). */
+    connectedProvidersService,
     /** PORCH-151: the per-member nanobot-class migration service. */
     migrationService: migration,
     /** PORCH-162: the inference-service discovery service (the scan + endpoint-of-record store). */

@@ -496,7 +496,7 @@ test("actions ac: the intake upload rides the binary lane — the file's raw byt
     // — the in-source relative path re-points at src/agent-model.js, and the
     // stdin bundle carries the web-root resolveDir (the agent.test.js
     // bundledActions pattern).
-    .replace(/import \{ fallbackSetPayload \} from "\.\/agent-model\.js";/, 'import { fallbackSetPayload } from "./src/agent-model.js";');
+    .replace(/import \{ fallbackEntriesPayload \} from "\.\/agent-model\.js";/, 'import { fallbackEntriesPayload } from "./src/agent-model.js";');
   assert.notEqual(seeded, real, "the api.js import is the stub seam");
   const outfile = join(tmpRoot, "ws-actions.built.mjs");
   await build({

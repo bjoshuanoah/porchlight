@@ -13,20 +13,30 @@ test("the InferenceProfile schema carries TS 2's schema of record", () => {
   const classes = schema.properties.providerClass.enum;
   assert.deepEqual(
     classes,
-    ["native-mlx", "openai-spec", "local-server"],
-    "providerClass: native-mlx|openai-spec|local-server (one of the engine's compute classes per PORCH-I-009 TS 1)",
+    ["native-mlx", "openai-spec", "local-server", "connected-oauth"],
+    "providerClass: native-mlx|openai-spec|local-server|connected-oauth (the engine's compute classes, PORCH-I-009 TS 1 + PORCH-305's connected OAuth class)",
   );
   assert.deepEqual(schema.properties.endpointRef.type, ["string", "null"], "endpointRef optional; native classes use the platform's own runtime");
   assert.equal(schema.properties.memberSelectable.type, "boolean", "memberSelectable: true|false (the availability gate; admin-flippable, audited)");
   assert.deepEqual(schema.properties.safetyFields.type, "object", "safetyFields (build-defined)");
+  const entries = schema.properties.fallbackEntries;
+  assert.ok(entries, "fallbackEntries (PORCH-305): the ordered backup set of record");
+  assert.deepEqual(entries.type, "array");
+  assert.deepEqual(entries.items.required, ["providerClass", "modelId"]);
   assert.deepEqual(
-    schema.properties.fallbackProfileRefs,
-    { type: "array", items: { type: "string" } },
-    "fallbackProfileRefs (PORCH-281): the ordered fallback set of record — an up/down ordered array of InferenceProfile _id references (entries may mix provider classes), write-validated: candidates exist on the hub, no self-reference, no cross-profile cycle, no duplicate entry",
+    entries.items.properties.providerClass.enum,
+    ["native-mlx", "openai-spec", "local-server", "connected-oauth"],
+    "each entry is typed like the primary — {providerClass, modelId, endpointRef} — and never references another profile (PORCH-305: profile-to-profile backup chains retire)",
   );
+  assert.deepEqual(entries.items.properties.endpointRef.type, ["string", "null"]);
   assert.ok(
     !/fallbackProfileRef(?!s)/.test(JSON.stringify(agentModels)),
     "the legacy single-ref safetyFields.fallbackProfileRef machinery is retired (PORCH-281) — the schema note never names it",
+  );
+  assert.equal(
+    JSON.stringify(agentModels.inferenceProfile).includes("fallbackProfileRefs"),
+    false,
+    "the retired profile-reference field never appears on the profile schema (PORCH-305)",
   );
   assert.deepEqual(
     schema.properties.capabilitySource.enum,

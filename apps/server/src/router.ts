@@ -30,6 +30,9 @@ import { loadConfig, saveConfig, loadToolDependencyManifest, ensureToolDependenc
 import { createBootTooldepsEnsure, type BootTooldepsEnsureOutcome } from "./services/tooldeps-boot.service.js";
 import { createBootProjectWorkspaceSeed, type BootProjectWorkspaceSeedOutcome } from "./services/projects-seed-boot.service.js";
 import { HealthService } from "./services/health.service.js";
+// PORCH-305: the Big-3 connected providers' loopback callback transport —
+// the hub's ONE transport layer owns every socket path.
+import { connectedProviderLoopbackListener } from "./services/agent-connected-loopback.js";
 import { UpdateService, npmInstaller, npmRegistry, readInstalledVersion } from "./services/update.service.js";
 import { spawnMigrator } from "./services/migration.service.js";
 import { ReauthService } from "./services/reauth.service.js";
@@ -1332,6 +1335,11 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       // write/delete through the workspace channel registry (the drawer's
       // no-refresh law).
       workspaceEmit: (did: string, envelope: unknown) => workspaceChannels.fanout(did, envelope),
+      // PORCH-305: the Big-3 connected providers' loopback callback
+      // transport of record — the hub's ONE transport layer owns the socket
+      // path; the agent module's connect flow binds nothing itself
+      // (boundary law PORCH-189).
+      connectedProvidersSeam: { listener: connectedProviderLoopbackListener },
       // PORCH-264: the migration's own stage reporting — one envelope per
       // real import stage transition through the roster channel registry
       // (the wizard's no-polling law; routing key = the ACTOR's did, so

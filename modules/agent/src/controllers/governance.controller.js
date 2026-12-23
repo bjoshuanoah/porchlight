@@ -27,7 +27,7 @@ export class GovernanceController {
    *   verifySession: (token: string | null) => Promise<{ did: string, deviceId?: string } | null>,
    * }} deps
    */
-  constructor({ profiles, assignments, provenance, migration, discovery, agents, roster, toolGates, toolProvision, workspace, networkGrants, verifySession }) {
+  constructor({ profiles, assignments, provenance, migration, discovery, agents, roster, toolGates, toolProvision, workspace, networkGrants, connectedProviders, verifySession }) {
     this.profiles = profiles;
     this.assignments = assignments;
     this.provenance = provenance;
@@ -44,6 +44,10 @@ export class GovernanceController {
     // PORCH-252: the per-member local-network grants of record (the owner
     // surface's grant/revoke writes + the governance read's grant rows).
     this.networkGrants = networkGrants ?? null;
+    // PORCH-305: the Big-3 connected-providers service of record (thin
+    // transport over the connect/list/remove seams; the services carry the
+    // gates, the flows, and the audit rows).
+    this.connectedProviders = connectedProviders ?? null;
     this.verifySession = verifySession;
   }
 
@@ -86,7 +90,7 @@ export class GovernanceController {
         endpointRef: body.endpointRef ?? null,
         memberSelectable: body.memberSelectable,
         safetyFields: body.safetyFields,
-        fallbackProfileRefs: body.fallbackProfileRefs,
+        fallbackEntries: body.fallbackEntries,
         visionInput: body.visionInput,
         capabilitySource: body.capabilitySource,
       });
@@ -127,7 +131,7 @@ export class GovernanceController {
     });
   };
 
-  /** PUT /profiles/:profileId/fallback-set — the admin ordered fallback-set write (PORCH-281). */
+  /** PUT /profiles/:profileId/fallback-set — the admin ordered backup-entry write (PORCH-305). */
   updateFallbackSet = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#actor(req);
@@ -135,7 +139,30 @@ export class GovernanceController {
         actorDid: did,
         isAdmin: await this.assignments.resolvesAdmin(did),
         profileId: req.params?.profileId,
-        fallbackProfileRefs: this.#body(req).fallbackProfileRefs,
+        fallbackEntries: this.#body(req).fallbackEntries,
+      });
+    });
+  };
+
+  /** GET /profiles/fallback-conversions — the PORCH-305 conversion review read: every stored profile-reference backup set, each ref proposed as the concrete provider/model/endpoint entry its target profile records. Nothing writes. */
+  fallbackConversionPreview = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#actor(req);
+      return this.profiles.fallbackConversionPreview({
+        actorDid: did,
+        isAdmin: await this.assignments.resolvesAdmin(did),
+      });
+    });
+  };
+
+  /** PUT /profiles/fallback-conversions — the PORCH-305 conversion write: ONLY the reviewed table rows land; each audited per profile; cycle/self-reference machinery retired (nothing references anything). */
+  applyFallbackConversions = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#actor(req);
+      return this.profiles.applyFallbackConversions({
+        actorDid: did,
+        isAdmin: await this.assignments.resolvesAdmin(did),
+        conversions: this.#body(req).conversions,
       });
     });
   };
@@ -553,6 +580,47 @@ export class GovernanceController {
         memberId: req.params?.memberId,
         quotaBytes: this.#body(req).quotaBytes,
         adminId: did,
+      });
+    });
+  };
+
+  // ─────────────── PORCH-305: the Big-3 connected providers ───────────────
+  // Thin transport only: the service carries the admin gate, the flows, the
+  // flags, the removal guardrail, and every audit row.
+
+  /** GET /connected-providers — the admin's honest connection list (state, reason, flags, endpoint name/models; zero token strings). */
+  connectedProviderList = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#actor(req);
+      return this.connectedProviders.list({
+        actorDid: did,
+        isAdmin: await this.assignments.resolvesAdmin(did),
+      });
+    });
+  };
+
+  /** POST /connected-providers/:provider/connect — the connect write: {authorizeUrl} back, the loopback listener completes the exchange. xai lands the flagged row and NO flow. */
+  connectedProviderConnect = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#actor(req);
+      const body = this.#body(req);
+      return this.connectedProviders.connect({
+        actorDid: did,
+        isAdmin: await this.assignments.resolvesAdmin(did),
+        provider: req.params?.provider,
+        clientId: body.clientId ?? null,
+      });
+    });
+  };
+
+  /** DELETE /connected-providers/:provider — the guarded removal: refuses while any profile's primary or backup entries reference the endpoint (naming them), otherwise deletes clean, audited. */
+  connectedProviderRemove = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#actor(req);
+      return this.connectedProviders.remove({
+        actorDid: did,
+        isAdmin: await this.assignments.resolvesAdmin(did),
+        provider: req.params?.provider,
       });
     });
   };

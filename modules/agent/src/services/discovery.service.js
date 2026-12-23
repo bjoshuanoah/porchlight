@@ -161,6 +161,15 @@ export function defaultProbeService(endpoint, timeoutMs, credentialText = null) 
   if (endpoint.providerClass === "native-mlx") {
     return Promise.resolve({ status: "alive", models: [], reason: null, modelCapabilities: {} });
   }
+  // PORCH-305, the December 2026 rework of record, Brian: the connected
+  // OAuth class has no enumeration protocol to probe — the connection row
+  // (connected/flagged/revoked) is its ONE live state of record and renders
+  // on the connected-providers surface. The endpoint row itself can only
+  // exist because a sign-in exchange completed, so the verdict is alive and
+  // the stored model list rides (no invented enumeration, ever).
+  if (endpoint.providerClass === "connected-oauth") {
+    return Promise.resolve({ status: "alive", models: endpoint.models ?? [], reason: null, modelCapabilities: {} });
+  }
   const enumeration = endpoint.providerClass === "local-server"
     ? ollamaModels(endpoint.serviceAddress, timeoutMs, credentialText)
     : openaiSpecModels(endpoint.serviceAddress, timeoutMs, credentialText);
@@ -261,10 +270,18 @@ export class InferenceDiscoveryService {
     const denied = await requireAdmin({ actorDid, isAdmin, audit: this.audit, action: "inference-discovery" });
     if (denied) return denied;
     const saved = await this.endpoints.find({});
+    // PORCH-305, the December 2026 rework of record, Brian: connected-OAuth
+    // endpoint rows ride the sign-in exchange's own entitlement — the
+    // provider-class probe has nothing to enumerate over them, and the
+    // connection row is their single live state of record. They land their
+    // own candidate rows beside the other classes so discovery-led define
+    // flows show the connected models as candidates.
+    const connectedOAuthRows = saved.filter((endpoint) => endpoint.providerClass === "connected-oauth");
+    const probedRows = saved.filter((endpoint) => endpoint.providerClass !== "connected-oauth");
     const timeoutMs = this.probes.timeoutMs;
     const [fresh, probes] = await Promise.all([
       this.probes.discoverServices(timeoutMs),
-      Promise.all(saved.map((endpoint) => this.#probe(endpoint).then((result) => ({ endpoint, result })))),
+      Promise.all(probedRows.map((endpoint) => this.#probe(endpoint).then((result) => ({ endpoint, result })))),
     ]);
     const savedByAddress = new Map();
     for (const endpoint of saved) {
@@ -311,6 +328,24 @@ export class InferenceDiscoveryService {
       });
       known.add(key);
     }
+    // PORCH-305, the December 2026 rework of record, Brian: one read-only
+    // candidate row per connected endpoint record — providerClass
+    // "connected-oauth", carrying the row's models. Read-only and additive:
+    // nothing probes, nothing writes, and the honest state (including any
+    // flagged/revoked connection) renders on the connected-providers
+    // surface, which stays the single state source.
+    for (const endpoint of connectedOAuthRows) {
+      candidates.push({
+        providerClass: "connected-oauth",
+        serviceAddress: endpoint.serviceAddress ?? null,
+        serviceIdentity: endpoint.serviceIdentity ?? endpoint.name ?? endpoint.serviceAddress ?? null,
+        models: Array.isArray(endpoint.models) ? endpoint.models : [],
+        modelCapabilities: endpoint.modelCapabilities && typeof endpoint.modelCapabilities === "object" ? endpoint.modelCapabilities : {},
+        status: "alive",
+        reason: null,
+        endpointRef: endpoint._id,
+      });
+    }
     candidates.push({
       providerClass: "native-mlx",
       serviceAddress: null,
@@ -349,6 +384,14 @@ export class InferenceDiscoveryService {
     if (denied) return denied;
     if (!PROVIDER_CLASSES.includes(providerClass)) {
       return fail("E_VALIDATION", `The provider class must be one of ${PROVIDER_CLASSES.join(", ")}.`);
+    }
+    // PORCH-305, the December 2026 rework of record, Brian: a connected-OAuth
+    // endpoint is born ONLY from completing a connected-provider sign-in
+    // exchange (the service of record lands it) — never the manual or
+    // discovery add path. Fail closed: an endpoint the add path could not
+    // prove would invite a dead profile entry.
+    if (providerClass === "connected-oauth") {
+      return fail("E_VALIDATION", "Connected OAuth endpoints are created only by completing a connected-provider sign-in flow — they never ride the manual or discovery add path.");
     }
     const address =
       providerClass === "native-mlx"
