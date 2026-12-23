@@ -244,6 +244,23 @@ export function createAgentActions({ active } = {}) {
       method: "PUT", body: JSON.stringify({ granted }),
     }),
 
+    // PORCH-306: the Lux enablement family — every write rides the ONE lux
+    // vertical hub-side. The owner's global toggle (the whole household) and
+    // the owner's per-member toggle land on the roster's surfaces; the
+    // member's own self-toggle rides the composed /me surface (the response
+    // reports the composed state and its layer facts, never an owner
+    // attribution member-side).
+    setLuxGlobal: (enabled) => request(connection(), "agent/lux", {
+      method: "PUT", body: JSON.stringify({ enabled: Boolean(enabled) }),
+    }),
+    setLuxMember: (memberId, enabled) => request(connection(), `agent/lux/${enc(memberId)}`, {
+      method: "PUT", body: JSON.stringify({ enabled: Boolean(enabled) }),
+    }),
+    loadMyLux: () => request(connection(), "agent/me/lux"),
+    setMyLux: (enabled) => request(connection(), "agent/me/lux", {
+      method: "PUT", body: JSON.stringify({ enabled: Boolean(enabled) }),
+    }),
+
     // PORCH-201: the member's jobs tab — cut over to the ONE jobs engine's
     // own vertical (the list read at /jobs and the three management writes
     // at /jobs/:jobId). The engine's row projection carries what (the

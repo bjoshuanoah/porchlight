@@ -18,6 +18,10 @@ const STATUS_BY_CODE = {
   E_JOB_SCHEDULE_INVALID: 400,
   E_JOB_TIMEZONE_INVALID: 400,
   E_JOB_BODY: 400,
+  // PORCH-306: the Lux enablement vocabulary — a member whose enablement
+  // chain composes closed refuses the jobs surface at the 403 named state
+  // (the layer's plain family language rides the message).
+  E_LUX_DISABLED: 403,
   // The completion surface's vocabulary: completing a fire with no open
   // run resolves nothing, a 404 in plain language, never 200.
   E_RUN_NOT_FOUND: 404,

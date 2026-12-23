@@ -80,7 +80,13 @@ export function openRosterStream({ url, identityToken = null, getAuth, onEvent, 
       // the SUBJECT member as `memberId` — a different actor's fan-out is
       // dropped here. The keys are read to route, never rendered, never
       // stored on any state.
-      if (!subscribedDid || envelope?.type !== "migration.stage") return;
+      if (!subscribedDid) return;
+      // PORCH-306: the roster's envelope family rides the SAME subscription
+      // path — the migration stage fan-out AND the Lux change fan-out (the
+      // owner toggled the household or a member's Lux; the surfaces reload
+      // their rows of record, event-triggered, never a poll cadence).
+      // Anything else drops: unknown types never reach the surfaces.
+      if (envelope?.type !== "migration.stage" && envelope?.type !== "lux.changed") return;
       for (const ref of refs) ref.onEvent?.(envelope);
     });
     socket.on("disconnect", (reason) => {

@@ -951,6 +951,8 @@ declare module "@porchlight/jobs" {
       resolveNetworkId?: (() => Promise<string | null>) | null;
       /** The live-events seam: the hub's job channel registry fan-out closure. */
       emit?: ((envelope: JobsEventEnvelope) => void) | null;
+      /** PORCH-306: the Lux enablement seam — the ONE composed availability predicate resolved live per member (a disabled owner's fire skips with its recorded run row); unwired → open. */
+      availability?: ((memberId: string) => Promise<boolean> | boolean) | null;
     },
   ): JobsModuleSurface;
 }
@@ -995,6 +997,8 @@ declare module "@porchlight/agent" {
       memberBackend?: KeyValueBackend;
       /** PORCH-165: the conversation live fan-out seam (the hub's member channel registry). */
       conversationEmit?: (memberId: string, event: object) => void;
+      /** PORCH-306: the Lux enablement flip's roster fan-out seam — each flip emits { type: "lux.changed" } so the owner surfaces re-render live (no polling). */
+      onLuxChange?: (envelope: object) => void;
       /** PORCH-207: the settled agent-entry notification seam — the general agent-message law's ONE emission point. */
       notifyAgentEntry?: (input: { did: string; sessionId: string; turnId: string; entryId: string | null; source: string | null; jobId: string | null; text: string }) => void | Promise<void>;
       /** PORCH-165: per-class providers overriding the hub's network providers (test seam through the same public options). */
@@ -1143,6 +1147,11 @@ declare module "@porchlight/agent" {
     /** PORCH-252: the per-member local-network grants of record (the owner-side flip the Torch apply seam rides). */
     networkGrantService?: {
       set(input: { actorDid: string; memberId: string; granted: boolean }): Promise<{ memberId: string; granted: boolean; updatedAt?: string | null }>;
+    };
+    /** PORCH-306: the Lux enablement service of record (the composed availability predicate the jobs engine and the emission seams dereference late). */
+    luxService: {
+      enabledFor(memberId: string): Promise<boolean>;
+      requireEnabled(memberId: string, input?: { action?: string | null }): Promise<void>;
     };
     /** PORCH-162: the inference-service discovery service (the endpoint store of record; the Torch model read rides its live list). */
     discoveryService?: {

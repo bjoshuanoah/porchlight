@@ -103,6 +103,11 @@ const STATUS_BY_CODE = {
   // the 503 named state.
   E_GRANT_BODY: 400,
   E_GRANT_UNCONFIGURED: 503,
+  // PORCH-306, the Lux enablement vocabulary: a closed member's agent
+  // surface refuses at the 403 named state (the layer's plain family
+  // language rides the message), and a malformed toggle body is a 400.
+  E_LUX_DISABLED: 403,
+  E_LUX_BODY: 400,
   // PORCH-305, the December 2026 rework of record, Brian: the Big-3
   // connected-provider vocabulary — a live duplicate connect is a 409 (one
   // connection per provider), a missing connection is a 404, and the

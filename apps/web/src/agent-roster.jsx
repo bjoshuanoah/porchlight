@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Alert, Box, Button, FormControl, InputLabel, MenuItem, Paper, Select, Stack, TextField, Typography } from "@mui/material";
+import { Alert, Box, Button, FormControl, FormControlLabel, InputLabel, MenuItem, Paper, Select, Stack, Switch, TextField, Typography } from "@mui/material";
 import { quotaUsageLine, quotaByteValue, localNetworkStateLine } from "./agent-workspace.js";
 
 /**
@@ -171,8 +171,18 @@ export function ContextControls({ row, busy = false, onSetContextBudget, onSetCo
   );
 }
 
+/**
+ * PORCH-306: the Lux attribution line of record — the acting owner's name
+ * and the change date in plain family language (the roster's own date-slice
+ * convention; no DID, no token, no owner-chain vocabulary renders).
+ */
+function luxAttribution(entry) {
+  if (!entry?.updatedByName) return null;
+  return `Last changed by ${entry.updatedByName}${entry.updatedAt ? ` on ${String(entry.updatedAt).slice(0, 10)}` : ""}.`;
+}
+
 /** Owner-only roster projection and its per-agent actions. IDs stay in state and request paths; family copy renders names only. */
-export function OwnerAgentRoster({ rows = [], profiles = [], error = "", migrationErrors = {}, busy = false, onRefresh, onCreate, onAssign, onRename, onMigrate, onViewMigration, onSetQuota, onSetLocalNetwork, onSetContextBudget, onSetContextAllotments }) {
+export function OwnerAgentRoster({ rows = [], profiles = [], error = "", migrationErrors = {}, busy = false, luxGlobal = null, onRefresh, onCreate, onAssign, onRename, onMigrate, onViewMigration, onSetQuota, onSetLocalNetwork, onSetContextBudget, onSetContextAllotments, onSetLuxGlobal, onSetLuxMember }) {
   const [names, setNames] = useState({});
   const [selected, setSelected] = useState({});
   const [quotas, setQuotas] = useState({});
@@ -184,11 +194,38 @@ export function OwnerAgentRoster({ rows = [], profiles = [], error = "", migrati
         <Button size="small" onClick={onRefresh} disabled={busy}>Refresh</Button>
       </Stack>
       <Typography variant="body2" sx={{ color: "text.secondary", mb: 1.5 }}>
-        Every member rides one row here: their agent (name, running profile, migration state) and their workspace governance — the storage quota and usage against it, and their local-network access state. Governance writes ride the hub's own quota and grant paths directly from the row.
+        Every member rides one row here: their agent (name, running profile, migration state) and their governance — the storage quota and usage against it, their local-network access state, and their Lux switch. Governance writes ride the hub's own paths directly from the row.
       </Typography>
       <Typography variant="body2" sx={{ color: "text.secondary", mb: 1.5 }}>
         Zip the member's entire nanobot, hermes, or openclaw workspace folder and drop it here. Either zip the folder itself or zip everything inside it; both layouts are accepted. The zip is used once and is not retained.
       </Typography>
+      {/* PORCH-306: the household Lux toggle of record — the roster payload's
+          top-level `global` state, the one owner act for the whole
+          household, with its attribution line. It rides the top of the item
+          (the Lux & AI settings' first family). */}
+      <Box data-testid="lux-global" sx={{ p: 1.5, mb: 1.5, border: "1px solid", borderColor: "var(--porch-border)", borderRadius: 2, bgcolor: "var(--porch-surface)" }}>
+        <Stack direction={{ xs: "column", md: "row" }} spacing={{ xs: 1, md: 2 }} alignItems={{ md: "center" }}>
+          <Typography variant="body1" sx={{ fontWeight: 600 }}>Lux</Typography>
+          <Typography variant="body2" color="text.secondary" data-testid="lux-global-state" sx={{ minWidth: { md: 260 }, flex: 1 }}>
+            {luxGlobal == null
+              ? "The household Lux state is not available yet."
+              : luxGlobal.enabled === true
+                ? "Lux is on for the whole household."
+                : "Lux is off for the whole household."}
+          </Typography>
+          <FormControlLabel
+            control={<Switch data-testid="lux-global-switch"
+              checked={luxGlobal?.enabled === true}
+              disabled={busy || luxGlobal == null || typeof onSetLuxGlobal !== "function"}
+              onChange={(_event, checked) => onSetLuxGlobal?.(checked)} />}
+            label={luxGlobal?.enabled === true ? "On" : "Off"} />
+        </Stack>
+        {luxGlobal?.updatedByName && (
+          <Typography variant="body2" color="text.secondary" data-testid="lux-global-attribution" sx={{ mt: 0.5 }}>
+            {luxAttribution(luxGlobal)}
+          </Typography>
+        )}
+      </Box>
       {error && <Alert severity="warning" sx={{ mb: 1.5 }}>{error}</Alert>}
       {!error && rows.length === 0 && <Typography color="text.secondary">No family members are available to this owner.</Typography>}
       {(rows ?? []).map((row) => {
@@ -287,6 +324,36 @@ export function OwnerAgentRoster({ rows = [], profiles = [], error = "", migrati
                 </Box>
               );
             })()}
+            {/* PORCH-306: the row's Lux enablement column — the owner's
+                per-member state (`row.lux.enabled`) with its attribution,
+                the composed/self layer facts rendered as the secondary
+                plain facts. The toggle rides the ONE member lux write. */}
+            <Box data-testid="row-lux" sx={{ mt: 0.75 }}>
+              <Stack direction={{ xs: "column", md: "row" }} spacing={{ xs: 1, md: 2 }} alignItems={{ md: "center" }}>
+                <Typography variant="body2" color="text.secondary" data-testid="row-lux-state" sx={{ minWidth: { md: 220 }, flex: 1 }}>
+                  {!row.lux
+                    ? `${row.memberName ?? "This member"}'s Lux state is not available yet.`
+                    : `Lux for this member: ${row.lux.enabled === true ? "on" : "off"}`}
+                </Typography>
+                {row.lux && (
+                  <Button variant="outlined" size="small" data-testid="lux-member-toggle"
+                    disabled={busy || typeof onSetLuxMember !== "function"}
+                    onClick={() => onSetLuxMember?.(row, row.lux.enabled !== true)}>
+                    {row.lux.enabled === true ? "Turn Lux off" : "Turn Lux on"}
+                  </Button>
+                )}
+              </Stack>
+              {row.lux && (
+                <Typography variant="body2" color="text.secondary" data-testid="row-lux-layers" sx={{ mt: 0.5 }}>
+                  What {row.memberName ?? "the member"} sees right now: {row.lux.composed === true ? "Lux is on for them." : "Lux is off for them right now."} Their own switch: {row.lux.self === true ? "on" : "off"}.
+                </Typography>
+              )}
+              {row.lux && luxAttribution(row.lux) && (
+                <Typography variant="body2" color="text.secondary" data-testid="row-lux-attribution" sx={{ mt: 0.25 }}>
+                  {luxAttribution(row.lux)}
+                </Typography>
+              )}
+            </Box>
             {row.agentId && (
               <ContextControls row={row} busy={busy} onSetContextBudget={onSetContextBudget} onSetContextAllotments={onSetContextAllotments} />
             )}

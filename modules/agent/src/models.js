@@ -642,6 +642,51 @@ export const agentModels = {
       updatedAt: { type: "string" },
     },
   },
+
+  /**
+   * Lux global state — PORCH-306 (pair 5): the hub-level Lux toggle of
+   * record (the Lux & AI Settings owner flip). ONE fixed-id document in
+   * the agent_lux collection; absence IS the enabled default (a hub that
+   * never flipped a toggle has every Lux layer open, the pre-Lux behavior
+   * of every surface). No-purge law: the flip writes the boolean and its
+   * attribution — zero deletion code on any toggle path.
+   */
+  luxGlobal: {
+    type: "object",
+    required: ["_id", "enabled", "updatedBy", "updatedAt"],
+    properties: {
+      _id: { type: "string", enum: ["global"] },
+      enabled: { type: "boolean" },
+      updatedBy: { type: "string" },
+      updatedAt: { type: "string" },
+    },
+  },
+
+  /**
+   * Lux per-member state — PORCH-306 (pair 5): the member-keyed
+   * owner-governance document (the agent_network_grants pattern) carrying
+   * TWO independent fields with their own attribution: the owner's
+   * per-member toggle (`enabled`, roster write seam) and the member's own
+   * self-toggle (`self`, member settings write family). Absence IS the
+   * enabled default at both layers; the composed predicate lives in
+   * LuxService.
+   */
+  luxMember: {
+    type: "object",
+    required: ["_id", "memberId"],
+    properties: {
+      _id: { type: "string" },
+      memberId: { type: "string" },
+      /** The owner's per-members enablement (roster row write seam). */
+      enabled: { type: "boolean" },
+      updatedBy: { type: "string" },
+      updatedAt: { type: "string" },
+      /** The member's own self-toggle (member settings Lux family). */
+      self: { type: "boolean" },
+      selfUpdatedBy: { type: "string" },
+      selfUpdatedAt: { type: "string" },
+    },
+  },
 };
 
 export default agentModels;

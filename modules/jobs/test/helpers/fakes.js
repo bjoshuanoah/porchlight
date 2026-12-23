@@ -53,7 +53,7 @@ export function fakeCollection() {
 }
 
 /** An engine wired to fresh fakes, the standard fixture of the suite. */
-export function fakeEngine({ now = () => "2026-12-15T18:00:00.000Z", gates = null, fire = null, emit = null, networkId = null, delivery = null } = {}) {
+export function fakeEngine({ now = () => "2026-12-15T18:00:00.000Z", gates = null, fire = null, emit = null, networkId = null, delivery = null, availability = null } = {}) {
 	return Promise.all([import("../../src/services/jobs-engine.service.js"), import("../../src/services/audit.service.js")]).then(([mod, auditMod]) => {
 		const audit = new auditMod.JobsAuditService(fakeCollection(), now);
 		const gatesOfRecord = gates ?? { enabled: async (key) => key === "jobs" };
@@ -66,6 +66,7 @@ export function fakeEngine({ now = () => "2026-12-15T18:00:00.000Z", gates = nul
 			emit,
 			delivery,
 			networkId,
+			availability,
 			now,
 		});
 		return { mod, engine, audit, auditRows: audit.jobAudit.rows, jobs: engine.jobs, runs: engine.runs };

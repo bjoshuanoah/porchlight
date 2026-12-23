@@ -748,6 +748,11 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       verifySession: (token: string | null) => identityAuth!.verifyAccessTokenWithDevice(token ?? ""),
       networkId: null,
       gates: () => agentModuleRef?.toolGateService ?? null,
+      // PORCH-306: the Lux enablement seam — the ONE composed availability
+      // predicate dereferenced live through the agent module holder (the
+      // module assembles below; the gates-thunk posture). Unwired or
+      // absent → open (the pre-enablement behavior).
+      availability: async (memberId: string) => (await agentModuleRef?.luxService?.enabledFor(memberId)) ?? true,
       // PORCH-203: the Automations surface's house law — the membership
       // resolution rides the home module's authorizeMember through the
       // injected seam (the home module assembles after this engine, so the
@@ -1289,6 +1294,11 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       memberBackend: options.memberKvBackend ?? null,
       migrationBackend: options.memberKvBackend ?? null,
       conversationEmit: (did: string, envelope: unknown) => agentChannels.fanout(did, envelope),
+      // PORCH-306: the Lux enablement fan-out — every owner/member flip
+      // emits { type: "lux.changed" } to the roster channel so the merged
+      // governance roster and the Lux & AI Settings re-render live (the
+      // socket law: events, never polling).
+      onLuxChange: (envelope: unknown) => rosterChannels.fanoutAll(envelope),
       // PORCH-207: the settled agent-entry notification seam — the general
       // agent-message law rides the social module's push pipeline from ONE
       // emission point (the conversation service's settle), late-bound here

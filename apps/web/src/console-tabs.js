@@ -24,6 +24,30 @@ export const settingsGroups = [
 		],
 	},
 	{
+		// PORCH-306: the Lux & AI settings ride the core-offering region —
+		// beside Platform, the family the owner meets first (no longer the
+		// shell's bottom shelf). The group's global Lux toggle and the merged
+		// roster's per-member Lux column render here.
+		id: 'ai',
+		label: 'Lux & AI Settings',
+		items: [
+			{ id: 'agents', label: 'Agents', sections: ['Agent assignments'] },
+			// PORCH-200: the owner Tools surface — one row per tool family with
+			// the gate control (the pair-1 gate path), the dependency state +
+			// reason, the one-line capability description, recent activity,
+			// and the Install button on unprovisioned dependencies.
+			{ id: 'tools', label: 'Tools', sections: ['Tools'] },
+			// LLM Settings: the hub admin's LLM endpoints (add/manage, PORCH-164)
+			// and the model profiles the admin defines and keeps available or
+			// withheld.
+			{ id: 'llm-settings', label: 'LLM Settings', sections: ['LLM endpoints', 'Model profiles'] },
+			// PORCH-184: the member's own personality editor moved home — the
+			// agent block in user settings (the specced home of the plain
+			// editor; pair 8). This governance shell carries hub
+			// administration only, never duplicate member surfaces.
+		],
+	},
+	{
 		id: 'social',
 		label: 'Social Network',
 		items: [
@@ -48,26 +72,6 @@ export const settingsGroups = [
 			// Settings; the natural shelf is the registry-adjacent Home
 			// Management group.
 			{ id: 'people', label: 'People & Things', sections: ['People & Things'] },
-		],
-	},
-	{
-		id: 'ai',
-		label: 'AI',
-		items: [
-			{ id: 'agents', label: 'Agents', sections: ['Agent assignments'] },
-			// PORCH-200: the owner Tools surface — one row per tool family with
-			// the gate control (the pair-1 gate path), the dependency state +
-			// reason, the one-line capability description, recent activity,
-			// and the Install button on unprovisioned dependencies.
-			{ id: 'tools', label: 'Tools', sections: ['Tools'] },
-			// LLM Settings: the hub admin's LLM endpoints (add/manage, PORCH-164)
-			// and the model profiles the admin defines and keeps available or
-			// withheld.
-			{ id: 'llm-settings', label: 'LLM Settings', sections: ['LLM endpoints', 'Model profiles'] },
-			// PORCH-184: the member's own personality editor moved home — the
-			// agent block in user settings (the specced home of the plain
-			// editor; pair 8). This governance shell carries hub
-			// administration only, never duplicate member surfaces.
 		],
 	},
 ];

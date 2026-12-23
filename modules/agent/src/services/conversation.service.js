@@ -408,7 +408,7 @@ export class ConversationService {
   *     still runs (the graceful pattern every seam option carries).
   * }} deps
   */
-  constructor({ inference, backend, agents, resolution, provenance, tools = null, authority = null, emit = null, curate = null, loopCap = null, memberNames = null, memberTimezones = null, now = null, attachmentNotes = null, household = null, migrated = null, backbone = null, notifyAgentEntry = null, vision = null, projects = null, skills = null, budget = null, audit = null }) {
+  constructor({ inference, backend, agents, resolution, provenance, tools = null, authority = null, emit = null, curate = null, loopCap = null, memberNames = null, memberTimezones = null, now = null, attachmentNotes = null, household = null, migrated = null, backbone = null, notifyAgentEntry = null, vision = null, projects = null, skills = null, budget = null, audit = null, lux = null }) {
     if (!agents || typeof agents.forMember !== "function") {
       throw new TypeError("ConversationService: the member agent entity service is required — creation gates the conversation");
     }
@@ -472,6 +472,13 @@ export class ConversationService {
     // PORCH-288: the module's audit family — the delete's row carrier.
     // Absent → the write still runs; nothing audits.
     this.#audit = audit && typeof audit.record === "function" ? audit : null;
+    // PORCH-306 (pair 5): the Lux availability seam behind the non-REST
+    // conversation entries — the member's socket send (converse), the
+    // scheduled fires (scheduledTurn), and the delivery-law writes
+    // (deliverPost) compose the enablement predicate here, where the REST
+    // handlers' gate cannot reach. Absent → the enabled defaults carry
+    // (no toggle document = every layer open).
+    this.#lux = lux;
     // PORCH-207: the settled agent-entry notification seam (the general
     // agent-message law) — one emission point per settled reply.
     this.#notifyAgentEntry = typeof notifyAgentEntry === "function" ? notifyAgentEntry : null;
@@ -576,6 +583,9 @@ export class ConversationService {
   /** PORCH-207: the settled agent-entry notification seam (absent → nothing notifies). */
   #notifyAgentEntry;
 
+  /** PORCH-306: the Lux availability seam behind the non-REST conversation entries (absent → the enabled defaults carry). */
+  #lux;
+
   /**
    * PORCH-209: the social module's vision media surface behind the
    * turn-time media resolution step (absent → referenced posts resolve
@@ -663,6 +673,11 @@ export class ConversationService {
     if (typeof text !== "string" || text.trim().length === 0) {
       return fail("E_VALIDATION", "Type a message before sending — an empty turn is not a conversation.");
     }
+    // PORCH-306: the member agent's chat plane composes the enablement
+    // predicate live — a closed member's send refuses with the layer's
+    // plain family language (the gateway acks it as the named refusal)
+    // and the refusal lands its audited row.
+    if (this.#lux) await this.#lux.requireEnabled(did, { action: "chat-send" });
     const sid = await this.#resolveSession(did, session);
     const active = this.#active.get(this.#turnKey(did, sid));
     if (active) {
@@ -871,6 +886,11 @@ export class ConversationService {
     if (typeof did !== "string" || did.length === 0) {
       return fail("E_VALIDATION", "Every scheduled fire names its member.");
     }
+    // PORCH-306: a disabled member's agent never composes — for the
+    // engine's own fires the skip row lands in the engine's pre-fire
+    // check; THIS compose is the delivery family's recipient-side
+    // verdict (the run history records the refusal), never silent.
+    if (this.#lux) await this.#lux.requireEnabled(did, { action: "scheduled-turn" });
     if (typeof jobId !== "string" || jobId.trim().length === 0) {
       return fail("E_VALIDATION", "Every scheduled fire carries its job of record.");
     }
@@ -1031,6 +1051,10 @@ export class ConversationService {
     if (typeof did !== "string" || did.length === 0) {
       return fail("E_VALIDATION", "Every delivered automation post names its member.");
     }
+    // PORCH-306: a disabled member's conversation carries no automation
+    // posts — the delivery writes refuse plainly and the run history
+    // records it (never silent).
+    if (this.#lux) await this.#lux.requireEnabled(did, { action: "delivery-post" });
     if (!(typeof sessionId === "string" && sessionId.trim().length > 0)) {
       return fail("E_VALIDATION", "A delivered automation post names its conversation — the destination of record.");
     }
@@ -1794,7 +1818,7 @@ export class ConversationService {
     // of record — a repeated evaluation of the same settled entry never
     // re-fires. Fire-and-forget: the notification never gates a settled
     // turn, and a missing seam sits honestly silent.
-    if (answer && this.#notifyAgentEntry) {
+    if (answer && !(await this.#luxClosedForNotify(did)) && this.#notifyAgentEntry) {
       const report = {
         did,
         sessionId: session,
@@ -2553,6 +2577,26 @@ export class ConversationService {
       return fail("E_STORE_NOT_CONFIGURED", STORE_NOT_WIRED);
     }
   }
+  /**
+   * PORCH-306: the notification emission's availability gate (the
+   * PORCH-207 settle point composes it live): a closed member's settled
+   * agent-entry notification never sends, and the skip records on the
+   * one audit trail (never silent).
+   */
+  async #luxClosedForNotify(did) {
+    if (!this.#lux) return false;
+    if (await this.#lux.enabledFor(did)) return false;
+    if (this.#audit) {
+      await this.#audit.record({
+        type: "lux-notify-skipped",
+        actorIdentityRef: did,
+        detail: { did, reason: "lux-disabled" },
+        outcome: "recorded",
+      });
+    }
+    return true;
+  }
+
 }
 
 /** @returns {number} a page bound: the caller's limit clamped to the record */

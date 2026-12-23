@@ -89,7 +89,7 @@ test("the side-nav renders the four ruled groups with their items and the active
   assert.match(html, /Platform/);
   assert.match(html, /Social Network/);
   assert.match(html, /Home Management/);
-  assert.match(html, />AI</);
+  assert.match(html, /Lux &amp; AI Settings/, "the ruled Lux & AI group renders (PORCH-306's side-nav label of record)");
   assert.match(html, /Invitations/);
   assert.match(html, /Members/);
   assert.match(html, /Families/);
