@@ -1,0 +1,571 @@
+// torch.service.js — the hub admin agent entity (PORCH-303, PORCH-I-015
+// pairs 1 + 4). Torch is the same driftless runtime as every member agent,
+// instantiated as a hub-scoped entity: one per hub, its own memory stream
+// and stores (keyset `member:torch:hub:…`), hub-admin authority class, and
+// zero member-context reach.
+//
+// Three standing laws hold here, fixture-tested:
+//  - Member-context firewall at BOTH seams (belt-and-backstop): the Torch
+//    tool registry carries no member-context tool family (a foreign tool
+//    name refuses fail closed, audited), and the storage seam refuses any
+//    key that is not Torch's own namespace (fail closed, audited).
+//  - Approval gate: a mutation executes only on an approved, unconsumed
+//    approval row whose fingerprint matches the proposed action — proposal,
+//    approval, refusal, and refused-execution all land audit rows.
+//  - Access: the owner and owner-granted delegates only; everyone else is
+//    refused with plain-language owner-class copy, audited.
+import { randomUUID, createHash } from "node:crypto";
+import { AgentRuntime, ToolRegistry, SESSION_DEFAULT } from "@porchlight/agent-runtime";
+import { fail } from "./errors.js";
+
+export const TORCH_MEMBER_ID = "torch:hub";
+export const TORCH_AGENT_TYPE = "hub-admin";
+export const TORCH_AUTHORITY_CLASS = "hub-admin";
+export const TORCH_DISPLAY_NAME = "Torch";
+export const TORCH_ATTRIBUTION = "Torch (hub admin)";
+
+/** Torch's own storage-namespace head: the MemberStore namespacing prefix. */
+const TORCH_KEY_PREFIX = `member:${TORCH_MEMBER_ID}:`;
+
+function defaultNow() {
+	return new Date().toISOString();
+}
+
+/** Stable fingerprint of a proposed action (sorted keys, recursive). */
+export function actionFingerprint({ action, detail }) {
+	const stable = (value) => {
+		if (Array.isArray(value)) return value.map(stable);
+		if (value && typeof value === "object") {
+			return Object.fromEntries(Object.keys(value).sort().map((k) => [k, stable(value[k])]));
+		}
+		return value;
+	};
+	return createHash("sha256").update(JSON.stringify(stable({ action, detail })), "utf8").digest("hex");
+}
+
+/**
+ * The storage-seam guard (PORCH-303 ac-2, the backstop seam): wraps the
+ * ONE backend the Torch runtime reads and writes, and refuses any key
+ * outside Torch's own member namespace — fail closed, audited. Member
+ * stores (`member:<did>:…`), foreign namespaces, and un-namespaced keys
+ * all refuse; Torch's own keys (`member:torch:hub:<scope>:…`) pass
+ * untouched. This is the belt's backstop: the registry absence is the
+ * front door (ac-2), the storage guard stands behind every runtime
+ * store access no matter what a tool or loop composes.
+ *
+ * @param {{
+ *   backend: import("@porchlight/agent-runtime").KeyValueBackend,
+ *   audit: import("./audit.service.js").AgentAuditService,
+ *   now?: () => string,
+ * }} deps
+ * @returns {import("@porchlight/agent-runtime").KeyValueBackend}
+ */
+export function createTorchStorageSeam({ backend, audit }) {
+	if (!backend || typeof backend.get !== "function") {
+		throw new TypeError("createTorchStorageSeam: a KeyValueBackend backend is required");
+	}
+	if (!audit || typeof audit.record !== "function") {
+		throw new TypeError("createTorchStorageSeam: the agent audit service is required — refusals land audit rows, never silent");
+	}
+	const refuse = async (op, key) => {
+		await audit.record({
+			type: "torch-firewall-refusal",
+			actorIdentityRef: null,
+			detail: { seam: "storage", op, key: String(key), agent: TORCH_ATTRIBUTION, reason: "The key is outside Torch's own hub-scoped namespace — member context never crosses the Torch seam." },
+			outcome: "refused",
+		});
+		throw fail(
+			"E_TORCH_FIREWALL",
+			"Torch cannot read or write that record: it sits outside Torch's own hub-scoped namespace. Member context never crosses the Torch seam.",
+		);
+	};
+	const assertKey = async (op, key) => {
+		if (typeof key !== "string" || key.length === 0 || !key.startsWith(TORCH_KEY_PREFIX)) {
+			await refuse(op, key);
+		}
+	};
+	return {
+		async get(key) {
+			await assertKey("get", key);
+			return backend.get(key);
+		},
+		async set(key, value) {
+			await assertKey("set", key);
+			return backend.set(key, value);
+		},
+		async delete(key) {
+			await assertKey("delete", key);
+			return backend.delete(key);
+		},
+		async list(prefix) {
+			await assertKey("list", prefix);
+			return backend.list(prefix);
+		},
+	};
+}
+
+/**
+ * The Torch tool registry (PORCH-303 ac-2/ac-5): the registry seam of the
+ * member-context firewall. Only the hub-scoped tool families register —
+ * the registry structurally carries no member-context tool. Execution of
+ * any name outside the declared Torch set refuses fail closed with
+ * plain-language copy and lands an audited firewall row; execution of an
+ * unknown name through a non-Torch authority (a foreign memberId or a
+ * scope set without the hub-admin class) refuses the same way before the
+ * tool runs. Every successful tool call lands one audited row in the
+ * module's audit family, attributed to Torch.
+ */
+export class TorchToolRegistry {
+	/** @param {{ audit: import("./audit.service.js").AgentAuditService, now?: () => string }} deps */
+	constructor({ audit, now = defaultNow }) {
+		if (!audit || typeof audit.record !== "function") {
+			throw new TypeError("TorchToolRegistry: the agent audit service is required — refusals and calls are audited, never silent");
+		}
+		this.audit = audit;
+		this.now = now;
+		this.#registry = new ToolRegistry();
+	}
+
+	#registry;
+
+	/** Register one hub-scoped tool implementation (descriptors ride the runtime contract). */
+	register(tool) {
+		this.#registry.register(tool);
+		return this;
+	}
+
+	/** The declared surface: hub tools only — zero member-context families, by construction. */
+	async list(context = null) {
+		return this.#registry.list(context);
+	}
+
+	/**
+	 * Execute under hub-admin authority: an unregistered name is the
+	 * registry seam's firewall refusal (no member-context tool exists here
+	 * to call); a foreign authority refuses before the tool runs.
+	 */
+	async execute(name, args = {}, authority) {
+		const refuse = async (message) => {
+			await this.audit.record({
+				type: "torch-firewall-refusal",
+				actorIdentityRef: null,
+				detail: { seam: "registry", tool: name, agent: TORCH_ATTRIBUTION, reason: message },
+				outcome: "refused",
+			});
+			throw fail("E_TORCH_FIREWALL", message);
+		};
+		if (
+			!authority ||
+			authority.memberId !== TORCH_MEMBER_ID ||
+			!Array.isArray(authority.scopes) ||
+			!authority.scopes.includes(TORCH_AUTHORITY_CLASS)
+		) {
+			await refuse(
+				`That call does not carry Torch's hub-admin authority (tool: ${name}) — the hub-scoped tool seam refuses foreign authority, and member-context tooling never crosses the Torch seam.`,
+			);
+		}
+		if (typeof name !== "string" || !name || !this.#registry.has(name)) {
+			await refuse(`Torch does not carry that tool (${name}) — the Torch registry is hub-scoped, and member-context tooling never crosses the Torch seam.`);
+		}
+		const result = await this.#registry.execute(name, args, authority);
+		await this.audit.record({
+			type: "torch-tool-call",
+			actorIdentityRef: null,
+			detail: { tool: name, agent: TORCH_ATTRIBUTION },
+			outcome: "recorded",
+		});
+		return result;
+	}
+}
+
+/**
+ * The Torch entity service. One per hub: the entity of record, the
+ * owner-managed chat grant list, the in-conversation approval ledger, and
+ * the chat turns over the SAME runtime the member conversation rides
+ * (composition seam 1's profile-routed inference, the loop, the memory
+ * stream shape, and the tool seam — no special-cased inference path).
+ */
+export class TorchService {
+	/**
+	 * @param {{
+	 *   torch: CollectionLike,           the agent_torch collection (entity of record)
+	 *   chatGrants: CollectionLike,      the agent_torch_grants collection (delegates)
+	 *   approvals: CollectionLike,       the agent_torch_approvals collection (ledger)
+	 *   audit: import("./audit.service.js").AgentAuditService,
+	 *   backend: object,                 the (already firewalled) KeyValueBackend for Torch's runtime stores
+	 *   inference: object,               the ONE profile-routed inference seam (the conversation's own)
+	 *   tools: TorchToolRegistry,        the hub-scoped tool registry
+	 *   ownerDid: () => string | null,   the hub-admin fact of record (the owner's DID, or null)
+	 *   emit?: (did: string, envelope: object) => void,  the live fan-out keyed by the acting actor's DID
+	 *   memberNames?: (dids: string[]) => Promise<Array<{ did: string, displayName: string | null }>>,
+	 *   now?: () => string,
+	 * }} deps
+	 */
+	constructor({ torch, chatGrants, approvals, audit, backend, inference, tools, ownerDid, emit = null, memberNames = null, now = defaultNow }) {
+		for (const [name, dep] of [["torch", torch], ["chatGrants", chatGrants], ["approvals", approvals]]) {
+			if (!dep || typeof dep.findOne !== "function") {
+				throw new TypeError(`TorchService: the ${name} collection is required`);
+			}
+		}
+		if (!audit || typeof audit.record !== "function") {
+			throw new TypeError("TorchService: the agent audit service is required — creation and refusals are audited, never silent");
+		}
+		if (!backend || typeof backend.get !== "function") {
+			throw new TypeError("TorchService: the firewalled backend is required — Torch stores are fail-closed namespaced, never un-seamed");
+		}
+		if (!inference || typeof inference.complete !== "function" || !inference.name) {
+			throw new TypeError("TorchService: the profile-routed inference seam is required — no parallel inference path");
+		}
+		if (!tools || typeof tools.execute !== "function" || typeof tools.list !== "function") {
+			throw new TypeError("TorchService: the Torch tool registry (registry-seam firewall included) is required");
+		}
+		if (typeof ownerDid !== "function") {
+			throw new TypeError("TorchService: the ownerDid fact of record is required — chat access fails closed without it");
+		}
+		this.torch = torch;
+		this.chatGrants = chatGrants;
+		this.approvals = approvals;
+		this.audit = audit;
+		this.ownerDid = ownerDid;
+		this.emit = emit;
+		this.memberNames = typeof memberNames === "function" ? memberNames : null;
+		this.now = now;
+		// The same runtime session shape the member conversation builds —
+		// the loop, memory stream, topic/session/keyset stores, and tool
+		// seam are the runtime library's, unchanged. Backend arrives already
+		// wrapped in the storage-seam guard; the registry arrives already
+		// wrapped in the registry-seam guard. Authority is the frozen
+		// hub-admin class: no member scope exists in this registry by law.
+		this.#runtime = new AgentRuntime({
+			inference: {
+				name: inference.name,
+				...(Array.isArray(inference.providerClasses) ? { providerClasses: [...inference.providerClasses] } : inference.providerClass ? { providerClass: inference.providerClass } : {}),
+				complete: (request) => inference.complete(request),
+			},
+			tools,
+			backend,
+			authority: () => ({ memberId: TORCH_MEMBER_ID, scopes: [TORCH_AUTHORITY_CLASS] }),
+		});
+	}
+
+	#runtime;
+	// The live-turn map of record (actor:session → AbortController) — the
+	// abort seam the chat surface's stop control addresses.
+	#active = new Map();
+
+	/** The Torch runtime (tests read the entity through it). */
+	get runtime() {
+		return this.#runtime;
+	}
+
+	/** The hub-scoped entity of record — created on first use, idempotent. */
+	async ensureEntity() {
+		const existing = await this.torch.findOne({ _id: "hub" });
+		if (existing) return existing;
+		const at = this.now();
+		const entity = {
+			_id: "hub",
+			memberId: TORCH_MEMBER_ID,
+			name: TORCH_DISPLAY_NAME,
+			authority: TORCH_AUTHORITY_CLASS,
+			attribution: TORCH_ATTRIBUTION,
+			createdAt: at,
+		};
+		await this.torch.insertOne(entity);
+		await this.audit.record({
+			type: "torch-entity-created",
+			actorIdentityRef: null,
+			detail: { entity: TORCH_ATTRIBUTION, authority: TORCH_AUTHORITY_CLASS },
+			outcome: "recorded",
+		});
+		return entity;
+	}
+
+	/** The entity of record (null before first use). */
+	async entity() {
+		return this.torch.findOne({ _id: "hub" });
+	}
+
+	/** The owner DID of record (resolved live — the fact may resolve asynchronously). */
+	async owner() {
+		return (typeof this.ownerDid === "function" ? await this.ownerDid() : null) ?? null;
+	}
+
+	/** The acting principal's access verdict: owner | delegate | null. */
+	async resolveAccess(actorDid) {
+		if (typeof actorDid !== "string" || !actorDid) return null;
+		const owner = await this.owner();
+		if (typeof owner === "string" && owner === actorDid) return { role: "owner" };
+		const grant = await this.chatGrants.findOne({ _id: actorDid });
+		if (grant?.granted === true) return { role: "delegate" };
+		return null;
+	}
+
+	/** Owner-gated: the owner only, plain language, fail closed. */
+	async #requireOwner(actorDid, action) {
+		const owner = await this.owner();
+		if (!(typeof owner === "string" && owner === actorDid)) {
+			throw fail("E_NOT_PERMITTED", `Only the hub owner can ${action}.`);
+		}
+	}
+
+	/** Chat-capable principal: owner or owner-granted delegate; everyone else refuses, audited. */
+	async requireChatAccess(actorDid) {
+		const access = await this.resolveAccess(actorDid);
+		if (access) return access;
+		await this.audit.record({
+			type: "torch-chat-refusal",
+			actorIdentityRef: actorDid ?? null,
+			detail: { reason: "The actor holds neither the owner class nor an owner-granted Torch chat grant.", agent: TORCH_ATTRIBUTION },
+			outcome: "refused",
+		});
+		throw fail(
+			"E_NOT_PERMITTED",
+			"Torch is the hub owner's admin agent. Only the owner — and the admin delegates the owner grants — can chat with it.",
+		);
+	}
+
+	/** The owner's chat-grant list projection (member names, never DIDs). */
+	async listGrants() {
+		const rows = await this.chatGrants.find({});
+		const named = this.memberNames
+			? await this.memberNames(rows.map((r) => r.memberId).filter(Boolean)).catch(() => [])
+			: [];
+		const nameOf = (did) => named.find((n) => n.did === did)?.displayName ?? "Unknown member";
+		return rows.map((r) => ({ memberId: r.memberId, granted: r.granted === true, grantedAt: r.updatedAt ?? r.grantedAt ?? null, name: nameOf(r.memberId) }));
+	}
+
+	/** The owner flips one delegate's chat grant: audited, no-op-safe. */
+	async setChatGrant({ actorDid, memberId, granted }) {
+		await this.#requireOwner(actorDid, "manage Torch's chat grants");
+		if (typeof memberId !== "string" || !memberId.trim()) {
+			throw fail("E_VALIDATION", "A Torch chat grant names the member it governs.");
+		}
+		if (typeof granted !== "boolean") {
+			throw fail("E_VALIDATION", "A Torch chat grant flip carries { granted: boolean }.");
+		}
+		const current = await this.chatGrants.findOne({ _id: memberId });
+		const from = current ? !!current.granted : false;
+		if (from === granted) return { memberId, granted: from, updatedAt: current?.updatedAt ?? null };
+		const at = this.now();
+		const row = { _id: memberId, memberId, granted, updatedBy: actorDid, grantedAt: at, updatedAt: at };
+		const existing = await this.chatGrants.findOne({ _id: memberId });
+		if (existing) await this.chatGrants.updateOne({ _id: memberId }, { $set: row });
+		else await this.chatGrants.insertOne(row);
+		await this.audit.record({
+			type: "torch-chat-grant-flip",
+			actorIdentityRef: actorDid,
+			detail: { memberId, from, to: granted, agent: TORCH_ATTRIBUTION },
+			outcome: "recorded",
+		});
+		return { memberId, granted, updatedAt: at };
+	}
+
+	/** Render the intended action in plain language (the proposal row's copy). */
+	#actionCopy({ action, detail }) {
+		const shapes = {
+			tool_gate_flip: (d) => `${d.enabled ? "Enable" : "Disable"} the owner tool gate family "${d.toolKey}"`,
+			network_grant_flip: (d) => `${d.granted ? "Grant" : "Revoke"} the member's local network access`,
+			torch_chat_grant_flip: (d) => `${d.granted ? "Grant" : "Revoke"} the member's Torch chat access`,
+		};
+		const line = shapes[action];
+		if (!line) return `${action}`;
+		return `${line(detail)} — applied by Torch only on this approval.`;
+	}
+
+	/**
+	 * Proposal: the conversation renders the intended action in plain
+	 * language; nothing mutates here (a proposal alone never changes hub
+	 * state) — the row is the approval gate's pending envelope.
+	 */
+	async propose({ actorDid = null, action, justification = null, detail = {} }) {
+		// When the proposal arrives through the runtime's gated tool seam,
+		// the acting principal is not resolvable at the tool authority
+		// (actorDid null): that call only exists inside a chat conversation
+		// that already passed requireChatAccess at the send. Surface calls
+		// (approvals ledger reads, decisions) always carry the actor.
+		if (actorDid != null) await this.requireChatAccess(actorDid);
+		if (typeof action !== "string" || !action.trim()) {
+			throw fail("E_VALIDATION", "A proposal names the administrative action it seeks.");
+		}
+		const at = this.now();
+		const row = {
+			_id: `agapr_${randomUUID()}`,
+			action,
+			fingerprint: actionFingerprint({ action, detail }),
+			detail: detail ?? {},
+			justification: typeof justification === "string" ? justification : null,
+			rendered: this.#actionCopy({ action, detail: detail ?? {} }),
+			status: "pending",
+			proposedBy: actorDid,
+			agent: TORCH_ATTRIBUTION,
+			proposedAt: at,
+			updatedAt: at,
+		};
+		await this.approvals.insertOne(row);
+		await this.audit.record({
+			type: "torch-mutation-proposed",
+			actorIdentityRef: actorDid,
+			detail: { approvalId: row._id, action, rendered: row.rendered, agent: TORCH_ATTRIBUTION },
+			outcome: "recorded",
+		});
+		return row;
+	}
+
+	/** The approval ledger read for the chat surface (newest first, bounded). */
+	async listApprovals({ actorDid, limit = 50 } = {}) {
+		await this.requireChatAccess(actorDid);
+		const rows = await this.approvals.find({});
+		return rows
+			.sort((a, b) => (a.proposedAt < b.proposedAt ? 1 : -1))
+			.slice(0, Math.max(1, limit));
+	}
+
+	/** The owner-granted decision on one pending proposal: approve or refuse, audited. */
+	async decide({ actorDid, approvalId, approved }) {
+		await this.requireChatAccess(actorDid);
+		if (typeof approvalId !== "string" || !approvalId) throw fail("E_VALIDATION", "A decision names the approval row it decides.");
+		if (typeof approved !== "boolean") throw fail("E_VALIDATION", "A decision carries { approved: boolean }.");
+		const row = await this.approvals.findOne({ _id: approvalId });
+		if (!row) throw fail("E_NOT_FOUND", "That approval row does not exist.");
+		if (row.status !== "pending") throw fail("E_VALIDATION", "That approval was already decided — a decided proposal never re-decides.");
+		const at = this.now();
+		row.status = approved ? "approved" : "refused";
+		row.decidedBy = actorDid;
+		row.decidedAt = at;
+		await this.approvals.updateOne({ _id: approvalId }, { $set: { status: row.status, decidedBy: actorDid, decidedAt: at } });
+		await this.audit.record({
+			type: approved ? "torch-mutation-approved" : "torch-mutation-refused",
+			actorIdentityRef: actorDid,
+			detail: { approvalId, action: row.action, agent: TORCH_ATTRIBUTION },
+			outcome: "recorded",
+		});
+		return row;
+	}
+
+	/**
+	 * The approval gate's execution check: an approved, unconsumed row
+	 * whose fingerprint matches the exact proposed action. Everything else
+	 * — no approval, a pending or refused row, a mismatched action, a
+	 * replayed approval — refuses fail closed, audited, and the change
+	 * never applies.
+	 */
+	async assertApproval({ actorDid, approvalId, action, detail }) {
+		if (typeof approvalId !== "string" || !approvalId) {
+			await this.audit.record({
+				type: "torch-approval-required",
+				actorIdentityRef: actorDid ?? null,
+				detail: { action, agent: TORCH_ATTRIBUTION, reason: "No approval referenced — nothing applies without one." },
+				outcome: "refused",
+			});
+			throw fail(
+				"E_TORCH_APPROVAL_REQUIRED",
+				"Torch applies no change without the owner's approval. Propose the change in the conversation first (propose_admin_action), then apply it once the owner approves it.",
+			);
+		}
+		const row = await this.approvals.findOne({ _id: approvalId });
+		const refusal = async (reason) => {
+			await this.audit.record({
+				type: "torch-approval-required",
+				actorIdentityRef: actorDid ?? null,
+				detail: { approvalId, action, agent: TORCH_ATTRIBUTION, reason },
+				outcome: "refused",
+			});
+			throw fail("E_TORCH_APPROVAL_REQUIRED", `That change cannot apply: ${reason}. Torch applies no change without a matching approval rendered in the conversation.`);
+		};
+		if (!row || row.status === "refused") await refusal("the approval does not exist or was refused");
+		if (row.status === "pending") await refusal("the owner has not approved it yet");
+		if (row.status === "consumed") await refusal("the approval was already applied once");
+		if (row.action !== action) await refusal("the approval names a different action");
+		if (row.fingerprint !== actionFingerprint({ action, detail })) await refusal("the change no longer matches the approved action");
+		const at = this.now();
+		await this.approvals.updateOne({ _id: approvalId }, { $set: { status: "consumed", appliedAt: at } });
+		return row;
+	}
+
+	/**
+	 * A Torch chat turn: chat access gates the send; the turn rides the
+	 * SAME runtime loop and memory stream shape as every member agent, and
+	 * the settled entries fan live to the acting actor's channels.
+	 *
+	 * @returns {Promise<{ text: string, entries: object[], toolsUsed: string[], session: string }>}
+	 */
+	async converse({ actorDid, text, session = null, onEvent = null }) {
+		await this.requireChatAccess(actorDid);
+		await this.ensureEntity();
+		const entity = this.#runtime.agentFor(TORCH_MEMBER_ID);
+		const sid = await this.#resolveSession(session);
+		const before = (await entity.memory.bySession(sid)).length;
+		const sink = (event) => {
+			try {
+				this.emit?.(actorDid, event);
+			} catch {
+				// An unreachable fan-out never errors the settled turn.
+			}
+			if (typeof onEvent === "function") onEvent(event);
+		};
+		// The abort seam of record — the conversation abort's own law: the
+		// loop preserves the partial and settles honestly, never an error.
+		const controller = new AbortController();
+		const turnKey = `${actorDid}:${sid}`;
+		this.#active.set(turnKey, controller);
+		let result;
+		try {
+			result = await entity.runTurn({
+				text,
+				session: sid,
+				signal: controller.signal,
+				onEvent: (event) => sink({ type: "torch.entry", did: actorDid, session: sid, ...event }),
+			});
+		} finally {
+			this.#active.delete(turnKey);
+		}
+		const entries = (await entity.memory.bySession(sid)).slice(before);
+		const settled = entries[entries.length - 1];
+		if (settled) sink({ type: "torch.entry", did: actorDid, session: sid, entry: settled });
+		return { text: result.text, entries, toolsUsed: result.toolsUsed ?? [], session: sid };
+	}
+
+	async #resolveSession(session) {
+		if (session === undefined || session === null) return SESSION_DEFAULT;
+		if (session === SESSION_DEFAULT) return session;
+		const record = await this.#runtime.agentFor(TORCH_MEMBER_ID).sessions.get(session);
+		if (!record) {
+			throw fail("E_CONVERSATION_NOT_FOUND", "That conversation is not on Torch's stream.");
+		}
+		return session;
+	}
+
+	/** One conversation's history for the chat surface (actor-gated). */
+	async entries({ actorDid, session }) {
+		await this.requireChatAccess(actorDid);
+		const entity = this.#runtime.agentFor(TORCH_MEMBER_ID);
+		return entity.memory.bySession(session);
+	}
+
+	/** The conversation sessions of record (actor-gated). */
+	async conversations({ actorDid }) {
+		await this.requireChatAccess(actorDid);
+		const entity = this.#runtime.agentFor(TORCH_MEMBER_ID);
+		return entity.sessions.list();
+	}
+
+	/**
+	 * The abort seam of record (PORCH-181's own law carries): stops the
+	 * named conversation's active turn — `session` names the conversation
+	 * of record when carried; without one the actor's one live turn is
+	 * addressed. The loop preserves the partial and settles honestly.
+	 */
+	stopTurn({ actorDid, session = null } = {}) {
+		const resolve = (session ?? undefined) === undefined ? null : session;
+		let stopped = 0;
+		for (const [turnKey, controller] of this.#active) {
+			if (actorDid != null && !turnKey.startsWith(`${actorDid}:`)) continue;
+			if (actorDid != null && resolve !== null && !turnKey.endsWith(`:${resolve}`)) continue;
+			if (actorDid == null && resolve !== null && !turnKey.endsWith(`:${resolve}`)) continue;
+			controller.abort();
+			stopped += 1;
+		}
+		return { stopped: stopped > 0 };
+	}
+}

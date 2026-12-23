@@ -28,4 +28,19 @@ export { SOCIAL_TOOLS, SOCIAL_GATE_KEY, createSocialTools } from "./tools/social
 export { createProfileInferenceProvider, PROFILE_PROVIDER_NAME, AGENT_TYPE_HOUSEHOLD_MEMBER } from "./inference/profile-provider.js";
 export { GovernanceController } from "./controllers/governance.controller.js";
 export { MemberController } from "./controllers/member.controller.js";
+export { TorchController } from "./controllers/torch.controller.js";
 export { createAgentRouter } from "./routes.js";
+// PORCH-303: the hub admin agent — Torch, the hub-scoped entity over the
+// same runtime.
+export {
+  TORCH_MEMBER_ID,
+  TORCH_AGENT_TYPE,
+  TORCH_AUTHORITY_CLASS,
+  TORCH_DISPLAY_NAME,
+  TORCH_ATTRIBUTION,
+  TorchService,
+  TorchToolRegistry,
+  createTorchStorageSeam,
+  actionFingerprint,
+} from "./services/torch.service.js";
+export { createTorchHubTools } from "./tools/torch-tools.js";

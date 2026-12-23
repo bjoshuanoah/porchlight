@@ -87,6 +87,24 @@ export interface RosterChatGatewayOptions {
   registry: MemberChannelRegistry;
 }
 
+/**
+ * PORCH-303: the Torch chat's socket seam — the conversation seam's
+ * verbatim shape (`subscribe` verifies a DEVICE-BOUND identity access
+ * token; `unsubscribe` drops a channel; the registry is the member channel
+ * registry the Torch turn fan-out rides, keyed by the ACTOR's own DID).
+ * The send seam resolves the acting principal's Torch access in the
+ * service (owner + owner-granted delegates only, everything else refuses
+ * with the audited plain-language denial); the ack carries acceptance or
+ * the named refusal, never a settled turn.
+ */
+export interface TorchChatGatewayOptions {
+  subscribe(token: string | null): Promise<{ did: string } | null>;
+  unsubscribe(channelId: string): void;
+  registry: MemberChannelRegistry;
+  send(input: { did: string; text: string; session?: string | null }): Promise<Record<string, unknown>>;
+  stop(did: string, session?: string | null): Record<string, unknown>;
+}
+
 export interface RealtimeGatewayOptions {
   /** The social module's realtime service (assembled by createServerRouter). */
   realtime?: RealtimeEndpointLike | null;
@@ -98,6 +116,8 @@ export interface RealtimeGatewayOptions {
   workspaceChat?: WorkspaceChatGatewayOptions | null;
   /** PORCH-264: the migration wizard's roster channels (when the hub serves the agent roster). */
   rosterChat?: RosterChatGatewayOptions | null;
+  /** PORCH-303: the Torch chat channels (when the hub wires the Torch entity). */
+  torchChat?: TorchChatGatewayOptions | null;
   /** Auth-failure capture sink (PORCH-019 shape); defaults to console.log. */
   log?: ((line: string) => void) | null;
 }
@@ -361,12 +381,97 @@ export function attachRealtimeGateway(httpServer: HttpServer, deps: RealtimeGate
       await deps.agentChat.stop(view.did, stopSession);
       ack?.({ ok: true });
     });
+    // PORCH-303: the Torch chat's socket plane — the conversation seam's
+    // verbatim shape. The subscribe verifies the same device-bound token;
+    // the send opens the turn (acceptance/named-refusal ack only — the
+    // settled turn NEVER rides the ack: the envelopes fan on the torch
+    // channel); the stop aborts the actor's live turn.
+    socket.on("torch:subscribe", async (message: { token?: unknown } = {}, ack?: (result: Record<string, unknown>) => void) => {
+      if (!deps.torchChat) {
+        ack?.({ ok: false, code: "E_TORCH_UNAVAILABLE", message: "Torch is not available on this hub yet." });
+        return;
+      }
+      const token = typeof message?.token === "string" ? message.token : null;
+      try {
+        const view = await deps.torchChat.subscribe(token);
+        if (!view?.did) {
+          ack?.({ ok: false, code: "E_MUST_SIGN_IN", message: "Sign in to open Torch's chat." });
+          return;
+        }
+        deps.torchChat.registry.subscribe({
+          did: view.did,
+          id: socket.id,
+          emit: (envelope: unknown) => socket.emit("torch", envelope),
+        });
+        ack?.({ ok: true, did: view.did });
+      } catch (error) {
+        const code = (error as { code?: string }).code ?? "E_NOT_PERMITTED";
+        const message2 = (error as Error).message;
+        if (deps.log) deps.log(`torch subscribe refused (${code})`);
+        ack?.({ ok: false, code, message: message2 });
+      }
+    });
+    socket.on("torch:unsubscribe", () => deps.torchChat?.unsubscribe(socket.id));
+    socket.on("torch:send", async (message: { token?: unknown; text?: unknown; session?: unknown } = {}, ack?: (result: Record<string, unknown>) => void) => {
+      if (!deps.torchChat?.send) {
+        ack?.({ ok: false, code: "E_TORCH_UNAVAILABLE", message: "Torch is not available on this hub yet." });
+        return;
+      }
+      const token = typeof message?.token === "string" ? message.token : null;
+      let view: { did: string } | null = null;
+      try {
+        view = await deps.torchChat.subscribe(token);
+      } catch (error) {
+        view = null;
+        if (deps.log) deps.log(`torch send refused (identity: ${String((error as { code?: string }).code ?? "E_NOT_PERMITTED")})`);
+      }
+      if (!view?.did) {
+        ack?.({ ok: false, code: "E_MUST_SIGN_IN", message: "Sign in to chat with Torch." });
+        return;
+      }
+      try {
+        const accepted = await deps.torchChat.send({
+          did: view.did,
+          text: typeof message?.text === "string" ? message.text : "",
+          session: typeof message?.session === "string" && message.session.trim().length > 0 ? message.session : null,
+        });
+        ack?.(
+          accepted && typeof accepted === "object"
+            ? (Object.fromEntries(Object.entries(accepted)) as Record<string, unknown>)
+            : { ok: true },
+        );
+      } catch (error) {
+        const code = (error as { code?: string }).code ?? "E_NOT_PERMITTED";
+        ack?.({ ok: false, code, message: (error as Error).message });
+      }
+    });
+    socket.on("torch:stop", async (message: { token?: unknown; session?: unknown } = {}, ack?: (result: Record<string, unknown>) => void) => {
+      if (!deps.torchChat?.stop) {
+        ack?.({ ok: false, code: "E_TORCH_UNAVAILABLE", message: "Torch is not available on this hub yet." });
+        return;
+      }
+      const token = typeof message?.token === "string" ? message.token : null;
+      const stopSession = typeof message?.session === "string" && message.session.trim().length > 0 ? message.session : null;
+      let view: { did: string } | null = null;
+      try {
+        view = await deps.torchChat.subscribe(token);
+      } catch {
+        view = null;
+      }
+      if (!view?.did) {
+        ack?.({ ok: false, code: "E_MUST_SIGN_IN", message: "Sign in to stop Torch's turn." });
+        return;
+      }
+      await deps.torchChat.stop(view.did, stopSession);
+      ack?.({ ok: true });
+    });
     socket.on("disconnect", () => {
       deps.realtime?.unsubscribe(socket.id);
       deps.agentChat?.unsubscribe(socket.id);
       deps.jobsChat?.unsubscribe(socket.id);
       deps.workspaceChat?.unsubscribe(socket.id);
       deps.rosterChat?.unsubscribe(socket.id);
+      deps.torchChat?.unsubscribe(socket.id);
     });
   });
   io.engine.on("connection_error", (error) => {

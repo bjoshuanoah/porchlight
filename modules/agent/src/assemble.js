@@ -41,6 +41,10 @@ import { createDuckDuckGoSearchProvider } from "./tools/search-providers/duckduc
 import { fireInstruction } from "@porchlight/jobs";
 import { createJobsTools } from "./tools/jobs-tools.js";
 import { ToolRegistry, toolContractImplementation } from "@porchlight/agent-runtime";
+// PORCH-303: the hub admin agent — Torch. Same runtime, hub-scoped entity.
+import { TORCH_AGENT_TYPE, TORCH_MEMBER_ID, TorchService, TorchToolRegistry, createTorchStorageSeam } from "./services/torch.service.js";
+import { createTorchHubTools } from "./tools/torch-tools.js";
+import { TorchController } from "./controllers/torch.controller.js";
 import { createGatedTool } from "./tools/gates.js";
 import { createIdentityTools } from "./tools/identity-tools.js";
 import { createPersonalityTools } from "./tools/personality-tools.js";
@@ -624,10 +628,16 @@ export function assembleAgentModule(store, options = {}) {
   // counting anywhere.
   const contextBudget = new ContextBudgetService();
 
+  // PORCH-303: the hub admin agent's type of record — the ONE profile seam
+  // resolves Torch's memberId to the hub-admin agent type (the owner
+  // assigns its model profile through the same admin assignment surface);
+  // every member ride stays exactly as it was.
+  const torchAwareAgentTypeFor = (memberId) => (memberId === TORCH_MEMBER_ID ? TORCH_AGENT_TYPE : agentTypeFor ? agentTypeFor(memberId) : null);
+
   /** The profile-routed inference seam consumer (composition seam 1). */
   const createProfileInference = ({ providers, log = null } = {}) =>
     createProfileInferenceProvider({
-      resolve: (input) => resolution.resolve({ ...input, agentType: input.agentType ?? (agentTypeFor ? agentTypeFor(input.memberId) : null) }),
+      resolve: (input) => resolution.resolve({ ...input, agentType: input.agentType ?? (torchAwareAgentTypeFor ? torchAwareAgentTypeFor(input.memberId) : null) }),
       providers,
       provenance,
       profiles,
@@ -635,7 +645,7 @@ export function assembleAgentModule(store, options = {}) {
       // acting member's parental narrowing is the only gate; availability
       // never gates an admin-configured fallback fire.
       evaluateEntry: (input) => resolution.evaluateFallbackEntry(input),
-      agentTypeFor,
+      agentTypeFor: torchAwareAgentTypeFor,
       log,
       now,
       contextBudget,
@@ -672,6 +682,48 @@ export function assembleAgentModule(store, options = {}) {
   const contentSafetyPosture = new ContentSafetyPostureService(collection("content_safety_posture"), now);
   const contentSafetyGate = new ContentSafetyGateService({ posture: contentSafetyPosture, audit, log: options.log ?? null, now });
   const familyRatedInference = contentSafetyGate.wrap(profileInferenceSeam);
+
+  // PORCH-303: the hub admin agent — Torch. One entity per hub, its own
+  // memory stream and keyset namespace (`member:torch:hub: …`), the
+  // hub-admin authority class, and the SAME profile-routed inference seam
+  // (ac-1's no-special-case law). Unwired → zero Torch machinery exists:
+  // every Torch route, tool, and service is absent by construction (the
+  // standard setup path stays Torch-free, CI-pinned).
+  let torch = null;
+  const torchOptions = options.torch ?? null;
+  if (torchOptions && typeof torchOptions.ownerDid === "function") {
+    // Belt-and-backstop backend: the ONE member storage seam behind the
+    // Torch storage-seam guard — any key outside Torch's own namespace
+    // fails closed, audited (the registry seam's refusal copy lives in
+    // TorchToolRegistry).
+    const torchBackend = createTorchStorageSeam({
+      backend: options.memberBackend ?? createMemberKvBackend(store),
+      audit,
+    });
+    let torchService = null;
+    const torchRegistry = new TorchToolRegistry({ audit, now });
+    for (const impl of createTorchHubTools({ approvals: () => torchService, audit, verticals: torchOptions.verticals ?? {} })) {
+      torchRegistry.register(impl);
+    }
+    torchService = new TorchService({
+      torch: collection("agent_torch"),
+      chatGrants: collection("agent_torch_grants"),
+      approvals: collection("agent_torch_approvals"),
+      audit,
+      backend: torchBackend,
+      inference: familyRatedInference,
+      tools: torchRegistry,
+      ownerDid: torchOptions.ownerDid,
+      emit: typeof torchOptions.emit === "function" ? torchOptions.emit : null,
+      memberNames: typeof options.memberNames === "function" ? options.memberNames : null,
+      now,
+    });
+    torch = {
+      service: torchService,
+      registry: torchRegistry,
+      controller: new TorchController({ torch: torchService, verifySession: options.verifySession }),
+    };
+  }
 
   // PORCH-196 (pair 3): the household standing-context resolver — the
   // member's households and roles (the identity family records), the
@@ -905,6 +957,9 @@ export function assembleAgentModule(store, options = {}) {
   const controllers = {
     governance: new GovernanceController({ profiles, assignments, provenance, migration, discovery, agents, roster, toolGates, toolProvision, workspace, networkGrants, verifySession: options.verifySession }),
     member: new MemberController({ profiles, assignments, resolution, provenance, agents, conversations: conversationService, memory: memberMemory, personality: memberPersonality, importantInfo: memberImportantInfo, workspace: memberWorkspace, projects: projectsService, verifySession: options.verifySession }),
+    // PORCH-303: the Torch surface (null without a wired Torch hub seam —
+    // the router registers zero Torch routes in that case).
+    torch: torch?.controller ?? null,
   };
 
   return {
@@ -977,9 +1032,11 @@ export function assembleAgentModule(store, options = {}) {
     /** PORCH-189: the gated-tool registration seam the generic families ride (contract descriptor + gate composition). */
     registerGatedTool: delegation ? ((impl) => delegation.registerGatedTool(impl)) : null,
     gateTool: (tool) => createGatedTool({ tool, gates: toolGates, audit }),
-    /** Composition seam 2: (memberId) => { memberId, scopes } — pass into AgentRuntime's authority opt. */
+    /** Composition seam 2: (memberId, sessionId) => { memberId, scopes } — pass into AgentRuntime's authority opt. */
     authorityResolver,
     agentType: AGENT_TYPE_HOUSEHOLD_MEMBER,
+    /** PORCH-303: the hub admin agent — null without a wired Torch hub seam. */
+    torch,
   };
 }
 

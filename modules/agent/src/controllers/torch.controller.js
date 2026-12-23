@@ -1,0 +1,110 @@
+/**
+ * Torch controller — the hub admin agent's REST surface of record
+ * (PORCH-303). Transport-thin: the acting principal resolves through the
+ * SAME device-bound identity verifier every agent surface rides, and the
+ * domain behavior lives in TorchService (the module's assembled service).
+ * Chat sends ride the socket plane's torch seam (the conversation seam's
+ * verbatim shape) — no REST send exists (PORCH-181's wire law carries);
+ * this controller carries the reads, the owner-managed grant list, and
+ * the approval-gate surface.
+ */
+import { delegate, memberError } from "./transport.js";
+
+export class TorchController {
+	/**
+	 * @param {{
+	 *   torch: import("../services/torch.service.js").TorchService,
+	 *   verifySession: (token: string | null) => Promise<{ did: string, deviceId?: string } | null>,
+	 * }} deps
+	 */
+	constructor({ torch, verifySession }) {
+		if (!torch || typeof torch.requireChatAccess !== "function") {
+			throw new TypeError("TorchController: the TorchService is required");
+		}
+		if (typeof verifySession !== "function") {
+			throw new TypeError("TorchController: the device-bound session verifier is required");
+		}
+		this.torch = torch;
+		this.verifySession = verifySession;
+	}
+
+	bearer(req) {
+		const header = req.headers?.authorization ?? "";
+		return header.startsWith("Bearer ") ? header.slice(7) : null;
+	}
+
+	async #actorDid(req) {
+		const session = await this.verifySession(this.bearer(req));
+		if (!session?.did) {
+			const error = new Error("Sign in first.");
+			error.code = "E_MUST_SIGN_IN";
+			throw error;
+		}
+		return session.did;
+	}
+
+	/** GET /me/torch — the caller's access verdict beside the entity of record (null before first use). */
+	status = async (req, res) => {
+		return delegate(res, async () => {
+			const did = await this.#actorDid(req);
+			const access = await this.torch.resolveAccess(did);
+			return {
+				entity: await this.torch.entity(),
+				access: access ?? { role: null },
+			};
+		});
+	};
+
+	/** PUT /me/torch/grants/:memberId {granted} — the owner's chat-grant flip (owner-gated, audited). */
+	setGrant = async (req, res) => {
+		return delegate(res, async () => {
+			const did = await this.#actorDid(req);
+			const memberId = String(req.params?.memberId ?? "");
+			return { grant: await this.torch.setChatGrant({ actorDid: did, memberId, granted: req.body?.granted === true }) };
+		});
+	};
+
+	/** GET /me/torch/grants — the owner's grant list (member names, never DIDs). */
+	grants = async (req, res) => {
+		return delegate(res, async () => {
+			const did = await this.#actorDid(req);
+			await this.torch.requireChatAccess(did);
+			return { grants: await this.torch.listGrants() };
+		});
+	};
+
+	/** GET /me/torch/conversations — the chat conversations of record. */
+	conversations = async (req, res) => {
+		return delegate(res, async () => {
+			const did = await this.#actorDid(req);
+			return { conversations: await this.torch.conversations({ actorDid: did }) };
+		});
+	};
+
+	/** GET /me/torch/conversations/:id/entries — one conversation's history (actor-gated). */
+	entries = async (req, res) => {
+		return delegate(res, async () => {
+			const did = await this.#actorDid(req);
+			return { entries: await this.torch.entries({ actorDid: did, session: String(req.params?.id ?? "") }) };
+		});
+	};
+
+	/** GET /me/torch/approvals — the approval ledger (newest first, bounded). */
+	approvals = async (req, res) => {
+		return delegate(res, async () => {
+			const did = await this.#actorDid(req);
+			return { approvals: await this.torch.listApprovals({ actorDid: did }) };
+		});
+	};
+
+	/** PUT /me/torch/approvals/:id {approved} — the chat-surface decision on a pending proposal (audited). */
+	decideApproval = async (req, res) => {
+		return delegate(res, async () => {
+			const did = await this.#actorDid(req);
+			return { approval: await this.torch.decide({ actorDid: did, approvalId: String(req.params?.id ?? ""), approved: req.body?.approved === true }) };
+		});
+	};
+
+	/** The transport mapping (the module's own error family). */
+	error = memberError;
+}

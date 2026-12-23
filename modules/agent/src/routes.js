@@ -14,8 +14,24 @@ import { Router } from "express";
  *   member: import("./controllers/member.controller.js").MemberController,
  * }} controllers
  */
-export function createAgentRouter({ governance, member }) {
+export function createAgentRouter({ governance, member, torch = null }) {
   const router = Router();
+
+  // The Torch surface (PORCH-303): the hub admin agent's REST reads, the
+  // owner-managed grant list, and the approval-gate surface. The chat
+  // send rides the socket plane's torch seam (the conversation seam's
+  // verbatim shape) — no REST send exists. Registered only when the hub
+  // wired the Torch entity (absent → zero Torch routes: the standard
+  // path stays Torch-free by construction, CI-pinned).
+  if (torch) {
+    router.get("/me/torch", torch.status);
+    router.put("/me/torch/grants/:memberId", torch.setGrant);
+    router.get("/me/torch/grants", torch.grants);
+    router.get("/me/torch/conversations", torch.conversations);
+    router.get("/me/torch/conversations/:id/entries", torch.entries);
+    router.get("/me/torch/approvals", torch.approvals);
+    router.put("/me/torch/approvals/:id", torch.decideApproval);
+  }
 
   // Profiles: admin definitions, the availability flip (audited), the vision
   // declaration flip (PORCH-209 — audited), the ordered fallback-set write
