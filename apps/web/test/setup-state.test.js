@@ -1,49 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { SETUP_STEPS, fullName, joinNameErrors, resumedDetail, setupStage } from "../src/setup-state.js";
-
-const ledger = (statuses) => ({
-  steps: Object.fromEntries(Object.entries(statuses).map(([step, status]) => [step, { status, at: null, detail: null }])),
-});
-
-test("the wizard opens on the network-name prompt on a fresh hub", () => {
-  assert.equal(setupStage(null), "network");
-  assert.equal(setupStage({}), "network");
-  assert.equal(setupStage(ledger({ account: "pending" })), "network");
-});
-
-test("a ledger with only the network complete resumes at who-you-are", () => {
-  assert.equal(setupStage(ledger({ network: "complete", account: "pending" })), "account");
-});
-
-test("a ledger with only the account complete resumes at the network name", () => {
-  assert.equal(setupStage(ledger({ account: "complete", network: "pending" })), "network");
-});
-
-test("a fully completed ledger lands in the network, never a detached screen", () => {
-  assert.equal(setupStage(ledger({ account: "complete", network: "complete" })), "landed");
-  // Legacy invite/quota rows from the old four-step flow are ignored.
-  assert.equal(setupStage(ledger({ account: "complete", network: "complete", invite: "complete", quota: "complete" })), "landed");
-});
-
-test("setupStage reads the exact document /api/bootstrap/state serves (PORCH-021)", () => {
-  // The served shape, verbatim from the system route: resumable, lastError,
-  // steps, diagnostics, config. The wizard maps this one state — the same
-  // source the CLI resume driver reads — never a second stored copy.
-  const served = (statuses, extra = {}) => ({
-    resumable: false, lastError: null, steps: ledger(statuses).steps, diagnostics: [],
-    config: { mode: {}, quota: {}, hubUrl: null }, updatedAt: "2026-10-09T00:00:00.000Z", ...extra,
-  });
-  assert.equal(setupStage(served({ account: "complete", network: "complete" })), "landed");
-  assert.equal(setupStage(served({ account: "complete", network: "pending" })), "network");
-  assert.equal(setupStage(served({ account: "pending", network: "complete" })), "account");
-  assert.equal(setupStage(served({ account: "failed", network: "pending" }, { lastError: "account step crashed mid-bootstrap" })), "network");
-  assert.equal(setupStage(served({ account: "failed", network: "complete" }, { lastError: "account step crashed mid-bootstrap" })), "account");
-});
-
-test("the wizard carries exactly two prompts", () => {
-  assert.deepEqual(SETUP_STEPS, ["network", "account"]);
-});
+import { fullName, joinNameErrors, resumedDetail } from "../src/setup-state.js";
+// PORCH-304: the stage mapping of record is currentSetupStep (setup-model.js)
+// — one shared record, two front doors; the retired wizard-only mapping moves
+// alongside it in test/setup-model.test.js.
 
 test("first and last names compose the family-facing name", () => {
   assert.equal(fullName("Brian", "Noah"), "Brian Noah");

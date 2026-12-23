@@ -1,22 +1,8 @@
-// Pure setup-wizard helpers (PORCH-020): stage mapping for the two-prompt
-// wizard (the network's name, then who you are), name composition, and the
-// sanitized resumed-setup copy. The screens own every member-facing word —
-// nothing here renders, and no raw server detail ever reaches the viewport.
-
-export const SETUP_STEPS = ["network", "account"];
-
-/**
- * Stage from the hub's setup ledger: what the wizard shows on load.
- * - nothing complete ("fresh or mid-name") → the network-name prompt;
- * - network complete but the owner's names missing → the who-you-are prompt;
- * - both complete → land straight in the network (never a detached console).
- */
-export function setupStage(hubState) {
-  const done = (step) => hubState?.steps?.[step]?.status === "complete";
-  if (done("account") && done("network")) return "landed";
-  if (done("network")) return "account";
-  return "network";
-}
+// Pure setup-wizard helpers (PORCH-020): name composition and the sanitized
+// resumed-setup copy. The screens own every member-facing word — nothing here
+// renders, and no raw server detail ever reaches the viewport. Porch-304:
+// the two-path stage mapping lives in setup-model.js (one shared record,
+// two front doors).
 
 /** First and last names compose the family-facing display name. */
 export function fullName(first = "", last = "") {

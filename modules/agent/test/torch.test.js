@@ -13,12 +13,13 @@ import { createMemoryStore } from "@porchlight/shared";
 const OWNER = "did:porch:admin"; // the identity owner account holds the admin class on this fixture hub
 const ALICE = "did:porch:alice";
 
-async function setup({ verticals = true, inference = true, ...rest } = {}) {
+async function setup({ verticals = true, inference = true, applyVerticals = null, providerGate = null, ...rest } = {}) {
   const hub = makeAgentHub({
     admins: [OWNER],
     ...(inference ? { inferenceProviders: { "local-server": { name: "stub", providerClass: "local-server", complete: async () => ({ text: "hub checks out green." }) } } } : {}),
     torch: {
       ownerDid: () => Promise.resolve(OWNER),
+      ...(providerGate ? { providerGate } : {}),
       ...(verticals
         ? {
             verticals: {
@@ -26,7 +27,7 @@ async function setup({ verticals = true, inference = true, ...rest } = {}) {
               bootstrapStatus: async () => ({ resumable: false, steps: { account: { status: "complete" }, network: { status: "pending" } }, diagnostics: [] }),
               tunnelStatus: async () => ({ tunnelUrl: "https://hub.example.trycloudflare.com" }),
               llmEndpoints: async () => ({ endpoints: [{ name: "Ollama", providerClass: "local-server", probe: { status: "alive", reason: null } }] }),
-              apply: async ({ action, detail }) => ({ action, detail, applied: true }),
+              apply: applyVerticals ?? (async ({ action, detail }) => ({ action, detail, applied: true })),
             },
           }
         : {}),
@@ -324,4 +325,86 @@ test("unwired: the member runtime is untouched and the identity/bootstrap fixtur
   // The member conversation runtime is a separate AgentRuntime session from Torch's.
   await mod.torch.service.converse({ actorDid: OWNER, text: "hi" });
   assert.deepEqual(mod.torch.service.runtime.members(), [TORCH_MEMBER_ID], "the Torch session holds exactly one entity — Torch's");
+});
+
+// ---------------------------------------------------------------------------
+// PORCH-304 — the assisted setup path: the connect-and-test gate and the
+// tunnel-decision approval envelope
+// ---------------------------------------------------------------------------
+
+test("PORCH-304: no Torch turn composes while the connect-and-test gate fails — the refusal is plain, audited, and leaves the memory stream empty", async () => {
+  const { mod } = await setup({ providerGate: () => Promise.resolve({ ok: false, reason: "No tested model provider stands behind the assistant yet — connect and test one first." }) });
+  await assert.rejects(
+    () => mod.torch.service.converse({ actorDid: OWNER, text: "Check the hub" }),
+    (err) => err.code === "E_TORCH_PROVIDER_NOT_READY" && /No tested model provider stands behind/.test(err.message),
+  );
+  const refused = await auditRows(mod, "torch-provider-gate-refused");
+  assert.equal(refused.length, 1, "the gate refusal lands its audit row");
+  assert.equal(refused[0].outcome, "refused");
+  assert.equal(refused[0].detail.agent, TORCH_ATTRIBUTION);
+  const entries = await mod.torch.service.entries({ actorDid: OWNER, session: "default" });
+  assert.equal(entries.length, 0, "nothing composed — no partial turn, never a silent fallback");
+});
+
+test("PORCH-304: a passing connect-and-test gate composes the turn through the same runtime", async () => {
+  const { mod } = await setup({ providerGate: () => Promise.resolve({ ok: true, reason: null }) });
+  const turn = await mod.torch.service.converse({ actorDid: OWNER, text: "How is the hub?" });
+  assert.ok(turn.text.includes("hub checks out green."));
+  const refused = await auditRows(mod, "torch-provider-gate-refused");
+  assert.equal(refused.length, 0);
+});
+
+test("PORCH-304: a failing gate verdict surfaces the honest reason (never a default)", async () => {
+  const { mod } = await setup({ providerGate: () => Promise.resolve({ ok: false, reason: "The endpoint named in the store answered unreachable on its live test." }) });
+  await assert.rejects(
+    () => mod.torch.service.converse({ actorDid: OWNER, text: "hi" }),
+    (err) => err.code === "E_TORCH_PROVIDER_NOT_READY" && err.message.includes("answered unreachable"),
+  );
+});
+
+test("PORCH-304: the remote-access decision rides the approval envelope — plain-language proposal, nothing applies without it, one execution on the store's own seam", async () => {
+  const writes = [];
+  const { mod } = await setup({
+    applyVerticals: async ({ action, detail }) => {
+      writes.push({ action, detail });
+      return { declared: true, decision: detail.decision };
+    },
+  });
+  const service = mod.torch.service;
+  // The proposal renders the declared family in plain language; nothing mutates.
+  const proposal = await service.propose({ actorDid: null, action: "remote_access_decide", detail: { decision: "alternative", origin: "http://private-origin-of-record.invalid:8530" } });
+  assert.match(proposal.rendered, /owner's own alternative \(a VPN-class tool you run\)/);
+  assert.equal(writes.length, 0, "a proposal alone never touches the shared record");
+
+  // No approval reference, no execution, audited.
+  await assert.rejects(
+    () => mod.torch.registry.execute("apply_admin_action", { action: "remote_access_decide", approvalId: "agapr_missing", detail: { decision: "alternative", origin: "http://private-origin-of-record.invalid:8530" } }, torchAuthority),
+    (err) => err.code === "E_TORCH_APPROVAL_REQUIRED",
+  );
+  assert.equal(writes.length, 0);
+
+  // A pending approval cannot apply; the owner's grant then applies ONCE,
+  // on the same write seam the wizard front door drives.
+  await assert.rejects(
+    () => mod.torch.registry.execute("apply_admin_action", { action: "remote_access_decide", approvalId: proposal._id, detail: { decision: "alternative", origin: "http://private-origin-of-record.invalid:8530" } }, torchAuthority),
+    (err) => err.code === "E_TORCH_APPROVAL_REQUIRED" && /has not approved it yet/.test(err.message),
+  );
+  await service.decide({ actorDid: OWNER, approvalId: proposal._id, approved: true });
+  const verdict = await mod.torch.registry.execute("apply_admin_action", { action: "remote_access_decide", approvalId: proposal._id, detail: { decision: "alternative", origin: "http://private-origin-of-record.invalid:8530" } }, torchAuthority);
+  assert.equal(verdict.applied, true);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].action, "remote_access_decide");
+  assert.equal(writes[0].detail.decision, "alternative");
+  // Single use: the consumed approval never re-applies.
+  await assert.rejects(
+    () => mod.torch.registry.execute("apply_admin_action", { action: "remote_access_decide", approvalId: proposal._id, detail: { decision: "alternative", origin: "http://private-origin-of-record.invalid:8530" } }, torchAuthority),
+    (err) => err.code === "E_TORCH_APPROVAL_REQUIRED" && /already applied once/.test(err.message),
+  );
+  const applied = await auditRows(mod, "torch-admin-action");
+  assert.equal(applied.length, 1);
+  assert.equal(applied[0].detail.approvalReference, proposal._id);
+  assert.equal(applied[0].detail.agent, TORCH_ATTRIBUTION);
+  // An unknown decision payload refuses the vertical seam (hub-side validation).
+  const bad = service.propose({ actorDid: null, action: "remote_access_decide", detail: { decision: "sideways" } });
+  await assert.doesNotReject(() => bad, "the proposal records whatever was proposed — the apply seam validates");
 });

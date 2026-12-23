@@ -28,6 +28,7 @@ import { Overwatch } from "./overwatch.jsx";
 import { Watchlists } from "./watchlists.jsx";
 import { People } from "./people.jsx";
 import { Agent, MemberAgentSettings } from "./agent.jsx";
+import { SetupDiagnosticsScreen } from "./setup-paths.jsx";
 import ToolSettingsScreen from "./tools-settings.jsx";
 
 function SurfaceVisibilitySettings({ data, actions }) {
@@ -109,6 +110,10 @@ function SettingsItem({ group, item, data, actions, navigate }) {
     case 'ai/tools':
       // PORCH-200: the owner tool families — gate, dependency, Install.
       return <ToolSettingsScreen actions={actions} />;
+    case 'platform/setup':
+      // PORCH-304: Setup & Diagnostics — the shared progress record's later
+      // home (the same list both setup front doors render, from the same seam).
+      return <SetupDiagnosticsScreen data={data} actions={actions} navigate={navigate} />;
     default:
       return <Typography color="text.secondary">This settings section is not available yet.</Typography>;
   }

@@ -292,16 +292,19 @@ for (const file of collectAgentSocketFiles()) {
 errors.push(...runtimeErrors.map((e) => `runtime-package boundary (PORCH-189): ${e}`));
 
 // PORCH-303 ac-6: the standard (non-Torch) first-run setup path ships with a
-// zero-Torch dependency pin. The setup path's own server-side files — the
-// bootstrap ledger, its controller, the system routes the wizard drives, and
-// the CLI's bootstrap driver — must import nothing Torch-shaped: no Torch
-// token, no agent-module import from the setup path (the paths wrap the
-// shipped steps over HTTP, never reach the agent module's Torch machinery).
-// A future edit that quietly grows a Torch dependency into the standard
-// setup path fails the build here.
-const TORCH_FREE_SETUP_PATH = ["apps/server/src/services/bootstrap.service.ts", "apps/server/src/controllers/bootstrap.controller.ts", "apps/server/src/routes/system.routes.ts", "packages/cli/src/bootstrap.mjs"];
+// zero-Torch, zero-model-dependency pin. The standard setup path's own
+// server-side files — the bootstrap ledger, its controller, the system and
+// setup routes the wizard drives, the setup progress read seam, and the
+// CLI's bootstrap driver — must import nothing Torch-shaped or model-
+// shaped: no Torch token, no agent-module import, and no textual model-
+// provider reference from the standard path (PORCH-304 ac-3: the standard
+// completion path fires no model dependency anywhere). A future edit that
+// quietly grows either dependency into the standard setup path fails the
+// build here.
+const TORCH_FREE_SETUP_PATH = ["apps/server/src/services/bootstrap.service.ts", "apps/server/src/controllers/bootstrap.controller.ts", "apps/server/src/routes/system.routes.ts", "apps/server/src/controllers/setup.controller.ts", "apps/server/src/routes/setup.routes.ts", "packages/cli/src/bootstrap.mjs"];
+const TORCH_FREE_SETUP_READ_SEAM = "apps/server/src/services/setup-progress.service.ts";
 const torchFreeErrors = [];
-for (const relFile of TORCH_FREE_SETUP_PATH) {
+for (const relFile of [...TORCH_FREE_SETUP_PATH, TORCH_FREE_SETUP_READ_SEAM]) {
   const file = join(repoRoot, relFile);
   if (!existsSync(file)) {
     torchFreeErrors.push(`the standard-setup-path file of record is missing: ${relFile}`);
@@ -310,6 +313,9 @@ for (const relFile of TORCH_FREE_SETUP_PATH) {
   const text = readFileSync(file, "utf8");
   if (/torch/i.test(text)) {
     torchFreeErrors.push(`${relFile}: the standard setup path carries a Torch reference (PORCH-303 ac-6 pins it Torch-free)`);
+  }
+  if (/inference/i.test(text)) {
+    torchFreeErrors.push(`${relFile}: the standard setup path carries a model-provider reference (PORCH-304 ac-3 pins the completion path model-free)`);
   }
   for (const [line, specifier] of text.split("\n").map((raw, i) => [i + 1, (raw.match(/(?:from|import)\s+["']([^"']+)["']/) ?? [])[1]])) {
     if (!specifier) continue;

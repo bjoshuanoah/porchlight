@@ -105,6 +105,20 @@ export interface TorchChatGatewayOptions {
   stop(did: string, session?: string | null): Record<string, unknown>;
 }
 
+/**
+ * PORCH-304: the setup progress channels — the conversation seam's verbatim
+ * shape (`subscribe` verifies a DEVICE-BOUND identity access token to the
+ * actor's DID; `unsubscribe` drops a channel; the registry is the member
+ * channel registry the setup progress fan-out rides). The fan-out is the
+ * one-way event seat: the shared progress record's writes re-row and push —
+ * no polling exists.
+ */
+export interface SetupChatGatewayOptions {
+  subscribe(token: string | null): Promise<{ did: string } | null>;
+  unsubscribe(channelId: string): void;
+  registry: MemberChannelRegistry;
+}
+
 export interface RealtimeGatewayOptions {
   /** The social module's realtime service (assembled by createServerRouter). */
   realtime?: RealtimeEndpointLike | null;
@@ -118,6 +132,8 @@ export interface RealtimeGatewayOptions {
   rosterChat?: RosterChatGatewayOptions | null;
   /** PORCH-303: the Torch chat channels (when the hub wires the Torch entity). */
   torchChat?: TorchChatGatewayOptions | null;
+  /** PORCH-304: the setup progress channels (when the hub serves first-run setup). */
+  setupChat?: SetupChatGatewayOptions | null;
   /** Auth-failure capture sink (PORCH-019 shape); defaults to console.log. */
   log?: ((line: string) => void) | null;
 }
@@ -412,6 +428,36 @@ export function attachRealtimeGateway(httpServer: HttpServer, deps: RealtimeGate
       }
     });
     socket.on("torch:unsubscribe", () => deps.torchChat?.unsubscribe(socket.id));
+    // PORCH-304: the setup progress channels — the roster seam's verbatim
+    // shape: subscribe verifies the device-bound identity token; the
+    // registry unsubscribes on disconnect. Envelopes fan on the
+    // `setup-event` message name from the progress record's own writes.
+    socket.on("setup:subscribe", async (message: { token?: unknown } = {}, ack?: (result: Record<string, unknown>) => void) => {
+      if (!deps.setupChat) {
+        ack?.({ ok: false, code: "E_SETUP_UNAVAILABLE", message: "The setup progress surface is not available on this hub yet." });
+        return;
+      }
+      const token = typeof message?.token === "string" ? message.token : null;
+      try {
+        const view = await deps.setupChat.subscribe(token);
+        if (!view?.did) {
+          ack?.({ ok: false, code: "E_MUST_SIGN_IN", message: "Sign in to follow the setup progress list." });
+          return;
+        }
+        deps.setupChat.registry.subscribe({
+          did: view.did,
+          id: socket.id,
+          emit: (envelope: unknown) => socket.emit("setup-event", envelope),
+        });
+        ack?.({ ok: true, did: view.did });
+      } catch (error) {
+        const code = error && typeof error === "object" && "code" in error && typeof error.code === "string" ? error.code : "E_NOT_PERMITTED";
+        const message2 = error instanceof Error ? error.message : "Subscribe refused.";
+        if (deps.log) deps.log(`setup subscribe refused (${code})`);
+        ack?.({ ok: false, code, message: message2 });
+      }
+    });
+    socket.on("setup:unsubscribe", () => deps.setupChat?.unsubscribe(socket.id));
     socket.on("torch:send", async (message: { token?: unknown; text?: unknown; session?: unknown } = {}, ack?: (result: Record<string, unknown>) => void) => {
       if (!deps.torchChat?.send) {
         ack?.({ ok: false, code: "E_TORCH_UNAVAILABLE", message: "Torch is not available on this hub yet." });
@@ -472,6 +518,7 @@ export function attachRealtimeGateway(httpServer: HttpServer, deps: RealtimeGate
       deps.workspaceChat?.unsubscribe(socket.id);
       deps.rosterChat?.unsubscribe(socket.id);
       deps.torchChat?.unsubscribe(socket.id);
+      deps.setupChat?.unsubscribe(socket.id);
     });
   });
   io.engine.on("connection_error", (error) => {

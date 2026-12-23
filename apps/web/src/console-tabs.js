@@ -14,6 +14,10 @@ export const settingsGroups = [
 			// The ruled Server item carries the hub's own identity card and the
 			// audit trail (the owner console's Activity panel re-hosted here).
 			{ id: 'server', label: 'Server', sections: ['Server'] },
+			// PORCH-304: Setup & Diagnostics — the shared progress record's
+			// later home: the live progress list, remaining setup steps with
+			// resume, the model hand-off, and the assistant reopen.
+			{ id: 'setup', label: 'Setup', sections: ['Setup & Diagnostics'] },
 			{ id: 'storage', label: 'Storage', sections: ['Space and limits', 'Media storage'] },
 			{ id: 'updates', label: 'Updates', sections: ['Updates'] },
 			{ id: 'address', label: 'Address', sections: ["Your hub's address"] },
@@ -104,6 +108,13 @@ export const consoleCapabilities = {
 	changeHubAddress: 'platform/address',
 	// platform/server (the re-hosted Activity panel)
 	readAuditLog: 'platform/server',
+	// platform/setup (PORCH-304 Setup & Diagnostics)
+	readSetupProgress: 'platform/setup',
+	resumeSetupSteps: 'platform/setup',
+	declareSetupAccess: 'platform/setup',
+	noteSetupModel: 'platform/setup',
+	reopenSetupAssistant: 'platform/setup',
+	noteSetupPath: 'platform/setup',
 	// Settings chrome: reachable from the owner surfaces, outside any single item
 	backToProfile: 'chrome',
 	// User management's identity reveal (PORCH-159): the audited per-member
@@ -152,6 +163,8 @@ export const settingsItemGrants = {
 	'platform/storage': { role: 'owner' },
 	'platform/updates': { role: 'owner' },
 	'platform/address': { role: 'owner' },
+	// PORCH-304: Setup & Diagnostics is an owner act end to end.
+	'platform/setup': { role: 'owner' },
 	'platform/visibility': { role: 'owner' },
 	'social/invitations': { capability: ['invites_read', 'invite_issue', 'invite_revoke'] },
 	'social/members': { capability: ['members_read'] },
