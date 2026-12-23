@@ -24,7 +24,7 @@ import RefreshOutlined from "@mui/icons-material/RefreshOutlined";
 import VisibilityOutlined from "@mui/icons-material/VisibilityOutlined";
 import VisibilityOffOutlined from "@mui/icons-material/VisibilityOffOutlined";
 import {
-  ACCURACY_NOTE, CREATE_TITLE, HEADING, TEACHING_COPY,
+  ACCURACY_NOTE, CREATE_TITLE, TEACHING_COPY,
   accuracyStatement, detectionCopy, detectionsForClass, examplesCopy,
   purgeReceipt, scopeHint, scopeLabel, thumbnailsOf, validateClassDraft,
 } from "./watchlists-model.js";
@@ -314,6 +314,9 @@ function DeleteDialog({ cls, open, busy, error, receipt, onClose, onSubmit }) {
 
 // The screen. Every read is the screen's own mount work — Watchlists never
 // gates on the social bootstrap, matching the People & Things discipline.
+// PORCH-308: the section screens render headless — the ONE registry surface
+// (registry.jsx) carries the heading; the trainable classes render as the
+// Things section of that registry, never a separate Watchlist surface.
 export function Watchlists({ data, actions }) {
   const [homeId, setHomeId] = useState(null);
   const [ownerHere, setOwnerHere] = useState(false);
@@ -420,13 +423,7 @@ export function Watchlists({ data, actions }) {
   };
 
   return (
-    <Box sx={{ maxWidth: 760, mx: "auto", px: { xs: 2, sm: 3 }, py: { xs: 2, sm: 3 }, pb: 12 }}>
-      <Typography variant="h4" sx={{ mb: 0.5 }}>{HEADING}</Typography>
-      <Typography variant="body2" sx={{ color: "text.secondary" }}>
-        Train the hub to name the things your cameras see, from a handful of example photos. Classes below their
-        calibrated threshold render "looks like" — never a bare name — and a flagged event feeds its own detection back.
-      </Typography>
-
+    <Box sx={{ maxWidth: 760, mx: "auto", px: { xs: 2, sm: 3 }, pb: 12 }}>
       {error && <Alert severity="warning" sx={{ mt: 2 }}>{error}</Alert>}
       {!hasHome && <Alert severity="info" sx={{ mt: 2 }}>No home is open on this device yet — connect to your family's hub first.</Alert>}
 
@@ -438,7 +435,7 @@ export function Watchlists({ data, actions }) {
         onTrain={train}
       />
 
-      <SectionHeader title="Trained classes" />
+      <SectionHeader title="Things" />
       {classes.length === 0 && <EmptyLine>Nothing trained yet — teach the hub with a handful of example photos above.</EmptyLine>}
       {classes.map((cls) => (
         <ClassRow

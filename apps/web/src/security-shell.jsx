@@ -2,17 +2,19 @@
 // security items. The ruled IA keeps ONE screen per concern with two entry
 // points: the exact components these tabs render are the ones Settings →
 // Home Management mounts (Cameras ride the home domain's cameras surface,
-// Overwatch and Watchlists their own components), never duplicates.
+// Overwatch and the merged registry their own components), never duplicates.
+// PORCH-308: the merged People & Things registry replaces the standalone
+// Watchlists tab — the trainable Things classes render inside the registry.
 import React from "react";
 import { Box, Tab, Tabs, Typography } from "@mui/material";
 import { HomeDashboard } from "./home.jsx";
 import { Overwatch } from "./overwatch.jsx";
-import { Watchlists } from "./watchlists.jsx";
+import { Registry } from "./registry.jsx";
 
 const SECURITY_TABS = [
   { id: 'cameras', label: 'Cameras' },
   { id: 'overwatch', label: 'Overwatch' },
-  { id: 'watchlists', label: 'Watchlists' },
+  { id: 'registry', label: 'People & Things' },
 ];
 
 /** The Security surface: deep-linkable /security/<item>, sub-navigation
@@ -27,7 +29,7 @@ export function SecurityShell({ item, data, actions, navigate }) {
     <Box role="tabpanel" id={`security-panel-${active.id}`} aria-labelledby={`security-tab-${active.id}`}>
       {active.id === 'cameras' && <HomeDashboard data={data} actions={actions} navigate={navigate} section="cameras" subNav={false} />}
       {active.id === 'overwatch' && <Overwatch data={data} actions={actions} navigate={navigate} />}
-      {active.id === 'watchlists' && <Watchlists data={data} actions={actions} navigate={navigate} />}
+      {active.id === 'registry' && <Registry data={data} actions={actions} navigate={navigate} />}
     </Box>
   </Box>;
 }

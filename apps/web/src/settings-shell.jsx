@@ -25,8 +25,8 @@ import { OwnerConsole, Settings } from "./identity.jsx";
 import { viewerRole } from "./member-directory.js";
 import { HomeDashboard, FamiliesOrganizer } from "./home.jsx";
 import { Overwatch } from "./overwatch.jsx";
-import { Watchlists } from "./watchlists.jsx";
-import { People } from "./people.jsx";
+// PORCH-308: the ONE registry surface — People + Watchlists merge under it.
+import { Registry } from "./registry.jsx";
 import { Agent, MemberAgentSettings } from "./agent.jsx";
 import { SetupDiagnosticsScreen } from "./setup-paths.jsx";
 import ToolSettingsScreen from "./tools-settings.jsx";
@@ -94,10 +94,10 @@ function SettingsItem({ group, item, data, actions, navigate }) {
       return <HomeDashboard data={data} actions={actions} navigate={navigate} section="cameras" subNav={false} />;
     case 'home/overwatch':
       return <Overwatch data={data} actions={actions} navigate={navigate} />;
-    case 'home/watchlists':
-      return <Watchlists data={data} actions={actions} navigate={navigate} />;
-    case 'home/people':
-      return <People data={data} actions={actions} navigate={navigate} />;
+    case 'home/registry':
+      // PORCH-308: the merge ruling — the retired home/watchlists and
+      // home/people items land here (main.jsx resolves their deep links).
+      return <Registry data={data} actions={actions} navigate={navigate} />;
     case 'ai/agents':
       // Agent assignments: the member card plus the hub-admin assignment
       // surfaces. Model profiles (their own ruled item) ride LLM Settings.

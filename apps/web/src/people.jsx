@@ -26,7 +26,7 @@ import DownloadOutlined from "@mui/icons-material/DownloadOutlined";
 import EditOutlined from "@mui/icons-material/EditOutlined";
 import {
   ACCOUNTABILITY_PREFIX, EVIDENCE_UNOPENABLE_COPY, ENROLL_FOR_OPTIONS,
-  FACES_TITLE, HEADING, OFF_POSTURE_COPY, SWITCH_LABEL, SWITCH_VIEWER_COPY, VEHICLES_TITLE,
+  FACES_TITLE, OFF_POSTURE_COPY, SWITCH_LABEL, SWITCH_VIEWER_COPY, VEHICLES_TITLE,
   decisionLabel, enrolledForCopy, entriesOf, entrySubtitle, evidenceWindow,
   metricsCopy, sightingCopy, sightingCountCopy, sightingHasEvidence,
   sightedEvent, settingsPosture, validateEnrollDraft, purgeCopy,
@@ -315,6 +315,9 @@ function DeleteDialog({ entry, open, busy, error, receipt, onClose, onSubmit }) 
 
 // The screen. Every read is the screen's own mount work — People & Things
 // never gates on the social bootstrap, matching the Home tab's discipline.
+// PORCH-308: the section screens render headless — the ONE registry surface
+// (registry.jsx) carries the heading and the intro; People renders its
+// sections under it.
 export function People({ data, actions }) {
   const origin = originOf(data?.server?.url) || (typeof window !== "undefined" ? window.location.origin : null);
 
@@ -498,13 +501,7 @@ export function People({ data, actions }) {
   const vehicles = useMemo(() => entriesOf(entries, "vehicle"), [entries]);
 
   return (
-    <Box sx={{ maxWidth: 760, mx: "auto", px: { xs: 2, sm: 3 }, py: { xs: 2, sm: 3 }, pb: 12 }}>
-      <Typography variant="h4" sx={{ mb: 0.5 }}>{HEADING}</Typography>
-      <Typography variant="body2" sx={{ color: "text.secondary" }}>
-        The household's known faces and vehicles, built locally on the hub and owned by you. Recognized identities
-        annotate events and visits with the confidence shown; uncertain matches say "looks like", never a bare name.
-      </Typography>
-
+    <Box sx={{ maxWidth: 760, mx: "auto", px: { xs: 2, sm: 3 }, pb: 12 }}>
       {error && <Alert severity="warning" sx={{ mt: 2 }}>{error}</Alert>}
       {!hasHome && <Alert severity="info" sx={{ mt: 2 }}>No home is open on this device yet — connect to your family's hub first.</Alert>}
 

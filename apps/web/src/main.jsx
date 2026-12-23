@@ -73,9 +73,10 @@ import { createHomeActions } from "./home-actions.js";
 // PORCH-159: the everyday Home surface keeps the route half in this ladder;
 // the settings/Security shells mount their own HomeDashboard instances.
 import { HomeDashboard } from "./home.jsx";
-// PORCH-140/141/142/150: the Overwatch, People & Things, and Watchlists
-// components render inside the Security and settings shells (one screen per
-// concern, two entry points); the wire half rides these actions spreads.
+// PORCH-140/141/142/150 + PORCH-308: Overwatch and the merged People & Things
+// registry (People + Watchlists under one surface) render inside the Security
+// and settings shells (one screen per concern, two entry points); the wire
+// half rides these actions spreads.
 import { createOverwatchActions } from "./overwatch-actions.js";
 import { createPeopleActions } from "./people-actions.js";
 import { createWatchlistActions } from "./watchlists-actions.js";
@@ -2386,13 +2387,18 @@ function App() {
   }
   else if (route === "/settings" || route.startsWith("/settings/")) {
     const parts = route.split("/").filter(Boolean); // ["settings", group?, item?]
+    // PORCH-308: the standalone people/watchlist deep links retire — the
+    // merge ruling's old item names land on the merged registry item.
+    const settingsItem = parts[1] === "home" && ["people", "watchlists"].includes(parts[2])
+      ? "registry"
+      : parts[2];
     // Brian's Nov 29, 2026 ruling: the ruled shell is owner-class — only the
     // owner and delegate (the roles the hub's console capability admits)
     // render it. A member deep-linking here lands on the explained empty in
     // family language; the server-refused console reads behind the panels
     // never render for them.
     page = ['owner', 'delegate'].includes(viewerRole(data))
-      ? <SettingsShell {...props} form={settingsForm} group={parts[1]} item={parts[2]} />
+      ? <SettingsShell {...props} form={settingsForm} group={parts[1]} item={settingsItem} />
       : <Box sx={{ maxWidth: 720, mx: "auto", mt: 4, px: 2 }}>
         <Paper elevation={0} sx={{ p: 3, borderRadius: 3, border: "1px solid", borderColor: "var(--porch-border)" }}>
           <Typography variant="h6" gutterBottom>Settings</Typography>
@@ -2401,9 +2407,11 @@ function App() {
       </Box>;
   }
   // PORCH-159: the ruled Security surface — /security/<item>, Cameras first.
+  // PORCH-308: the standalone watchlists tab retires — old deep links land
+  // on the merged registry tab.
   else if (route === "/security" || route.startsWith("/security/")) {
     const parts = route.split("/").filter(Boolean);
-    page = <SecurityShell {...props} item={parts[1]} />;
+    page = <SecurityShell {...props} item={parts[1] === "watchlists" ? "registry" : parts[1]} />;
   }
   else if (route === "/groups" || route.startsWith("/groups/")) page = <Groups {...props} id={route.split("/")[2]} />;
   else if (route.startsWith("/posts/")) page = <PostDetail {...props} id={route.split("/")[2]} />;
@@ -2419,8 +2427,9 @@ function App() {
     const homeSection = wizardDeepLink ? "cameras" : (route.split("/")[2] || "rooms");
     page = <HomeDashboard {...props} section={homeSection} wizardOpen={wizardDeepLink} />;
   }
-  // PORCH-159: the Overwatch, People & Things, and Watchlists surfaces leave
-  // the top level (Settings / Security host them); the top-level agent item
+  // PORCH-159 + PORCH-308: the Overwatch surface and the merged People &
+  // Things registry leave the top level (Settings / Security host them); the
+  // top-level agent item
   // IS the member agent experience.
   // PORCH-162: that surface is the member's OWN named agent — the member-
   // chosen name at the top level, and before any agent exists the same

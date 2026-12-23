@@ -16,10 +16,13 @@ const nonEmpty = (value) => typeof value === "string" && value.trim() !== "";
 const firstNonEmpty = (...values) => values.find((value) => nonEmpty(value)) ?? null;
 
 // ---------------------------------------------------------------------------
-// Heading and the few-shot honesty copy of record
+// The few-shot honesty copy of record
 // ---------------------------------------------------------------------------
 
-export const HEADING = "Watchlists";
+// PORCH-308: the trainable classes render as the Things section of the ONE
+// registry surface (registry.jsx over watchlists.jsx) — no separate Watchlist
+// concept renders anywhere, so the heading of record retired with the
+// standalone surface.
 
 /** The honest few-shot bound statement of record. The `expectedAccuracy.note`
  * sentence renders VERBATIM on every surface that shows or creates a class —
@@ -27,12 +30,12 @@ export const HEADING = "Watchlists";
 export const ACCURACY_NOTE =
   "Each example teaches a narrow look-alike class; accuracy grows with the pool. The class asserts only at or above its calibrated threshold — below it detections render 'looks like'.";
 
-/** The teaching copy of record: what a watchlist is, said plainly, with the
- * expected-accuracy sentence riding inside it. */
+/** The teaching copy of record: what a trained thing is, said plainly, with
+ * the expected-accuracy sentence riding inside it. */
 export const TEACHING_COPY =
-  "A watchlist teaches the hub to recognize a thing from a handful of example photos, computed and stored on your hub like the People & Things registry — trained classes are not biometric entries. " + ACCURACY_NOTE;
+  "A trained thing teaches the hub to recognize it from a handful of example photos, computed and stored on your hub like the registry's People and Vehicles — trained classes are not biometric entries. " + ACCURACY_NOTE;
 
-export const CREATE_TITLE = "Train a new class";
+export const CREATE_TITLE = "Train a new thing";
 
 // ---------------------------------------------------------------------------
 // Tracking scope: the chip + the plain-language hint

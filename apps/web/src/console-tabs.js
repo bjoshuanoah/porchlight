@@ -67,11 +67,11 @@ export const settingsGroups = [
 			// renders under Settings → Home Management and top-level Security —
 			// one screen per concern, never duplicates.
 			{ id: 'overwatch', label: 'Overwatch', sections: ['Overwatch'] },
-			{ id: 'watchlists', label: 'Watchlists', sections: ['Watchlists'] },
-			// The Nov 28 ruling: People & Things leaves the top level into
-			// Settings; the natural shelf is the registry-adjacent Home
-			// Management group.
-			{ id: 'people', label: 'People & Things', sections: ['People & Things'] },
+			// PORCH-308: the merge ruling (Brian, Nov 28, 2026) — Faces,
+			// Vehicles, and trainable Things are ONE registry surface; the
+			// separate Watchlists and People items retire onto it. The
+			// registry keeps two entry points with Security, never duplicates.
+			{ id: 'registry', label: 'People & Things', sections: ['People & Things'] },
 		],
 	},
 ];
@@ -177,8 +177,9 @@ export const settingsItemGrants = {
 	'home/camera': { role: 'owner' },
 	'home/devices': { role: 'owner' },
 	'home/overwatch': { role: 'owner' },
-	'home/watchlists': { role: 'owner' },
-	'home/people': { role: 'owner' },
+	// PORCH-308: the merged People & Things registry item — the standalone
+	// watchlists and people grants retire onto it.
+	'home/registry': { role: 'owner' },
 	'ai/agents': { role: 'owner' },
 	'ai/llm-settings': { role: 'owner' },
 	// PORCH-200: the Tools surface is an owner act end to end — members

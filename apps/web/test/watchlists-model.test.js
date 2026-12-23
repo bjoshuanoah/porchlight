@@ -21,7 +21,10 @@ import {
 /* ---- the honesty surface: the few-shot bound copy of record ------------- */
 
 test("model ac-6: the teaching copy carries the expected-accuracy sentence verbatim", () => {
-  assert.match(TEACHING_COPY, /Watchlists|^A watchlist/);
+  // PORCH-308: no separate watchlist concept renders anywhere — the teaching
+  // copy names the trained thing, never a standalone Watchlist surface.
+  assert.doesNotMatch(TEACHING_COPY, /watchlist/i);
+  assert.match(TEACHING_COPY, /trained thing/);
   // The bound statement of record rides the teaching copy verbatim — a
   // surface that paraphrases it breaks the honesty law.
   assert.ok(TEACHING_COPY.includes(ACCURACY_NOTE));
@@ -229,16 +232,21 @@ const actionsSource = await src("src/watchlists-actions.js");
 const shellSource = await src("src/security-shell.jsx");
 const settingsShellSource = await src("src/settings-shell.jsx");
 
-test("wiring ac-6: the Watchlists surface mounts exactly where the ruled IA places it", () => {
-  // PORCH-159: the Watchlists component renders inside the ruled Security
-  // surface AND under Settings → Home Management — one screen per concern,
-  // two entry points; the top-level Watchlists entry leaves the nav.
+test("wiring ac-6: the trainable classes mount inside the merged registry surface", () => {
+  // PORCH-308: the merged people & things registry (registry.jsx) renders in
+  // the ruled Security surface AND under Settings → Home Management — one
+  // screen per concern, two entry points; the standalone Watchlists surface
+  // retires and the old deep links resolve to the registry.
   assert.match(mainSource, /import \{ createWatchlistActions \} from "\.\/watchlists-actions\.js";/);
   assert.match(mainSource, /\.\.\.createWatchlistActions\(\{ active, navigate \}\)/);
-  assert.match(shellSource, /import \{ Watchlists \} from "\.\/watchlists\.jsx";/);
-  assert.match(shellSource, /active\.id === 'watchlists' && <Watchlists data=\{data\} actions=\{actions\} navigate=\{navigate\} \/>/);
-  assert.match(settingsShellSource, /import \{ Watchlists \} from "\.\/watchlists\.jsx";/);
-  assert.match(settingsShellSource, /case 'home\/watchlists':/);
+  assert.match(shellSource, /import \{ Registry \} from "\.\/registry\.jsx";/);
+  assert.match(shellSource, /active\.id === 'registry' && <Registry data=\{data\} actions=\{actions\} navigate=\{navigate\} \/>/);
+  assert.doesNotMatch(shellSource, /from "\.\/watchlists\.jsx"/);
+  assert.match(settingsShellSource, /import \{ Registry \} from "\.\/registry\.jsx";/);
+  assert.match(settingsShellSource, /case 'home\/registry':/);
+  // The retired deep links land on the registry item.
+  assert.match(mainSource, /\["people", "watchlists"\]\.includes\(parts\[2\]\)/);
+  assert.match(mainSource, /parts\[1\] === "watchlists" \? "registry" : parts\[1\]/);
   // The nav of record: Timeline first, Groups, Compose, Home, Security, the
   // member agent by name.
   assert.match(mainSource, /const primary = \["\/timeline", "\/groups", "\/compose", "\/home", "\/security", "\/agent"\];/);
