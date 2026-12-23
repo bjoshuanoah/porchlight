@@ -6,6 +6,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentRuntime, MapBackend, PROVIDER_CLASSES } from "@porchlight/agent-runtime";
+import { DEFAULT_WORKSPACE_UPLOAD_LIMIT_BYTES } from "@porchlight/shared";
 import { makeAgentHub } from "./helpers/fixture.js";
 
 const ADMIN = "did:porch:admin";
@@ -45,7 +46,7 @@ function nanobotWorkspaceZip(layout = "folder", sessions = 2) {
   return zip.toBuffer();
 }
 
-async function serverFor(hub, uploadLimit = 64 * 1024 * 1024) {
+async function serverFor(hub, uploadLimit = DEFAULT_WORKSPACE_UPLOAD_LIMIT_BYTES) {
   const app = express();
   app.use("/agent/roster/:memberId/migrate", express.raw({
     type: ["application/zip", "application/octet-stream", "application/x-zip-compressed"],
@@ -55,7 +56,11 @@ async function serverFor(hub, uploadLimit = 64 * 1024 * 1024) {
   app.use("/agent", hub.mod.api);
   app.use((error, req, res, next) => {
     if (req.path.endsWith("/migrate") && error?.type === "entity.too.large") {
-      return res.status(413).json({ error: "This workspace zip is larger than the hub upload limit — nothing was imported. Choose a smaller zip and retry.", code: "E_MIGRATION_UPLOAD_TOO_LARGE" });
+      // PORCH-298: the hub's earned over-cap refusal verbatim — the cap's
+      // CONFIGURED number named, nothing imported, hub-side configurable;
+      // "choose a smaller zip" and cache-pruning advice render never.
+      const limitMiB = Math.ceil(uploadLimit / (1024 * 1024));
+      return res.status(413).json({ error: `This workspace zip is larger than the hub upload limit of ${limitMiB} MiB — nothing was imported. The member's whole workspace zips as it stands, transient caches and everything included: the hub cleans up and only imports what's necessary, then deletes the zip. The upload limit itself is configurable on the hub side.`, code: "E_MIGRATION_UPLOAD_TOO_LARGE" });
     }
     return next(error);
   });
@@ -268,7 +273,10 @@ test("binary roster uploads use a separate cap and return an earned JSON refusal
     assert.equal(response.headers.get("content-type")?.split(";")[0], "application/json");
     const body = await response.json();
     assert.equal(body.code, "E_MIGRATION_UPLOAD_TOO_LARGE");
-    assert.match(body.error, /larger than.*upload limit|nothing was imported/i);
+    assert.match(body.error, /upload limit of 1 MiB/, "the CONFIGURED limit's number renders, not the default");
+    assert.match(body.error, /nothing was imported/i);
+    assert.match(body.error, /configurable on the hub side/i);
+    assert.doesNotMatch(body.error, /smaller zip|choose a smaller|leave out.*transient caches/i, "zero owner-slimming advice renders (PORCH-298 ac-2)");
   } finally {
     server.close();
   }

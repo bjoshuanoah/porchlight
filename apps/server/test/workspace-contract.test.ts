@@ -372,3 +372,36 @@ test("PORCH-218 over the hub upload limit the intake refuses in plain language â
 	});
 	assert.equal(small.status, 200);
 });
+
+test("PORCH-298 roster migrate transport: the over-cap refusal names the CONFIGURED cap, imports nothing, and never advises slimming", async (t) => {
+	const db = createMemoryStore();
+	const config = mutableConfig();
+	config.workspace.uploadLimitBytes = 4 * 1024 * 1024;
+	const bootstrap = new BootstrapService(db, config, `/tmp/porchlight-migrate-cap-test-${randomUUID()}`);
+	const app = createServer({ store: db, readiness: OK_PROBES, config, bootstrap });
+	const { promise, resolve } = Promise.withResolvers<number>();
+	const listener = app.listen(0, () => {
+		const address = listener.address();
+		const port = typeof address === "object" && address ? address.port : 0;
+		resolve(port);
+	});
+	t.after(() => { listener.closeIdleConnections(); listener.close(); });
+	const port = await promise;
+	// A 5 MB zip-class body against a 4 MiB roster migrate cap: the real hub
+	// transport answers the parse-layer refusal as plain-language JSON â€” the
+	// CONFIGURED limit's number named (never a stale default), nothing
+	// imported, the cap stated as hub-side configurable, and zero owner
+	// slimming advice ("choose a smaller zip" retired of record).
+	const res = await fetch(`http://127.0.0.1:${port}/api/agent/roster/did:porch:member/migrate`, {
+		method: "POST",
+		headers: { "content-type": "application/zip", "x-workspace-file-name": "pemberton.zip" },
+		body: Buffer.alloc(5 * 1024 * 1024, 0x61),
+	});
+	const body = (await res.json()) as Json;
+	assert.equal(res.status, 413);
+	assert.equal(body.code, "E_MIGRATION_UPLOAD_TOO_LARGE");
+	assert.match(body.error as string, /upload limit of 4 MiB/, "the configured limit's number renders, not the default");
+	assert.match(body.error as string, /nothing was imported/i);
+	assert.match(body.error as string, /configurable on the hub side/i);
+	assert.doesNotMatch(body.error as string, /smaller zip|leave out.*transient caches/i, "zero owner-slimming advice renders");
+});

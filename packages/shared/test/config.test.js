@@ -160,3 +160,15 @@ test("config media.root round-trips through disk (the owner console edit persist
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("DEFAULT_CONFIG: the workspace upload cap pegs from the measured family archives (PORCH-298 ac-1)", () => {
+  // The peg of record: the family's whole-workspace archives measured
+  // read-only at ~/Dev/nanobot archives — the largest (nanobot-pemberton
+  // 2.zip) measures 34.0 MiB COMPRESSED. 256 MiB clears it ~7.5x on a fresh
+  // hub install; the 64 MiB default refused the owner's own real archive
+  // (the filing of record). The cap stays a transport guard: hub-side
+  // configurable, never a data contract.
+  assert.equal(DEFAULT_CONFIG.workspace.uploadLimitBytes, 256 * 1024 * 1024);
+  const normalized = normalizeConfig({ ...freshConfig() });
+  assert.equal(normalized.workspace.uploadLimitBytes, 256 * 1024 * 1024, "a fresh hub install serves the pegged default");
+});

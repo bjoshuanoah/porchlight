@@ -4176,7 +4176,14 @@ export function Agent({ data = null, actions, scope = "all" }) {
       const message = failure?.code === "E_HUB_UNREACHABLE"
         ? "The hub connection dropped during migration. Nothing was confirmed as imported."
         : failure?.status === 413 || failure?.code === "E_MIGRATION_UPLOAD_TOO_LARGE"
-          ? "This workspace zip is too large for the hub's upload limit. Nothing was imported."
+          // PORCH-298: the hub's earned over-cap refusal IS the copy of record
+          // (the cap's number named, nothing was imported, hub-side
+          // configurable) — it renders verbatim. The terse line only covers a
+          // hub that answered without its earned body, and it never carries
+          // owner-slimming advice.
+          ? typeof failure?.message === "string" && failure.message
+            ? failure.message
+            : "This workspace zip is larger than the hub's upload limit. Nothing was imported. The upload limit is configurable on the hub side."
           : messageOf(failure);
       setMigrationErrors((current) => ({ ...current, [row.memberId]: message }));
       await reloadRoster();
