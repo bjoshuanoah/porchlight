@@ -211,11 +211,15 @@ export const authCodeModel = {
 
 /**
  * families — the identity-plane family (PORCH-138, family governance ruling,
- * Brian Nov 25 2026). Parents are the governing authority of their members'
- * access in both domains (home + agent/profile); this model carries the
- * social graph the access model consumes. Home and agent modules resolve
- * family facts through identity services via server-wired callbacks, never
- * a model import across modules.
+ * Brian Nov 25 2026; amended PORCH-310, the creation-of-record amendment,
+ * Brian December 2026). Family creation carries no implicit parent: the
+ * creator is never auto-assigned into parentIdentityRefs — parents are
+ * designated explicitly, and administration (the creator's owner scope) is
+ * distinct from parenting, which begins at designation. Parents are the
+ * governing authority of their members' access in both domains (home +
+ * agent/profile); this model carries the social graph the access model
+ * consumes. Home and agent modules resolve family facts through identity
+ * services via server-wired callbacks, never a model import across modules.
  */
 export const familyModel = {
   type: "object",
@@ -224,13 +228,39 @@ export const familyModel = {
     _id: { type: "string" },
     /** Any family-chosen label. */
     name: { type: "string" },
-    /** The governing parents (governing DIDs) — at least one, never emptied. */
+    /** The designated parents (their DIDs) — explicit designations of record, never seeded at creation; possibly none until designated. */
     parentIdentityRefs: { type: "array", items: { type: "string" } },
     /** The governed members (member DIDs) — disjoint from the parents. */
     memberIdentityRefs: { type: "array", items: { type: "string" } },
-    /** The parent who created the family (a designated parent automatically). */
+    /** The family's administrator of record (the creator's DID): creates, names, designates/corrects parents — a designated parent only by explicit designation. */
     createdBy: { type: "string" },
     createdAt: { type: "string" },
+  },
+};
+
+/**
+ * family_audit — the family's append-only designation history (PORCH-310).
+ * One row per family-structure mutation; the service inserts only — nothing
+ * updates or removes a row. Every row carries the actor's holding role at
+ * write time (administrator when the creator acts without a designated
+ * parent role, parent otherwise) so every rendered surface and audit row
+ * reads the administration/parenting distinction.
+ */
+export const familyAuditModel = {
+  type: "object",
+  required: ["_id", "familyId", "action", "actorDid", "actorRole", "at"],
+  properties: {
+    _id: { type: "string" },
+    familyId: { type: "string" },
+    /** family-create | family-designate | family-undesignate | family-rename */
+    action: { type: "string" },
+    /** The acting DID. */
+    actorDid: { type: "string" },
+    /** How the actor held the family at write time: administrator or designated parent. */
+    actorRole: { type: "string", enum: ["administrator", "parent"] },
+    /** The mutation's payload of record (designated/undesignated DID + resolved name, rename from/to). */
+    detail: { type: "object" },
+    at: { type: "string" },
   },
 };
 
@@ -245,6 +275,7 @@ const identityModels = {
   issuerKeyModel,
   authCodeModel,
   familyModel,
+  familyAuditModel,
 };
 
 export default identityModels;

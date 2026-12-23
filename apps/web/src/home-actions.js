@@ -208,6 +208,12 @@ export function createHomeActions(active, { navigate: _navigate } = {}) {
 
     removeFamilyParent: (familyId, did) => jsonPost(`identity/families/${enc(familyId)}/parents/remove`, { did: String(did ?? "").trim() }),
 
+    // PORCH-310: the administration seam — the family rename write and the
+    // appended designation-history read (the hub refuses anyone but the
+    // family's parents and its administrator).
+    renameFamily: (familyId, name) => jsonPost(`identity/families/${enc(familyId)}/rename`, { name: String(name ?? "").trim() }),
+    loadFamilyAudit: (familyId) => request(identityConnection(), `identity/families/${enc(familyId)}/audit`),
+
     // Cameras (PORCH-139): the bridge's surfaces — the association store's
     // reads, the owner's add/validate and recording controls, the scoped
     // view session (minted engine token + standing feed descriptors), and

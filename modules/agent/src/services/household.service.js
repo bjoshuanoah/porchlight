@@ -85,25 +85,29 @@ export class HouseholdContextService {
 		const lines = [];
 		for (const family of rows) {
 			if (!family || typeof family.name !== "string" || !family.name.trim()) continue;
+			// The administration/parenting seam (PORCH-310): the creator is the
+			// family's administrator of record, a designated parent only by
+			// explicit designation — never by creation.
 			const parentRefs = (family.parentIdentityRefs ?? []).filter((ref) => ref !== did);
 			const memberRefs = (family.memberIdentityRefs ?? []).filter((ref) => ref !== did);
-			const isCreator = (family.parentIdentityRefs ?? []).includes(did);
+			const creatorRef = typeof family.createdBy === "string" && family.createdBy.trim() ? family.createdBy : null;
+			const isCreator = creatorRef === did;
+			const isParent = (family.parentIdentityRefs ?? []).includes(did);
 			const isMember = (family.memberIdentityRefs ?? []).includes(did);
-			if (!isCreator && !isMember) continue;
-			const [creators, members] = [
+			if (!isCreator && !isMember && !isParent) continue;
+			const [parents, members, admin] = [
 				await this.#namesOf(parentRefs),
 				await this.#namesOf(memberRefs),
+				creatorRef && creatorRef !== did && !(family.parentIdentityRefs ?? []).includes(creatorRef)
+					? (await this.#namesOf([creatorRef]))[0] ?? null
+					: null,
 			];
 			const parts = [];
-			if (isCreator) parts.push("you are a family creator — a governing parent of record of this household");
+			if (isParent) parts.push("you are a designated parent of this household");
+			else if (isCreator) parts.push("you administer this household as its creator (you are not a parent of it)");
 			else parts.push("you are a governed member of this household");
-			if (creators.length > 0) {
-				parts.push(
-					isCreator
-						? `its other family creators (parents of record): ${creators.join(", ")}`
-						: `its family creators (the household's parents of record): ${creators.join(", ")}`,
-				);
-			}
+			if (parents.length > 0) parts.push(`its designated parents: ${parents.join(", ")}`);
+			if (admin) parts.push(`its administrator: ${admin}`);
 			if (members.length > 0) parts.push(`its members: ${members.join(", ")}`);
 			lines.push(`${family.name.trim()} household — ${parts.join("; ")}.`);
 		}

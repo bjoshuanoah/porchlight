@@ -87,6 +87,26 @@ export class FamilyController {
     }), "removeParent");
   };
 
+  /** POST /families/:familyId/rename {name} — an administrator's structure right (PORCH-310). */
+  rename = async (req, res) => {
+    return this.#mutate(req, res, (session) => ({
+      actorDid: session.did,
+      familyId: req.params?.familyId,
+      name: req.body?.name,
+    }), "rename");
+  };
+
+  /** GET /families/:familyId/audit — the appended designation history (parents + administrator). */
+  designationAudit = async (req, res) => {
+    const session = await this.requireSession(req, res);
+    if (!session) return;
+    try {
+      res.json(await this.familyService.designationAudit({ actorDid: session.did, familyId: req.params?.familyId }));
+    } catch (error) {
+      res.status(statusByCode(error)).json({ error: error.message, code: error.code ?? "E_INTERNAL" });
+    }
+  };
+
   async #mutate(req, res, args, method) {
     const session = await this.requireSession(req, res);
     if (!session) return;

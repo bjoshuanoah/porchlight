@@ -37,6 +37,9 @@ test("the V1 route table admits no federation surface (perimeter fence audit)", 
     // or belongs to) + the session-bound family writes. Deliberate V1
     // additions — still no federation surface (this audit pins the table).
     "GET /families",
+    // PORCH-310: the appended designation-history read — still no federation
+    // surface (this audit pins the table).
+    "GET /families/:familyId/audit",
     "POST /account/profile",
     // PORCH-211 (pair 9, ac-2): the member timezone controller's write of
     // record — the user-settings timezone field, saved to the member
@@ -54,6 +57,9 @@ test("the V1 route table admits no federation surface (perimeter fence audit)", 
     "POST /families/:familyId/members/remove",
     "POST /families/:familyId/parents",
     "POST /families/:familyId/parents/remove",
+    // PORCH-310: the administration seam's rename write — still no
+    // federation surface (this audit pins the table).
+    "POST /families/:familyId/rename",
     "POST /handle",
     "POST /migration/address-handoff/claim",
     "POST /migration/handoff",

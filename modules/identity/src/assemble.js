@@ -73,7 +73,8 @@ export function assembleIdentityModule(store, options = {}) {
   // home access model consumes their facts through server-wired callbacks.
   const familyService = new FamilyService(
     collection("families"),
-    { identities: collection("identities") },
+    // The family audit family: the append-only designation history (PORCH-310).
+    { identities: collection("identities"), audit: collection("family_audit") },
   );
   // PORCH-070: the member avatar plane — the byte store is wired by the hub
   // runtime to the media pipeline's content-addressed store (same root,

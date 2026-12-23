@@ -119,6 +119,28 @@ const AUDIT_LABELS = {
 };
 const auditLabel = (type) => AUDIT_LABELS[type] ?? String(type || "Event").replace(/[._-]+/g, " ").replace(/^./, (c) => c.toUpperCase());
 
+// PORCH-310: the family organizer's designation-history rows read in family
+// language — the act, the subject by resolved name, never a DID.
+const FAMILY_AUDIT_LABELS = {
+  "family-create": "Family created",
+  "family-designate": "Parent designated",
+  "family-undesignate": "Parent designation removed",
+  "family-rename": "Family renamed",
+};
+const familyAuditLine = (event) => {
+  const label = FAMILY_AUDIT_LABELS[event.action] ?? "Family change";
+  if (event.action === "family-designate" || event.action === "family-undesignate") {
+    return `${label} · ${event.subjectName || "A family member"}`;
+  }
+  if (event.action === "family-rename") {
+    return `${label} · ${event.detail?.from || "—"} → ${event.detail?.to || "—"}`;
+  }
+  if (event.action === "family-create") {
+    return `${label}${event.detail?.name ? ` · ${event.detail.name}` : ""}`;
+  }
+  return label;
+};
+
 const AUDIT_LIMIT = 10;
 const CONFIRMED_HOLD_MS = 2200;
 
@@ -537,12 +559,21 @@ export function NarrowingDialog({ family, memberId, memberLabel, open, profiles,
  * Parents also narrow each member's usable model profiles here — the ONE
  * parental narrowing surface of record (PORCH-150; enforcement is hub-side
  * in the agent module's assignment path). */
-export function FamilyCard({ family, myDid, mutate, agent, names = null, loadCandidates = null }) {
+export function FamilyCard({ family, myDid, mutate, agent, names = null, loadCandidates = null, loadAudit = null }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const parents = family.parentIdentityRefs ?? [];
   const members = (family.memberIdentityRefs ?? []).filter((did) => !parents.includes(did));
   const isParent = parents.includes(myDid);
+  // PORCH-310: administration is distinct from parenting. The creator of
+  // record administers the family — they render as Administrator whenever
+  // they are not also a designated parent, and structure management (parent
+  // designation, rename) is theirs without ever holding membership
+  // governance.
+  const creatorDid = family.createdBy ?? null;
+  const creatorIsParent = creatorDid != null && parents.includes(creatorDid);
+  const isAdmin = creatorDid === myDid;
+  const managesStructure = isParent || isAdmin;
   // The picker entries (PORCH-159): add members, add parents, and the
   // narrowing member choice all ride the ONE shared add-user picker — no
   // surface here ever collects a Porchlight DID.
@@ -552,6 +583,25 @@ export function FamilyCard({ family, myDid, mutate, agent, names = null, loadCan
   // available profile set (the hub's member-facing list), the member's
   // current picks, and the write's inline refusal.
   const narrowingWired = typeof agent?.setNarrowing === "function" && typeof agent?.loadNarrowing === "function";
+
+  // The family's appended designation history (PORCH-310): the family's
+  // parents and its administrator read the audit rows; every row renders
+  // the acting role and resolved names, never a DID.
+  const [audit, setAudit] = useState({ events: [], error: "", loading: false });
+  useEffect(() => {
+    if (!managesStructure || typeof loadAudit !== "function") return;
+    let alive = true;
+    setAudit((row) => ({ ...row, loading: true }));
+    loadAudit(family._id)
+      .then((result) => {
+        if (alive) setAudit({ events: Array.isArray(result?.events) ? result.events : [], error: "", loading: false });
+      })
+      .catch((failure) => {
+        if (alive) setAudit({ events: [], error: failure?.message || "The family history would not load. Please try again.", loading: false });
+      });
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps — one load per family card mount
+  }, [family._id, managesStructure]);
   const [narrowFor, setNarrowFor] = useState(null);
   const [narrowPicks, setNarrowPicks] = useState([]);
   const [narrowProfiles, setNarrowProfiles] = useState(null);
@@ -600,6 +650,25 @@ export function FamilyCard({ family, myDid, mutate, agent, names = null, loadCan
       .finally(() => setBusy(false));
   };
 
+  // The rename write (PORCH-310): an administration right — the family's
+  // designated parents and its administrator; the hub refuses everyone else.
+  const [renameOpen, setRenameOpen] = useState(false);
+  const [renameValue, setRenameValue] = useState("");
+  const saveRename = async () => {
+    const name = renameValue.trim();
+    if (!name || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await mutate("rename", family._id, name);
+      setRenameOpen(false);
+    } catch (failure) {
+      setError(failure?.message || "That did not work. Please try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   // One picker confirm can add several identities; each write rides the
   // family service's own path, and a refusal stops the loop with its
   // verbatim copy inline.
@@ -629,7 +698,14 @@ export function FamilyCard({ family, myDid, mutate, agent, names = null, loadCan
       variant="outlined"
       label={`${role} · ${labelOf(did)}`}
       sx={{ height: 24, fontSize: 12, maxWidth: 280 }}
-      onDelete={isParent ? () => run(role === "parent" ? "removeParent" : "removeMember", did) : undefined}
+      onDelete={
+        role === "parent"
+          // Parent designation is editable structure: the family's
+          // administrator or a designated parent corrects it (PORCH-310).
+          ? managesStructure ? () => run("removeParent", did) : undefined
+          // Member removal is governance: designated parents only.
+          : isParent ? () => run("removeMember", did) : undefined
+      }
     />
   );
 
@@ -666,14 +742,23 @@ export function FamilyCard({ family, myDid, mutate, agent, names = null, loadCan
       <Stack direction="row" spacing={0.75} sx={{ mt: 1, flexWrap: "wrap", rowGap: 0.75 }}>
         {parents.map((did) => chip(did, "parent"))}
         {members.map((did) => chip(did, "member"))}
+        {/* PORCH-310: a creator who is not a designated parent renders as
+            Administrator — never a parent chip. The administrator is the
+            fact of record and carries no removal affordance. */}
+        {creatorDid && !creatorIsParent && chip(creatorDid, "administrator")}
         {(parents.length + members.length) === 0 && (
-          <Typography variant="body2" sx={{ color: "text.muted" }}>No members yet — the creator is always the first parent.</Typography>
+          <Typography variant="body2" sx={{ color: "text.muted" }}>
+            No parents designated yet — the family's administrator can designate its parents, and designated parents add its members.
+          </Typography>
         )}
       </Stack>
-      {isParent && (
+      {managesStructure && (
         <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} sx={{ mt: 1.5 }} alignItems={{ sm: "center" }}>
-          <Button size="small" variant="outlined" disabled={busy || typeof loadCandidates !== "function"} onClick={() => setPickerFor("members")}>Add members</Button>
+          {isParent && (
+            <Button size="small" variant="outlined" disabled={busy || typeof loadCandidates !== "function"} onClick={() => setPickerFor("members")}>Add members</Button>
+          )}
           <Button size="small" disabled={busy || typeof loadCandidates !== "function"} onClick={() => setPickerFor("parents")}>Add parents</Button>
+          <Button size="small" disabled={busy} onClick={() => { setRenameValue(family.name ?? ""); setRenameOpen(true); }}>Rename</Button>
         </Stack>
       )}
       {isParent && narrowingWired && members.length > 0 && (
@@ -683,6 +768,24 @@ export function FamilyCard({ family, myDid, mutate, agent, names = null, loadCan
             Narrow a member's profiles…
           </Button>
         </Stack>
+      )}
+      {/* The family's appended designation history (PORCH-310): parents and
+          the administrator only — the hub refuses every other reader. */}
+      {managesStructure && (
+        <Box sx={{ mt: 2 }}>
+          <Typography variant="body2" sx={{ color: "text.secondary", fontWeight: 600 }}>Designation history</Typography>
+          {audit.error && <Typography variant="body2" sx={{ color: "text.muted", mt: 0.5 }}>{audit.error}</Typography>}
+          {!audit.error && audit.events.length === 0 && (
+            <Typography variant="body2" sx={{ color: "text.muted", mt: 0.5 }}>
+              {audit.loading ? "Loading the family's history…" : "No family changes recorded yet."}
+            </Typography>
+          )}
+          {audit.events.map((event) => (
+            <Typography key={event._id} variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
+              {familyAuditLine(event)} — {event.actorRole === "administrator" ? "Administrator" : "Designated parent"} {event.actorName || "A family member"}, {relativeTime(event.at)}
+            </Typography>
+          ))}
+        </Box>
       )}
       {Boolean(error) && <Alert severity="warning" sx={{ mt: 1.5 }}>{error}</Alert>}
       {narrowingWired && (
@@ -701,7 +804,25 @@ export function FamilyCard({ family, myDid, mutate, agent, names = null, loadCan
           onClear={() => void saveNarrowing([])}
         />
       )}
-      {isParent && typeof loadCandidates === "function" && (
+      <Dialog open={renameOpen} onClose={() => { if (!busy) setRenameOpen(false); }} fullWidth maxWidth="xs">
+        <DialogTitle>Rename this family</DialogTitle>
+        <DialogContent>
+          <TextField
+            autoFocus
+            margin="dense"
+            label="Family name"
+            fullWidth
+            value={renameValue}
+            onChange={(event) => setRenameValue(event.target.value)}
+            onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void saveRename(); } }}
+          />
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setRenameOpen(false)}>Cancel</Button>
+          <Button variant="contained" disabled={busy || !renameValue.trim()} onClick={() => void saveRename()}>Save name</Button>
+        </DialogActions>
+      </Dialog>
+      {managesStructure && typeof loadCandidates === "function" && (
         <AddUserPicker
           open={pickerFor === "members" || pickerFor === "parents" || pickerFor === "narrowing"}
           onClose={() => setPickerFor(null)}
@@ -3049,15 +3170,17 @@ export function FamiliesOrganizer({ data, actions, navigate = null }) {
   }, []);
 
   // One organizer mutation, then the family rows reload — they are the
-  // organizer's own state of record.
-  const mutateFamily = async (kind, familyId, did) => {
+  // organizer's own state of record. `rename` carries the new name in place
+  // of a DID.
+  const mutateFamily = async (kind, familyId, value) => {
     const route = {
       addMember: (id, target) => actions.addFamilyMember(id, target),
       removeMember: (id, target) => actions.removeFamilyMember(id, target),
       addParent: (id, target) => actions.addFamilyParent(id, target),
       removeParent: (id, target) => actions.removeFamilyParent(id, target),
+      rename: (id, name) => actions.renameFamily(id, name),
     }[kind];
-    const result = await route(familyId, did);
+    const result = await route(familyId, value);
     await loadFamilies();
     return result;
   };
@@ -3073,11 +3196,12 @@ export function FamiliesOrganizer({ data, actions, navigate = null }) {
     setBusy(true);
     setError("");
     try {
-      // You are the first parent of record; the picker adds everyone else.
-      const self = myDid && !parents.some((row) => row.did === myDid) ? [myDid] : [];
+      // PORCH-310: creation carries no implicit parent — the designated
+      // parents are exactly the picker's selections, self-designation
+      // included when you choose it.
       await actions.createFamily({
         name: name.trim(),
-        parentIdentityRefs: [...self, ...parents.map((row) => row.did)],
+        parentIdentityRefs: parents.map((row) => row.did),
         memberIdentityRefs: members.map((row) => row.did),
       });
       setCreateOpen(false);
@@ -3114,6 +3238,7 @@ export function FamiliesOrganizer({ data, actions, navigate = null }) {
         mutate={mutateFamily}
         names={names}
         loadCandidates={loadCandidates}
+        loadAudit={typeof actions.loadFamilyAudit === "function" ? actions.loadFamilyAudit : null}
         agent={{
           loadMySelectableProfiles: actions.loadMySelectableProfiles,
           loadNarrowing: actions.loadNarrowing,
@@ -3140,7 +3265,7 @@ export function FamiliesOrganizer({ data, actions, navigate = null }) {
           <Button size="small" variant="outlined" onClick={() => setPickerKind("members")}>Add members…</Button>
         </Stack>
         <Typography variant="body2" sx={{ color: "text.muted", mt: 1.5 }}>
-          You are the first parent of record — the picker adds anyone else by name.
+          Creation never designs a parent for you — designate this family's parents explicitly (you may name yourself), and their authority begins only at designation. You administer the family either way.
         </Typography>
         {Boolean(error) && <Alert severity="warning" sx={{ mt: 1.5 }}>{error}</Alert>}
       </DialogContent>
@@ -3159,7 +3284,10 @@ export function FamiliesOrganizer({ data, actions, navigate = null }) {
       loadCandidates={loadCandidates}
       filter={(rows) => {
         const taken = pickerKind === "parents" ? parents.map((row) => row.did) : members.map((row) => row.did);
-        return rows.filter((row) => !taken.includes(row.did) && row.did !== myDid);
+        // Porchlight law (PORCH-310): self-designation is a real write —
+        // yourself is offerable as a parent, never as a governed member.
+        const selfAllowed = pickerKind === "parents";
+        return rows.filter((row) => !taken.includes(row.did) && (row.did !== myDid || selfAllowed));
       }}
       onClose={() => setPickerKind(null)}
       onConfirm={(rows) => {
