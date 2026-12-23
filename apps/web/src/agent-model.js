@@ -7,14 +7,23 @@
 // exactly as the routes carry them, and name the member-facing states the
 // hub already resolved — the never-silent law rendered, not enforced.
 
-/** The engine's three compute classes (PORCH-I-009 TS 1 family). */
-export const PROVIDER_CLASSES = ["native-mlx", "openai-spec", "local-server"];
+/** The engine's compute classes of record (PORCH-I-009 TS 1 family; PORCH-305
+ * adds the owner-connected Big-3 provider, OAuth). */
+export const PROVIDER_CLASSES = ["native-mlx", "openai-spec", "local-server", "connected-oauth"];
+
+/** The classes an admin-hand-added endpoint record can carry — the
+ * connected-oauth endpoint rows land ONLY through the owner's connect flow
+ * (PORCH-305's connected section), never through the manual add form, so the
+ * add/edit forms enumerate these three: a profile's primary class and every
+ * backup entry stay typed from PROVIDER_CLASSES. */
+export const ENDPOINT_CLASSES = ["native-mlx", "openai-spec", "local-server"];
 
 export function providerClassLabel(providerClass) {
   const labels = {
     "native-mlx": "Native on-device (MLX)",
     "openai-spec": "OpenAI-spec endpoint",
     "local-server": "Ollama-class server (local or Ollama Cloud)",
+    "connected-oauth": "Connected provider (OAuth)",
   };
   return labels[providerClass] ?? String(providerClass ?? "Unknown class");
 }
@@ -70,10 +79,11 @@ export function learnedCapabilities(candidate, modelId) {
  * from the discovered list, endpoint REFERENCE from the confirmed endpoint
  * (never the address), the availability default, the declaration
  * provenance — "discovered" when the define flow pre-filled from the probe's
- * learning, "hand" otherwise (never guessed) — and PORCH-281's ordered
- * fallback set (profile references, never a typed model id or an endpoint
- * reference). */
-export function candidatePayload({ name, candidate, modelId, memberSelectable = true, endpointRef, visionInput = false, capabilitySource = "hand", fallbackProfileRefs = [] }) {
+ * learning, "hand" otherwise (never guessed) — and PORCH-305's ordered
+ * backup ENTRIES (provider/model/endpoint choices typed like the primary,
+ * never profile references — those retired through the conversion review,
+ * never resubmitted). */
+export function candidatePayload({ name, candidate, modelId, memberSelectable = true, endpointRef, visionInput = false, capabilitySource = "hand", fallbackEntries = [] }) {
   return {
     name,
     providerClass: candidate?.providerClass ?? "",
@@ -82,7 +92,7 @@ export function candidatePayload({ name, candidate, modelId, memberSelectable = 
     memberSelectable,
     visionInput: Boolean(visionInput),
     capabilitySource: capabilitySource === "discovered" ? "discovered" : "hand",
-    fallbackProfileRefs: fallbackSetPayload(fallbackProfileRefs),
+    fallbackEntries: fallbackEntriesPayload(fallbackEntries),
   };
 }
 
@@ -214,55 +224,68 @@ export function narrowingPayload(profiles, picks) {
   return (Array.isArray(profiles) ? profiles : []).map((p) => String(p?.profileId)).filter((id) => allowed.has(id) && picked.has(id));
 }
 
-/* ---- PORCH-281: the ordered fallback set (backup models) ----------------- */
+/* ---- PORCH-281 → PORCH-305: the ordered backup ENTRIES ------------------- */
 
 /**
- * The fallback-set control's candidate list: the admin profile list of
- * record minus the profile the set belongs to (a set never names its own
- * profile — self excluded; a define flow without a stored profile id
- * excludes nothing). Presentation only: the hub validates every write.
+ * The control's fresh-row default of record: an Ollama-class entry with an
+ * empty model and no endpoint chosen yet (the class is one of the
+ * endpoint-resolving ones, so the endpoint select sits empty until picked;
+ * a native-mlx row carries none at all).
  */
-export function fallbackCandidates(profiles, selfId = null) {
-  return (Array.isArray(profiles) ? profiles : [])
-    .filter((profile) => Boolean(profile?._id) && profile._id !== selfId);
+export function newFallbackEntry() {
+  return { providerClass: "local-server", modelId: "", endpointRef: "" };
+}
+
+/**
+ * Entry presence law (PORCH-305): a control row is ready to submit when it
+ * names a class of record and a model, and — for every class except
+ * native-mlx — an endpoint record it resolves against. PRESENCE ONLY: every
+ * deeper law (the endpoint record's existence, duplicates, reachability,
+ * posture) is the hub's own and its refusal renders verbatim — this model
+ * never re-enforces it.
+ */
+export function fallbackEntryReady(entry) {
+  const providerClass = String(entry?.providerClass ?? "");
+  if (!PROVIDER_CLASSES.includes(providerClass)) return false;
+  if (String(entry?.modelId ?? "").trim().length === 0) return false;
+  if (providerClass === "native-mlx") return true;
+  return String(entry?.endpointRef ?? "").trim().length > 0;
 }
 
 /**
  * The payload helper: the ordered control rows shape exactly as the wire
- * carries them — an ordered array of InferenceProfile references (ids).
- * Never a typed model id, never an endpoint reference: each entry resolves
- * its own provider/endpoint hub-side. Rows ride strings as-is; profile
- * objects reduce to their id; blank entries fall out (wire shaping, never
- * validation — duplicates and cycles refuse hub-side).
+ * carries them — an ordered array of {providerClass, modelId, endpointRef}
+ * entries typed like the primary. Backups no longer point at other profiles
+ * (PORCH-305): a stored profile-reference shape rides the conversion review,
+ * never this editor. An empty endpointRef and a missing one both ride null —
+ * the native entries' shape of record. Shaping only: the hub validates every
+ * entry and its refusal renders verbatim.
  */
-export function fallbackSetPayload(rows) {
+export function fallbackEntriesPayload(rows) {
   return (Array.isArray(rows) ? rows : [])
-    .map((row) => (typeof row === "string" ? row : String(row?._id ?? row?.profileId ?? "")))
+    .map((row) => {
+      if (!row || typeof row !== "object" || Array.isArray(row)) return null;
+      const endpointRef = row.endpointRef == null || String(row.endpointRef) === "" ? null : String(row.endpointRef);
+      return { providerClass: String(row.providerClass ?? ""), modelId: String(row.modelId ?? "").trim(), endpointRef };
+    })
     .filter(Boolean);
 }
 
 /**
- * One reorder on the ordered rows: the ref moves one place in the given
- * direction, boundaries hold. Pure control mechanics — never validation.
+ * One reorder on the ordered entries: the row at the given index moves one
+ * place in the given direction, boundaries hold. Pure control mechanics —
+ * never validation.
  */
-export function moveFallbackRow(rows, ref, delta) {
-  const list = Array.isArray(rows) ? rows : [];
-  const index = list.indexOf(ref);
-  const target = index + delta;
-  if (index === -1 || target < 0 || target >= list.length) return list;
-  const next = [...list];
-  next.splice(index, 1);
-  next.splice(target, 0, ref);
-  return next;
-}
-
-/**
- * The ordered row's honest label: name · model · provider class. Privacy
- * law: names/ids/classes only — never an endpoint, never a host, never a
- * token (each entry's provider resolves hub-side).
- */
-export function fallbackRowLabel(profile) {
-  return `${profile?.name ?? "Unknown backup"} · ${String(profile?.modelId ?? "")} · ${providerClassLabel(profile?.providerClass)}`;
+export function moveFallbackRow(rows, index, delta) {
+  if (!Array.isArray(rows)) return [];
+  const list = [...rows];
+  const from = Number(index);
+  if (!Number.isInteger(from) || from < 0 || from >= list.length) return list;
+  const to = from + delta;
+  if (to < 0 || to >= list.length) return list;
+  const [row] = list.splice(from, 1);
+  list.splice(to, 0, row);
+  return list;
 }
 
 /* ---- PORCH-164: LLM Settings endpoint management ------------------------- */
@@ -276,7 +299,7 @@ export function fallbackRowLabel(profile) {
  */
 export function endpointFormReady(draft) {
   const providerClass = String(draft?.providerClass ?? "");
-  if (!PROVIDER_CLASSES.includes(providerClass)) return false;
+  if (!ENDPOINT_CLASSES.includes(providerClass)) return false;
   if (providerClass === "native-mlx") return true;
   return String(draft?.serviceAddress ?? "").trim().length > 0;
 }

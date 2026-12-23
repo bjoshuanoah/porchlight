@@ -42,7 +42,22 @@ export function createAgentRouter({ governance, member, torch = null }) {
   router.put("/profiles/:profileId/availability", governance.setAvailability);
   router.put("/profiles/:profileId/vision-input", governance.setVisionInput);
   router.put("/profiles/:profileId/fallback-set", governance.updateFallbackSet);
+  // PORCH-305: the stored profile-reference backup sets convert to concrete
+  // provider/model/endpoint entries ONLY through the admin-reviewed table:
+  // the read shows the proposed conversion per ref; the write lands ONLY
+  // the reviewed rows (each audited per profile).
+  router.get("/profiles/fallback-conversions", governance.fallbackConversionPreview);
+  router.put("/profiles/fallback-conversions", governance.applyFallbackConversions);
   router.delete("/profiles/:profileId", governance.deleteProfile);
+
+  // PORCH-305: the Big-3 connected providers — the honest connection list,
+  // the connect write ({authorizeUrl} back; the loopback listener completes
+  // the exchange; xai lands its flagged row and ships no flow), and the
+  // guarded removal (refuses while profiles reference the endpoint, fail
+  // closed). The admin gate rides the services.
+  router.get("/connected-providers", governance.connectedProviderList);
+  router.post("/connected-providers/:provider/connect", governance.connectedProviderConnect);
+  router.delete("/connected-providers/:provider", governance.connectedProviderRemove);
 
   // Assignments: type defaults, member-specific overrides, revocation, and
   // the explicit unassigned state for a queried type.

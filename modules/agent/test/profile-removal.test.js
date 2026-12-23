@@ -273,45 +273,23 @@ test("ac-1/ac-3: the REST vertical serves the guarded delete — referenced refu
   }
 });
 
-// PORCH-281: the fallback-set reference class rides the same removal
-// guardrail — a profile named in any OTHER profile's ordered fallback set
-// (fallbackProfileRefs) refuses deletion with a plain-language label, the
-// refusal is audited, and never a cascade: the referencing profile's set is
-// untouched (the admin clears the entry through the fallback-set write).
-test("PORCH-281: a profile named in another profile's fallback set refuses deletion naming the fallback set — the referencing profile is never edited (never a cascade)", async () => {
+// PORCH-305: the PORCH-281 fallback-set reference class retires with the
+// profile-reference shape — backup entries carry no profile identity, so no
+// other profile can reference this one through its backup set. The
+// guardrail retains assignments and parental narrowing sets exactly as
+// before (see those tests above). The honest carry-case: a profile whose
+// only reference is a stored legacy profile-reference set (unconverted
+// data) deletes clean — the conversion review is where that row is
+// resolved, not a removal refusal.
+test("PORCH-305: a stored legacy profile-reference set no longer blocks removal — the reference class retired to the conversion review", async () => {
   const hub = makeRemovalHub();
   const backup = await defineProfile(hub, "Backup GLM");
   const primary = await defineProfile(hub, "Primary GLM");
-  const saved = await hub.mod.profileService.updateFallbackSet({
-    actorDid: "did:porch:admin",
-    isAdmin: true,
-    profileId: primary._id,
-    fallbackProfileRefs: [backup._id],
-  });
-  assert.deepEqual(saved.fallbackProfileRefs, [backup._id]);
+  // Stored legacy data (the pre-rework shape), unconverted.
+  await hub.mod.profileService.profiles.updateOne({ _id: primary._id }, { $set: { fallbackProfileRefs: [backup._id] } });
+  const preview = await hub.mod.profileService.fallbackConversionPreview({ actorDid: "did:porch:admin", isAdmin: true });
+  assert.equal(preview.pending, true, "the legacy set surfaces in the conversion review of record");
 
-  const refusal = await assertDenied(
-    await hub.mod.profileService.deleteProfile({ actorDid: "did:porch:admin", isAdmin: true, profileId: backup._id }).catch((e) => e),
-    "E_PROFILE_DELETE_REFERENCED",
-    /the fallback set of “Primary GLM”/,
-  );
-  assert.match(refusal.message, /these assignments, family settings, or fallback sets still use it/);
-  assert.ok(!refusal.message.includes("did:porch"), "no DID renders anywhere in the refusal");
-
-  // The refusal is audited with the fallback-set reference named.
-  const trail = await hub.mod.auditService.list({ limit: 20 });
-  const refused = trail.rows.find((row) => row.type === "profile-deleted" && row.outcome === "denied");
-  assert.ok(refused, "the refusal is an audit row");
-  assert.equal(refused.detail.profileId, backup._id);
-  assert.deepEqual(refused.detail.referenceLabels, ["the fallback set of “Primary GLM”"]);
-  assert.deepEqual(refused.detail.referencedBy, [primary._id]);
-
-  // Never a cascade: the referencing profile's set is untouched and the
-  // removal succeeds once the admin clears the fallback entry themselves.
-  assert.deepEqual((await hub.mod.profileService.get(primary._id)).fallbackProfileRefs, [backup._id]);
-  await hub.mod.profileService.updateFallbackSet({
-    actorDid: "did:porch:admin", isAdmin: true, profileId: primary._id, fallbackProfileRefs: [],
-  });
   const clean = await hub.mod.profileService.deleteProfile({ actorDid: "did:porch:admin", isAdmin: true, profileId: backup._id });
-  assert.deepEqual(clean, { deleted: true, profileId: backup._id, name: "Backup GLM" });
+  assert.deepEqual(clean, { deleted: true, profileId: backup._id, name: "Backup GLM" }, "the retired reference class never blocks removal");
 });

@@ -119,15 +119,19 @@ export class ResolutionService {
   }
 
   /**
-   * The fallback walk's per-entry enforcement (PORCH-281): the acting
-   * member's parental narrowing is the ONLY gate — a narrowing that
-   * excludes the entry skips it; memberSelectable (availability) NEVER
-   * gates an admin-configured fallback fire.
+   * The fallback walk's per-entry enforcement (PORCH-305): admin-configured
+   * backup entries carry no profile identity — they are provider/model/
+   * endpoint choices typed like the primary, never profile references —
+   * so no member-selection gate can ride a hop. The seam stays as the ONE
+   * per-entry verdict path the walk consults (walk law: enforcement
+   * composition carries from the previous shape unchanged in behavior);
+   * parental narrowing composes at assignment resolution, governing what
+   * the member's profile (and its declared backup walk) serves at all.
    */
-  async evaluateFallbackEntry({ memberId, profile }) {
-    const narrowing = await this.permissive.findOne({ memberId });
-    if (narrowing && profile.memberSelectable && !narrowing.permittedProfileRefs.includes(profile._id)) {
-      return { permitted: false, reason: "This member's family settings do not include this model profile — the fallback walk skips it." };
+  async evaluateFallbackEntry({ memberId, entry } = {}) {
+    void entry;
+    if (typeof memberId !== "string" || memberId.length === 0) {
+      throw new TypeError("ResolutionService.evaluateFallbackEntry: memberId required");
     }
     return { permitted: true };
   }

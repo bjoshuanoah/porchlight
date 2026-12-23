@@ -60,7 +60,7 @@ test("public surface exposes the runtime of record", () => {
 	assert.equal(typeof MemberStore, "function");
 	assert.equal(typeof createMemberStores, "function");
 	assert.equal(typeof AgentIsolationError, "function");
-	assert.deepEqual(PROVIDER_CLASSES, ["native-mlx", "openai-spec", "local-server"]);
+	assert.deepEqual(PROVIDER_CLASSES, ["native-mlx", "openai-spec", "local-server", "connected-oauth"]);
 });
 
 test("boundary sweep: the library imports nothing hub-specific", () => {
@@ -109,7 +109,7 @@ test("runtime consumes exactly the injected seams — no parallel inference path
 	assert.throws(() => new AgentRuntime({}), /inference must be an InferenceProvider/);
 	assert.throws(
 		() => new AgentRuntime({ inference: { name: "x", providerClass: "secret-cloud", complete: async () => ({}) } }),
-		/providerClass must be one of native-mlx, openai-spec, local-server/,
+		/providerClass must be one of native-mlx, openai-spec, local-server, connected-oauth/,
 	);
 	assert.throws(
 		() => new AgentRuntime({ inference: { name: "x", providerClass: "openai-spec" } }),

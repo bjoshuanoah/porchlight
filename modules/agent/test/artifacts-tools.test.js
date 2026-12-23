@@ -326,7 +326,12 @@ test("ac-3 external absence: an external image URL never fetches — the pin hol
 });
 
 test("ac-3 source pins: no external image-API path, key field, or spend surface exists anywhere", () => {
-	const banned = /openai\.com|dall-?e|midjourney|stability\.ai|replicate\.com|image_?api_?key|imageKey|spendLimit|spend_limit/i;
+	// The V1 ban names external IMAGE-API material. PORCH-305's Big-3
+	// connected providers are CHAT inference providers (the OAuth issuer
+	// auth.openai.com and the Codex chat backend ride this task's own spec),
+	// so the pin bans the public image API base, never the chat OAuth
+	// issuer of record.
+	const banned = /api\.openai\.com|dall-?e|midjourney|stability\.ai|replicate\.com|image_?api_?key|imageKey|spendLimit|spend_limit/i;
 	const roots = [
 		join(HERE, "..", "src"),
 		join(HERE, "..", "..", "..", "packages", "agent-runtime", "src"),

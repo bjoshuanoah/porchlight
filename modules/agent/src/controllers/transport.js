@@ -103,6 +103,13 @@ const STATUS_BY_CODE = {
   // the 503 named state.
   E_GRANT_BODY: 400,
   E_GRANT_UNCONFIGURED: 503,
+  // PORCH-305, the December 2026 rework of record, Brian: the Big-3
+  // connected-provider vocabulary — a live duplicate connect is a 409 (one
+  // connection per provider), a missing connection is a 404, and the
+  // guarded removal refusal names its references (a 409, never 500).
+  E_CONNECTED_PROVIDER_EXISTS: 409,
+  E_CONNECTED_PROVIDER_NOT_FOUND: 404,
+  E_CONNECTED_PROVIDER_REFERENCED: 409,
 };
 
 export function memberError(res, error) {

@@ -73,8 +73,10 @@ async function setupHub({ providers, withAgent = true, fallback = false } = {}) 
   const { mod } = hub;
   const profile = await mod.profileService.define({ actorDid: ADMIN, isAdmin: true, name: "Family GLM", providerClass: "local-server", modelId: "glm-5.3", endpointRef: "endpoint_secret_ref" });
   if (fallback) {
-    const fallbackProfile = await mod.profileService.define({ actorDid: ADMIN, isAdmin: true, name: "Native Gemma", providerClass: "native-mlx", modelId: "gemma4:mlx" });
-    await mod.profileService.profiles.updateOne({ _id: profile._id }, { $set: { fallbackProfileRefs: [fallbackProfile._id] } });
+    await mod.profileService.updateFallbackSet({
+      actorDid: ADMIN, isAdmin: true, profileId: profile._id,
+      fallbackEntries: [{ providerClass: "native-mlx", modelId: "gemma4:mlx", endpointRef: null }],
+    });
   }
   await mod.assignmentService.assign({ actorDid: ADMIN, isAdmin: true, target: { agentType: "household-member" }, profileId: profile._id });
   if (withAgent) {
@@ -302,7 +304,7 @@ test("ac-3: the member-visible sweep covers surface, send responses, and every e
   assertMemberVisible(result, surface, events);
 });
 
-test("ac-3: a fallback ride names the fallback profile's NAME in the model view — never a silent switch", async () => {
+test("ac-3: a fallback ride names the backup entry's model and class in the model view — never a silent switch", async () => {
   const hub = makeAgentHub({
     admins: [ADMIN],
     memberBackend: new MapBackend(),
@@ -318,9 +320,12 @@ test("ac-3: a fallback ride names the fallback profile's NAME in the model view 
   });
   const { mod } = hub;
   const primary = await mod.profileService.define({ actorDid: ADMIN, isAdmin: true, name: "Family GLM", providerClass: "local-server", modelId: "glm-5.3", endpointRef: "endpoint_secret_ref" });
-  const fallbackProfile = await mod.profileService.define({ actorDid: ADMIN, isAdmin: true, name: "Native Gemma", providerClass: "native-mlx", modelId: "gemma4:mlx" });
+  // The admin-configured backup walk: typed entries, not profile references.
+  await mod.profileService.updateFallbackSet({
+    actorDid: ADMIN, isAdmin: true, profileId: primary._id,
+    fallbackEntries: [{ providerClass: "native-mlx", modelId: "gemma4:mlx", endpointRef: null }],
+  });
   await mod.assignmentService.assign({ actorDid: ADMIN, isAdmin: true, target: { agentType: "household-member" }, profileId: primary._id });
-  await mod.profileService.profiles.updateOne({ _id: primary._id }, { $set: { fallbackProfileRefs: [fallbackProfile._id] } });
   await mod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
 
   const surface = await mod.conversationService.surface(MEMBER);
@@ -335,7 +340,7 @@ test("ac-3: a fallback ride names the fallback profile's NAME in the model view 
   const after = await mod.conversationService.surface(MEMBER);
   assert.equal(after.model.state, "degraded");
   assert.match(after.model.reason, /Running the explicitly configured fallback/);
-  assert.equal(after.model.model.name, "Native Gemma", "the fallback ride renders the fallback profile's name — never silent");
+  assert.equal(after.model.model.name, "gemma4:mlx (native-mlx)", "the fallback ride renders the serving entry's model + class — never silent, never a host");
   assert.equal(after.model.model.providerClass, "native-mlx");
 });
 

@@ -171,8 +171,9 @@ export const agentModels = {
       _id: { type: "string" },
       /** Profile definitions: name. */
       name: { type: "string" },
-      /** One of the engine's compute classes per PORCH-I-009 TS 1. */
-      providerClass: { type: "string", enum: ["native-mlx", "openai-spec", "local-server"] },
+      /** One of the engine's compute classes per PORCH-I-009 TS 1, extended
+       * with PORCH-305's connected OAuth class (the Big-3 providers). */
+      providerClass: { type: "string", enum: ["native-mlx", "openai-spec", "local-server", "connected-oauth"] },
       /**
        * Endpoint refs for openai-spec/local-server classes; native classes
        * use the platform's own runtime (null). A REFERENCE into the server's
@@ -192,20 +193,39 @@ export const agentModels = {
       memberSelectable: { type: "boolean" },
       /**
        * safetyFields (build-defined): reserved build-defined safety metadata
-       * rendered with the profile of record. The single-backup fallback
-       * preference no longer rides here — PORCH-281 retires that legacy
-       * machinery; the fallback set of record is the ordered
-       * `fallbackProfileRefs` array below.
+       * rendered with the profile of record. The legacy single-backup and
+       * profile-reference fallback machinery retired: PORCH-305 (the
+       * December 2026 rework, Brian) carries the backup set below.
        */
       safetyFields: { type: "object" },
-      /** PORCH-281: the ordered fallback set of record — up/down ordered array of
-       * InferenceProfile _id references (each entry its own profile record
-       * resolving its own provider/endpoint; entries may mix provider classes).
-       * Write-validated: candidates exist on the hub, no self-reference, no
-       * cross-profile cycle, no duplicate entry. The primary degrades → the set
-       * walks in order (per-entry enforcement, per-hop provenance, never
-       * silent). Empty set = the shipped never-silent degraded state unchanged. */
-      fallbackProfileRefs: { type: "array", items: { type: "string" } },
+      /** PORCH-305 (the December 2026 rework of record, Brian): the ordered
+       * fallback set — an ordered list of provider/model/endpoint entries
+       * TYPED LIKE THE PRIMARY (the canonical example of record: premium =
+       * primary openai/sol6.2, backups [ollama/glm5.4, ollama-local/qwen4]).
+       * Each entry is {providerClass, modelId, endpointRef} — it never
+       * references another profile (profile-to-profile backup chains retire;
+       * a submitted profile reference refuses at write in plain language),
+       * rides its own provider class and endpoint selection from the endpoint
+       * store of record, and is independently resolvable against endpoint
+       * records. No cycle, self-reference, or visited-set machinery exists
+       * because nothing references anything. The primary degrades → the
+       * entries walk in order (first responder serves, per-hop provenance,
+       * never silent). Empty set = the shipped never-silent degraded state
+       * unchanged. */
+      fallbackEntries: {
+        type: "array",
+        items: {
+          type: "object",
+          required: ["providerClass", "modelId"],
+          properties: {
+            providerClass: { type: "string", enum: ["native-mlx", "openai-spec", "local-server", "connected-oauth"] },
+            /** Which model answers at this hop. */
+            modelId: { type: "string" },
+            /** The endpoint record this hop resolves against (null for native-mlx). */
+            endpointRef: { type: ["string", "null"] },
+          },
+        },
+      },
       /**
        * visionInput (PORCH-209): whether this profile's resolved model
        * accepts image input. Default false (an undeclared capability is
@@ -304,7 +324,7 @@ export const agentModels = {
       profileRef: { type: "string" },
       profileName: { type: "string" },
       providerName: { type: "string" },
-      providerClass: { type: "string", enum: ["native-mlx", "openai-spec", "local-server"] },
+      providerClass: { type: "string", enum: ["native-mlx", "openai-spec", "local-server", "connected-oauth"] },
       modelId: { type: ["string", "null"] },
       at: { type: "string" },
       /**
@@ -314,11 +334,11 @@ export const agentModels = {
       degraded: { type: ["object", "null"] },
       /**
        * An EXPLICITLY configured fallback ride only (the primary profile's
-       * declared `fallbackProfileRefs` set, PORCH-281), always rendered as a
-       * fallback — never silent. The context carries {profileId, profileName,
-       * reason, hops}: every hop of the ordered walk (the degraded primary
-       * attempt, each skipped or down entry, the serving entry) lands its own
-       * provenance row beside it.
+       * declared `fallbackEntries` set, PORCH-305's rework of record), always
+       * rendered as a fallback — never silent. The context carries
+       * {profileId, profileName, reason, hops}: every hop of the ordered walk
+       * (the degraded primary attempt, each skipped or down entry, the
+       * serving entry) lands its own provenance row beside it.
        */
       fallback: { type: ["object", "null"] },
     },
@@ -381,9 +401,11 @@ export const agentModels = {
     required: ["_id", "name", "providerClass", "serviceAddress", "source", "disclosedAt"],
     properties: {
       _id: { type: "string" },
-      /** The admin-facing name of record (the LLM Settings row label). */
+      /** The admin-facing name of record (the LLM Settings row label). For
+       * rows whose class is "connected-oauth", the name names the connected
+       * provider's models of record (e.g. "OpenAI (Codex)"). */
       name: { type: "string" },
-      providerClass: { type: "string", enum: ["native-mlx", "openai-spec", "local-server"] },
+      providerClass: { type: "string", enum: ["native-mlx", "openai-spec", "local-server", "connected-oauth"] },
       /** The hub's call address; native classes carry none. Admin-only rendering. */
       serviceAddress: { type: ["string", "null"] },
       /** The service's own identity where discovery supplied one. */
@@ -416,6 +438,63 @@ export const agentModels = {
       },
       disclosedAt: { type: "string" },
       disclosedBy: { type: ["string", "null"] },
+    },
+  },
+
+  /**
+   * ConnectedProvider — PORCH-305 (the December 2026 rework, Brian): the
+   * owner-authenticated Big-3 connection of record. One row per provider
+   * ("openai" Codex local-systems OAuth class, "anthropic", "xai"); the
+   * OAuth tokens ride the hub's secrets handling as REFERENCE fields only
+   * (never token text on this record, never rendered anywhere), and the
+   * connection is owner-owned, hub-scoped, revocable. The row's endpoint
+   * record (endpointRef) carries the models the OAuth entitlements serve —
+   * the discovery-led candidate flows read it beside the other classes.
+   */
+  connectedProvider: {
+    type: "object",
+    required: ["_id", "provider", "state", "createdAt", "createdBy"],
+    properties: {
+      _id: { type: "string" },
+      /** The Big-3 provider of record for this connection. */
+      provider: { type: "string", enum: ["openai", "anthropic", "xai"] },
+      /** connected | revoked | flagged — "flagged" names an OAuth contract
+       * term the published docs cannot verify (PORCH-305 ac-4: anything
+       * unverifiable flags for Brian's ruling, never ships on assumption). */
+      state: { type: "string", enum: ["connected", "revoked", "flagged"] },
+      /** Why a connection sits in the flagged/revoked state — the hub's
+       * verbatim reason, never silent. */
+      reason: { type: ["string", "null"] },
+      /** The OAuth client id the flow authenticates with (a public client;
+       * never a secret, never bearer material). */
+      clientId: { type: ["string", "null"] },
+      /** Secrets-handling reference to the current access token — never the
+       * token itself. */
+      credentialRef: { type: ["string", "null"] },
+      /** Secrets-handling reference to the refresh token (rotated on each
+       * refresh) — never the token itself. */
+      refreshRef: { type: ["string", "null"] },
+      /** When the stored access token expires (ISO-8601). */
+      expiresAt: { type: ["string", "null"] },
+      /** The endpoint record of record carrying the connection's models and
+       * service address (providerClass "connected-oauth"). */
+      endpointRef: { type: ["string", "null"] },
+      /** The provider contract flags of record (ac-4): each names the
+       * unverified term {term, detail} rendered on the connect surface and
+       * cited on the trail — never silently shipped. */
+      flags: {
+        type: "array",
+        items: {
+          type: "object",
+          required: ["term", "detail"],
+          properties: { term: { type: "string" }, detail: { type: "string" } },
+        },
+      },
+      /** The last successful refresh time (ISO-8601), for the honest state row. */
+      lastRefreshAt: { type: ["string", "null"] },
+      createdAt: { type: "string" },
+      createdBy: { type: "string" },
+      updatedAt: { type: ["string", "null"] },
     },
   },
 

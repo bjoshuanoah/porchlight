@@ -9,7 +9,7 @@
 // PORCH-148's one assignment path.
 
 import { markUnreachable, request } from "./api.js";
-import { fallbackSetPayload } from "./agent-model.js";
+import { fallbackEntriesPayload } from "./agent-model.js";
 import { destinationCandidates } from "./jobs-editor-model.js";
 
 const enc = encodeURIComponent;
@@ -413,12 +413,14 @@ export function createAgentActions({ active } = {}) {
         // PORCH-251: the declaration provenance — "discovered" when the
         // define flow pre-filled from the probe's learning, "hand" otherwise.
         capabilitySource: profile?.capabilitySource === "discovered" ? "discovered" : "hand",
-        // PORCH-281: the ordered fallback set the define flow carries beside
-        // the capability declarations — profile references only (no typed
-        // model id, no endpoint picker); empty falls out to the server's own
-        // empty-set default.
-        ...(fallbackSetPayload(profile?.fallbackProfileRefs).length > 0
-          ? { fallbackProfileRefs: fallbackSetPayload(profile.fallbackProfileRefs) }
+        // PORCH-305: the ordered backup ENTRIES the define flow carries
+        // beside the capability declarations — provider/model/endpoint
+        // choices typed like the primary (never profile references: the
+        // retired shape refuses hub-side with copy pointing at the
+        // conversion review, and this editor never submits it); empty falls
+        // out to the server's own empty-set default.
+        ...(fallbackEntriesPayload(profile?.fallbackEntries).length > 0
+          ? { fallbackEntries: fallbackEntriesPayload(profile.fallbackEntries) }
           : {}),
       }),
     }),
@@ -433,14 +435,43 @@ export function createAgentActions({ active } = {}) {
       request(connection(), `agent/profiles/${enc(profileId)}/vision-input`, {
         method: "PUT", body: JSON.stringify({ visionInput: Boolean(visionInput) }),
       }),
-    // PORCH-281: the fallback-set write of record — the ordered backup
-    // models the profile's degraded primary walks, admin-gated hub-side.
-    // The body carries the ordered references only; cycle/duplicate/
-    // existence validation is the hub's, and its refusal renders verbatim.
-    setProfileFallback: (profileId, fallbackProfileRefs) =>
+    // PORCH-281 → PORCH-305: the fallback-set write of record — the ordered
+    // backup ENTRIES the profile's degraded primary walks, admin-gated
+    // hub-side. The body carries the ordered provider/model/endpoint entries
+    // only; every deeper law (the endpoint record's existence, posture) and
+    // the retired profile-reference shape's refusal (which points at the
+    // conversion review) is the hub's, and it renders verbatim.
+    setProfileFallback: (profileId, fallbackEntries) =>
       request(connection(), `agent/profiles/${enc(profileId)}/fallback-set`, {
-        method: "PUT", body: JSON.stringify({ fallbackProfileRefs: fallbackSetPayload(fallbackProfileRefs) }),
+        method: "PUT", body: JSON.stringify({ fallbackEntries: fallbackEntriesPayload(fallbackEntries) }),
       }),
+    // PORCH-305: the fallback-conversion review — the read of the stored
+    // profile-reference backup sets with each ref's proposed concrete
+    // entry, and the ONE write that lands ONLY the rows the admin reviewed
+    // and submitted (each audited per profile hub-side).
+    loadFallbackConversions: () => request(connection(), "agent/profiles/fallback-conversions"),
+    applyFallbackConversions: (conversions) => request(connection(), "agent/profiles/fallback-conversions", {
+      method: "PUT",
+      body: JSON.stringify({
+        conversions: (Array.isArray(conversions) ? conversions : []).map((row) => ({
+          profileId: String(row?.profileId ?? ""),
+          entries: fallbackEntriesPayload(row?.entries),
+        })),
+      }),
+    }),
+    // PORCH-305: the owner-connected Big-3 providers — the honest rows read
+    // (states and the hub's verbatim reasons/flags, never a token), the
+    // connect that opens the provider's authorize URL (anthropic carries the
+    // owner's registered OAuth client id with the call; openai/xai take
+    // none), and the guarded removal whose refusal names the referencing
+    // profiles verbatim.
+    loadConnectedProviders: () => request(connection(), "agent/connected-providers"),
+    connectProvider: (providerId, clientId) => request(connection(), `agent/connected-providers/${enc(providerId)}/connect`, {
+      method: "POST",
+      body: JSON.stringify(String(clientId ?? "").trim() ? { clientId: String(clientId).trim() } : {}),
+    }),
+    removeConnectedProvider: (providerId) =>
+      request(connection(), `agent/connected-providers/${enc(providerId)}`, { method: "DELETE" }),
     // PORCH-169: guarded profile removal — the hub's refusal names every
     // referencing assignment or family setting in plain language and renders
     // in place on the profile list.
