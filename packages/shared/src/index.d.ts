@@ -98,6 +98,9 @@ export interface PorchlightConfig {
 
 export declare const DEFAULT_CONFIG: Readonly<PorchlightConfig>;
 
+/** PORCH-298: the measured-archive upload-cap default (see src/index.js). */
+export declare const DEFAULT_WORKSPACE_UPLOAD_LIMIT_BYTES: number;
+
 export interface HomePaths {
   root: string;
   bin: string;

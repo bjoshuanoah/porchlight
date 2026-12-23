@@ -26,7 +26,7 @@ import { assembleHomeModule, createHttpEngineAdapter, createMqttEngineConsumer, 
 import type { DeviceAdapterManager, EngineAdapter, EngineSeamConfig, HomeModule } from "@porchlight/home";
 import { TRACKED_CLASSES, extendTrackedVocabulary } from "@porchlight/overwatch";
 import mqtt from "mqtt";
-import { loadConfig, saveConfig, loadToolDependencyManifest, ensureToolDependency, ensureToolDependencies, TOOL_DEPENDENCY_CONSUMERS } from "@porchlight/shared";
+import { DEFAULT_WORKSPACE_UPLOAD_LIMIT_BYTES, loadConfig, saveConfig, loadToolDependencyManifest, ensureToolDependency, ensureToolDependencies, TOOL_DEPENDENCY_CONSUMERS } from "@porchlight/shared";
 import { createBootTooldepsEnsure, type BootTooldepsEnsureOutcome } from "./services/tooldeps-boot.service.js";
 import { createBootProjectWorkspaceSeed, type BootProjectWorkspaceSeedOutcome } from "./services/projects-seed-boot.service.js";
 import { HealthService } from "./services/health.service.js";
@@ -1906,7 +1906,10 @@ export function createServer(options: ServerOptions) {
   // session in headers, never the base64-in-JSON shape whose expansion met
   // the app-wide `express.json()` ~100 kb default and 413'd every real
   // file (the composer's attachment affordance was unusable above ~73 kb).
-  const workspaceUploadLimit = options.config.workspace?.uploadLimitBytes ?? (64 * 1024 * 1024);
+  // PORCH-298: the fresh-install fallback rides the one named default of
+  // record (the measured-archive peg in @porchlight/shared) — no drifting
+  // duplicate of it lives here.
+  const workspaceUploadLimit = options.config.workspace?.uploadLimitBytes ?? DEFAULT_WORKSPACE_UPLOAD_LIMIT_BYTES;
   app.use("/api/agent/roster/:memberId/migrate", express.raw({
     type: ["application/zip", "application/octet-stream", "application/x-zip-compressed"],
     limit: workspaceUploadLimit,

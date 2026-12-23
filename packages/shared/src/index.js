@@ -74,6 +74,18 @@ export const CONFIG_SCHEMA_VERSION = 1;
  * ceilings are owner-set (quantity-only limits rule) — null means unset and
  * is reported, never silently defaulted, so the owner dashboard can prompt.
  */
+/**
+ * PORCH-298: the owner roster's workspace upload cap default of record —
+ * pegged from the measured family whole-workspace archives staged read-only
+ * at `~/Dev/nanobot archives` (glacier.zip 1.78 MB, moonlark.zip 3.49 MB,
+ * nanobot-pemberton 2.zip 34.0 MiB compressed — the largest, pemby.zip
+ * 33.75 MiB). 256 MiB clears the largest measured archive with ~7.5×
+ * headroom on a fresh hub install; the cap stays a transport guard, never a
+ * data contract — the hub curates the whole-workspace input (PORCH-187
+ * configurability carries; the over-cap refusal names this number).
+ */
+export const DEFAULT_WORKSPACE_UPLOAD_LIMIT_BYTES = 256 * 1024 * 1024;
+
 export const DEFAULT_CONFIG = Object.freeze({
   schemaVersion: CONFIG_SCHEMA_VERSION,
   /** Product phase configuration: one codebase, modes via config only. */
@@ -182,8 +194,9 @@ export const DEFAULT_CONFIG = Object.freeze({
   workspace: {
     root: null,
     // PORCH-187: raw owner-agent workspace uploads use their own cap,
-    // separate from the JSON body parser.
-    uploadLimitBytes: 64 * 1024 * 1024,
+    // separate from the JSON body parser. PORCH-298: the default rides the
+    // one named constant of record (the measured-archive peg).
+    uploadLimitBytes: DEFAULT_WORKSPACE_UPLOAD_LIMIT_BYTES,
   },
   /**
    * The engine connection of record (PORCH-139, TS 2). The camera/NVR
