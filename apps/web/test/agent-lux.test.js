@@ -261,3 +261,34 @@ test("PORCH-306 ac-3: an unknown Lux state states itself honestly, and the self-
   assert.match(agentSource, /const toggleMyLux = async \(enabled\) => \{[\s\S]{0,160}?setLux\(await actions\.setMyLux\(enabled\)\);/, "the self-toggle applies live from the PUT's composed response");
   assert.match(agentSource, /if \(typeof actions\?\.loadMyLux === "function"\) \{[\s\S]{0,200}?setLux\(await actions\.loadMyLux\(\)\);/, "the composed read feeds the block of record");
 });
+
+/* ---- PORCH-306 (follow-up): the member nav's /agent entry rides the composed Lux ---- */
+
+test("PORCH-306 follow-up: the nav reads the composed /me/lux at boot and hides the /agent entry only on a closed verdict — an unread or unavailable fact never guesses the close", async () => {
+  const mainSource = await readFile(join(webRoot, "src", "main.jsx"), "utf8");
+  const visSource = await readFile(join(webRoot, "src", "surface-visibility.js"), "utf8");
+  // The boot pass: one identity-scoped composed read beside the agent-name read.
+  assert.match(mainSource, /actions\.loadMyAgent\(\);[\s\S]{0,600}?actions\.loadMyLux\(\);/, "the composed Lux read rides the same boot pass as the nav name");
+  // The failed or absent read keeps the entry (an older hub without the route).
+  assert.match(mainSource, /catch \{\s*\n\s*if \(!stale\) setAgentNavLux\(undefined\);/, "a failed composed read never guesses the close");
+  // The derivation: only a READ closed verdict drops the entry.
+  assert.match(mainSource, /const luxNavOpen = agentNavLux === undefined \|\| agentNavLux\?\.enabled === true;/, "the open verdict is composed from the read state of record");
+  assert.match(mainSource, /const navEntries = visiblePrimaryEntries\(primary, visibility, luxNavOpen\);/, "the nav derivation rides the composed verdict");
+  assert.match(visSource, /index !== AGENT_INDEX \|\| agentVisible !== false/, "the pure nav model drops the /agent entry exactly when the verdict is closed");
+});
+
+test("PORCH-306 follow-up: every lux.changed fan-out re-reads the composed verdict for the nav — the SAME roster stream the app already opens, never a poll", async () => {
+  const mainSource = await readFile(join(webRoot, "src", "main.jsx"), "utf8");
+  assert.match(mainSource, /return actions\.subscribeRoster\(\{\s*\n\s*onEvent: \(envelope\) => \{\s*\n\s*if \(envelope\?\.type !== "lux\.changed"\) return;/, "the nav's live seam subscribes the ONE roster stream family");
+  assert.match(mainSource, /void actions\.loadMyLux\(\)\s*\n\s*\.then\(\(lux\) => setAgentNavLux\(lux \?\? null\)\)\s*\n\s*\.catch\(\(\) => setAgentNavLux\(undefined\)\);/, "every flip re-reads the composed verdict from the record of record");
+});
+
+test("PORCH-306 follow-up: the Lux options never leave the settings shells — the owner settings family and the member's own Lux block render unaffected by the nav close", async () => {
+  const shellSource = await readFile(join(webRoot, "src", "console-tabs.js"), "utf8");
+  // Owner settings: the Lux & AI Settings family stays pinned in the core-offering region.
+  assert.match(shellSource, /id: 'ai',\s*\n\s*label: 'Lux & AI Settings',/, "the owner options stay in the settings shell's core-offering region");
+  // Member settings: the 'Your agent' item (the Lux family's ruled home) stays.
+  assert.match(shellSource, /\{ id: 'agent', label: 'Your agent' \}/, "the member's own Lux family stays in member settings");
+  const html = await renderMember({ enabled: false, global: true, member: false, self: true });
+  assert.ok(html.includes("Lux is off for you right now — the household owner manages this."), "the member's own Lux state still renders member-side while the nav entry is closed");
+});
