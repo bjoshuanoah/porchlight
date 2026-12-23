@@ -21,11 +21,15 @@ const JUNE = "did:porchlight:june";
 const FAMILY = "net_family";
 const OTHER = "net_other";
 
-async function visionFixture() {
-  const fx = fixture();
+async function visionFixture({ names = null } = {}) {
+  // memberNames is the identity-plane resolver callback (DIDs in, family-
+  // facing display names out); tests pass a plain { did: name } map.
+  const resolver = names ? (dids) => dids.map((did) => ({ did, displayName: names[did] ?? null })) : null;
+  const fx = fixture({ memberNames: resolver });
   fx.collections.networks.updateOne({ _id: FAMILY }, { $set: { ownerDid: SUSAN } });
   const mod = assembleSocialModule(fx.store, {
     verifyMemberIdToken: (token) => (token ? { did: token } : null),
+    memberNames: resolver,
     media: { chunkSize: 1024 * 1024 },
     realtime: { plane: fx.realtimePlane },
   });
@@ -197,4 +201,131 @@ test("ac-6: the resolution path performs zero outbound network calls, and each r
   // Cross-post composition: each post resolved independently under the
   // same laws — no shared state, no ordering dependency.
   assert.notEqual(photoPost._id, clipPost._id);
+});
+
+/* ---- PORCH-309 (pair-13 subject arm): the member-asked resolution -------- */
+
+test("ac-1 (subject arm): a member-asked subject resolves exactly the member-visible posts matching the ask, through the same authorized-read pipeline", async () => {
+  const fx = await visionFixture({ names: { [SUSAN]: "Sarah Newton", [JUNE]: "June River" } });
+  const photo = await upload(fx.mod.mediaService, fx.susan.token, fx.susan.dev, await sampleImageBytes({ seed: 31 }), "image/jpeg");
+  const { post: sarahs } = await createPost(fx, fx.susan, { type: "photo", mediaRefs: [photo], text: "the pier at dawn" });
+  const ownPhoto = await upload(fx.mod.mediaService, fx.june.token, fx.june.dev, await sampleImageBytes({ seed: 33 }), "image/jpeg");
+  await createPost(fx, fx.june, { type: "photo", mediaRefs: [ownPhoto], text: "june's own pier" });
+
+  const resolved = await fx.vision.resolveSubjectMedia({ did: JUNE, subject: "sarah" });
+  assert.ok(resolved, "the ask resolves");
+  assert.equal(resolved.truncated, false);
+  assert.equal(resolved.matched.length, 1, "exactly the posts BY the named subject — June's own never rides another's ask");
+  assert.equal(resolved.matched[0].postId, sarahs._id);
+  assert.equal(resolved.matched[0].networkId, FAMILY);
+  assert.equal(resolved.matched[0].media.length, 1);
+  assert.equal(resolved.matched[0].media[0].kind, "image");
+  assert.ok(typeof resolved.matched[0].media[0].imageBase64 === "string" && resolved.matched[0].media[0].imageBase64.length > 0, "the same served-rendition pixel payload the reference arm rides");
+
+  // The full-name spelling answers for the same subject — token law.
+  const byFullName = await fx.vision.resolveSubjectMedia({ did: JUNE, subject: "sarah newton" });
+  assert.equal(byFullName.matched.length, 1);
+  assert.equal(byFullName.matched[0].postId, sarahs._id);
+});
+
+test("ac-2 (subject arm): the audit row lands carrying the query class and the resolved count — never member content", async () => {
+  const fx = await visionFixture({ names: { [SUSAN]: "Sarah Newton", [JUNE]: "June River" } });
+  const photo = await upload(fx.mod.mediaService, fx.susan.token, fx.susan.dev, await sampleImageBytes({ seed: 35 }), "image/jpeg");
+  await createPost(fx, fx.susan, { type: "photo", mediaRefs: [photo], text: "the pier at dawn" });
+
+  const resolved = await fx.vision.resolveSubjectMedia({ did: JUNE, subject: "sarah" });
+  assert.equal(resolved.matched.length, 1);
+
+  const rows = (await fx.collections.auditEvents.find({ networkId: FAMILY })).filter((row) => row.action === "agent_subject_resolve");
+  assert.ok(rows.length >= 1, "the resolution's audit row lands");
+  const askRows = rows.filter((row) => row.detail?.resolvedCount === 1);
+  assert.ok(askRows.length >= 1, "the row carries the resolved count");
+  for (const row of askRows) {
+    assert.equal(row.did, JUNE, "rows carry the acting member");
+    assert.equal(row.detail.queryClass, "subject_ask", "the query class of record");
+    assert.equal(row.detail.source, "agent");
+    const detail = JSON.stringify(row.detail);
+    assert.equal(detail.includes("sarah"), false, "no subject name rides the row");
+    assert.equal(/post_/i.test(detail), false, "no post id rides the resolution row (the per-post reads carry their own agent_vision_read rows)");
+  }
+});
+
+test("ac-4 (subject arm): a post the member cannot see resolves nothing — no media, no read, an honest zero", async () => {
+  const fx = await visionFixture({ names: { [SUSAN]: "Sarah Newton", [JUNE]: "June River" } });
+  const photo = await upload(fx.mod.mediaService, fx.susan.token, fx.susan.dev, await sampleImageBytes({ seed: 37 }), "image/jpeg");
+  const group = await fx.groups.create({ networkId: FAMILY, name: "Picnic plans", members: [SUSAN] });
+  const { post } = await createPost(fx, fx.susan, { type: "photo", mediaRefs: [photo], text: "secret beach spot", groupId: group._id });
+
+  const resolved = await fx.vision.resolveSubjectMedia({ did: JUNE, subject: "sarah" });
+  assert.equal(resolved.matched.length, 0, "June cannot see the private group — the subject resolves nothing");
+  const readRows = (await fx.collections.auditEvents.find({ networkId: FAMILY })).filter((row) => row.action === "agent_vision_read");
+  assert.equal(readRows.length, 0, "no authorized post read fired for a post the member cannot see");
+
+  // The member who CAN see it resolves the same subject normally.
+  const own = await fx.vision.resolveSubjectMedia({ did: SUSAN, subject: "sarah" });
+  assert.equal(own.matched.length, 1);
+  assert.equal(own.matched[0].postId, post._id);
+});
+
+test("ac-4 (subject arm): no ask, no enumeration — the surface carries no member-initiated scan", async () => {
+  const fx = await visionFixture({ names: { [SUSAN]: "Sarah Newton", [JUNE]: "June River" } });
+  const photo = await upload(fx.mod.mediaService, fx.susan.token, fx.susan.dev, await sampleImageBytes({ seed: 39 }), "image/jpeg");
+  await createPost(fx, fx.susan, { type: "photo", mediaRefs: [photo], text: "the pier at dawn" });
+
+  // Empty/degenerate calls are refused before any enumeration fires.
+  assert.equal(await fx.vision.resolveSubjectMedia({ did: JUNE }), null, "no subject, no resolution");
+  assert.equal(await fx.vision.resolveSubjectMedia({ did: JUNE, subject: "   " }), null, "a whitespace subject resolves nothing");
+  const scans = (await fx.collections.auditEvents.find({ networkId: FAMILY })).filter((row) => row.action === "agent_subject_resolve");
+  assert.equal(scans.length, 0, "no resolve, no audit row — nothing fired");
+
+  // A subject nobody answers to resolves honestly empty — no error, no media.
+  const nobody = await fx.vision.resolveSubjectMedia({ did: JUNE, subject: "nobody" });
+  assert.deepEqual(nobody.matched, []);
+});
+
+test("ac-3 (subject arm): the read cap stops the enumeration honestly and stays egress-free", async () => {
+  const fx = await visionFixture({ names: { [SUSAN]: "Sarah Newton", [JUNE]: "June River" } });
+  for (let index = 0; index < 13; index += 1) {
+    await createPost(fx, fx.susan, { type: "text", text: `note number ${index}` });
+  }
+  const originalFetch = globalThis.fetch;
+  let dialed = 0;
+  globalThis.fetch = async (...args) => {
+    dialed += 1;
+    throw new Error(`outbound call attempted during subject resolution: ${args[0]}`);
+  };
+  try {
+    const resolved = await fx.vision.resolveSubjectMedia({ did: JUNE, subject: "sarah" });
+    assert.equal(resolved.matched.length, 12, "the post cap of record stops the read");
+    assert.equal(resolved.truncated, true, "the honest truncated marker rides when more existed");
+    assert.ok(resolved.matched.every((match) => match.media.length === 0 || match.media.every((item) => item.kind !== "video")), "text posts carry no media rows");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(dialed, 0, "zero outbound requests during subject resolution (egress-free law)");
+
+  const rows = (await fx.collections.auditEvents.find({ networkId: FAMILY })).filter((row) => row.action === "agent_subject_resolve");
+  assert.ok(rows.some((row) => row.detail?.resolvedCount === 12), "the capped resolved count lands");
+});
+
+test("ac-5 (subject arm): the subject arm ships without the registry tag seam — attribution names are the only match surface", async () => {
+  const fx = await visionFixture({ names: { [SUSAN]: "Sarah Newton", [JUNE]: "June River" } });
+  // A manual people tag naming Sarah on JUNE's post never turns June's
+  // post into one of Sarah's — the ask is author-scoped of record.
+  const photo = await upload(fx.mod.mediaService, fx.june.token, fx.june.dev, await sampleImageBytes({ seed: 41 }), "image/jpeg");
+  const { post: junephoto } = await createPost(fx, fx.june, { type: "photo", mediaRefs: [photo], text: "june's pier, sarah in frame" });
+  // The manual people-tag surface of record (the only tag vocabulary in
+  // the repo today): a member-authored derived-artifact row, exactly the
+  // row the feed search matches — never a recognition-driven seam, which
+  // does not exist yet, and which no code here anticipates.
+  await fx.collections.derivedData.insertOne({
+    _id: "ddt_tag_sarah_1",
+    networkId: FAMILY,
+    postId: junephoto._id,
+    class: "tag",
+    value: "Sarah Newton",
+    createdAt: new Date().toISOString(),
+  });
+  const resolved = await fx.vision.resolveSubjectMedia({ did: JUNE, subject: "sarah" });
+  assert.equal(resolved.matched.length, 0, "a tag on someone else's post never resolves under the subject ask — the registry tag seam carries nothing yet, and nothing here anticipates it");
 });

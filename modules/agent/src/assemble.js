@@ -875,11 +875,14 @@ export function assembleAgentModule(store, options = {}) {
     // The hub wires the seam late-bound to the social module's push pipeline
     // exactly like the device-link mint observer. Absent → nothing notifies.
     notifyAgentEntry: typeof options.notifyAgentEntry === "function" ? options.notifyAgentEntry : null,
-    // PORCH-209 (vision on referenced media): the social module's vision
-    // media surface — the turn-time media resolution step rides it for one
-    // member-scoped read per member-referenced post (the reference is the
-    // grant; nothing resolves, loads, or scans without one). Absent →
-    // referenced posts resolve nothing, and the turn says so honestly.
+    // PORCH-209 (vision on referenced media; PORCH-309 the subject arm):
+    // the social module's vision media surface — the turn-time media
+    // resolution step rides it for one member-scoped read per
+    // member-referenced post, and for a member-asked subject ask in a
+    // reference-free turn ("what did Sarah post?" — the member's own ask
+    // is that arm's grant, enumerated through the feed service's
+    // member-visible read path). Absent → referenced posts and subject
+    // asks resolve nothing, and the turns say so honestly.
     vision: options.visionMedia ?? null,
     // PORCH-222: the member projects resolver behind the project-context
     // block — lazily wired (the projects service composes below the

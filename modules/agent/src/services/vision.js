@@ -150,3 +150,106 @@ export function visionNotesOf({ resolved = [], unread = [], unresolvable = [], t
   }
   return notes;
 }
+
+/**
+ * PORCH-309 (pair-13 subject arm): the subject-ask grammar of record. A
+ * member's own question about family posts — "what did Sarah post?",
+ * "what has Sarah shared?" class — is the granted entry point beside the
+ * direct reference. The grammar is deliberately narrow: a `what did|has`
+ * question naming a subject and carrying a post/share/upload verb is the
+ * only shape that fires; anything else (a bare mention of a name, a
+ * question without the verb, a reference-carrying message) resolves
+ * nothing. The subject needle captures at most four name tokens. The
+ * pronoun class never rides: "what did you post?" resolves no member by
+ * design — the arm answers about OTHERS in the family the member can
+ * see, never an autonomous probe.
+ */
+export const SUBJECT_ASK_PATTERN =
+	/\bwhat\s+(?:(?:posts|photos|videos)\s+(?:did|has)|did|has)\s+([\p{L}][\p{L}'’.-]*(?:\s+[\p{L}][\p{L}'’.-]*){0,3})\s+(?:post(?:ed|s)?|share[sd]?|upload(?:ed)?s?)\b/iu;
+
+/** The subjects that never resolve by grammar: the ask is about a named other. */
+const NON_SUBJECTS = new Set(["you", "i", "me", "we", "us", "he", "she", "it", "they", "them", "everyone", "anyone", "someone", "anybody", "everybody"]);
+
+/**
+ * The subject ask one turn message carries, or null. Deliberately fires
+ * ONLY on a turn with no post reference: the reference arm keeps its
+ * precedence (the member pointed at a post; that is the grant of record),
+ * and the subject arm composes beside it only in a reference-free turn.
+ * @param {string|null|undefined} text the member's raw message text
+ * @returns {{ subject: string } | null}
+ */
+export function subjectAskOf(text) {
+  if (typeof text !== "string" || text.length === 0) return null;
+  if (postReferencesOf(text).length > 0) return null;
+  const match = SUBJECT_ASK_PATTERN.exec(text);
+  if (!match) return null;
+  const subject = match[1].trim().replace(/\s+/g, " ").replace(/[.,!?]+$/g, "").toLowerCase();
+  if (subject.length === 0 || NON_SUBJECTS.has(subject)) return null;
+  return { subject };
+}
+
+/**
+ * The subject resolution outcome's turn notes (system composition,
+ * turn-scoped, PORCH-309). The same honest-answer discipline the
+ * reference notes carry, in the ask's own words: what the ask resolved
+ * (the posts ride the message as images, described only from what they
+ * show), what resolved with no media at all, what could not be read, and
+ * the nothing-matched or capped states. Echo of the subject needle is
+ * the member's own ask coming back to them — it never rides an audit row
+ * (ac-2: the audit carries the query class and the resolved count).
+ * @param {{
+ *   subject: string,
+ *   resolvedCount: number,
+ *   noMediaCount: number,
+ *   unreadCount: number,
+ *   truncated: boolean,
+ *   unwired: boolean,
+ * }} outcome
+ * @returns {string[]} the turn notes composed from the outcome
+ */
+export function subjectNotesOf({ subject, resolvedCount = 0, noMediaCount = 0, unreadCount = 0, truncated = false, unwired = false } = {}) {
+  const notes = [];
+  const name = typeof subject === "string" ? subject.trim() : "";
+  if (unwired) {
+    notes.push(
+      "This hub cannot resolve who-asked subject questions into images yet, so no media can be shown to you; it also cannot search posts. The member's ask stays honest: say plainly you cannot look for and at those posts here, and invent nothing.",
+    );
+    return notes;
+  }
+  if (resolvedCount === 0) {
+    if (noMediaCount === 0 && unreadCount === 0) {
+      notes.push(
+        `The member asked what ${name} posted, but no posts by anyone answering to that name resolved among the posts your member can see. Say plainly you found nothing; never invent posts, people, or media.`,
+      );
+    } else if (noMediaCount > 0) {
+      const count = noMediaCount === 1 ? "one post" : `${noMediaCount} posts`;
+      notes.push(
+        `The member asked what ${name} posted: ${count} by that name resolved but ${noMediaCount === 1 ? "it carries" : "they carry"} no photos or videos — describe only ${noMediaCount === 1 ? "its" : "their"} words, and invent no media.`,
+      );
+    } else {
+      notes.push(
+        `The member asked what ${name} posted: posts by that name resolved but none of their media could be opened this turn. Say plainly nothing could be opened; describe nothing you did not actually see.`,
+      );
+    }
+    return notes;
+  }
+  notes.push(
+    `The member asked what ${name} posted: ${resolvedCount === 1 ? "one member-visible post" : `${resolvedCount} member-visible posts`} by that name resolved, with photos and video frames attached to this turn's message in the posts' newest-first order. Describe only what the images actually show; if you cannot tell what something is, say so plainly.`,
+  );
+  if (noMediaCount > 0) {
+    notes.push(
+      `Also ${noMediaCount === 1 ? "one post" : `${noMediaCount} posts`} by that name resolved but ${noMediaCount === 1 ? "it carries" : "they carry"} no photos or videos — describe only the words there, never invented media.`,
+    );
+  }
+  if (unreadCount > 0) {
+    notes.push(
+      `${unreadCount === 1 ? "One post's" : `${unreadCount} posts'`} media could not be opened and was not shown to you; say plainly that part could not be read.`,
+    );
+  }
+  if (truncated) {
+    notes.push(
+      "More posts by that name exist than one turn can carry, so only the first were read before the cap. Mention plainly that not everything was looked at if the answer depends on it; never fill the gap by invention.",
+    );
+  }
+  return notes;
+}

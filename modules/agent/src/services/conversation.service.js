@@ -61,7 +61,7 @@ import { agentProjection } from "./agents.service.js";
 import { topicProjection } from "./memory.service.js";
 import { CONTEXT_BACKBONE_CAP, clipBlockCopy, TOPIC_SUMMARY_TOPIC_CAP_CHARS } from "./context-budget.service.js";
 import { BACKBONE_TOOL_NAMES } from "../tools/backbone-tools.js";
-import { MAX_TURN_MEDIA_ITEMS, postReferencesOf, turnMediaRowsOf, visionNotesOf, IMAGE_MEMORY_NOTES_LAW } from "./vision.js";
+import { MAX_TURN_MEDIA_ITEMS, postReferencesOf, turnMediaRowsOf, visionNotesOf, subjectAskOf, subjectNotesOf, IMAGE_MEMORY_NOTES_LAW } from "./vision.js";
 
 /**
  * PORCH-229 (pair 9): the skill library's on-demand load tool of record
@@ -377,13 +377,23 @@ export class ConversationService {
   *     provenance (source/jobId from the trigger envelope when the turn
   *     rode one). Absent → nothing notifies (a hub that never wires the
   *     seam sits honestly silent); the call never errors the settled turn.
-  *   vision?: { resolvePostMedia: ({ did: string, postId: string }) => Promise<object | null> } | null,
+  *   vision?: {
+  *     resolvePostMedia: ({ did: string, postId: string }) => Promise<object | null>,
+  *     resolveSubjectMedia?: ({ did: string, subject: string }) => Promise<{ matched: Array<object>, matchedCount: number, truncated: boolean } | null>,
+  *   } | null,
   *     PORCH-209: the social module's vision media surface — the member-
   *     scoped read path behind the turn-time media resolution step. A
   *     member-referenced post id grants exactly one read as that member
   *     (their scopes gate it; nothing resolves without a reference, and no
   *     browse/scan/list surface exists). Absent → referenced posts still
   *     resolve nothing, and the turn says so honestly (never silent).
+  *     PORCH-309 (pair-13 subject arm): a member-asked subject ask in a
+  *     reference-free turn ("what did Sarah post?" class) resolves through
+  *     resolveSubjectMedia when the surface carries it — the member's own
+  *     scopes gate the enumeration, and the resolved posts read through
+  *     the same authorized-read pipeline as references. Absent or
+  *     subject-less → the ask resolves nothing and the turn says so
+  *     honestly (never silent, never autonomous).
   *   projects?: (() => import("./projects.service.js").MemberProjectsService | null) | null,
   *     PORCH-222 (pair 1, the Dec 16 reshape): the member projects
   *     resolver behind the project-context block — the active session's
@@ -1907,6 +1917,15 @@ export class ConversationService {
    * resolves on any path (the no-browse law: this is a read of the member's
    * own words, never a listing, a search, or a scan of anything).
    *
+   * PORCH-309 (pair-13 subject arm), beside the reference arm: a
+   * reference-free turn whose message carries a member-asked subject ask —
+   * "what did Sarah post?" class, the narrow grammar of record in
+   * vision.js — resolves through the surface's member-gated enumeration
+   * and every match reads through the SAME authorized-read pipeline as a
+   * reference. A turn with neither a reference nor a subject ask resolves
+   * nothing on any path; the member asks, or the member points — the
+   * agent never looks on its own initiative.
+   *
    * Outcome shape: `media` — the turn's base64 rows for the inference
    * request, truncated at the turn cap; `notes` — the honest outcome lines
    * the turn's composition carries (what resolved, what the member's access
@@ -1916,11 +1935,22 @@ export class ConversationService {
    */
   async #resolveVision(did, text) {
     const refs = postReferencesOf(text);
-    if (refs.length === 0) return { media: [], notes: [] };
+    // PORCH-309: the subject arm fires only in a reference-free turn — the
+    // reference grammar keeps its precedence as the grant of record.
+    const ask = refs.length === 0 ? subjectAskOf(text) : null;
+    if (refs.length === 0 && !ask) return { media: [], notes: [] };
     if (!this.#vision || typeof this.#vision.resolvePostMedia !== "function") {
       // Fail honest, not silent: the member referenced posts and no
       // resolution path is wired on this hub.
       return { media: [], notes: visionNotesOf({ unwired: true }) };
+    }
+    if (ask) {
+      if (typeof this.#vision.resolveSubjectMedia !== "function") {
+        // Fail honest, not silent: the member asked a subject question and
+        // this hub's surface carries no subject arm.
+        return { media: [], notes: subjectNotesOf({ subject: ask.subject, unwired: true }) };
+      }
+      return this.#resolveSubjectArm(did, ask);
     }
     const media = [];
     const resolved = [];
@@ -1968,6 +1998,60 @@ export class ConversationService {
       notes.push(`Referenced post${noMedia.length === 1 ? "" : "s"} ${noMedia.join(", ")}${suffix} — describe their words only, and invent no media.`);
     }
     return { media, notes };
+  }
+
+  /**
+   * PORCH-309 (pair-13 subject arm): the member-asked resolution's turn
+   * assembly. The ask is the member's grant; every matched post already
+   * read through the SAME authorized-read and frame pipeline (the
+   * social-side surface runs the reference arm's own post read per match).
+   * This step shapes the turn's payload: base64 rows under the turn media
+   * cap, plus the honest subject notes (what resolved, what resolved
+   * without media, what could not be read, nothing-matched, capped).
+   * Pixels ride the inference request exactly once and never persist.
+   * @returns {Promise<{ media: Array<{ mime: string, imageBase64: string }>, notes: string[] }>}
+   */
+  async #resolveSubjectArm(did, ask) {
+    const result = await this.#vision.resolveSubjectMedia({ did, subject: ask.subject });
+    if (!result) {
+      // The surface holds the subject arm but refused the ask itself —
+      // never a silent skip; the honest nothing-resolved note answers.
+      return { media: [], notes: subjectNotesOf({ subject: ask.subject }) };
+    }
+    const matches = Array.isArray(result.matched) ? result.matched : [];
+    const media = [];
+    let resolvedCount = 0;
+    let noMediaCount = 0;
+    let unreadCount = 0;
+    for (const match of matches) {
+      const items = Array.isArray(match?.media) ? match.media : [];
+      const broken = items.filter((item) => item?.unreadable);
+      if (items.length > 0 && broken.length === items.length) {
+        unreadCount += 1;
+        continue;
+      }
+      const { rows, truncated: capped } = turnMediaRowsOf(items, { max: MAX_TURN_MEDIA_ITEMS - media.length });
+      if (rows.length === 0) {
+        // A real post under the member's access that holds no photos or
+        // videos: nothing to see, said plainly (never invented).
+        noMediaCount += 1;
+        if (capped) break;
+        continue;
+      }
+      media.push(...rows);
+      resolvedCount += 1;
+      if (capped) break;
+    }
+    return {
+      media,
+      notes: subjectNotesOf({
+        subject: ask.subject,
+        resolvedCount,
+        noMediaCount,
+        unreadCount,
+        truncated: Boolean(result.truncated),
+      }),
+    };
   }
 
   /**

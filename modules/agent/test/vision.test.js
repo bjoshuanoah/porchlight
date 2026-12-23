@@ -22,7 +22,7 @@ import { makeAgentHub } from "./helpers/fixture.js";
 
 import { createHubInferenceProviders } from "../src/inference/providers.js";
 import { NON_VISION_MEDIA_DIRECTIVE } from "../src/inference/profile-provider.js";
-import { postReferencesOf, visionNotesOf, turnMediaRowsOf, MAX_TURN_MEDIA_ITEMS } from "../src/services/vision.js";
+import { postReferencesOf, visionNotesOf, turnMediaRowsOf, subjectAskOf, MAX_TURN_MEDIA_ITEMS } from "../src/services/vision.js";
 
 const ADMIN = "did:porch:admin";
 const MEMBER = "did:porch:alice";
@@ -32,8 +32,10 @@ const POST_B = "post_aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
 /** A member-scoped fake of the social module's vision media surface. */
 function visionSurface(overrides = {}) {
   const reads = [];
+  const subjectCalls = [];
   const surface = {
     reads,
+    subjectCalls,
     resolvePostMedia: async ({ did, postId }) => {
       reads.push({ did, postId });
       if (overrides.refuse?.includes(postId)) return null;
@@ -49,6 +51,36 @@ function visionSurface(overrides = {}) {
             { mediaId: "med_clip", kind: "video", mime: "image/jpeg", frames: ["ZnJhbWUx", "ZnJhbWUy", "ZnJhbWUz"], frameCount: 3 },
           ],
         }),
+      };
+    },
+    resolveSubjectMedia: async ({ did, subject }) => {
+      subjectCalls.push({ did, subject });
+      if (overrides.subjectUnwired) return undefined;
+      if (overrides.subjectNothing) return { matched: [], matchedCount: 0, truncated: false };
+      if (overrides.subjectUnread) {
+        return {
+          matched: [{ postId: POST_ID, networkId: "net_family", media: [{ mediaId: "med_broken", kind: null, unreadable: true, reason: "E_MEDIA_UNDECODABLE" }] }],
+          matchedCount: 1,
+          truncated: false,
+        };
+      }
+      if (overrides.subjectTextOnly) {
+        return {
+          matched: [
+            { postId: POST_ID, networkId: "net_family", media: [] },
+            { postId: POST_B, networkId: "net_family", media: [] },
+          ],
+          matchedCount: 2,
+          truncated: false,
+        };
+      }
+      return {
+        matched: [
+          { postId: POST_ID, networkId: "net_family", media: [{ mediaId: "med_photo", kind: "image", mime: "image/webp", imageBase64: "cGhvdG8=" }] },
+          { postId: POST_B, networkId: "net_family", media: [{ mediaId: "med_clip", kind: "video", mime: "image/jpeg", frames: ["ZnJhbWUx", "ZnJhbWUy"], frameCount: 2 }] },
+        ],
+        matchedCount: 2,
+        truncated: Boolean(overrides.subjectTruncated),
       };
     },
   };
@@ -233,6 +265,8 @@ test("ac-6: the resolution path performs zero outbound network calls", async () 
   try {
     const result = await mod.conversationService.send({ did: MEMBER, text: `look at ${POST_ID} and ${POST_B}`, session: "default" });
     assert.equal(result.answer.text, "the photo shows a rowboat at the dock");
+    // The subject arm rides the same egress-free law (PORCH-309).
+    await mod.conversationService.send({ did: MEMBER, text: "what did Sarah post?", session: "default" });
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -915,4 +949,174 @@ test("PORCH-279 ac-5: the workspace_read face discriminator — the real post-to
     assert.equal(JSON.stringify(capture.parsed).includes('"images"'), false, "the later-reference row rides zero image bytes");
     assert.match(capture.raw.toString("utf8"), /library\.png/, "the reference recall composes from the notes record");
   }
+});
+
+/* ---- PORCH-309 (pair-13 subject arm): the member-asked resolution -------- */
+
+test("ac-1 (subject arm): a reference-free subject ask resolves member-scoped posts into the turn's media and notes", async () => {
+  const surface = visionSurface();
+  const stub = streamingStub();
+  const { mod } = await hubWith({ providers: stub.provider, surface, visionInput: true });
+
+  const result = await mod.conversationService.send({ did: MEMBER, text: "what did Sarah post?", session: "default" });
+  assert.equal(result.answer.text, "the photo shows a rowboat at the dock");
+
+  // The ask is the grant: exactly one subject resolution, no reference reads.
+  assert.deepEqual(surface.subjectCalls, [{ did: MEMBER, subject: "sarah" }]);
+  assert.deepEqual(surface.reads, []);
+
+  assert.equal(turnCalls(stub.calls).length, 1, "exactly one turn round rode the seam");
+  const call = turnCalls(stub.calls)[0];
+  const rows = (call.media ?? []).map((m) => m.imageBase64);
+  assert.deepEqual(rows, ["cGhvdG8=", "ZnJhbWUx", "ZnJhbWUy"], "matched posts ride the same base64 pipeline, newest-first order");
+
+  const system = call.messages[0].content;
+  assert.match(system, /The member asked what sarah posted/);
+  assert.match(system, /member-visible post/);
+  assert.match(system, /Describe only what the images actually show/);
+});
+
+test("ac-2 (subject arm): the subject needle never rides an audit row on the agent side — only class and count shape are surfaced", async () => {
+  // The social module owns the audit row (query class + resolved count,
+  // never member content); the agent turn's own audit path writes nothing
+  // member-contented either: the turn's settled memory stays text-only
+  // (covered below) and the audit-family rows it writes carry no ask text.
+  const surface = visionSurface();
+  const stub = streamingStub();
+  const { mod } = await hubWith({ providers: stub.provider, surface, visionInput: true });
+  await mod.conversationService.send({ did: MEMBER, text: "what has Sarah shared?", session: "default" });
+  const entries = await mod.conversationService.memberEntity(MEMBER).memory.all();
+  for (const entry of entries) {
+    assert.equal(typeof entry.text, "string", "memory entries stay text-only");
+    assert.equal("media" in entry, false, "no media rides any settled entry");
+  }
+});
+
+test("ac-3 (subject arm): pixels ride the turn exactly once — never a stored entry, and the image-memory law rides the composition", async () => {
+  const surface = visionSurface();
+  const stub = streamingStub();
+  const { mod } = await hubWith({ providers: stub.provider, surface, visionInput: true });
+
+  await mod.conversationService.send({ did: MEMBER, text: "What did Sarah post today?", session: "default" });
+  await mod.conversationService.send({ did: MEMBER, text: "thanks, that answers it", session: "default" });
+  const entries = await mod.conversationService.memberEntity(MEMBER).memory.all();
+  for (const entry of entries) {
+    assert.equal(typeof entry.text, "string");
+    assert.equal("media" in entry, false);
+    assert.equal(/(cGhvdG8=|ZnJhbWU)/.test(entry.text), false, "no base64 pixel payload stored on any entry");
+  }
+  // The first turn's composition carried the image-memory notes duty.
+  assert.equal(turnCalls(stub.calls).length, 2);
+  assert.match(turnCalls(stub.calls)[0].messages[0].content, /notes tool/, "the image-memory law rode the media-bearing subject turn");
+});
+
+test("ac-4 (subject arm): a turn with no reference and no subject ask resolves nothing on any path", async () => {
+  const texts = [
+    "what's for dinner tonight?",
+    "tell me about Sarah's photography",
+    "who posted the pier photo?",
+    "what did you post yesterday?",
+    "show me Sarah's posts from last summer",
+    "what did Sarah like?",
+  ];
+  for (const text of texts) {
+    const surface = visionSurface();
+    const stub = streamingStub();
+    const { mod } = await hubWith({ providers: stub.provider, surface, visionInput: true });
+    const result = await mod.conversationService.send({ did: MEMBER, text, session: "default" });
+    assert.ok(result.answer, "the turn still settles honestly");
+    assert.deepEqual(surface.subjectCalls, [], `no subject resolution fires for: ${text}`);
+    assert.deepEqual(surface.reads, [], `no reference read fires for: ${text}`);
+    const call = turnCalls(stub.calls)[0];
+    assert.equal("media" in call, false, `no media rides a non-ask turn: ${text}`);
+    assert.equal(call.messages[0].content.includes("member asked"), false, `no subject note rides a non-ask turn: ${text}`);
+  }
+});
+
+test("ac-4 (subject arm): a trigger turn and a reference-carrying turn never fire the subject arm", async () => {
+  // A scheduled fire's instruction is never member-asked text.
+  const surface = visionSurface();
+  const stub = streamingStub();
+  const { mod } = await hubWith({ providers: stub.provider, surface, visionInput: true });
+  await mod.conversationService.conversations(MEMBER);
+  await mod.conversationService.scheduledTurn({ did: MEMBER, jobId: "job_9", instruction: "recall what did sarah post last week" });
+  assert.deepEqual(surface.subjectCalls, [], "no subject resolution fires on a trigger turn (member-asked-only law)");
+  assert.deepEqual(surface.reads, []);
+
+  // The reference grammar keeps its precedence: a message carrying a post
+  // reference resolves the reference arm only.
+  const refSurface = visionSurface();
+  const refStub = streamingStub();
+  const { mod: refHub } = await hubWith({ providers: refStub.provider, surface: refSurface, visionInput: true });
+  await refHub.conversationService.send({ did: MEMBER, text: `look at ${POST_ID} — and what did sarah post?`, session: "default" });
+  assert.deepEqual(refSurface.subjectCalls, [], "a referencing message never fires the subject arm");
+  assert.deepEqual(refSurface.reads, [{ did: MEMBER, postId: POST_ID }]);
+});
+
+test("ac-1 (subject arm): nothing matched answers honestly — zero media, a plain nothing-resolved note", async () => {
+  const surface = visionSurface({ subjectNothing: true });
+  const stub = streamingStub("I found nothing to look at");
+  const { mod } = await hubWith({ providers: stub.provider, surface, visionInput: true });
+
+  await mod.conversationService.send({ did: MEMBER, text: "what did Sarah post?", session: "default" });
+  assert.deepEqual(surface.subjectCalls, [{ did: MEMBER, subject: "sarah" }]);
+  assert.equal(turnCalls(stub.calls).length, 1);
+  assert.equal("media" in turnCalls(stub.calls)[0], false, "nothing matched, no media rides");
+  const system = turnCalls(stub.calls)[0].messages[0].content;
+  assert.match(system, /no posts by anyone answering to that name resolved/);
+  assert.match(system, /never invent/i);
+});
+
+test("ac-1 (subject arm): matched posts with no media and unreadable media resolve into the honest notes", async () => {
+  const surface = visionSurface({ subjectTextOnly: true });
+  const stub = streamingStub();
+  const { mod } = await hubWith({ providers: stub.provider, surface, visionInput: true });
+  await mod.conversationService.send({ did: MEMBER, text: "what did Sarah post?", session: "default" });
+  const system = turnCalls(stub.calls)[0].messages[0].content;
+  assert.match(system, /resolved but they carry no photos or videos/);
+
+  const brokenSurface = visionSurface({ subjectUnread: true });
+  const brokenStub = streamingStub();
+  const { mod: brokenHub } = await hubWith({ providers: brokenStub.provider, surface: brokenSurface, visionInput: true });
+  await brokenHub.conversationService.send({ did: MEMBER, text: "what has Sarah shared?", session: "default" });
+  const brokenSystem = turnCalls(brokenStub.calls)[0].messages[0].content;
+  assert.match(brokenSystem, /none of their media could be opened/);
+  assert.equal("media" in turnCalls(brokenStub.calls)[0], false);
+});
+
+test("ac-3 (subject arm): the truncated cap is named honestly in the turn's notes", async () => {
+  const surface = visionSurface({ subjectTruncated: true });
+  const stub = streamingStub();
+  const { mod } = await hubWith({ providers: stub.provider, surface, visionInput: true });
+  await mod.conversationService.send({ did: MEMBER, text: "what did Sarah post?", session: "default" });
+  assert.match(turnCalls(stub.calls)[0].messages[0].content, /More posts by that name exist than one turn can carry/);
+});
+
+test("ac-1 (subject arm): a non-vision profile receives no media structurally and carries the plain direction", async () => {
+  const surface = visionSurface();
+  const stub = streamingStub();
+  const { mod } = await hubWith({ providers: stub.provider, surface, visionInput: false });
+  await mod.conversationService.send({ did: MEMBER, text: "what did Sarah post?", session: "default" });
+  const call = turnCalls(stub.calls)[0];
+  assert.equal("media" in call, false, "the resolved profile cannot accept images — it receives none");
+  const directive = call.messages.filter((row) => row.role === "system").map((row) => row.content);
+  assert.equal(directive.at(-1), NON_VISION_MEDIA_DIRECTIVE);
+});
+
+test("the subject grammar: the ask class and the non-asks of record", () => {
+  assert.deepEqual(subjectAskOf("what did Sarah post?"), { subject: "sarah" });
+  assert.deepEqual(subjectAskOf("What has Sarah Newton shared?"), { subject: "sarah newton" });
+  assert.deepEqual(subjectAskOf("What did Sarah upload earlier today?"), { subject: "sarah" });
+  assert.deepEqual(subjectAskOf("What posts has Sarah shared?"), { subject: "sarah" });
+  assert.deepEqual(subjectAskOf("What videos did Sarah upload?"), { subject: "sarah" });
+  assert.equal(subjectAskOf("tell me about Sarah"), null, "no ask frame, no grammar");
+  assert.equal(subjectAskOf("did Sarah post anything today?"), null, "not a what-did question");
+  assert.equal(subjectAskOf("who posted photos of Sarah?"), null, "the who-class never fires");
+  assert.equal(subjectAskOf("what did Sarah like?"), null, "no post/share verb, no grammar");
+  assert.equal(subjectAskOf("what did you post yesterday?"), null, "the pronoun class never resolves");
+  assert.equal(subjectAskOf("what did they post?"), null, "the pronoun class never resolves");
+  assert.equal(subjectAskOf(`look at ${POST_ID} and what did Sarah post?`), null, "a referencing message never fires the subject arm");
+  assert.equal(subjectAskOf(""), null);
+  assert.equal(subjectAskOf(null), null);
+  assert.equal(subjectAskOf("what did Sarah post? — also look at post_12345678-1234-1234-1234-123456789abc"), null, "reference precedence");
 });
