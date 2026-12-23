@@ -428,6 +428,11 @@ export function assembleSocialModule(store, options = {}) {
     posts: postService,
     media: mediaService,
     audit: auditService,
+    // PORCH-309 (pair-13 subject arm): the member-asked resolution's
+    // enumeration rides the feed service's own member-visible read path —
+    // the same gated rows the search read serves, matched by author
+    // attribution. Never a second gate, never a scan the member didn't ask.
+    feed: feedService,
   });
   // Emoji usage memory (PORCH-120): constructed before the interaction
   // service — the reaction add path records into it, the usage read route

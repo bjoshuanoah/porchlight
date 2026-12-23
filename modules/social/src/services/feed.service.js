@@ -8,7 +8,29 @@ export const FEED_MESSAGES = {
   E_NOT_PERMITTED: "This action is not available to you in this network.",
   E_GROUP_UNKNOWN: "That group doesn't exist in this network.",
   E_SEARCH_QUERY_REQUIRED: "Search needs a plain-text query.",
+  E_SUBJECT_REQUIRED: "A subject resolution needs a subject to answer for.",
 };
+
+/**
+ * PORCH-309 (pair-13 subject arm): the name-matching law of record. The
+ * member's ask carries a subject ("what did Sarah post?"); a visible post
+ * matches when every token of the subject needle is a token of the
+ * post's attributed author name — order-insensitive, case-insensitive,
+ * so "Sarah" answers for "Sarah Newton" and "Sarah Newton" answers for
+ * itself. This is the ask class of record (posts BY the named family
+ * member); post text mentions and manual people tags are a different ask
+ * and stay on the feed search surface (never mixed here).
+ * @param {string|null|undefined} name the post's attributed author name
+ * @param {string} subject the member's subject needle (trimmed, lowercase)
+ * @returns {boolean}
+ */
+export function authorMatchesSubject(name, subject) {
+  const needle = String(subject ?? "").trim().toLowerCase();
+  if (needle.length === 0 || typeof name !== "string" || name.trim().length === 0) return false;
+  const needleTokens = needle.split(/\s+/);
+  const nameTokens = name.trim().toLowerCase().split(/\s+/);
+  return needleTokens.every((token) => nameTokens.includes(token));
+}
 
 /**
  * The perimeter the For-reads require: both fields resolved server-side
@@ -223,6 +245,38 @@ export class FeedService {
     }
     const hits = [...matches].map((_id) => byId.get(_id));
     return { query: q, posts: await this.#ordered(hits, perimeter.networkId, perimeter.did) };
+  }
+
+  /**
+   * PORCH-309 (pair-13 subject arm): the member-visible posts BY one
+   * named subject — the member-asked resolution's only enumeration. The
+   * SAME visible-row set the search read rides (#visibleRows →
+   * postVisibleToViewer, the readVisionPost gate's own law), attributed at
+   * read time (PORCH-034) and matched by authorMatchesSubject. Returns the
+   * matched posts in the base timeline's order (newest first by latest
+   * activity) as minimal { postId, authorId, authorName } rows — never
+   * post text, never media (the media read stays the vision surface's
+   * per-post authorized read). No match anywhere → empty rows, never an
+   * error: nothing resolved is the honest answer, not a failure.
+   * @param {{ networkId?: string, did?: string, subject?: string }} call
+   * @returns {Promise<{ subject: string, posts: Array<{ postId: string, authorId: string, authorName: string | null }> }>}
+   */
+  async subjectPostsFor({ networkId, did, subject } = {}) {
+    const perimeter = requirePerimeter({ networkId, did });
+    const needle = typeof subject === "string" ? subject.trim() : "";
+    if (needle.length === 0) {
+      throw typedError("E_SUBJECT_REQUIRED", FEED_MESSAGES.E_SUBJECT_REQUIRED);
+    }
+    const rows = await this.#visibleRows(perimeter.networkId, perimeter.did);
+    const ordered = newestFirstByActivity(rows);
+    const names = await this.membership.attributionNames({
+      networkId: perimeter.networkId,
+      dids: [...new Set(ordered.map((post) => post.authorId).filter(Boolean))],
+    });
+    const posts = ordered
+      .filter((post) => authorMatchesSubject(names.get(String(post.authorId))?.name, needle))
+      .map((post) => ({ postId: post._id, authorId: post.authorId, authorName: names.get(String(post.authorId))?.name ?? null }));
+    return { subject: needle, posts };
   }
 
   /**
