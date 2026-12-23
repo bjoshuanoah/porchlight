@@ -380,6 +380,23 @@ export function createAgentActions({ active } = {}) {
     removeEndpoint: (endpointId) =>
       request(connection(), `agent/endpoints/${enc(endpointId)}`, { method: "DELETE" }),
 
+    // PORCH-304: Setup & Diagnostics — the shared progress record's later
+    // home. The reads and owner-gated writes ride the hub's setup surface;
+    // the live setup stream's credential read rides the connection's own
+    // device-bound token.
+    loadSetupProgress: () => request(connection(), "setup/progress"),
+    setSetupPath: (path) => request(connection(), "setup/path", {
+      method: "POST", body: JSON.stringify({ path: path === "assisted" ? "assisted" : "wizard" }),
+    }),
+    declareSetupAccess: (input) => request(connection(), "setup/access", {
+      method: "POST", body: JSON.stringify(input ?? {}),
+    }),
+    noteSetupModel: (by) => request(connection(), "setup/model", {
+      method: "POST", body: JSON.stringify({ by: String(by ?? "wizard") }),
+    }),
+    setupAuth: () => (active?.identityToken ? { token: active.identityToken } : null),
+    setupOrigin: () => new URL(active?.url || window.location.origin).origin,
+
     // The hub-admin surface: profile definitions with provider class and
     // model named; the availability flip (memberSelectable); assignments to
     // an agent type or member with the explicit unassigned state; revocation.

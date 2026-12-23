@@ -198,10 +198,11 @@ export class TorchService {
 	 *   ownerDid: () => string | null,   the hub-admin fact of record (the owner's DID, or null)
 	 *   emit?: (did: string, envelope: object) => void,  the live fan-out keyed by the acting actor's DID
 	 *   memberNames?: (dids: string[]) => Promise<Array<{ did: string, displayName: string | null }>>,
+	 *   providerGate?: () => Promise<{ ok: boolean, reason: string | null }>,  the connect-and-test gate of record (PORCH-304: no turn composes without a passing provider test)
 	 *   now?: () => string,
 	 * }} deps
 	 */
-	constructor({ torch, chatGrants, approvals, audit, backend, inference, tools, ownerDid, emit = null, memberNames = null, now = defaultNow }) {
+	constructor({ torch, chatGrants, approvals, audit, backend, inference, tools, ownerDid, emit = null, memberNames = null, providerGate = null, now = defaultNow }) {
 		for (const [name, dep] of [["torch", torch], ["chatGrants", chatGrants], ["approvals", approvals]]) {
 			if (!dep || typeof dep.findOne !== "function") {
 				throw new TypeError(`TorchService: the ${name} collection is required`);
@@ -229,6 +230,7 @@ export class TorchService {
 		this.ownerDid = ownerDid;
 		this.emit = emit;
 		this.memberNames = typeof memberNames === "function" ? memberNames : null;
+		this.providerGate = typeof providerGate === "function" ? providerGate : null;
 		this.now = now;
 		// The same runtime session shape the member conversation builds —
 		// the loop, memory stream, topic/session/keyset stores, and tool
@@ -367,6 +369,12 @@ export class TorchService {
 			tool_gate_flip: (d) => `${d.enabled ? "Enable" : "Disable"} the owner tool gate family "${d.toolKey}"`,
 			network_grant_flip: (d) => `${d.granted ? "Grant" : "Revoke"} the member's local network access`,
 			torch_chat_grant_flip: (d) => `${d.granted ? "Grant" : "Revoke"} the member's Torch chat access`,
+			remote_access_decide: (d) =>
+				d.decision === "tunnel"
+					? "Declare the household's remote access to ride the Cloudflare tunnel — applied by Torch only on this approval."
+					: d.decision === "alternative"
+						? "Declare the household's remote access as the owner's own alternative (a VPN-class tool you run) — applied by Torch only on this approval."
+						: "Declare the household as remote-access-free (LAN only) — applied by Torch only on this approval.",
 		};
 		const line = shapes[action];
 		if (!line) return `${action}`;
@@ -493,6 +501,29 @@ export class TorchService {
 	async converse({ actorDid, text, session = null, onEvent = null }) {
 		await this.requireChatAccess(actorDid);
 		await this.ensureEntity();
+		// PORCH-304: the Torch path's first law — no turn composes while no
+		// tested model provider stands behind the hub. The gate reads the
+		// connect-and-test verdict of record live; a failing gate refuses
+		// with plain language (the renderer hangs its Continue-with-standard-
+		// setup affordance beside it) and lands an audit row.
+		if (this.providerGate) {
+			const verdict = await this.providerGate().catch((error) => ({
+				ok: false,
+				reason: error?.message ?? String(error ?? "the provider test could not verify"),
+			}));
+			if (!verdict || verdict.ok !== true) {
+				const reason = typeof verdict?.reason === "string" && verdict.reason.length > 0
+					? verdict.reason
+					: "No tested model provider stands behind the assistant yet — connect and test one first.";
+				await this.audit.record({
+					type: "torch-provider-gate-refused",
+					actorIdentityRef: actorDid ?? null,
+					detail: { reason, agent: TORCH_ATTRIBUTION },
+					outcome: "refused",
+				});
+				throw fail("E_TORCH_PROVIDER_NOT_READY", reason);
+			}
+		}
 		const entity = this.#runtime.agentFor(TORCH_MEMBER_ID);
 		const sid = await this.#resolveSession(session);
 		const before = (await entity.memory.bySession(sid)).length;

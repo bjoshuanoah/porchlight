@@ -6,6 +6,9 @@ import { readFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createSystemRouter } from "./routes/system.routes.js";
+import { createSetupRouter } from "./routes/setup.routes.js";
+import { SetupProgressService } from "./services/setup-progress.service.js";
+import type { AssistantState, AvailabilitySummary } from "./services/setup-progress.service.js";
 import { createFrontDoorRouter } from "./routes/frontdoor.routes.js";
 import { createOverwatchPlaneRouter } from "./overwatch-plane.js";
 import type { OverwatchHomeModule } from "./overwatch-plane.js";
@@ -36,7 +39,7 @@ import type { BootstrapService, BootstrapStep } from "./services/bootstrap.servi
 import type { Probe } from "./dependencies.js";
 import { createMemberChannelRegistry } from "./agent-channel.js";
 import { createJobChannelRegistry } from "./jobs-channel.js";
-import type { RealtimeEndpointLike, AgentChatGatewayOptions, JobsChatGatewayOptions, WorkspaceChatGatewayOptions, RosterChatGatewayOptions, TorchChatGatewayOptions } from "./realtime-gateway.js";
+import type { RealtimeEndpointLike, AgentChatGatewayOptions, JobsChatGatewayOptions, WorkspaceChatGatewayOptions, RosterChatGatewayOptions, TorchChatGatewayOptions, SetupChatGatewayOptions } from "./realtime-gateway.js";
 import type { KeyValueBackend } from "@porchlight/agent-runtime";
 
 /**
@@ -57,6 +60,8 @@ export interface ExpressWithRealtime extends Express {
   rosterChat?: RosterChatGatewayOptions;
   /** PORCH-303: the Torch chat's socket seam (the torch:subscribe family) when the hub wires the Torch entity. */
   torchChat?: TorchChatGatewayOptions;
+  /** PORCH-304: the setup progress channels (the setup:subscribe family) when the hub serves first-run setup. */
+  setupChat?: SetupChatGatewayOptions;
   /** PORCH-194: the in-process jobs machine of record — start()/stop() by the boot and its graceful shutdown. */
   agentJobsScheduler?: { start: () => void; stop: () => void };
   /** PORCH-206: the in-process heartbeat wake machine of record — start()/stop() by the boot and its graceful shutdown. */
@@ -235,6 +240,30 @@ export interface OgTagSet {
   url: string;
 }
 
+/** PORCH-304: the narrowed live-endpoint projection every setup read rides.
+ * Takes the agent module's live list (deliberately typed coarse across the
+ * module boundary) and returns only what the setup surfaces verify against:
+ * name, provider class, model ids, and the probe verdict — never an
+ * address, never a credential reference. */
+function liveEndpointSummaries(live: unknown): Array<{ name: string | null; providerClass: string; models: string[]; state: string; reason: string | null }> {
+  if (!live || typeof live !== "object") return [];
+  const endpoints = "endpoints" in live ? live.endpoints : null;
+  if (!Array.isArray(endpoints)) return [];
+  return endpoints.flatMap((row) => {
+    if (!row || typeof row !== "object") return [];
+    const rec = row as Record<string, unknown>;
+    const providerClass = typeof rec.providerClass === "string" ? rec.providerClass : "";
+    if (!providerClass) return [];
+    return [{
+      name: typeof rec.name === "string" ? rec.name : null,
+      providerClass,
+      models: Array.isArray(rec.models) ? rec.models.filter((model): model is string => typeof model === "string") : [],
+      state: typeof rec.state === "string" ? rec.state : "",
+      reason: typeof rec.reason === "string" ? rec.reason : null,
+    }];
+  });
+}
+
 /**
  * The /api router aggregates the module routers plus the thin system routes
  * (health, bootstrap orchestration). Server performs no domain logic —
@@ -243,7 +272,7 @@ export interface OgTagSet {
  * module routers so bootstrap progress is recorded without any module
  * depending on the system layer.
  */
-export function createServerRouter(options: ServerOptions): { api: Router; wellKnown: Router | null; realtime: unknown; ogTags: ((path: string) => Promise<OgTagSet | null>) | null; agentChat: AgentChatGatewayOptions | null; jobsChat: JobsChatGatewayOptions | null; workspaceChat: WorkspaceChatGatewayOptions | null; rosterChat: RosterChatGatewayOptions | null; torchChat: TorchChatGatewayOptions | null; workspaceServing: Router | null; jobsScheduler: { start: () => void; stop: () => void } | null; heartbeatScheduler: { start: () => void; stop: () => void } | null; agentToolProvisionService: ExpressWithRealtime["agentToolProvisionService"]; bootTooldepsEnsure: ExpressWithRealtime["bootTooldepsEnsure"]; bootProjectWorkspaceSeed: ExpressWithRealtime["bootProjectWorkspaceSeed"] } {
+export function createServerRouter(options: ServerOptions): { api: Router; wellKnown: Router | null; realtime: unknown; ogTags: ((path: string) => Promise<OgTagSet | null>) | null; agentChat: AgentChatGatewayOptions | null; jobsChat: JobsChatGatewayOptions | null; workspaceChat: WorkspaceChatGatewayOptions | null; rosterChat: RosterChatGatewayOptions | null; torchChat: TorchChatGatewayOptions | null; setupChat: SetupChatGatewayOptions | null; workspaceServing: Router | null; jobsScheduler: { start: () => void; stop: () => void } | null; heartbeatScheduler: { start: () => void; stop: () => void } | null; agentToolProvisionService: ExpressWithRealtime["agentToolProvisionService"]; bootTooldepsEnsure: ExpressWithRealtime["bootTooldepsEnsure"]; bootProjectWorkspaceSeed: ExpressWithRealtime["bootProjectWorkspaceSeed"] } {
   const router: Router = Router();
   // PORCH-170: the assembled home module reference the front door's
   // machine-local engine connect route reads (null when home serving is off).
@@ -294,6 +323,75 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
   };
   const hub = new HealthService(options.readiness ?? DOWN_PROBES, options.config.mode, hubUrl);
   router.use("/", createSystemRouter(hub, options.bootstrap));
+  // PORCH-304: the two-path setup progress — ONE shared progress record,
+  // ONE read seam. The read stays reachable pre-auth (the wizard reads it
+  // before the owner signs in, exactly like the bootstrap state read);
+  // every write rides the owner gate of record; the setup channels fan
+  // each shared-record write live over the hub socket (no polling exists).
+  const setupChannels = createMemberChannelRegistry();
+  const setupChat: SetupChatGatewayOptions = {
+    subscribe: async (token: string | null) => {
+      const session = await identityAuth?.verifyAccessTokenWithDevice(token ?? "");
+      return session?.did ? { did: session.did } : null;
+    },
+    unsubscribe: (channelId: string) => setupChannels.unsubscribe(channelId),
+    registry: setupChannels,
+  };
+  // PORCH-304: the agent module's setup reads bind late — the module
+  // assembles only when identity serving is on, so the read-seam thunks
+  // resolve live per call; an unassembled module reads as the honest
+  // "nothing of record yet" states, never a manufactured verdict.
+  let setupAgentReads: {
+    ownerDid: () => Promise<string | null>;
+    liveEndpointRows: () => Promise<Array<{ name: string | null; providerClass: string; models: string[]; state: string; reason: string | null }>>;
+    savedEndpointRows: () => Promise<Array<{ name: string | null; providerClass: string; models: string[]; verdict: string; reason: string | null }>>;
+    assistant: () => Promise<AssistantState | null>;
+    memberCounts: () => Promise<AvailabilitySummary | null>;
+  } = {
+    ownerDid: () => Promise.resolve(null),
+    liveEndpointRows: () => Promise.resolve([]),
+    savedEndpointRows: () => Promise.resolve([]),
+    assistant: () => Promise.resolve(null),
+    memberCounts: () => Promise.resolve(null),
+  };
+  const setupGuards = {
+    verifySession: (token: string | null) =>
+      identityAuth ? identityAuth.verifyAccessTokenWithDevice(token) : Promise.resolve(null),
+    ownerDid: () => setupAgentReads.ownerDid(),
+    // The connect-and-test gate of record: the model step records only
+    // when a live endpoint of the endpoint store of record answers its
+    // probe — the same store the owner console's LLM Settings surface
+    // reads, never a parallel credential store.
+    verifyModelConnect: async (): Promise<{ ok: boolean; detail: string | null }> => {
+      const owner = await setupAgentReads.ownerDid();
+      if (!owner) {
+        return { ok: false, detail: "The owner identity of record is unavailable — nothing verifies while the hub has no owner." };
+      }
+      const rows = await setupAgentReads.liveEndpointRows();
+      const ready = rows.find((row) => row.models.length > 0 && row.state === "alive");
+      if (!ready) {
+        return { ok: false, detail: "No tested model endpoint stands behind this hub yet — connect and test one first." };
+      }
+      return { ok: true, detail: `${ready.name ?? "The model endpoint"} — ${ready.providerClass} · ${ready.models[0]} — the live test passed.` };
+    },
+  };
+  const setupProgress = new SetupProgressService({
+    bootstrap: options.bootstrap,
+    health: () => hub.getHealth(),
+    // The public origin of record — read fresh per call from the runtime
+    // config (the tunnel URL lives there); never rendered into any row.
+    publicOrigin: () => hubUrl(),
+    // The reachability machinery of record — the same cross-origin
+    // verification the address move consults. Reads only.
+    reachability: (origin: string) => (reauthService ? reauthService.verifyOrigin(origin) : Promise.reject(new Error("the reachability seam is not wired on this hub yet"))),
+    // The LAN serving fact: the hub binds the LAN interface.
+    lanEnabled: () => options.config.hub.host === "0.0.0.0",
+    modelEndpoints: () => setupAgentReads.savedEndpointRows(),
+    assistant: () => setupAgentReads.assistant(),
+    availability: () => setupAgentReads.memberCounts(),
+  });
+  setupProgress.attach((view) => setupChannels.fanoutAll({ type: "setup.progress", ...view }));
+  router.use("/setup", createSetupRouter(setupProgress, options.bootstrap, setupGuards));
   // Owner-console release/launch surface (PORCH-011 ac-4): the running
   // release identity plus the bootstrap ledger's diagnostics. Update surface
   // (PORCH-040, Brian Oct 14, 2026): the same `system` injection carries the
@@ -1308,6 +1406,27 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
             if (!agentModuleRef?.discoveryService) return { endpoints: [] };
             return agentModuleRef.discoveryService.listEndpointsLive({ actorDid: await torchOwnerDid(), isAdmin: true });
           },
+          // PORCH-304: the assisted path's connect-and-test gate of record —
+          // the assistant composes no turn while no tested model endpoint
+          // stands behind the hub (the same store of record, read live).
+          providerGate: async () => {
+            if (!agentModuleRef?.discoveryService) {
+              return { ok: false, reason: "No model endpoints of record exist on this hub yet — connect and test a provider first." };
+            }
+            const owner = await torchOwnerDid();
+            if (!owner) {
+              return { ok: false, reason: "The owner identity of record is unavailable — the provider test cannot verify just now." };
+            }
+            try {
+              const live = await agentModuleRef.discoveryService.listEndpointsLive({ actorDid: owner, isAdmin: true });
+              const ready = liveEndpointSummaries(live).some((row) => row.models.length > 0 && row.state === "alive");
+              return ready
+                ? { ok: true, reason: null }
+                : { ok: false, reason: "No tested model provider stands behind the assistant yet — connect and test one first." };
+            } catch (error) {
+              return { ok: false, reason: error instanceof Error ? error.message : "The provider test could not verify just now." };
+            }
+          },
           // The founding administrative actions of record — each rides the
           // vertical's EXISTING owner-side write path verbatim, attributed
           // to the approval's deciding owner.
@@ -1328,6 +1447,22 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
             }
             if (action === "torch_chat_grant_flip") {
               return agent.torch?.service?.setChatGrant({ actorDid: actor, memberId: String(detail.memberId ?? ""), granted: detail.granted === true });
+            }
+            // PORCH-304: the assisted path's remote-access decision rides the
+            // SAME shared-record write seam the wizard front door drives —
+            // the approval envelope is the only gate that differs.
+            if (action === "remote_access_decide") {
+              const decision = detail.decision === "tunnel" || detail.decision === "alternative" || detail.decision === "not-configured"
+                ? (detail.decision as "tunnel" | "alternative" | "not-configured")
+                : null;
+              if (!decision) {
+                return Promise.reject(Object.assign(new Error("The remote-access decision names one of the three declared states."), { code: "E_ADMIN_ACTION_UNKNOWN" }));
+              }
+              return options.bootstrap.declareAccess(decision, {
+                origin: typeof detail.origin === "string" ? detail.origin : undefined,
+                detail: typeof detail.detail === "string" ? detail.detail : undefined,
+                by: "assisted",
+              });
             }
             return Promise.reject(Object.assign(new Error(`Unknown administrative action ${JSON.stringify(action)} — nothing applies.`), { code: "E_ADMIN_ACTION_UNKNOWN" }));
           },
@@ -1374,6 +1509,56 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
     // PORCH-201: the late-bound owner-gates reference is live (the engine's
     // gate thunk resolved the agent module's tool gates on first check).
     agentModuleRef = agentModule;
+    // PORCH-304: the setup reads bind now that the module is assembled —
+    // the same service seams the module's own surface rides, projected to
+    // the names/classes/verdicts only (never an address, never a
+    // credential, never a DID) for the setup views.
+    setupAgentReads = {
+      ownerDid: torchOwnerDid,
+      liveEndpointRows: async () => {
+        if (!agentModuleRef?.discoveryService) return [];
+        const owner = await torchOwnerDid();
+        if (!owner) return [];
+        const live = await agentModuleRef.discoveryService.listEndpointsLive({ actorDid: owner, isAdmin: true });
+        return liveEndpointSummaries(live);
+      },
+      savedEndpointRows: async () => {
+        if (!agentModuleRef?.discoveryService) return [];
+        const saved = await agentModuleRef.discoveryService.listEndpoints();
+        return (Array.isArray(saved) ? saved : []).map((endpoint: Record<string, unknown>) => ({
+          name: typeof endpoint.name === "string" ? endpoint.name : typeof endpoint.serviceIdentity === "string" ? endpoint.serviceIdentity : null,
+          providerClass: typeof endpoint.providerClass === "string" ? endpoint.providerClass : "",
+          models: Array.isArray(endpoint.models) ? endpoint.models.filter((model): model is string => typeof model === "string") : [],
+          verdict: endpoint.probe && typeof endpoint.probe === "object" && "status" in endpoint.probe && endpoint.probe.status === "alive" ? "alive" : "unreachable",
+          reason: endpoint.probe && typeof endpoint.probe === "object" && "reason" in endpoint.probe && typeof endpoint.probe.reason === "string" ? endpoint.probe.reason : null,
+        }));
+      },
+      assistant: async () => {
+        const torch = agentModuleRef?.torch;
+        if (!torch?.service) return null;
+        const entity = await torch.service.entity();
+        if (!entity || Object.keys(entity).length === 0) return null;
+        const owner = await torchOwnerDid();
+        if (!owner) return { created: true, modelReady: null, reason: "The owner identity of record is unavailable — the model test cannot verify." };
+        if (!agentModuleRef.discoveryService) return { created: true, modelReady: false, reason: "No model endpoints of record exist on this hub yet." };
+        const live = await agentModuleRef.discoveryService.listEndpointsLive({ actorDid: owner, isAdmin: true });
+        const rows = liveEndpointSummaries(live);
+        const ready = rows.some((row) => row.models.length > 0 && row.state === "alive");
+        return { created: true, modelReady: ready ? true : false, reason: ready ? null : "No tested model endpoint stands behind the assistant yet." };
+      },
+      memberCounts: async () => {
+        const presence = agentModuleRef?.memberAgentService;
+        if (!presence || !socialModule) return null;
+        // The membership roster reads live through the assembled social
+        // plane; the projection carries counts only — never names or DIDs.
+        const members = await socialModule.membershipService.listMembers({});
+        const dids = (Array.isArray(members) ? members : [])
+          .map((row) => (row && typeof row === "object" && "did" in row && typeof row.did === "string" ? row.did : null))
+          .filter((did): did is string => did !== null);
+        const rows = await Promise.all(dids.map((did) => presence.forMember(did)));
+        return { members: dids.length, agents: rows.filter(Boolean).length };
+      },
+    };
     // PORCH-243: the delivery candidates' eligibility seam goes live with
     // the agent module — presence IS the enablement law (no agent row
     // means no enabled agent), read live per call.
@@ -1605,6 +1790,10 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
     // and the Torch channel registry) — the boot hands it to the gateway
     // beside the other seams.
     torchChat,
+    // PORCH-304: the setup progress channels (the setup:subscribe family
+    // and the setup channel registry) — the boot hands it to the gateway
+    // beside the other seams.
+    setupChat,
     // PORCH-240: the workspace virtual directory's origin-root serving
     // family (the member-scoped html + reference serving) — mounted last
     // by the app factory.

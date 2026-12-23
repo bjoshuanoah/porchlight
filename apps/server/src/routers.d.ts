@@ -1033,6 +1033,8 @@ declare module "@porchlight/agent" {
           bootstrapStatus?: () => Promise<object>;
           tunnelStatus?: () => Promise<object>;
           llmEndpoints?: () => Promise<object>;
+          /** PORCH-304: the connect-and-test gate of record (live endpoint verdict; no assistant turn composes while it fails). */
+          providerGate?: () => Promise<{ ok: boolean; reason: string | null }>;
           /** The administrative actions of record — each rides an existing vertical's owner-side write path, on an approved, consumed-once approval. */
           apply?: (input: { action: string; detail: Record<string, unknown>; actorDid: string | null }) => Promise<unknown>;
         };
@@ -1140,6 +1142,8 @@ declare module "@porchlight/agent" {
     /** PORCH-162: the inference-service discovery service (the endpoint store of record; the Torch model read rides its live list). */
     discoveryService?: {
       listEndpointsLive(input: { actorDid: string | null; isAdmin: boolean }): Promise<{ endpoints: Array<Record<string, unknown>> }>;
+      /** PORCH-304: the stored endpoint rows of record (the setup read seam's sub-second projection source; re-probed rows ride listEndpointsLive). */
+      listEndpoints(): Promise<Array<Record<string, unknown>>>;
     };
     /** PORCH-303: the hub admin agent — service + registry. Null without a wired Torch hub seam. */
     torch?: {
@@ -1147,6 +1151,8 @@ declare module "@porchlight/agent" {
         converse(input: { actorDid: string; text: string; session?: string | null }): Promise<{ text: string; entries: Array<object>; toolsUsed: string[]; session: string }>;
         stopTurn(input: { actorDid: string; session?: string | null }): { stopped: boolean };
         setChatGrant(input: { actorDid: string; memberId: string; granted: boolean }): Promise<{ memberId: string; granted: boolean; updatedAt?: string | null }>;
+        /** PORCH-304: the entity of record read (null before first use). */
+        entity(): Promise<Record<string, unknown> | null>;
       } | null;
       registry: unknown;
     } | null;

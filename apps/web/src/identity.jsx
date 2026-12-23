@@ -14,7 +14,9 @@ import LogoutOutlined from '@mui/icons-material/LogoutOutlined';
 import { hubOrigin, joinLinkMismatch, parseDeviceGrant, parseJoinCode, readJoinQuery, splitJoinLink, verifyFailure } from './frontdoor.js';
 import { selfGrantArrival } from './front-state.js';
 import { addressPanelModel, draftHost, addressConsequences, addressIntro, addressRerunNote, redirectTarget, arrivalBeatCopy } from './address-panel.js';
-import { joinNameErrors, resumedDetail, setupStage } from './setup-state.js';
+import { joinNameErrors, resumedDetail } from './setup-state.js';
+import { currentSetupStep, assistantUnlocked, wantsAssistantPanel } from './setup-model.js';
+import { SetupAccessStep, SetupModelStep, SetupPathChooser, SetupProgressList, AssistantSetupPanel } from './setup-paths.jsx';
 import { copyLink, viewerRole, roleLabel } from './member-directory.js';
 import { updateCardModel } from './update.js';
 // PORCH-111: the release notes render formatted — the notes' raw markdown
@@ -496,19 +498,28 @@ export function Setup({ data, actions, navigate }) {
   const [fields, setFields] = useState({ first: '', last: '' });
   const [fieldErrors, setFieldErrors] = useState({ first: '', last: '' });
   const [photo, setPhoto] = useState('');
+  // PORCH-304: the two front doors over ONE shared progress record. The
+  // path is a presentation choice — both doors read and write the same
+  // store, so switching at any point resumes at the current step and a
+  // completed step never re-runs.
+  const [path, setPath] = useState('wizard');
+  const [ledger, setLedger] = useState(null);
+  const [progress, setProgress] = useState(null);
   const network = networkName;
 
-  // A ledger that already finished both steps never shows a screen: the
-  // owner lands directly in the network (or, with no identity open on this
-  // device, on the front door the app already routes to).
+  // A ledger that already finished every step lands straight in the
+  // network; a ledger part of the way through resumes at the first
+  // incomplete step — never a re-run, on either front door.
   useEffect(() => {
     void (async () => {
       try {
         const hubState = await actions.setupState();
         setAccount(await actions.accountState());
-        const initial = setupStage(hubState);
-        setStage(initial === "landed" ? "done" : initial);
+        setLedger(hubState);
+        void actions.loadSetupProgress?.().then(setProgress, () => {});
+        const initial = currentSetupStep(hubState);
         if (initial === "landed") { navigate?.("/timeline"); return; }
+        setStage(initial);
         if (hubState?.lastError) operation.setError(resumedDetail(hubState.lastError));
       } catch {
         setStage("network");
@@ -523,13 +534,41 @@ export function Setup({ data, actions, navigate }) {
   const ownerDid = data?.identity?.id || account?.account?.did || null;
   const existingOwner = Boolean(ownerDid || account?.exists);
 
+  // The path choice rides the shared record when an owner session exists
+  // (best-effort — pre-account choices stay local; the shared progress
+  // read drives the same steps either way).
+  const choosePath = (next) => {
+    setPath(next);
+    void actions?.setSetupPath?.(next === 'assisted' ? 'assisted' : 'wizard').catch(() => {});
+  };
+
+  /** The shared record's rows re-read after every step write; the live seat arrives over the setup stream when a session exists. */
+  const refreshProgress = () => {
+    void actions?.loadSetupProgress?.().then(setProgress, () => {});
+    void actions?.setupState?.().then(setLedger, () => {});
+  };
+
+  /** The step after the gating steps complete: the optional steps, then landing. */
+  const advance = () => {
+    const next = currentSetupStep(ledger ? { ...ledger, steps: { ...ledger.steps } } : null);
+    setStage(next === 'landed' ? 'landed' : next);
+    if (next === 'landed') navigate?.('/timeline');
+  };
+
   async function continueNetwork(event) {
     event.preventDefault();
     if (!networkName.trim()) { operation.setError("Every network needs a name — even just your family's."); return; }
     if (existingOwner) {
       // Resumed setup: the who-you-are step is already done; creating the
-      // network binds the existing owner, then the owner lands directly.
-      if (await operation.run("startNetwork", [{ name: networkName.trim(), ownerDid }])) navigate?.("/timeline");
+      // network binds the existing owner, then the shared flow carries on
+      // with the optional steps (a completed step never re-runs).
+      if (await operation.run("startNetwork", [{ name: networkName.trim(), ownerDid }])) {
+        const hubState = await actions.setupState().catch(() => null);
+        if (hubState) setLedger(hubState);
+        const next = currentSetupStep(hubState ?? { steps: { network: { status: 'complete' }, account: { status: 'complete' } } });
+        if (next === 'landed') navigate?.('/timeline');
+        else setStage(next);
+      }
       return;
     }
     operation.setError("");
@@ -547,16 +586,23 @@ export function Setup({ data, actions, navigate }) {
     if (!owner) return;
     const founded = await operation.run("startNetwork", [{ name: networkName.trim(), ownerDid: owner.registration.did }]);
     if (!founded) return;
-    // Landing: the bound owner goes into the network, never a detached
-    // administration state.
-    navigate?.("/timeline");
+    const hubState = await actions.setupState().catch(() => null);
+    if (hubState) setLedger(hubState);
+    // The bound owner is home; the shared flow's optional steps (model,
+    // remote access — both skippable, re-enterable later) render before the
+    // landing step, and the assistant panel unlocks on the assisted door.
+    const next = currentSetupStep(hubState ?? { steps: { network: { status: 'complete' }, account: { status: 'complete' } } });
+    if (next === 'landed') navigate?.('/timeline');
+    else setStage(next);
   }
 
   return <SetupShell>
     {stage === "network" && <Box>
       <Feedback operation={operation} />
+      <SetupPathChooser path={path} onChoose={choosePath} />
       <NetworkNameStep name={networkName} onChange={setNetworkName} onNext={continueNetwork} busy={operation.busy} />
       {account?.exists && <Typography variant="body2" color="text.secondary" sx={{ mt: 2 }}>An account exists on this hub already. Continuing keeps it untouched.</Typography>}
+      <SetupProgressList view={progress} dense />
     </Box>}
     {stage === "account" && <Box>
       <Feedback operation={operation} />
@@ -570,8 +616,48 @@ export function Setup({ data, actions, navigate }) {
         }}
         onSubmit={finishSetup}
         busy={operation.busy} />
+      <SetupProgressList view={progress} dense />
+    </Box>}
+    {stage === "model" && <Box>
+      <Feedback operation={operation} />
+      <SetupPathChooser path={path} onChoose={choosePath} />
+      <SetupModelStep
+        path={path}
+        actions={actions}
+        busy={operation.busy}
+        onRecorded={() => { refreshProgress(); setStage("remote-access"); }}
+        onContinueStandard={() => { if (path === 'assisted') choosePath('wizard'); refreshProgress(); setStage('remote-access'); }}
+      />
+      {wantsAssistantPanel(path, ledger) && assistantUnlocked(ledger) && (
+        <Box sx={{ mt: 3 }}>
+          <AssistantSetupPanel url={actions?.setupOrigin?.() ?? window.location.origin} getAuth={() => actions?.setupAuth?.() ?? null} />
+        </Box>
+      )}
+      <SetupProgressList view={progress} dense />
+    </Box>}
+    {stage === "remote-access" && <Box>
+      <Feedback operation={operation} />
+      <SetupAccessStep
+        path={path}
+        busy={operation.busy}
+        onDecision={async (input) => {
+          if (!input?.decision) return;
+          await actionDeclare(input);
+        }}
+      />
+      <SetupProgressList view={progress} dense />
     </Box>}
   </SetupShell>;
+
+  async function actionDeclare(input) {
+    const decided = await operation.run("declareSetupAccess", [input]);
+    if (decided) {
+      const hubState = await actions.setupState().catch(() => null);
+      if (hubState) setLedger(hubState);
+      void actions.loadSetupProgress?.().then(setProgress, () => {});
+      navigate?.("/timeline");
+    }
+  }
 }
 
 /**

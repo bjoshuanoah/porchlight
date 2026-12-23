@@ -19,6 +19,13 @@ export interface MemberChannelRegistry {
   unsubscribe(channelId: string): void;
   /** Deliver an envelope to every subscribed session of one member. */
   fanout(did: string, envelope: unknown): void;
+  /**
+   * PORCH-304: deliver an envelope to every subscribed session regardless
+   * of key — the setup progress fan-out is a shared hub-wide surface (one
+   * progress record, both front doors), so its writes fan to all
+   * subscribers of the setup registry.
+   */
+  fanoutAll(envelope: unknown): void;
   /** How many channels are subscribed for a member (diagnostics/test seam). */
   count(did: string): number;
 }
@@ -55,6 +62,17 @@ export function createMemberChannelRegistry(): MemberChannelRegistry {
     },
     count(did) {
       return byDid.get(did)?.size ?? 0;
+    },
+    fanoutAll(envelope) {
+      for (const channels of byDid.values()) {
+        for (const channel of channels.values()) {
+          try {
+            channel.emit(envelope);
+          } catch {
+            // transport-local delivery failure; the channel unsubscribes itself
+          }
+        }
+      }
     },
   };
 }

@@ -13,7 +13,7 @@ test("ac-1: every console area is named by exactly one ruled item's section list
 	assert.deepEqual([...new Set(sections)], sections);
 	// The ruled groups and their items, verbatim from the Nov 28 ruling.
 	assert.deepEqual(settingsGroups.map((group) => group.id), ["platform", "social", "home", "ai"]);
-	assert.deepEqual(settingsGroups.find((g) => g.id === "platform").items.map((i) => i.id), ["server", "storage", "updates", "address"]);
+	assert.deepEqual(settingsGroups.find((g) => g.id === "platform").items.map((i) => i.id), ["server", "setup", "storage", "updates", "address"]);
 	assert.deepEqual(settingsGroups.find((g) => g.id === "social").items.map((i) => i.id), ["invitations", "members", "families"]);
 	assert.deepEqual(settingsGroups.find((g) => g.id === "home").items.map((i) => i.id), ["homes", "camera", "devices", "overwatch", "watchlists", "people"]);
 	assert.deepEqual(settingsGroups.find((g) => g.id === "ai").items.map((i) => i.id), ["agents", "tools", "llm-settings"]);

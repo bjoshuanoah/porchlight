@@ -21,7 +21,10 @@ const EXTERNALS = ["react", "react-dom", "@mui/*", "@emotion/*", "@noble/*",
   // PORCH-163: the temporary MUI Drawer's open/close machinery — kept
   // external like the compose modal's harness so the bundle rides the real
   // packages at import time.
-  "react-transition-group", "hoist-non-react-statics", "@babel/*"];
+  "react-transition-group", "hoist-non-react-statics", "@babel/*",
+  // PORCH-304: the setup surfaces' live transports — bundled tests render
+  // markup only; the sockets ride the real packages at import time.
+  "socket.io-client"];
 
 process.on("exit", () => {
   try { rmSync(tmpRoot, { recursive: true, force: true }); } catch { /* bounded scratch */ }
@@ -359,4 +362,26 @@ test("member agent settings expose rename, personality, and only genuine model c
   assert.doesNotMatch(single, /<h6[^>]*>Model</);
   const singleText = single.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
   assert.match(singleText, /One model option is available: Kids/);
+});
+
+test("PORCH-304: platform/setup carries the Setup & Diagnostics later home", () => {
+  const html = render(surfaces.SettingsShell, {
+    group: "platform",
+    item: "setup",
+    data,
+    actions: {
+      ...actions,
+      // The screen's own reads render empty until the hub answers — the shell
+      // test pins reachability and the ruled item, not the live stream.
+      loadSetupProgress: async () => null,
+      setSetupPath: async () => ({}),
+      declareSetupAccess: async () => ({}),
+      noteSetupModel: async () => ({}),
+      setupAuth: () => null,
+      setupOrigin: () => "https://hub.family",
+    },
+    navigate,
+  });
+  assert.match(html, /Setup &amp; Diagnostics/, "the ruled Setup &amp; Diagnostics item renders its home");
+  assert.match(html, />Setup</, "the platform group names the ruled Setup item");
 });

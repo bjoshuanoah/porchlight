@@ -716,6 +716,7 @@ export function assembleAgentModule(store, options = {}) {
       ownerDid: torchOptions.ownerDid,
       emit: typeof torchOptions.emit === "function" ? torchOptions.emit : null,
       memberNames: typeof options.memberNames === "function" ? options.memberNames : null,
+      providerGate: typeof torchOptions.providerGate === "function" ? torchOptions.providerGate : null,
       now,
     });
     torch = {
