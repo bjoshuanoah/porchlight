@@ -9,12 +9,18 @@ export class WellKnownController {
   /**
    * @param {{ webfingerService: import("../services/webfinger.service.js").WebfingerService,
    *             signing: import("../services/signing.service.js").HubSigningService,
-   *             hubUrlFn: () => string|null }} deps
+   *             hubUrlFn: () => string|null,
+   *             hubState: (() => object|null) | null }} deps
+   *        PORCH-307: `hubState` is the hub runtime's provider for the
+   *        hub-state record (address of record, issuer, instance identity,
+   *        last owner-driven transfer) — late-bound by the router, the same
+   *        composition seam as the hub URL provider.
    */
-  constructor({ webfingerService, signing, hubUrlFn }) {
+  constructor({ webfingerService, signing, hubUrlFn, hubState = null }) {
     this.webfingerService = webfingerService;
     this.signing = signing;
     this.hubUrlFn = hubUrlFn;
+    this.hubState = hubState;
   }
 
   /** GET /.well-known/webfinger?resource=acct:<handle> — resolution to the DID. */
@@ -50,6 +56,29 @@ export class WellKnownController {
   /** GET /.well-known/identity-keys.json — did-doc plane for handoff verification. */
   identityKeys = async (_req, res) => {
     res.json(await this.signing.didDocPublicKeys());
+  };
+
+  /**
+   * GET /.well-known/porchlight-hub-state — PORCH-307: the stored-state
+   * update a reachable device reads on any successful contact. Carries the
+   * hub's current address of record and the issuer (issuer = serving
+   * origin), the stable instance identity (same-hub proof for a device's
+   * stored-address re-key), and the last owner-driven transfer. Nothing
+   * identity-bearing rides it: DIDs and keys are never in this document.
+   */
+  hubStateRecord = async (_req, res) => {
+    const state = this.hubState ? this.hubState() : null;
+    if (!state?.hubUrl && !state?.issuer) {
+      return res.status(503).json({ error: "hub URL not yet captured (tunnel down)", code: "E_HUB_URL_UNKNOWN" });
+    }
+    res.json({
+      service: "porchlight-hub-state",
+      hubUrl: state.hubUrl ?? null,
+      issuer: state.issuer ?? state.hubUrl ?? null,
+      instanceId: state.instanceId ?? null,
+      transfer: state.transfer ?? null,
+      generatedAt: new Date().toISOString(),
+    });
   };
 }
 

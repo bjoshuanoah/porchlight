@@ -62,10 +62,17 @@ declare module "@porchlight/identity" {
     webfingerService: unknown;
     trustService: unknown;
     migrationService: unknown;
+    /** PORCH-307: the address-change transfer surface (issuer transitions + re-pin claims). */
+    addressTransferService: {
+      /** Record an owner-driven address move (the transfer's issuer step). */
+      recordTransition(options: { transferId: string; from: string; to: string; at: string; status: string }): Promise<unknown>;
+      /** Claim a fresh re-pin attestation against a recorded transition. */
+      claimHandoff(options: { did: string; oldIssuer: string }): Promise<{ handoffToken: string; did: string; oldIssuer: string; newIssuer: string; transferId: string; expiresAt: string }>;
+    };
   }
   export function assembleIdentityModule(
     store: { collection(name: string): unknown },
-    options?: { hubUrl?: () => string | null; ledger?: { record: (step: string, detail?: { detail?: string; inviteId?: string }) => Promise<void>; hubUrl?: () => string | null }; adoptionEnabled?: boolean; /** PORCH-019: auth-failure capture sink. */ log?: ((line: string) => void) | null; /** PORCH-059: the device-notifications observer (social push wiring). */ onDeviceLinkMinted?: (event: { did: string; grantId: string }) => unknown; /** PORCH-065: the consumed-grant observer (address re-point trigger; awaits the returned promise). */ onDeviceLinkConsumed?: (event: { grantId: string; did: string; purpose: string | null; serveOrigin: string | null }) => unknown; /** PORCH-070: the member avatar plane (byte store + serving verifier; null blobs refuses plainly). */ avatar?: { blobs: { put: (key: string, bytes: Buffer) => Promise<unknown>; get: (key: string) => Promise<Buffer | null>; has: (key: string) => Promise<boolean>; delete: (key: string) => Promise<boolean> } | null; verifyMemberToken?: (token: string | null) => Promise<{ did: string } | null> } },
+    options?: { hubUrl?: () => string | null; ledger?: { record: (step: string, detail?: { detail?: string; inviteId?: string }) => Promise<void>; hubUrl?: () => string | null }; adoptionEnabled?: boolean; /** PORCH-019: auth-failure capture sink. */ log?: ((line: string) => void) | null; /** PORCH-059: the device-notifications observer (social push wiring). */ onDeviceLinkMinted?: (event: { did: string; grantId: string }) => unknown; /** PORCH-065: the consumed-grant observer (address re-point trigger; awaits the returned promise). */ onDeviceLinkConsumed?: (event: { grantId: string; did: string; purpose: string | null; serveOrigin: string | null }) => unknown; /** PORCH-307: the late-bound /.well-known/porchlight-hub-state provider (address of record + issuer + instance identity + last transfer). */ hubState?: (() => { hubUrl?: string | null; issuer?: string | null; instanceId?: string | null; transfer?: unknown } | null) | null; /** PORCH-070: the member avatar plane (byte store + serving verifier; null blobs refuses plainly). */ avatar?: { blobs: { put: (key: string, bytes: Buffer) => Promise<unknown>; get: (key: string) => Promise<Buffer | null>; has: (key: string) => Promise<boolean>; delete: (key: string) => Promise<boolean> } | null; verifyMemberToken?: (token: string | null) => Promise<{ did: string } | null> } },
   ): IdentityModule;
   export function createWellKnownRouter(wellKnownController: unknown): import("express").Router;
   /** PORCH-070/088: the member-avatar ingest treatment of record (the
@@ -76,6 +83,7 @@ declare module "@porchlight/identity" {
     contentType: string,
   ): Promise<Array<{ kind: string; width: number; height: number; contentType: string; bytes: Buffer }>>;
   export class TrustService {
+    constructor(options?: { authCodes?: unknown; sessions?: unknown; signing?: unknown; hubUrlFn?: (() => string | null) | null });
     /** Receiving-network verification: pinned issuer, fixed EdDSA, fail-closed kid set. */
     verifyMemberToken(
       token: string,

@@ -8,6 +8,7 @@ import { AvatarService } from "./services/avatar.service.js";
 import { TrustService } from "./services/trust.service.js";
 import { MigrationService } from "./services/migration.service.js";
 import { HubSigningService, sha256 } from "./services/signing.service.js";
+import { AddressTransferService } from "./services/address-transfer.service.js";
 import { AuthController } from "./controllers/auth.controller.js";
 import { AccountController } from "./controllers/account.controller.js";
 import { FamilyController } from "./controllers/family.controller.js";
@@ -26,13 +27,16 @@ import { createIdentityRouter, createWellKnownRouter } from "./routes.js";
  * identity by DID only and never imports this file's internals.
  *
  * @param {import("@porchlight/shared").StoreLike} store
- * @param {{ hubUrl?: () => string|null, ledger?: { record: (step: string, detail?: object) => Promise<void> }, adoptionEnabled?: boolean, log?: ((line: string) => void) | null, onDeviceLinkMinted?: (event: { did: string, grantId: string }) => unknown }} [options]
+ * @param {{ hubUrl?: () => string|null, ledger?: { record: (step: string, detail?: object) => Promise<void> }, adoptionEnabled?: boolean, log?: ((line: string) => void) | null, onDeviceLinkMinted?: (event: { did: string, grantId: string }) => unknown, hubState?: (() => { hubUrl?: string|null, issuer?: string|null, instanceId?: string|null, transfer?: object|null } | null) | null }} [options]
  *        `adoptionEnabled` (PORCH-026) re-enters second-hub identity
  *        adoption: flag-hidden by default (V1 build offers creation only).
  *        `log` (PORCH-019) is the auth-failure capture sink; defaults to
  *        console.log (the hub supervisor pipes it into logs/hub.log).
  *        `onDeviceLinkMinted` (PORCH-059) is the device-notifications
  *        observer the hub runtime wires to the social push pipeline.
+ *        `hubState` (PORCH-307) is the hub runtime's late-bound provider
+ *        for the /.well-known/porchlight-hub-state record — the address of
+ *        record + issuer + instance identity + last owner-driven transfer.
  */
 export function assembleIdentityModule(store, options = {}) {
   const hubUrlFn = options.hubUrl ?? (() => null);
@@ -98,6 +102,14 @@ export function assembleIdentityModule(store, options = {}) {
     didService,
     hubUrlFn,
   });
+  // PORCH-307: hub address change — the recorded issuer transitions + the
+  // re-pin attestations (did-doc plane, signed by the shared keystore).
+  const addressTransferService = new AddressTransferService({
+    identities: collection("identities"),
+    addressTransitions: collection("address_transitions"),
+    signing,
+    hubUrlFn,
+  });
 
   const controllers = {
     auth: new AuthController(authService, didService, options.log ?? null),
@@ -107,8 +119,8 @@ export function assembleIdentityModule(store, options = {}) {
     device: new DeviceController(deviceService, authService, options.log ?? null),
     did: new DidController(didService),
     oidc: new OidcController(trustService, authService, options.log ?? null),
-    migration: new MigrationController(migrationService, authService, options.log ?? null),
-    wellKnown: new WellKnownController({ webfingerService, signing, hubUrlFn }),
+    migration: new MigrationController(migrationService, authService, options.log ?? null, addressTransferService),
+    wellKnown: new WellKnownController({ webfingerService, signing, hubUrlFn, hubState: options.hubState ?? null }),
   };
 
   return {
@@ -122,6 +134,7 @@ export function assembleIdentityModule(store, options = {}) {
     webfingerService,
     trustService,
     migrationService,
+    addressTransferService,
     controllers,
     api: createIdentityRouter(controllers),
     wellKnown: createWellKnownRouter(controllers.wellKnown),

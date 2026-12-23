@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import {
 	addressPanelModel, draftHost, addressConsequences, addressIntro, addressRerunNote,
-	addressConsequenceNames, redirectTarget,
+	addressConsequenceNames, redirectTarget, retiredAddressGraceDays, transferPartialLine,
 } from "../src/address-panel.js";
 import { bootRoute, selfGrantArrival, readSignedOut } from "../src/front-state.js";
 
@@ -51,13 +51,19 @@ test("the redirect is exactly the URL the server minted, never a client construc
 	assert.equal(redirectTarget(null), null);
 });
 
-test("the move-time consequence guidance names all four consequences in family copy (ac-4)", () => {
-	assert.equal(addressConsequenceNames.join("\n"), "joinLinks\nnotifications\nclientState\norphanedDevices");
+test("the move-time consequence guidance names all five consequences in family copy (ac-4)", () => {
+	assert.equal(addressConsequenceNames.join("\n"), "joinLinks\nnotifications\nclientState\norphanedDevices\nretiredDevices");
 	const text = addressConsequences.map((item) => item.line).join("\n").toLowerCase();
 	assert.match(text, /join links made before the move stop working/);
 	assert.match(text, /notifications.*reconnect.*on their own/);
 	assert.match(text, /start fresh/);
 	assert.match(text, /removed from the members tab/);
+	// PORCH-307: the retired-address bounded path — device link / re-pair,
+	// grace window named, never data loss, never silent.
+	assert.match(text, /device link/);
+	assert.match(text, /30 days/);
+	assert.match(text, /nothing is ever lost/);
+	assert.equal(retiredAddressGraceDays, 30);
 	// Family language: no security-dashboard vocabulary in the guidance.
 	for (const banned of ["security", "revoke", "orphan", "subscription", "credentials", "reauth"]) {
 		assert.ok(!text.includes(banned), `the panel copy avoids "${banned}"`);
@@ -65,6 +71,18 @@ test("the move-time consequence guidance names all four consequences in family c
 	assert.match(addressIntro, /moments and accounts stay put/);
 	assert.match(addressRerunNote, /safe/);
 	assert.ok(!text.includes("did"));
+});
+
+test("a partially applied transfer names its remaining step plainly in the owner surface (PORCH-307)", () => {
+	const partial = { transferId: "xfer_1", from: "https://porch.love", to: "https://new.porch.love", at: "2026-12-23T10:00:00.000Z", surface: "console", status: "partial", remainingStep: "did_documents", steps: [] };
+	const line = transferPartialLine(partial);
+	assert.match(line, /waiting at did documents/);
+	assert.match(line, /never applies twice/);
+});
+
+test("a completed (or absent) transfer adds no partial-state line (PORCH-307)", () => {
+	assert.equal(transferPartialLine({ status: "complete", remainingStep: null }), null);
+	assert.equal(transferPartialLine(null), null);
 });
 
 test("the self-grant redirect's arrival carries the consume scope marker (ac-3)", () => {
@@ -114,6 +132,10 @@ test("the address action posts the one field and leaves through the server-minte
 	);
 	assert.match(identitySource, /const target = redirectTarget\(result\);/);
 	assert.match(identitySource, /window\.location\.assign\(target\);/);
+});
+
+test("the owner panel renders the honest partial-state line when a transfer stopped short (ac-5)", () => {
+	assert.match(identitySource, /\{transferPartialLine\(panel\.lastTransfer\) && <Alert severity="warning" sx=\{\{ mt: 2 \}\}>\{transferPartialLine\(panel\.lastTransfer\)\}<\/Alert>\}/);
 });
 
 test("the panel's refusal paths surface the hub's plain language verbatim, zero mutation (ac-2)", () => {

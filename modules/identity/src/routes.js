@@ -102,6 +102,9 @@ export function createIdentityRouter(controllers) {
   // (the signed handoff token is the receiving hub's proof)
   router.post("/migration/handoff", (req, res) => void controllers.migration.issueHandoff(req, res));
   router.post("/migration/receive", (req, res) => void controllers.migration.receiveMigration(req, res));
+  // PORCH-307: the address-change re-pin claim — a fresh did-doc-plane
+  // attestation against a recorded owner-driven hub address transition.
+  router.post("/migration/address-handoff/claim", (req, res) => void controllers.migration.claimAddressHandoff(req, res));
 
   return router;
 }
@@ -113,6 +116,7 @@ export function createWellKnownRouter(wellKnownController) {
   router.get("/.well-known/openid-configuration", (req, res) => void wellKnownController.openidConfiguration(req, res));
   router.get("/.well-known/jwks.json", (req, res) => void wellKnownController.jwks(req, res));
   router.get("/.well-known/identity-keys.json", (req, res) => void wellKnownController.identityKeys(req, res));
+  router.get("/.well-known/porchlight-hub-state", (req, res) => void wellKnownController.hubStateRecord(req, res));
   return router;
 }
 
