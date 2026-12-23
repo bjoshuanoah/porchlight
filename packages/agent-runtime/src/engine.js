@@ -349,7 +349,12 @@ export class MemoryEngine {
 	 */
 	async #activeNotesRide(topicName) {
 		if (!topicName) return [];
-		const rows = (await this.#notes.list(`note:${topicName}:`)).map((r) => r.value);
+		// PORCH-302: the ride composes its key from the sanitized name of
+		// record — idempotent for already-safe names, the exact typed
+		// refusal of record for a name nothing survives (the storage guard
+		// only ever sees composed, key-safe material here).
+		const safe = ensureSafeTopicName(topicName);
+		const rows = (await this.#notes.list(`note:${safe}:`)).map((r) => r.value);
 		if (!Array.isArray(rows) || rows.length === 0) return [];
 		const line = (note) => `- ${note.text}`;
 		const budget = Number(this.#config.notesRideBudgetChars);
@@ -487,9 +492,66 @@ export class MemoryEngine {
 	 */
 	async activeTopicName(session) {
 		const record = await this.#sessions.get(session);
-		if (record?.activeTopic) return record.activeTopic;
+		// PORCH-302: the stored pointer is sanitized BEFORE any key
+		// composition sees it (sanitize-first compose seam). A legacy
+		// pointer predating the write gate never reaches the storage guard
+		// in raw form: the sanitized name composes the valid key, and the
+		// heal below repairs the pointer in place through the audited
+		// pointer-write seam. The all-fragments class keeps the exact
+		// typed refusal of record — the gate refuses here, unchanged.
+		if (record?.activeTopic) return this.#sanitizeActivePointer(session, record.activeTopic);
 		const rows = await this.#memory.bySession(session);
-		return rows.length > 0 ? rows[rows.length - 1].topic : "general";
+		const derived = rows.length > 0 ? rows[rows.length - 1].topic : "general";
+		// The derived topic name is stored material too (a legacy memory
+		// row predates the gate) — sanitize it at the composition site as
+		// well. No repair: there is no stored pointer to heal (the
+		// conversation record's shape never changes on this path).
+		return ensureSafeTopicName(derived);
+	}
+
+	/**
+	 * PORCH-302 (the sanitize-first compose seam, pair 16): the stored
+	 * pointer's name of record passes the key-safety normalization
+	 * (topics.js safeTopicName family) before any key assembles from it.
+	 * When a normalizing transform actually fired, the stored pointer is
+	 * poisoned (it predates the write gate) and self-heals in place
+	 * through the audited pointer-write seam (SessionsStore.setActiveTopic,
+	 * which already carries the normalization): one write per poisoned
+	 * pointer — the healed read makes every subsequent compose
+	 * transform-free — plus exactly one member-scoped audit row naming
+	 * the conversation, the before value, the after value, and the
+	 * mechanism. The heal never blocks the turn: the sanitized
+	 * composition is the contract, so a failed repair write degrades
+	 * never-silently on the trail. An all-fragments name (nothing
+	 * survives the normalization) keeps the exact typed refusal of
+	 * record — the gate's TypeError, unchanged in copy and behavior.
+	 * @param {string} session the conversation whose pointer composes
+	 * @param {string} raw the stored raw pointer value
+	 * @returns {Promise<string>} the sanitized topic name of record
+	 */
+	async #sanitizeActivePointer(session, raw) {
+		const safe = ensureSafeTopicName(raw);
+		if (safe === raw) return safe;
+		// Re-read before healing — a concurrent turn may have healed the
+		// pointer already (the repair is per poisoned pointer, never per
+		// reader). The audit row's before value stays what this compose
+		// observed.
+		const current = await this.#sessions.get(session);
+		if (!current || current.activeTopic === safe) return safe;
+		try {
+			const healed = await this.#sessions.setActiveTopic(session, raw);
+			await this.#sessions.auditPointerRepair({ conversation: session, before: raw, after: healed?.activeTopic ?? safe });
+			this.#runtime.logLine(
+				this.memberId,
+				`pointer repair (composition-time sanitization) on conversation ${session}: ${JSON.stringify(raw)} → ${JSON.stringify(healed?.activeTopic ?? safe)}`,
+			);
+		} catch (failure) {
+			this.#runtime.logLine(
+				this.memberId,
+				`pointer repair skipped on conversation ${session}: ${failure?.message ?? "unknown failure"} — the turn composes on the sanitized name ${JSON.stringify(safe)}`,
+			);
+		}
+		return safe;
 	}
 
 	/**

@@ -138,6 +138,39 @@ export class SessionsStore {
 		await this.#store.set(`session:${id}`, session);
 		return session;
 	}
+
+	/**
+	 * The PORCH-302 repair audit row (pair 16): a composition-time
+	 * sanitization repair lands exactly one member-scoped row naming the
+	 * conversation, the stored-before pointer value, the sanitized-after
+	 * value, and the mechanism. Machine-attributed (the runtime's own
+	 * repair — no member or owner took the action); the conversation is
+	 * named by its id of record (no DIDs — the runtime carries none). The
+	 * healed session record is an update in place; this row is the only
+	 * new document the repair lands, and repeated sends on a healed
+	 * conversation land zero further rows.
+	 * @param {{ conversation: string, before: string, after: string }} input
+	 * @returns {Promise<object>} the landed audit row
+	 */
+	async auditPointerRepair({ conversation, before, after }) {
+		const row = {
+			id: `pointer-repair-${randomUUID().slice(0, 8)}`,
+			at: new Date().toISOString(),
+			conversation,
+			before,
+			after,
+			mechanism: "composition-time sanitization",
+			attributedTo: "agent-runtime",
+		};
+		await this.#store.set(`audit:pointer-repair:${conversation}:${row.id}`, row);
+		return row;
+	}
+
+	/** @returns {Promise<object[]>} every pointer-repair audit row on record */
+	async listPointerRepairAudits() {
+		const rows = await this.#store.list("audit:pointer-repair:");
+		return rows.map((r) => r.value).sort((a, b) => String(a.at).localeCompare(String(b.at)));
+	}
 }
 
 /** @returns {string | null} a trimmed label, or null when empty/absent */
