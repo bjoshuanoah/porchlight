@@ -41,7 +41,7 @@ export class MemberController {
    *   verifySession: (token: string | null) => Promise<{ did: string, deviceId?: string } | null>,
    * }} deps
    */
-  constructor({ profiles, assignments, resolution, provenance, agents, conversations, memory, personality, importantInfo, workspace, projects, verifySession }) {
+  constructor({ profiles, assignments, resolution, provenance, agents, conversations, memory, personality, importantInfo, workspace, projects, verifySession, lux = null }) {
     this.profiles = profiles;
     this.assignments = assignments;
     this.resolution = resolution;
@@ -61,7 +61,29 @@ export class MemberController {
     this.workspace = workspace ?? null;
     // PORCH-212: the member projects vertical (create, list, membership).
     this.projects = projects ?? null;
+    // PORCH-306 (pair 5): the Lux enablement service of record — every
+    // member agent-surface handler composes the availability predicate
+    // through #requireLux (the ONE member-side gate; the write seams and
+    // the Lux family view stay open). Null seams the gates open only in
+    // the sense of the enabled default (no toggle document = on) — a
+    // closed state still requires the service, so absence of the dep is
+    // the pre-Lux hub posture, never a silent bypass of a flipped state.
+    this.lux = lux ?? null;
     this.verifySession = verifySession;
+  }
+
+  /**
+   * The member agent surfaces' gate of record (PORCH-306): the composed
+   * availability predicate evaluated live at every member agent-surface
+   * handler — a closed member's surface refuses with the layer's plain
+   * family language and lands its audited row (LuxService.requireEnabled).
+   * Open members proceed untouched; the Lux family view/write handlers do
+   * NOT cross here (the toggle is how a member resumes; the view renders
+   * the disabled state).
+   */
+  async #requireLux(did, action) {
+    if (!this.lux) return;
+    await this.lux.requireEnabled(did, { action });
   }
 
   bearer(req) {
@@ -83,6 +105,7 @@ export class MemberController {
   myModel = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
+      await this.#requireLux(did, "model-read");
       const agent = await this.agents.forMember(did);
       return {
         ...(await this.resolution.memberModelView({ memberId: did, agentType: req.query?.agentType ?? null, provenance: this.provenance })),
@@ -95,6 +118,7 @@ export class MemberController {
   myAgent = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
+      await this.#requireLux(did, "agent-read");
       const agent = await this.agents.forMember(did);
       return {
         agent: agent
@@ -113,6 +137,7 @@ export class MemberController {
   createMyAgent = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
+      await this.#requireLux(did, "agent-create");
       const body = typeof req.body === "object" && req.body !== null ? req.body : {};
       const created = await this.agents.create({ actorDid: did, name: body.name });
       return { agent: { agentId: created._id, name: created.name, createdAt: created.createdAt } };
@@ -123,6 +148,7 @@ export class MemberController {
   renameMyAgent = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
+      await this.#requireLux(did, "agent-rename");
       const body = typeof req.body === "object" && req.body !== null ? req.body : {};
       const renamed = await this.agents.rename({ actorDid: did, name: body.name });
       return { agent: renamed };
@@ -133,6 +159,7 @@ export class MemberController {
   myProfile = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
+      await this.#requireLux(did, "profile-read");
       return this.agents.profileView({ actorDid: did });
     });
   };
@@ -141,6 +168,7 @@ export class MemberController {
   myProfileSave = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
+      await this.#requireLux(did, "profile-write");
       const body = typeof req.body === "object" && req.body !== null ? req.body : {};
       const saved = await this.agents.saveMyProfile({ actorDid: did, keys: body.keys, removedKeys: body.removedKeys, via: "settings" });
       return { agent: saved };
@@ -151,6 +179,7 @@ export class MemberController {
   mySelectableProfiles = async (req, res) => {
     return delegate(res, async () => {
       await this.#memberDid(req);
+      await this.#requireLux(await this.#memberDid(req), "model-list");
       return { profiles: await this.profiles.memberList() };
     });
   };
@@ -159,6 +188,7 @@ export class MemberController {
   myModelSet = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
+      await this.#requireLux(did, "model-select");
       const body = typeof req.body === "object" && req.body !== null ? req.body : {};
       return this.assignments.selfAssign({ actorDid: did, profileId: body.profileId });
     });
@@ -168,6 +198,7 @@ export class MemberController {
   conversation = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
+      await this.#requireLux(did, "chat-read");
       return this.conversations.surface(did);
     });
   };
@@ -176,6 +207,7 @@ export class MemberController {
   myPersonality = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
+      await this.#requireLux(did, "personality-read");
       return this.personality.view(did);
     });
   };
@@ -184,6 +216,7 @@ export class MemberController {
   myPersonalitySave = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
+      await this.#requireLux(did, "personality-write");
       const body = typeof req.body === "object" && req.body !== null ? req.body : {};
       return this.personality.save(did, {
         keys: body.keys,
@@ -197,6 +230,7 @@ export class MemberController {
   myImportantInfo = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
+      await this.#requireLux(did, "important-info-read");
       return this.importantInfo.view(did);
     });
   };
@@ -205,6 +239,7 @@ export class MemberController {
   myImportantInfoSave = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
+      await this.#requireLux(did, "important-info-write");
       const body = typeof req.body === "object" && req.body !== null ? req.body : {};
       return this.importantInfo.save(did, { entries: body.entries, removedLabels: body.removedLabels, via: "member" });
     });
@@ -214,6 +249,7 @@ export class MemberController {
   listConversations = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
+      await this.#requireLux(did, "chat-list");
       return this.conversations.conversations(did);
     });
   };
@@ -222,6 +258,7 @@ export class MemberController {
   readConversationEntries = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
+      await this.#requireLux(did, "chat-read");
       // PORCH-235: the deep link's topic pointer rides the entries route's
       // own query (the conversation id stays the path param of record); a
       // present-but-junk topic resolves as an unresolvable pointer.
@@ -240,6 +277,7 @@ export class MemberController {
   createMemberConversation = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
+      await this.#requireLux(did, "chat-open");
       const body = typeof req.body === "object" && req.body !== null ? req.body : {};
       return this.conversations.createConversation(did, { label: body.label ?? null });
     });
@@ -249,6 +287,7 @@ export class MemberController {
   renameMemberConversation = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
+      await this.#requireLux(did, "chat-rename");
       const body = typeof req.body === "object" && req.body !== null ? req.body : {};
       return this.conversations.renameConversation(did, req.params?.id, body.label);
     });
@@ -258,6 +297,7 @@ export class MemberController {
   deleteMemberConversation = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
+      await this.#requireLux(did, "chat-delete");
       const body = typeof req.body === "object" && req.body !== null ? req.body : {};
       return this.conversations.deleteConversation(did, req.params?.id, { confirm: body.confirm === true });
     });
@@ -277,6 +317,7 @@ export class MemberController {
   listTopics = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
+      await this.#requireLux(did, "memory-read");
       return this.memory.topics(did);
     });
   };
@@ -285,6 +326,7 @@ export class MemberController {
   memoryView = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
+      await this.#requireLux(did, "memory-read");
       return this.memory.view(did, {
         before: req.query?.before ?? null,
         limit: req.query?.limit,
@@ -296,6 +338,7 @@ export class MemberController {
   memoryCurate = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
+      await this.#requireLux(did, "memory-write");
       const body = typeof req.body === "object" && req.body !== null ? req.body : {};
       const action = body.action === "set-down" ? "set-down" : body.action === "remember" ? "remember" : body.action === "retire" ? "retire" : body.action === "un-retire" ? "un-retire" : null;
       if (!action) {
@@ -315,6 +358,7 @@ export class MemberController {
   workspaceTree = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
+      await this.#requireLux(did, "workspace-read");
       return this.workspace.tree(did);
     });
   };
@@ -323,6 +367,7 @@ export class MemberController {
   workspaceRename = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
+      await this.#requireLux(did, "workspace-write");
       const body = typeof req.body === "object" && req.body !== null ? req.body : {};
       return this.workspace.renameFile(did, { path: body.path, name: body.name });
     });
@@ -332,6 +377,7 @@ export class MemberController {
   workspaceMove = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
+      await this.#requireLux(did, "workspace-write");
       const body = typeof req.body === "object" && req.body !== null ? req.body : {};
       return this.workspace.moveFile(did, { path: body.path, destination: body.destination });
     });
@@ -341,6 +387,7 @@ export class MemberController {
   workspaceDelete = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
+      await this.#requireLux(did, "workspace-write");
       const path = typeof req.query?.path === "string" ? req.query.path : null;
       return this.workspace.deleteFile(did, { path });
     });
@@ -350,6 +397,7 @@ export class MemberController {
   workspaceMirror = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
+      await this.#requireLux(did, "workspace-read");
       return this.workspace.mirror(did);
     });
   };
@@ -358,6 +406,7 @@ export class MemberController {
   workspaceIntake = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
+      await this.#requireLux(did, "workspace-write");
       const bytes = Buffer.isBuffer(req.body) && req.body.length > 0 ? req.body : null;
       const header = (name) => {
         const raw = req.get?.(name);
@@ -385,6 +434,7 @@ export class MemberController {
     let name = null;
     try {
       const did = await this.#memberDid(req);
+      await this.#requireLux(did, "workspace-read");
       const path = typeof req.query?.path === "string" ? req.query.path : null;
       if (this.workspace == null) {
         const error = new Error("The workspace surface is not wired on this hub.");
@@ -412,6 +462,7 @@ export class MemberController {
   workspaceHtmlLink = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
+      await this.#requireLux(did, "workspace-write");
       const body = typeof req.body === "object" && req.body !== null ? req.body : {};
       if (!this.workspace || typeof this.workspace.htmlLink !== "function") {
         const error = new Error("The workspace surface is not wired on this hub.");
@@ -484,6 +535,7 @@ export class MemberController {
       error.code = "E_MUST_SIGN_IN";
       return memberError(res, error);
     }
+    await this.#requireLux(grant, "workspace-serving");
     const path = decoded.slice(1).join("/");
     try {
       const served = this.workspace.fileForServing(grant, path);
@@ -506,6 +558,7 @@ export class MemberController {
   listMemberProjects = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
+      await this.#requireLux(did, "projects-read");
       return this.projects.list(did);
     });
   };
@@ -514,6 +567,7 @@ export class MemberController {
   createMemberProject = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
+      await this.#requireLux(did, "projects-write");
       const body = typeof req.body === "object" && req.body !== null ? req.body : {};
       const created = await this.projects.create({ memberId: did, name: body.name });
       return { project: created };
@@ -524,6 +578,7 @@ export class MemberController {
   addProjectConversation = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
+      await this.#requireLux(did, "projects-write");
       const body = typeof req.body === "object" && req.body !== null ? req.body : {};
       const moved = await this.projects.moveConversation({ memberId: did, projectId: req.params?.projectId, conversationId: body.conversationId });
       return { moved };
@@ -534,8 +589,38 @@ export class MemberController {
   removeProjectConversation = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#memberDid(req);
+      await this.#requireLux(did, "projects-write");
       const moved = await this.projects.moveConversation({ memberId: did, projectId: null, conversationId: req.params?.conversationId });
       return { moved };
+    });
+  };
+
+  // ─────────────────────── PORCH-306: the Lux family ───────────────────────
+
+  /** GET /me/lux — the member's Lux family view of record: the composed availability state plus each layer (the self-toggle's own boolean beside the owner layers). The view stays open while the member's agent surfaces close: it renders the explained disabled state with the plain family explanation, and the deciding owner layer never renders member-side. No identity refs ride the view. */
+  myLux = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#memberDid(req);
+      if (!this.lux) {
+        const error = new Error("The Lux settings surface is not wired on this hub yet.");
+        error.code = "E_STORE_NOT_CONFIGURED";
+        throw error;
+      }
+      return this.lux.memberView(did);
+    });
+  };
+
+  /** PUT /me/lux {enabled} — the member's own self-toggle of record (member settings, Lux family): a member-attributed write that applies its own layer live. The composed verdict still follows the owner chain — the toggle never self-enables above an owner-off state, because every surface read composes the chain fail-closed. Toggling back on resumes exactly what was there (the no-purge law: the toggle writes the boolean and its audit row, never anything else). */
+  setMyLux = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#memberDid(req);
+      if (!this.lux) {
+        const error = new Error("The Lux settings surface is not wired on this hub yet.");
+        error.code = "E_STORE_NOT_CONFIGURED";
+        throw error;
+      }
+      const body = typeof req.body === "object" && req.body !== null ? req.body : {};
+      return this.lux.setSelf({ actorDid: did, enabled: body.enabled });
     });
   };
 }

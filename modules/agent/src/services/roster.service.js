@@ -5,7 +5,7 @@ import { requireAdmin } from "./profiles.service.js";
  * callback; the agent module joins services, never another module's models.
  */
 export class RosterService {
-  constructor({ memberRoster, agents, resolution, migration, audit, workspace, networkGrants }) {
+  constructor({ memberRoster, agents, resolution, migration, audit, workspace, networkGrants, lux = null }) {
     this.memberRoster = typeof memberRoster === "function" ? memberRoster : async () => [];
     this.agents = agents;
     this.resolution = resolution;
@@ -18,6 +18,12 @@ export class RosterService {
     // family). Counts and state only, never file or context contents.
     this.workspace = workspace ?? null;
     this.networkGrants = networkGrants ?? null;
+    // PORCH-306 (pair 5): the Lux enablement facts ride THIS projection —
+    // the one per-member list of record renders each member's Lux state
+    // beside the governance columns (never a second list), and the owner
+    // global state rides the same roster read (the Lux & AI Settings
+    // toggle's data of record).
+    this.lux = lux ?? null;
   }
 
   async list({ actorDid, isAdmin } = {}) {
@@ -34,6 +40,11 @@ export class RosterService {
     const usageByMember = new Map(governanceRows.map((row) => [row.memberId, row]));
     const grantRows = this.networkGrants ? await this.networkGrants.rowsFor(memberIds) : [];
     const grantByMember = new Map(grantRows.map((row) => [row.memberId, row]));
+    // PORCH-306 (pair 5): the per-member Lux enablement facts compose on
+    // the same rows — owner state, the member's own self state, and the
+    // composed verdict, attribution resolved to display names.
+    const luxRows = this.lux ? await this.lux.rowsFor(memberIds) : [];
+    const luxByMember = new Map(luxRows.map((row) => [row.memberId, row]));
     const rows = await Promise.all((members ?? []).map(async (member) => {
       const memberId = member?.memberId ?? member?.did ?? null;
       if (!memberId) return null;
@@ -66,9 +77,21 @@ export class RosterService {
           updatedAt: grant?.updatedAt ?? null,
           updatedByName: grant?.updatedByName ?? null,
         },
+        lux: {
+          enabled: luxByMember.get(memberId)?.enabled ?? true,
+          self: luxByMember.get(memberId)?.self ?? true,
+          composed: luxByMember.get(memberId)?.composed ?? true,
+          updatedAt: luxByMember.get(memberId)?.updatedAt ?? null,
+          updatedByName: luxByMember.get(memberId)?.updatedByName ?? null,
+        },
       };
     }));
-    return { rows: rows.filter(Boolean) };
+
+    // PORCH-306 (pair 5): the owner global Lux state rides the same
+    // roster read — the Lux & AI Settings toggle renders it without a
+    // second read (the family carries no parallel owner list).
+    const globalState = this.lux ? await this.lux.globalState() : { enabled: true, updatedAt: null, updatedByName: null };
+    return { rows: rows.filter(Boolean), global: globalState };
   }
 
   /**

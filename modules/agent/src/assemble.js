@@ -17,6 +17,7 @@ import { createHubInferenceProviders } from "./inference/providers.js";
 // providers — the service of record over `connected_providers` plus the
 // per-class transport.
 import { ConnectedProvidersService } from "./services/connected-providers.service.js";
+import { LuxService } from "./services/lux.service.js";
 import { createConnectedOauthProvider } from "./inference/connected-oauth.js";
 import { ConversationService } from "./services/conversation.service.js";
 import { ContentSafetyPostureService, ContentSafetyGateService } from "./services/content-safety.service.js";
@@ -268,6 +269,17 @@ export function assembleAgentModule(store, options = {}) {
     isAdmin: options.adminFacts?.isAdmin ?? null,
     names: typeof options.memberNames === "function" ? options.memberNames : null,
   }, now);
+  // PORCH-306 (pair 5): the Lux enablement service of record — the owner
+  // global toggle hub doc + one member-keyed doc per member (owner toggle
+  // + member self-toggle on one family), the ONE composed availability
+  // predicate evaluated live at every gated seam (no cache outlives a
+  // write), and every flip/refusal audited. The hub's roster-event seam
+  // re-renders the owner surfaces live (no polling).
+  const lux = new LuxService(collection("agent_lux"), audit, {
+    isAdmin: options.adminFacts?.isAdmin ?? null,
+    names: typeof options.memberNames === "function" ? options.memberNames : null,
+    emit: typeof options.onLuxChange === "function" ? options.onLuxChange : null,
+  }, now);
   // PORCH-200: the owner Tools surface's provisioning trigger — the ONE
   // wiring surface over the hub's own runtime-setup provisioning functions
   // (single-flight, audited). No seam wired → the trigger refuses with the
@@ -502,6 +514,10 @@ export function assembleAgentModule(store, options = {}) {
     // quota path and the grant-document path.
     workspace,
     networkGrants,
+    // PORCH-306 (pair 5): the per-member Lux enablement facts compose on
+    // the governance rows (the one per-member list of record) beside the
+    // owner global state.
+    lux,
   });
 
   // PORCH-149: the MCP-for-the-home tool registry. When the home module's
@@ -879,6 +895,10 @@ export function assembleAgentModule(store, options = {}) {
     // the provider-seam measure, and the settle's additive measurement
     // summary ride the one shared service.
     budget: contextBudget,
+    // PORCH-306 (pair 5): the non-REST conversation entries compose the
+    // enablement predicate (the socket send, the scheduled fires, the
+    // delivery-law writes, and the settled notification emission).
+    lux,
     // PORCH-288: the module's audit family — the conversation delete's row
     // carrier (the acting member and the conversation deleted, resolved
     // names, no member-authored content in the row) and the cross-member /
@@ -916,6 +936,9 @@ export function assembleAgentModule(store, options = {}) {
     conversations: conversationService,
     backbone,
     audit,
+    // PORCH-306 (pair 5): a disabled member's wake review skips with its
+    // recorded skip row (never silent) and never consumes its interval.
+    availability: (memberId) => lux.enabledFor(memberId),
     now,
   });
 
@@ -1008,8 +1031,8 @@ export function assembleAgentModule(store, options = {}) {
   }
 
   const controllers = {
-    governance: new GovernanceController({ profiles, assignments, provenance, migration, discovery, agents, roster, toolGates, toolProvision, workspace, networkGrants, connectedProviders: connectedProvidersService, verifySession: options.verifySession }),
-    member: new MemberController({ profiles, assignments, resolution, provenance, agents, conversations: conversationService, memory: memberMemory, personality: memberPersonality, importantInfo: memberImportantInfo, workspace: memberWorkspace, projects: projectsService, verifySession: options.verifySession }),
+    governance: new GovernanceController({ profiles, assignments, provenance, migration, discovery, agents, roster, toolGates, toolProvision, workspace, networkGrants, connectedProviders: connectedProvidersService, verifySession: options.verifySession, lux }),
+    member: new MemberController({ profiles, assignments, resolution, provenance, agents, conversations: conversationService, memory: memberMemory, personality: memberPersonality, importantInfo: memberImportantInfo, workspace: memberWorkspace, projects: projectsService, verifySession: options.verifySession, lux }),
     // PORCH-303: the Torch surface (null without a wired Torch hub seam —
     // the router registers zero Torch routes in that case).
     torch: torch?.controller ?? null,
@@ -1082,6 +1105,8 @@ export function assembleAgentModule(store, options = {}) {
     workspaceService: workspace,
     /** PORCH-252: the per-member local-network grants of record (owner-managed, read live by the guard + the code family's confinement). */
     networkGrantService: networkGrants,
+    /** PORCH-306: the Lux enablement service of record (the composed availability predicate, the owner/member/self toggle writes, the audited refusals). */
+    luxService: lux,
     /** PORCH-189: the single managed egress path (guards, ceilings, hub-local audit). */
     egressService: egress,
     /** PORCH-189: the gated-tool registration seam the generic families ride (contract descriptor + gate composition). */

@@ -304,6 +304,10 @@ test("merged per-member governance (PORCH-274): the roster projection carries qu
       "contextBudget", "contextAllotments",
       "profileName", "modelId", "providerClass",
       "profileState", "migrationState", "workspaceQuota", "workspaceUsage", "localNetworkAccess", "localNetwork",
+      // PORCH-306: the Lux enablement facts ride the same governance row —
+      // the owner per-member state, the member's own self state, and the
+      // composed verdict (names resolved, never DID strings in the facts).
+      "lux",
     ], "the row carries the owner control numbers and quota/usage/grant state only — no file, context content, profile-ref, or tool-gate fields");
 
     // The quota write rides the workspace seam's owner quota path (the ONE

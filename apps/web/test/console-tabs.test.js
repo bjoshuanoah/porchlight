@@ -11,12 +11,22 @@ test("ac-1: every console area is named by exactly one ruled item's section list
 	// One area, one item — never a duplicate concern between groups.
 	const sections = settingsGroups.flatMap((group) => group.items.flatMap((item) => item.sections));
 	assert.deepEqual([...new Set(sections)], sections);
-	// The ruled groups and their items, verbatim from the Nov 28 ruling.
-	assert.deepEqual(settingsGroups.map((group) => group.id), ["platform", "social", "home", "ai"]);
+	// The ruled groups and their items, verbatim from the Nov 28 ruling as
+	// amended by PORCH-306: the Lux & AI group rides the core-offering region
+	// beside Platform, no longer the shell's bottom shelf.
+	assert.deepEqual(settingsGroups.map((group) => group.id), ["platform", "ai", "social", "home"]);
 	assert.deepEqual(settingsGroups.find((g) => g.id === "platform").items.map((i) => i.id), ["server", "setup", "storage", "updates", "address"]);
 	assert.deepEqual(settingsGroups.find((g) => g.id === "social").items.map((i) => i.id), ["invitations", "members", "families"]);
 	assert.deepEqual(settingsGroups.find((g) => g.id === "home").items.map((i) => i.id), ["homes", "camera", "devices", "overwatch", "watchlists", "people"]);
 	assert.deepEqual(settingsGroups.find((g) => g.id === "ai").items.map((i) => i.id), ["agents", "tools", "llm-settings"]);
+});
+
+test("PORCH-306 ac-5: the Lux & AI group rides the top region beside the primary families — the owner meets Lux first, not at the shell's bottom", () => {
+	assert.equal(settingsGroups[0]?.id, "platform", "Platform stays the first family");
+	assert.equal(settingsGroups[1]?.id, "ai", "the Lux & AI group sits directly beside Platform in the core-offering region");
+	assert.equal(settingsGroups[settingsGroups.length - 1]?.id, "home", "the AI group no longer trails the ruled order");
+	assert.equal(settingsGroups.find((group) => group.id === "ai")?.label, "Lux & AI Settings", "the group names Lux beside its AI surfaces");
+	assert.deepEqual(settingsGroups.find((group) => group.id === "ai")?.items.map((item) => item.id), ["agents", "tools", "llm-settings"], "the relocation strands no item");
 });
 
 test("ac-2: every shipped console capability maps to a rendered ruled item (or to the shell chrome)", () => {

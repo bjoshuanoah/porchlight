@@ -94,7 +94,7 @@ export class HeartbeatService {
 	 *     the timer injection (defaults to the process timers).
 	 * }} deps
 	 */
-	constructor({ memberAgents, conversations, audit, backbone = null, now = defaultNow, tickMs = TICK_MS, setTimer = null, clearTimer = null }) {
+	constructor({ memberAgents, conversations, audit, backbone = null, availability = null, now = defaultNow, tickMs = TICK_MS, setTimer = null, clearTimer = null }) {
 		if (!memberAgents || typeof memberAgents.find !== "function") {
 			throw new TypeError("HeartbeatService: the member agent entities collection is required — the interval is stored per agent on its entity row");
 		}
@@ -108,6 +108,12 @@ export class HeartbeatService {
 		this.conversations = conversations;
 		this.backbone = backbone;
 		this.audit = audit;
+		// PORCH-306 (pair 5): the Lux availability seam of record — a
+		// disabled member's wake review skips while disabled, recording its
+		// skip on the audit trail (never silent) and never consuming its
+		// interval (the wake stays due and fires on the first enablement's
+		// beat). Absent → the wake cadence carries unchanged.
+		this.availability = typeof availability === "function" ? availability : null;
 		this.now = now;
 		this.tickMs = tickMs;
 		this.#setTimer = setTimer ?? ((fn, ms) => setInterval(fn, ms));
@@ -116,6 +122,8 @@ export class HeartbeatService {
 		this.#firing = new Map();
 		/** @type {Map<string, boolean>} a due wake deferred by the live-loop rule — one deferral row per interval. */
 		this.#deferred = new Map();
+		/** @type {Map<string, boolean>} a due wake skipped by the enablement predicate — one skip row per interval (PORCH-306). */
+		this.#luxSkipped = new Map();
 		/** @type {unknown | null} */
 		this.#timer = null;
 	}
@@ -126,6 +134,8 @@ export class HeartbeatService {
 	#firing;
 	/** @type {Map<string, boolean>} */
 	#deferred;
+	/** @type {Map<string, boolean>} */
+	#luxSkipped;
 	#timer;
 
 	/** Start the in-process scheduler (the hub's boot starts it; graceful shutdown stops it). */
@@ -200,6 +210,26 @@ export class HeartbeatService {
 				continue;
 			}
 			this.#deferred.delete(memberId);
+			// PORCH-306 (pair 5): the enablement predicate composes BEFORE the
+			// wake fires — a disabled member's wake review skips, the skip
+			// records (one row per due interval, the deferral map's rate), and
+			// the interval NEVER consumes on a skip: the wake stays due and
+			// fires on the first enablement's beat (re-enabling resumes the
+			// same cadence, nothing recreated).
+			if (this.availability && !(await this.availability(memberId))) {
+				this.#deferred.delete(memberId);
+				if (!this.#luxSkipped.has(memberId)) {
+					this.#luxSkipped.set(memberId, true);
+					await this.audit.record({
+						type: "heartbeat.wake.skipped",
+						actorIdentityRef: memberId,
+						detail: { agentId: entity._id ?? null, reason: "lux-disabled" },
+						outcome: "skipped",
+					});
+				}
+				continue;
+			}
+			this.#luxSkipped.delete(memberId);
 			this.#firing.set(memberId, true);
 			try {
 				const wake = await this.#fire(entity, memberId);

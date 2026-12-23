@@ -144,6 +144,20 @@ export function createAgentRouter({ governance, member, torch = null }) {
   router.post("/migrations", governance.importMember);
   router.get("/migrations", governance.migrationStatus);
 
+  // PORCH-306 (pair 5): the Lux enablement write seams — the owner's
+  // global Lux & AI Settings toggle and the owner's per-member flip on the
+  // merged governance roster. Admin-gated in the service; audited flips;
+  // live from the next composed read with no restart.
+  router.put("/lux", governance.setLuxGlobal);
+  router.put("/lux/:memberId", governance.setLuxMember);
+  // The member self-toggle and its Lux family view (member settings). The
+  // view stays open while the member's surfaces close — the toggle is how
+  // a member resumes their own state, and the view renders the disabled
+  // state with the plain family explanation (the deciding owner layer
+  // never renders member-side).
+  router.get("/me/lux", member.myLux);
+  router.put("/me/lux", member.setMyLux);
+
   // Owner tool gates (PORCH-189): every family's gate of record with its
   // dependency state + flip history, and the ONE flip write — admin-gated,
   // audited, applying on the next resolve with no restart. PORCH-200: the

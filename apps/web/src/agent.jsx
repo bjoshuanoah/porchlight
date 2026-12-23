@@ -3413,6 +3413,13 @@ export function MemberAgentSettings({ actions, initial = null }) {
   const [agent, setAgent] = useState(initial?.agent ?? null);
   const [model, setModel] = useState(initial?.model ?? null);
   const [profiles, setProfiles] = useState(initial?.profiles ?? []);
+  // PORCH-306: the member's own Lux state of record — the composed read of
+  // record (GET /agent/me/lux) with its layer facts (`global`, `member`,
+  // `self`), never an owner attribution (the member surface renders no
+  // DID/name of the acting owner).
+  const [lux, setLux] = useState(initial?.lux ?? null);
+  const [luxBusy, setLuxBusy] = useState(false);
+  const [luxError, setLuxError] = useState("");
   const [name, setName] = useState(initial?.agent?.name ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -3429,6 +3436,17 @@ export function MemberAgentSettings({ actions, initial = null }) {
       setName(nextAgent?.name ?? "");
       setModel(modelRead);
       setProfiles(Array.isArray(profileRead?.profiles) ? profileRead.profiles : []);
+      // The Lux read carries its own inline slot — a hub that has not landed
+      // the route refuses and renders its plain refusal there, never against
+      // the rest of the member settings block.
+      if (typeof actions?.loadMyLux === "function") {
+        try {
+          setLux(await actions.loadMyLux());
+          setLuxError("");
+        } catch (luxFailure) {
+          setLuxError(messageOf(luxFailure));
+        }
+      }
       setError("");
     } catch (failure) {
       setError(messageOf(failure));
@@ -3468,8 +3486,71 @@ export function MemberAgentSettings({ actions, initial = null }) {
     }
   };
 
+  // PORCH-306: the member's own Lux write — the ONE /me/lux PUT; the
+  // response's composed shape applies live (the layers re-render from it).
+  const toggleMyLux = async (enabled) => {
+    setLuxBusy(true);
+    setLuxError("");
+    try {
+      setLux(await actions.setMyLux(enabled));
+    } catch (failure) {
+      setLuxError(messageOf(failure));
+    } finally {
+      setLuxBusy(false);
+    }
+  };
+
+  // The composed state and its layer facts decide the block's wording and
+  // the switch's posture: composed on → the switch is on and live; composed
+  // off and closed ONLY by the member's own switch (self:false with both
+  // owner layers on) → the switch is the way back on ("resume where you
+  // left off"); composed off and closed by the owner chain (household off
+  // or the member layer off) → the explained disabled state, the switch
+  // shows off and stays disabled — never a control that pretends to exceed
+  // the owner chain.
+  const luxComposed = lux?.enabled === true;
+  const luxOwnerClosed = Boolean(lux) && (lux.global === false || lux.member === false);
+  const luxSelfClosed = Boolean(lux) && !luxComposed && !luxOwnerClosed;
+  const luxSwitchReady = Boolean(lux) && !luxOwnerClosed && typeof actions?.setMyLux === "function";
+
   const modelCopy = model ? memberStateCopy(model) : null;
   return <Stack spacing={2}>
+    {/* PORCH-306 (ac-3): the member's own Lux family block — the composed
+        state in plain family language, the one self-toggle live from the
+        /me/lux PUT, and the explained disabled posture when the owner chain
+        holds the closure. */}
+    <Paper elevation={0} sx={surface} data-testid="member-lux">
+      <Typography variant="h6" gutterBottom>Lux</Typography>
+      {luxError && <Alert severity="warning">{luxError}</Alert>}
+      {!lux && !luxError && (
+        <Typography color="text.secondary">The Lux state for your agent is not available right now.</Typography>
+      )}
+      {lux && (
+        <Stack spacing={1}>
+          <Typography variant="body2" color="text.secondary" data-testid="lux-me-state">
+            {!luxComposed && lux.global === false
+              ? "Lux is off for the household right now."
+              : !luxComposed && lux.member === false
+                ? "Lux is off for you right now — the household owner manages this."
+                : luxComposed
+                  ? "Lux is on for you."
+                  : "Lux is off for you."}
+          </Typography>
+          {luxComposed && <Typography variant="body2" color="text.secondary" data-testid="lux-me-hint">
+            Turning Lux off holds your agent's Lux for you alone — switch it back on and pick up where you left off.
+          </Typography>}
+          {luxSelfClosed && <Typography variant="body2" color="text.secondary" data-testid="lux-me-resume">
+            You turned Lux off. Switch it back on and pick up where you left off.
+          </Typography>}
+          <FormControlLabel
+            control={<Switch data-testid="lux-me-switch"
+              checked={luxComposed}
+              disabled={luxBusy || !luxSwitchReady}
+              onChange={(_event, checked) => void toggleMyLux(checked)} />}
+            label={luxComposed ? "On" : "Off"} />
+        </Stack>
+      )}
+    </Paper>
     <Paper elevation={0} sx={surface}>
       <Typography variant="h6" gutterBottom>Agent</Typography>
       {modelCopy && <Alert severity={modelCopy.tone}>
@@ -3525,6 +3606,9 @@ export function Agent({ data = null, actions, scope = "all" }) {
   const [memberNames, setMemberNames] = useState(null);
   const [roster, setRoster] = useState(null);
   const [rosterError, setRosterError] = useState("");
+  // PORCH-306: the roster payload's top-level `global` field — the owner's
+  // whole-household Lux toggle state the settings item renders at the top.
+  const [householdLux, setHouseholdLux] = useState(null);
   const [migrationErrors, setMigrationErrors] = useState({});
   // PORCH-258: the open migration view — the roster row whose full status
   // of record is on screen.
@@ -3585,8 +3669,12 @@ export function Agent({ data = null, actions, scope = "all" }) {
     try {
       const listed = await actions.loadAgentRoster();
       setRoster(Array.isArray(listed?.rows) ? listed.rows : []);
+      // PORCH-306: the payload's top-level family Lux state rides the one
+      // read of record (the merged roster projection's `global` field).
+      setHouseholdLux(listed?.global ?? null);
     } catch (failure) {
       setRoster(null);
+      setHouseholdLux(null);
       setRosterError(messageOf(failure));
     }
   };
@@ -3626,6 +3714,50 @@ export function Agent({ data = null, actions, scope = "all" }) {
       setAdminBusy(false);
     }
   };
+
+  // PORCH-306: the Lux writes of record, riding their own verticals from
+  // the settings item — the owner's whole-household toggle and the
+  // per-member toggle; the roster read re-renders the landed state (the
+  // attribution lines name the acting owner).
+  const setHouseholdLuxToggle = async (enabled) => {
+    setAdminBusy(true);
+    setRosterError("");
+    try {
+      await actions.setLuxGlobal(enabled);
+      await reloadRoster();
+    } catch (failure) {
+      setRosterError(messageOf(failure));
+      await reloadRoster();
+    } finally {
+      setAdminBusy(false);
+    }
+  };
+  const setMemberLuxToggle = async (row, enabled) => {
+    setAdminBusy(true);
+    setRosterError("");
+    try {
+      await actions.setLuxMember(row.memberId, enabled);
+      await reloadRoster();
+    } catch (failure) {
+      setRosterError(messageOf(failure));
+      await reloadRoster();
+    } finally {
+      setAdminBusy(false);
+    }
+  };
+
+  // PORCH-306: the roster surface's live seam — the hub's `lux.changed`
+  // fan-out (the owner toggled the household or a member's Lux) rides the
+  // SAME app-scope roster stream as the migration envelopes; this
+  // subscriber reloads the rows of record on it, event-triggered — never
+  // a poll cadence, never a refresh instruction. The migration envelopes
+  // keep riding the wizard's own subscription.
+  useEffect(() => {
+    if (typeof actions?.subscribeRoster !== "function") return undefined;
+    return actions.subscribeRoster({
+      onEvent: (envelope) => { if (envelope?.type === "lux.changed") void reloadRoster(); },
+    });
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps — one mount pass
 
   useEffect(() => {
     let stale = false;
@@ -4117,6 +4249,9 @@ export function Agent({ data = null, actions, scope = "all" }) {
             onSetLocalNetwork={(row, granted) => void setMemberLocalNetwork(row, granted)}
             onSetContextBudget={(row, budget) => void setRosterContextBudget(row, budget)}
             onSetContextAllotments={(row, allotments) => void setRosterContextAllotments(row, allotments)}
+            luxGlobal={householdLux}
+            onSetLuxGlobal={(enabled) => void setHouseholdLuxToggle(enabled)}
+            onSetLuxMember={(row, enabled) => void setMemberLuxToggle(row, enabled)}
           />
           {/* PORCH-258: the migration view — opened from the roster row's
               clickable migration state; the retry affordance and the

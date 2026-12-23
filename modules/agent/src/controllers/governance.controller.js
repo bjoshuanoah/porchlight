@@ -27,7 +27,7 @@ export class GovernanceController {
    *   verifySession: (token: string | null) => Promise<{ did: string, deviceId?: string } | null>,
    * }} deps
    */
-  constructor({ profiles, assignments, provenance, migration, discovery, agents, roster, toolGates, toolProvision, workspace, networkGrants, connectedProviders, verifySession }) {
+  constructor({ profiles, assignments, provenance, migration, discovery, agents, roster, toolGates, toolProvision, workspace, networkGrants, connectedProviders, verifySession, lux = null }) {
     this.profiles = profiles;
     this.assignments = assignments;
     this.provenance = provenance;
@@ -48,6 +48,10 @@ export class GovernanceController {
     // transport over the connect/list/remove seams; the services carry the
     // gates, the flows, and the audit rows).
     this.connectedProviders = connectedProviders ?? null;
+    // PORCH-306 (pair 5): the Lux enablement service of record — the
+    // owner's global and per-member toggle writes (admin-gated, audited).
+    // Null → the write seams refuse with the named unwired state.
+    this.lux = lux ?? null;
     this.verifySession = verifySession;
   }
 
@@ -581,6 +585,32 @@ export class GovernanceController {
         quotaBytes: this.#body(req).quotaBytes,
         adminId: did,
       });
+    });
+  };
+
+  /** PUT /lux {enabled} — PORCH-306: the owner's global Lux & AI Settings flip; admin-gated, audited, live from the next composed read. */
+  setLuxGlobal = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#actor(req);
+      if (!this.lux) {
+        const error = new Error("Lux enablement is not wired on this hub yet.");
+        error.code = "E_STORE_NOT_CONFIGURED";
+        throw error;
+      }
+      return this.lux.setGlobal({ actorDid: did, enabled: this.#body(req).enabled });
+    });
+  };
+
+  /** PUT /lux/:memberId {enabled} — PORCH-306: the owner's per-members Lux flip from the merged governance roster row; admin-gated, audited, exactly that member's surfaces open or close live. */
+  setLuxMember = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#actor(req);
+      if (!this.lux) {
+        const error = new Error("Lux enablement is not wired on this hub yet.");
+        error.code = "E_STORE_NOT_CONFIGURED";
+        throw error;
+      }
+      return this.lux.setForMember({ actorDid: did, memberId: req.params?.memberId, enabled: this.#body(req).enabled });
     });
   };
 

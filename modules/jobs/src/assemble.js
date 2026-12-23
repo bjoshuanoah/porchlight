@@ -82,6 +82,15 @@ export function assembleJobsModule(store, options = {}) {
 		emit: options.emit ?? null,
 		delivery,
 		networkId: options.networkId ?? null,
+		// PORCH-306 (pair 5): the Lux enablement seam of record — the ONE
+		// composed availability predicate (owner global → per-member →
+		// self), resolved live per member on every member-facing write and
+		// every fire (a disabled owner's run skips with its recorded run
+		// row, never a failure verdict). The hub wires it as a closure that
+		// dereferences the agent module's service at call time (the agent
+		// module assembles after this engine — a holder ref, the
+		// gates-thunk posture), unwired → open.
+		availability: options.availability ?? null,
 		now,
 	});
 	const controllers = { jobs: new JobsController({ engine, verifySession: options.verifySession }) };

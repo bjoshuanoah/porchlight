@@ -81,7 +81,7 @@ export class JobEngineService {
 	 *   now?: () => string,
 	 * }} deps
 	 */
-	constructor({ jobs, runs, audit, gates, fire = null, emit = null, delivery = null, networkId = null, now = defaultNow }) {
+	constructor({ jobs, runs, audit, gates, fire = null, emit = null, delivery = null, networkId = null, availability = null, now = defaultNow }) {
 		if (!jobs || typeof jobs.insertOne !== "function") {
 			throw new TypeError("JobEngineService: the jobs collection is required (the one job collection of record)");
 		}
@@ -103,6 +103,9 @@ export class JobEngineService {
 		if (delivery != null && !(delivery instanceof JobDeliveryService)) {
 			throw new TypeError("JobEngineService: delivery must be the jobs delivery layer of record (JobDeliveryService) or null");
 		}
+		if (availability != null && typeof availability !== "function") {
+			throw new TypeError("JobEngineService: availability must be the (memberId) => boolean seam of the Lux enablement predicate (PORCH-306) or null");
+		}
 		this.jobs = jobs;
 		this.runs = runs;
 		this.audit = audit;
@@ -111,11 +114,20 @@ export class JobEngineService {
 		this.emit = emit;
 		this.delivery = delivery;
 		this.networkId = networkId ?? null;
+		// PORCH-306 (pair 5): the Lux enablement seam of record — the ONE
+		// composed availability predicate (owner global toggle → owner
+		// per-member toggle → member self-toggle), resolved LIVE per member
+		// on every fire and every member-facing write. Absent (a fixture or
+		// a hub that never wires it) → the jobs surfaces behave exactly as
+		// they did before the enablement contract existed.
+		this.#availability = availability;
 		this.now = now;
 		this.#timer = null;
 	}
 
 	#gates;
+	/** @type {((memberId: string) => Promise<boolean> | boolean) | null} the Lux enablement predicate (PORCH-306). */
+	#availability;
 	#timer;
 
 	/** The fire-seam lazy wire (the conversation service builds after this service in the assembly). */
@@ -124,6 +136,38 @@ export class JobEngineService {
 			throw new TypeError("JobEngineService.bindFire: the agent-turn seam is required");
 		}
 		this.fire = fire;
+	}
+
+	/**
+	 * The member-acting availability check of record: a disabled member's
+	 * job scheduling and surface writes refuse with the plain family
+	 * language, the refusal records on the jobs audit trail (never
+	 * silent). Unwired seam → open (the pre-enablement behavior).
+	 *
+	 * The bare availability compose (no refusal, no audit) is #luxClosed —
+	 * the fire path's pre-claim check uses it and records its OWN skip row
+	 * (the run history row of record — never a duplicated refusal row).
+	 */
+	async #luxClosed(memberId) {
+		if (typeof this.#availability !== "function") return false;
+		if (typeof memberId !== "string" || memberId.length === 0) return false;
+		return !((await this.#availability(memberId)) === true);
+	}
+
+	async #memberAvailable(memberId, { action = null, audit = true } = {}) {
+		if (typeof this.#availability !== "function") return true;
+		if (typeof memberId !== "string" || memberId.length === 0) return true;
+		if (await this.#availability(memberId) === true) return true;
+		if (audit) {
+			await this.audit.record({
+				type: "lux-gate-refused",
+				actorIdentityRef: memberId,
+				detail: { memberId, action: action ?? null, source: "jobs" },
+				outcome: "denied",
+			});
+		}
+		fail("E_LUX_DISABLED", "Lux is off for you right now — the enablement toggle decides this surface.");
+		return false;
 	}
 
 	/** The gates of record resolve live on every check — a thunk never goes stale. */
@@ -331,6 +375,11 @@ export class JobEngineService {
 		if (typeof ownerId !== "string" || !ownerId) {
 			fail("E_VALIDATION", "Every job names its scope owner.");
 		}
+		// PORCH-306 (pair 5): the member agent surfaces compose the
+		// enablement predicate live — a disabled member schedules nothing
+		// (the agent's own job_schedule tool and the member jobs tab ride
+		// this ONE creation path), audited in the refusal helper.
+		await this.#memberAvailable(ownerId, { action: "jobs-create" });
 		if (!(await this.#gateEnabled())) {
 			fail("E_JOBS_DISABLED", JOBS_DISABLED_COPY);
 		}
@@ -408,6 +457,7 @@ export class JobEngineService {
 	 * from now — a skipped occurrence never burst-fires.
 	 */
 	async updateJob({ actorDid, jobId, title = null, instructions = null, schedule = null, timezone = null, delivery = null, active = null }) {
+		await this.#memberAvailable(actorDid, { action: "jobs-edit" });
 		const row = await this.#ownJob(actorDid, jobId);
 		const at = this.now();
 		const nowMs = new Date(at).getTime();
@@ -502,6 +552,7 @@ export class JobEngineService {
 
 	/** The delete of record: one owner-scoped row, audited, gone for good. */
 	async removeJob({ actorDid, jobId }) {
+		await this.#memberAvailable(actorDid, { action: "jobs-remove" });
 		const row = await this.#ownJob(actorDid, jobId);
 		await this.jobs.deleteOne({ _id: row._id });
 		await this.audit.record({
@@ -516,6 +567,7 @@ export class JobEngineService {
 
 	/** The owner's jobs of record (what, when, next run), soonest first. */
 	async listJobs(actorDid) {
+		await this.#memberAvailable(actorDid, { action: "jobs-read" });
 		const rows = await this.jobs.find({});
 		const nowMs = new Date(this.now()).getTime();
 		return rows
@@ -528,6 +580,7 @@ export class JobEngineService {
 
 	/** One owner-scoped job of record with its projection. */
 	async getJob({ actorDid, jobId }) {
+		await this.#memberAvailable(actorDid, { action: "jobs-read" });
 		const row = await this.#ownJob(actorDid, jobId);
 		return { job: row, projection: jobProjection(row, { now: new Date(this.now()).getTime() }) };
 	}
@@ -538,6 +591,7 @@ export class JobEngineService {
 	 * day view (the local day in the job's own timezone).
 	 */
 	async listRuns({ actorDid, jobId, limit = 50, offset = 0, day = null }) {
+		await this.#memberAvailable(actorDid, { action: "jobs-read" });
 		const row = await this.#ownJob(actorDid, jobId);
 		const boundedLimit = Math.min(Number.isFinite(Number(limit)) && Number(limit) > 0 ? Number(limit) : 50, 200);
 		const boundedOffset = Number.isFinite(Number(offset)) && Number(offset) > 0 ? Number(offset) : 0;
@@ -580,6 +634,7 @@ export class JobEngineService {
 		if (typeof memberId !== "string" || !memberId) {
 			fail("E_VALIDATION", "Every completion names its member.");
 		}
+		await this.#memberAvailable(memberId, { action: "jobs-complete" });
 		if (!["success", "failure"].includes(outcome)) {
 			fail("E_JOB_BODY", "A completion carries its outcome: success or failure.");
 		}
@@ -656,6 +711,14 @@ export class JobEngineService {
 				await this.#skipMissed(row, nowMs);
 				continue;
 			}
+			if (await this.#luxClosed(row.ownerId)) {
+				// PORCH-306 (pair 5): the enablement predicate composes BEFORE
+				// any claim — the disabled occurrence skips with its recorded
+				// run row (never a fired count, never a miss).
+				skipped += 1;
+				await this.#skipLuxFire(row, nowMs);
+				continue;
+			}
 			const claimed = await this.#fireRow(row, nowMs, `${row._id}|${row.nextRunAt}`);
 			if (claimed) fired += 1;
 		}
@@ -683,6 +746,52 @@ export class JobEngineService {
 			const firedMs = new Date(run.firedAt).getTime();
 			return Number.isFinite(firedMs) && firedMs >= windowStartMs && firedMs <= windowEndMs;
 		}) ?? null;
+	}
+
+	/**
+	 * PORCH-306 (pair 5): the lux skip write of record — the disabled
+	 * occurrence's own run row (outcome "skipped", the family-language
+	 * line), one audited row, the settle event, and the post-fire truth
+	 * advancing the schedule WITHOUT a failure verdict (no backoff
+	 * climb). The occurrence's skip row is idempotent (the claim-hash id —
+	 * a resumed beat re-attempting the same moment writes nothing twice).
+	 * The tick's due loop calls this directly with its own skipped count;
+	 * the event fire paths ride it through #fireRow's pre-claim compose.
+	 */
+	async #skipLuxFire(row, nowMs) {
+		const skippedAt = isoAt(nowMs);
+		const skipKey = row.kind === "scheduled" && row.nextRunAt != null
+			? claimHash(`${row._id}|${row.nextRunAt}|lux-skip`)
+			: claimHash(`${row._id}|event:lux-skip:${randomUUID()}`);
+		const skippedRow = {
+			_id: `run_${skipKey}`,
+			jobId: row._id,
+			ownerId: row.ownerId,
+			firedAt: skippedAt,
+			outcome: "skipped",
+			dayKey: dayKeyOf(nowMs, row.schedule?.tz),
+			log: "Lux is off for this member right now — the run skipped and the skip is recorded; the schedule resumes on re-enable.",
+			toolsUsed: [],
+			actorAgentRef: null,
+			deliveryResults: [],
+			createdAt: skippedAt,
+		};
+		try {
+			await this.runs.insertOne(skippedRow);
+		} catch {
+			// The occurrence's skip row already exists (a resumed beat) —
+			// the moment is handled, nothing re-lands.
+			return false;
+		}
+		await this.audit.record({
+			type: "job-skipped-lux",
+			actorIdentityRef: row.ownerId,
+			detail: { jobId: row._id, kind: row.kind, outcome: "skipped" },
+			outcome: "recorded",
+		});
+		this.#emitted({ type: "jobs.run.settled", jobId: row._id, ownerId: row.ownerId, houseId: row.houseId, runId: skippedRow._id, outcome: "skipped" });
+		await this.#postFireTruth(row, skippedRow._id, "skipped", nowMs);
+		return true;
 	}
 
 	/** The skip-forward write of record (missed occurrence, no fire). */
@@ -740,6 +849,16 @@ export class JobEngineService {
 	 */
 	async #fireRow(row, nowMs, claimKey = null) {
 		const at = isoAt(nowMs);
+		// PORCH-306 (pair 5): the enablement predicate composes BEFORE the
+		// claim — a disabled owner's fire never opens a run: the skip lands
+		// its own run-history row (the honest skip, never a failure verdict
+		// and never a backoff climb), the audit names it, and the next
+		// occurrence advances (#postFireTruth over the skip). Re-enabling
+		// never restores the skipped moment — it restores the schedule.
+		if (await this.#luxClosed(row.ownerId)) {
+			await this.#skipLuxFire(row, nowMs);
+			return true;
+		}
 		const runRow = {
 			_id: `run_${claimHash(claimKey ?? `${row._id}|event:${randomUUID()}`)}`,
 			jobId: row._id,
