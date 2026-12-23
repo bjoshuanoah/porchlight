@@ -310,6 +310,11 @@ function App() {
   // The nav label's name of record: the member agent's own name once read
   // (the pane reports creations live), the plain "Agent" fallback before.
   const [agentNavName, setAgentNavName] = useState(null);
+  // PORCH-306 (follow-up): the nav's own Lux fact — the open identity's
+  // composed /agent/me/lux state of record. undefined = not read yet or no
+  // lux-bearing hub (read failure): the entry keeps rendering, never a
+  // guessed close.
+  const [agentNavLux, setAgentNavLux] = useState(undefined);
   // PORCH-182: chat mode — the member agent surface itself reports when the
   // member is in conversation; the main navigation drops while it holds
   // (the main-nav-drop ruling) and the chat's own controls are the nav.
@@ -2222,6 +2227,7 @@ function App() {
   useEffect(() => {
     if (!identity?.id || membershipEnded || signedOut.current) {
       setAgentNavName(null);
+      setAgentNavLux(undefined);
       return undefined;
     }
     let stale = false;
@@ -2232,16 +2238,49 @@ function App() {
       } catch {
         if (!stale) setAgentNavName(null);
       }
+      // PORCH-306 (follow-up): the composed Lux read rides the same boot
+      // pass — the nav's /agent entry hides when the viewer's own verdict
+      // is closed. A failed or absent read (an older hub without the lux
+      // route) keeps the entry: never a guessed close.
+      if (typeof actions.loadMyLux === "function") {
+        try {
+          const lux = await actions.loadMyLux();
+          if (!stale) setAgentNavLux(lux ?? null);
+        } catch {
+          if (!stale) setAgentNavLux(undefined);
+        }
+      }
     })();
     return () => { stale = true; };
   }, [identity?.id, membershipEnded]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // PORCH-306 (follow-up): the nav's live Lux seam — every flip's
+  // `lux.changed` fan-out rides the SAME app-scope roster stream this app
+  // already opens (owner global, owner per-member, the member's own
+  // self-toggle); the compose verdict re-reads from the record of record
+  // and the nav re-renders live. Events, never polling.
+  useEffect(() => {
+    if (typeof actions?.subscribeRoster !== "function" || typeof actions?.loadMyLux !== "function") return undefined;
+    return actions.subscribeRoster({
+      onEvent: (envelope) => {
+        if (envelope?.type !== "lux.changed") return;
+        void actions.loadMyLux()
+          .then((lux) => setAgentNavLux(lux ?? null))
+          .catch(() => setAgentNavLux(undefined));
+      },
+    });
+  }, [actions]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The nav ladder labels itself: the member agent's item carries the
   // member-chosen name once loaded, "Agent" before that — never a generic
   // label once the fact exists.
   const isOwner = viewerRole({ members: owner.members, identity }) === "owner";
   const visibility = owner.surfaceVisibility ?? { home: false, security: false };
-  const navEntries = visiblePrimaryEntries(primary, visibility);
+  // PORCH-306 (follow-up): the agent entry drops only on a READ closed
+  // verdict (agentNavLux.enabled === false — global, member, or self layer
+  // decided it); an unread or unavailable fact never guesses the close.
+  const luxNavOpen = agentNavLux === undefined || agentNavLux?.enabled === true;
+  const navEntries = visiblePrimaryEntries(primary, visibility, luxNavOpen);
   const navLabels = agentNavName
     ? labels.map((label, index) => (index === AGENT_NAV_ITEM ? agentNavName : label))
     : labels;
