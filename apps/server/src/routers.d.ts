@@ -1020,6 +1020,23 @@ declare module "@porchlight/agent" {
       migrationEmit?: (actorDid: string, event: object) => void;
       /** PORCH-191: the hub state root the tooldeps manifest of record loads from (the reader's engine state). */
       toolDepsRoot?: string | null;
+      /** PORCH-303: the Torch hub seam — the hub admin agent (the owner and owner-granted delegates chat; the tool seams ride the hub's own verticals).
+       *   Unwired → the module builds zero Torch machinery. */
+      torch?: {
+        /** The hub-admin fact of record: the identity owner account's DID (the same equality the admin surfaces resolve). */
+        ownerDid: () => Promise<string | null>;
+        /** The Torch turn fan-out, keyed by the ACTOR's own DID. */
+        emit?: (actorDid: string, event: object) => void;
+        /** The hub verticals the Torch tools read; each absent family never declares. */
+        verticals?: {
+          hubStatus?: () => Promise<object>;
+          bootstrapStatus?: () => Promise<object>;
+          tunnelStatus?: () => Promise<object>;
+          llmEndpoints?: () => Promise<object>;
+          /** The administrative actions of record — each rides an existing vertical's owner-side write path, on an approved, consumed-once approval. */
+          apply?: (input: { action: string; detail: Record<string, unknown>; actorDid: string | null }) => Promise<unknown>;
+        };
+      };
       /** PORCH-191: the reader's engine launch seam (tests inject their own browser). */
       readerLaunch?: () => Promise<object>;
       /** PORCH-201: the assembled @porchlight/jobs surface the hub injects — the fire wire, the job tools, and the ONE engine ride it. */
@@ -1116,6 +1133,23 @@ declare module "@porchlight/agent" {
     };
     /** PORCH-189: the single managed egress path (guards, ceilings, hub-local audit). */
     egressService: unknown;
+    /** PORCH-252: the per-member local-network grants of record (the owner-side flip the Torch apply seam rides). */
+    networkGrantService?: {
+      set(input: { actorDid: string; memberId: string; granted: boolean }): Promise<{ memberId: string; granted: boolean; updatedAt?: string | null }>;
+    };
+    /** PORCH-162: the inference-service discovery service (the endpoint store of record; the Torch model read rides its live list). */
+    discoveryService?: {
+      listEndpointsLive(input: { actorDid: string | null; isAdmin: boolean }): Promise<{ endpoints: Array<Record<string, unknown>> }>;
+    };
+    /** PORCH-303: the hub admin agent — service + registry. Null without a wired Torch hub seam. */
+    torch?: {
+      service: {
+        converse(input: { actorDid: string; text: string; session?: string | null }): Promise<{ text: string; entries: Array<object>; toolsUsed: string[]; session: string }>;
+        stopTurn(input: { actorDid: string; session?: string | null }): { stopped: boolean };
+        setChatGrant(input: { actorDid: string; memberId: string; granted: boolean }): Promise<{ memberId: string; granted: boolean; updatedAt?: string | null }>;
+      } | null;
+      registry: unknown;
+    } | null;
     /** PORCH-189: the gated-tool registration seam the generic families ride. */
     registerGatedTool: ((impl: { name: string; run: (args: object, authority: object) => Promise<unknown> }) => void) | null;
     /** PORCH-189: wrap one tool under its owner gate without registering it. */

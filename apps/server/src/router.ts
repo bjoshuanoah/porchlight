@@ -36,7 +36,7 @@ import type { BootstrapService, BootstrapStep } from "./services/bootstrap.servi
 import type { Probe } from "./dependencies.js";
 import { createMemberChannelRegistry } from "./agent-channel.js";
 import { createJobChannelRegistry } from "./jobs-channel.js";
-import type { RealtimeEndpointLike, AgentChatGatewayOptions, JobsChatGatewayOptions, WorkspaceChatGatewayOptions, RosterChatGatewayOptions } from "./realtime-gateway.js";
+import type { RealtimeEndpointLike, AgentChatGatewayOptions, JobsChatGatewayOptions, WorkspaceChatGatewayOptions, RosterChatGatewayOptions, TorchChatGatewayOptions } from "./realtime-gateway.js";
 import type { KeyValueBackend } from "@porchlight/agent-runtime";
 
 /**
@@ -55,6 +55,8 @@ export interface ExpressWithRealtime extends Express {
   workspaceChat?: WorkspaceChatGatewayOptions;
   /** PORCH-264: the migration wizard's stage-report socket seam (the roster:subscribe family) when the hub serves the agent roster. */
   rosterChat?: RosterChatGatewayOptions;
+  /** PORCH-303: the Torch chat's socket seam (the torch:subscribe family) when the hub wires the Torch entity. */
+  torchChat?: TorchChatGatewayOptions;
   /** PORCH-194: the in-process jobs machine of record — start()/stop() by the boot and its graceful shutdown. */
   agentJobsScheduler?: { start: () => void; stop: () => void };
   /** PORCH-206: the in-process heartbeat wake machine of record — start()/stop() by the boot and its graceful shutdown. */
@@ -241,7 +243,7 @@ export interface OgTagSet {
  * module routers so bootstrap progress is recorded without any module
  * depending on the system layer.
  */
-export function createServerRouter(options: ServerOptions): { api: Router; wellKnown: Router | null; realtime: unknown; ogTags: ((path: string) => Promise<OgTagSet | null>) | null; agentChat: AgentChatGatewayOptions | null; jobsChat: JobsChatGatewayOptions | null; workspaceChat: WorkspaceChatGatewayOptions | null; rosterChat: RosterChatGatewayOptions | null; workspaceServing: Router | null; jobsScheduler: { start: () => void; stop: () => void } | null; heartbeatScheduler: { start: () => void; stop: () => void } | null; agentToolProvisionService: ExpressWithRealtime["agentToolProvisionService"]; bootTooldepsEnsure: ExpressWithRealtime["bootTooldepsEnsure"]; bootProjectWorkspaceSeed: ExpressWithRealtime["bootProjectWorkspaceSeed"] } {
+export function createServerRouter(options: ServerOptions): { api: Router; wellKnown: Router | null; realtime: unknown; ogTags: ((path: string) => Promise<OgTagSet | null>) | null; agentChat: AgentChatGatewayOptions | null; jobsChat: JobsChatGatewayOptions | null; workspaceChat: WorkspaceChatGatewayOptions | null; rosterChat: RosterChatGatewayOptions | null; torchChat: TorchChatGatewayOptions | null; workspaceServing: Router | null; jobsScheduler: { start: () => void; stop: () => void } | null; heartbeatScheduler: { start: () => void; stop: () => void } | null; agentToolProvisionService: ExpressWithRealtime["agentToolProvisionService"]; bootTooldepsEnsure: ExpressWithRealtime["bootTooldepsEnsure"]; bootProjectWorkspaceSeed: ExpressWithRealtime["bootProjectWorkspaceSeed"] } {
   const router: Router = Router();
   // PORCH-170: the assembled home module reference the front door's
   // machine-local engine connect route reads (null when home serving is off).
@@ -353,6 +355,12 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
   // agent module assembles, carried out by createServerRouter for the boot
   // to hand to the gateway.
   let agentChat: AgentChatGatewayOptions | null = null;
+  // PORCH-303: the Torch chat channels — the conversation channel
+  // registry's verbatim shape, keyed by the ACTOR's own DID (the owner or
+  // the owner-granted delegate chatting; only that actor's sessions
+  // receive their own Torch turn envelopes).
+  const torchChannels = createMemberChannelRegistry();
+  let torchChat: TorchChatGatewayOptions | null = null;
   // PORCH-201: the jobs surface's socket seam — the same shape, carrying
   // the job channel registry the engine's emit closure fans out through.
   let jobsChat: JobsChatGatewayOptions | null = null;
@@ -1128,6 +1136,15 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       return rows;
     };
 
+    // PORCH-303: the hub-admin fact of record for Torch — the identity
+    // owner account's DID (the same equality the admin surfaces resolve),
+    // resolved live per read.
+    const torchOwnerDid = async (): Promise<string | null> => {
+      const account = await identityModule?.accountService.get();
+      const did: unknown = account && typeof account === "object" && "did" in account ? account.did : null;
+      return typeof did === "string" ? did : null;
+    };
+
     const agentModule = assembleAgentModule(options.store, {
       verifySession: (token: string | null) => identityAuth!.verifyAccessTokenWithDevice(token ?? ""),
       adminFacts: {
@@ -1263,6 +1280,59 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       // engine state loads from the same provisioning manifest of record
       // (a missing engine refuses the read plainly, never a stale copy).
       toolDepsRoot: options.bootstrap.configDir,
+      // PORCH-303: Torch — the hub admin agent (one hub-scoped entity over
+      // the same runtime; the owner and owner-granted delegates chat). Its
+      // tool seams ride the hub's own verticals only: the health service,
+      // the bootstrap ledger, the runtime-config'd tunnel URL, and the LLM
+      // endpoint store's live list — the same reads and owner-side service
+      // writes the owner console rides. Unwired elsewhere → zero Torch
+      // machinery (the module builds none).
+      torch: {
+        // The hub-admin fact of record — the identity owner account's DID
+        // (the same equality the admin surfaces resolve).
+        ownerDid: () => torchOwnerDid(),
+        // The Torch turn fan-out — keyed by the ACTOR's own DID (the owner
+        // or the granted delegate chatting; only that actor's channels
+        // receive the envelopes).
+        emit: (did: string, envelope: unknown) => torchChannels.fanout(did, envelope),
+        verticals: {
+          hubStatus: () => hub.getHealth(),
+          bootstrapStatus: () => options.bootstrap.status(),
+          // The persistent tunnel's live bound URL — re-read from the
+          // runtime config (the supervisor rewrites it on bind; the config
+          // file stays the single source of truth).
+          tunnelStatus: () => Promise.resolve({ tunnelUrl: readTunnelUrl(options)() }),
+          // The LLM endpoint store's live list (re-probed) — the owner
+          // console's own read seam, ridden with the owner's attribution.
+          llmEndpoints: async () => {
+            if (!agentModuleRef?.discoveryService) return { endpoints: [] };
+            return agentModuleRef.discoveryService.listEndpointsLive({ actorDid: await torchOwnerDid(), isAdmin: true });
+          },
+          // The founding administrative actions of record — each rides the
+          // vertical's EXISTING owner-side write path verbatim, attributed
+          // to the approval's deciding owner.
+          apply: async ({ action, detail, actorDid }: { action: string; detail: Record<string, unknown>; actorDid: string | null }) => {
+            const agent = agentModuleRef;
+            if (!agent) {
+              return Promise.reject(Object.assign(new Error("The administrative action seams are not wired on this hub yet — nothing applies."), { code: "E_ADMIN_ACTION_UNKNOWN" }));
+            }
+            const actor = actorDid ?? (await torchOwnerDid());
+            if (!actor) {
+              return Promise.reject(Object.assign(new Error("The owner identity of record is unavailable — the action cannot attribute, so nothing applies."), { code: "E_ADMIN_ACTION_UNKNOWN" }));
+            }
+            if (action === "tool_gate_flip") {
+              return agent.toolGateService.set({ actorDid: actor, toolKey: String(detail.toolKey ?? ""), enabled: detail.enabled === true });
+            }
+            if (action === "network_grant_flip") {
+              return agent.networkGrantService?.set?.({ actorDid: actor, memberId: String(detail.memberId ?? ""), granted: detail.granted === true });
+            }
+            if (action === "torch_chat_grant_flip") {
+              return agent.torch?.service?.setChatGrant({ actorDid: actor, memberId: String(detail.memberId ?? ""), granted: detail.granted === true });
+            }
+            return Promise.reject(Object.assign(new Error(`Unknown administrative action ${JSON.stringify(action)} — nothing applies.`), { code: "E_ADMIN_ACTION_UNKNOWN" }));
+          },
+        },
+      },
       ...(options.agentInferenceProviders ? { inferenceProviders: options.agentInferenceProviders } : {}),
       // PORCH-192: the image family's endpoint transport seam rides the
       // SAME public assemble options (test seam, never a parallel path).
@@ -1273,6 +1343,34 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
     conversationSeam.converse = (input: { did: string; text: string; session?: string | null; guided?: boolean; attachment?: { path: string } | null; timezone?: string | null }) =>
       agentModule.conversationService.converse(input);
     conversationSeam.stopTurn = (did: string, session?: string | null) => agentModule.conversationService.stopTurn(did, session ?? null);
+    // PORCH-303: the Torch chat's send/stop seams (the conversation seam's
+    // verbatim shape) — the access gate (owner + owner-granted delegates
+    // only) lives in TorchService; the ack carries acceptance or the named
+    // refusal, never a settled turn (the envelopes fan on the torch
+    // channel).
+    torchChat = {
+      subscribe: async (token: string | null) => {
+        const session = await identityAuth!.verifyAccessTokenWithDevice(token ?? "");
+        return session?.did ? { did: session.did } : null;
+      },
+      unsubscribe: (channelId: string) => torchChannels.unsubscribe(channelId),
+      registry: torchChannels,
+      send: async ({ did, text, session }: { did: string; text: string; session?: string | null }) => {
+        const torchSurface = agentModule.torch?.service;
+        if (!torchSurface) {
+          return { ok: false, code: "E_TORCH_UNAVAILABLE", message: "Torch is not available on this hub yet." };
+        }
+        try {
+          await torchSurface.converse({ actorDid: did, text, session });
+          return { ok: true };
+        } catch (error) {
+          const code: unknown = error && typeof error === "object" && "code" in error ? error.code : undefined;
+          return { ok: false, code: typeof code === "string" ? code : "E_NOT_PERMITTED", message: error instanceof Error ? error.message : "Refused." };
+        }
+      },
+      stop: (did: string, session?: string | null) =>
+        agentModule.torch?.service?.stopTurn({ actorDid: did, session: session ?? null }) ?? { stopped: false },
+    };
     // PORCH-201: the late-bound owner-gates reference is live (the engine's
     // gate thunk resolved the agent module's tool gates on first check).
     agentModuleRef = agentModule;
@@ -1503,6 +1601,10 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
     // family and the migration channel registry) — the boot hands it to
     // the gateway beside the other seams.
     rosterChat,
+    // PORCH-303: the Torch chat's socket seam (the torch:subscribe family
+    // and the Torch channel registry) — the boot hands it to the gateway
+    // beside the other seams.
+    torchChat,
     // PORCH-240: the workspace virtual directory's origin-root serving
     // family (the member-scoped html + reference serving) — mounted last
     // by the app factory.
@@ -1602,6 +1704,9 @@ export function createServer(options: ServerOptions) {
   // PORCH-165: the member conversation's socket seam rides the app the same
   // way — the boot passes it to the gateway with the realtime surface.
   app.agentChat = routers.agentChat ?? undefined;
+  // PORCH-303: the Torch chat's socket seam rides the app the same way —
+  // the boot passes it to the gateway beside the conversation seam.
+  app.torchChat = routers.torchChat ?? undefined;
   // PORCH-201: the jobs surface's socket seam rides the app the same way —
   // the boot passes it to the gateway beside the conversation seam.
   app.jobsChat = routers.jobsChat ?? undefined;
