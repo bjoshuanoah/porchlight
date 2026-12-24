@@ -1860,7 +1860,8 @@ test("descriptor-phrase ac (PORCH-228): the pane names the tool used — the pre
     "update_my_personality", "update_my_user_profile", "todo_create", "todo_update", "goal_propose",
     "goal_achieve", "goal_abandon", "project_create", "project_move_conversation", "home_list_homes",
     "home_list_devices", "home_status", "home_device_command", "home_run_scene", "home_review_events",
-    "get_topic_messages", "search_session_messages", "get_session_messages", "manage_topic_memory",
+    "get_topic_messages", "search_session_messages", "get_session_messages", "search_conversations",
+    "manage_topic_memory",
     "notes", "important_info"]) {
     assert.ok(typeof PANE_TOOL_PHRASES[identity] === "string" && PANE_TOOL_PHRASES[identity].length > 0,
       `the presentation bank covers the registry identity ${identity}`);

@@ -36,16 +36,21 @@
 // The single-shot STAY-or-DRIFT prompt this file used to carry is retired.
 //
 // The memory tool family (get_topic_messages, search_session_messages,
-// get_session_messages, manage_topic_memory, notes, important_info)
-// executes HERE, against the agent's own stream — never through the
-// runtime's registry, the delegation checks, or any audit machinery: the
-// agent's memory is its own operations.
+// get_session_messages, search_conversations, manage_topic_memory, notes,
+// important_info) executes HERE, against the agent's own stream — never
+// through the runtime's registry, the delegation checks, or any audit
+// machinery: the agent's memory is its own operations.
 
 import { randomUUID } from "node:crypto";
 
 // PORCH-300: the topic-name charset gate — key composition normalizes
 // through the ensured record's name of record.
 import { ensureSafeTopicName } from "./topics.js";
+
+// PORCH-172: the standing conversation id of record — entries without a
+// stored session tag read under it (the cross-conversation search folds
+// them in).
+import { SESSION_DEFAULT } from "./memory.js";
 
 import {
 	DRIFT_BATCH_SIZE,
@@ -1303,6 +1308,7 @@ export class MemoryEngine {
 			case "get_topic_messages": return this.#getTopicMessages(args);
 			case "search_session_messages": return this.#searchSessionMessages(args, session);
 			case "get_session_messages": return this.#getSessionMessages(args, session);
+			case "search_conversations": return this.#searchConversations(args, session);
 			case "manage_topic_memory": return this.#manageTopicMemory(args);
 			case "notes": return this.#topicNotes(args, session);
 			case "important_info": return this.#importantInfo(args);
@@ -1364,6 +1370,63 @@ export class MemoryEngine {
 			group.messages.push({ role: row.role, text: row.text, at: row.at });
 		}
 		return { session: sid, topics: groups };
+	}
+
+	/**
+	 * The cross-conversation search (PORCH-315): one substring pass over the
+	 * member's own ENTIRE stream — every conversation on record, not just
+	 * the one the turn runs in — composed from the runtime's search
+	 * primitives (a single memory.all() read partitioned by conversation,
+	 * the sessions roster supplying each conversation's label), never a
+	 * bespoke index and never a parallel store: member-own-store-only and
+	 * zero egress by construction. Each matched conversation returns its id
+	 * of record and the member's label for it, and each topic group its
+	 * [topicId], so the member can open the real source and a follow-up
+	 * get_session_messages / get_topic_messages can pull the thread in
+	 * full. The call lands one member-scoped audit row with agent
+	 * attribution (the SessionsStore's own audit family, the PORCH-302
+	 * precedent — the runtime's only audit surface). An untouched stream
+	 * returns the honest empty shape — nothing is ever composed.
+	 * @returns {Promise<{query: string, conversations: object[], total: number}>}
+	 */
+	async #searchConversations(args, session) {
+		assertArgs(args, { query: "string" });
+		const acting = await this.#resolveSessionFor(session);
+		const needle = args.query.toLowerCase();
+		const roster = await this.#sessions.list();
+		const matches = new Map();
+		let matched = 0;
+		for (const row of await this.#memory.all()) {
+			if (row.role === "curation" || !row.text.toLowerCase().includes(needle)) continue;
+			const sid = row.session ?? SESSION_DEFAULT;
+			let group = matches.get(sid);
+			if (!group) {
+				const record = await this.#sessions.get(sid);
+				group = { sessionId: sid, label: record?.label ?? null, current: sid === acting, topics: [], total: 0 };
+				matches.set(sid, group);
+			}
+			let topic = group.topics.find((t) => t.topic === row.topic);
+			if (!topic) {
+				const record = await this.#topics.byName(row.topic);
+				topic = { topicId: record?.id ?? null, topic: row.topic, title: record?.title ?? row.topic, matches: [] };
+				group.topics.push(topic);
+			}
+			topic.matches.push({ role: row.role, text: row.text, at: row.at });
+			group.total += 1;
+			matched += 1;
+		}
+		// Recent-first, the roster's own listing order of record; a
+		// conversation with no roster row (never touched since creation)
+		// trails by its id alone.
+		const byId = new Map(roster.map((s) => [s.id, s]));
+		const conversations = [...matches.values()].sort(
+			(a, b) =>
+				String(byId.get(b.sessionId)?.updatedAt ?? "").localeCompare(String(byId.get(a.sessionId)?.updatedAt ?? "")) ||
+				String(b.sessionId).localeCompare(String(a.sessionId)),
+		);
+		for (const group of conversations) group.topics.sort((a, b) => a.topic.localeCompare(b.topic));
+		await this.#sessions.auditConversationSearch({ conversation: acting, query: args.query, matched, conversations: conversations.length });
+		return { query: args.query, conversations, total: matched };
 	}
 
 	async #manageTopicMemory(args) {

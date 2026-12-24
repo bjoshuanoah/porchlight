@@ -6,6 +6,9 @@
 //   get_topic_messages    full topic lookup by ID
 //   search_session_messages  substring search across the session's topics
 //   get_session_messages  full session recall grouped by topic
+//   search_conversations  substring search across EVERY conversation — the
+//                         member's whole own store, each match carrying its
+//                         conversation and topic identity (PORCH-315)
 //   manage_topic_memory   tri-state curation — promote/demote automatic,
 //                         deprecate REQUIRES member confirmation (the
 //                         ask-first rule), manual-set guards protected,
@@ -25,6 +28,7 @@ export const MEMORY_TOOL_NAMES = Object.freeze([
 	"get_topic_messages",
 	"search_session_messages",
 	"get_session_messages",
+	"search_conversations",
 	"manage_topic_memory",
 	"notes",
 	"important_info",
@@ -66,6 +70,22 @@ export const MEMORY_TOOLS = Object.freeze({
 				sessionId: { type: "string", description: "The conversation to recall; defaults to this one." },
 			},
 			required: [],
+			additionalProperties: MEMORY_SCHEMA_ADDITIONAL,
+		}),
+	}),
+	search_conversations: Object.freeze({
+		name: "search_conversations",
+		description:
+			"Search across ALL of the member's conversations — every conversation on record, not just the one you are in — for a substring. " +
+			"Returns the matches grouped by conversation and topic: each conversation carries its sessionId and the member's label for it, each topic group its [topicId]. " +
+			"Follow up with get_session_messages (sessionId) or get_topic_messages ([topicId]) to pull a matched thread in full. " +
+			"An empty result means nothing is on record anywhere — say so honestly; never invent content.",
+		parameters: Object.freeze({
+			type: MEMORY_SCHEMA_READONLY,
+			properties: {
+				query: { type: "string", description: "The substring to search for." },
+			},
+			required: ["query"],
 			additionalProperties: MEMORY_SCHEMA_ADDITIONAL,
 		}),
 	}),
