@@ -20,7 +20,7 @@ test("ac-1: every console area is named by exactly one ruled item's section list
 	// PORCH-308: the merged People & Things registry item replaces the
 	// standalone watchlists and people items.
 	assert.deepEqual(settingsGroups.find((g) => g.id === "home").items.map((i) => i.id), ["homes", "camera", "devices", "overwatch", "registry"]);
-	assert.deepEqual(settingsGroups.find((g) => g.id === "ai").items.map((i) => i.id), ["agents", "tools", "llm-settings"]);
+	assert.deepEqual(settingsGroups.find((g) => g.id === "ai").items.map((i) => i.id), ["agents", "tools", "llm-settings", "torch"]);
 });
 
 test("PORCH-306 ac-5: the Lux & AI group rides the top region beside the primary families — the owner meets Lux first, not at the shell's bottom", () => {
@@ -28,7 +28,7 @@ test("PORCH-306 ac-5: the Lux & AI group rides the top region beside the primary
 	assert.equal(settingsGroups[1]?.id, "ai", "the Lux & AI group sits directly beside Platform in the core-offering region");
 	assert.equal(settingsGroups[settingsGroups.length - 1]?.id, "home", "the AI group no longer trails the ruled order");
 	assert.equal(settingsGroups.find((group) => group.id === "ai")?.label, "Lux & AI Settings", "the group names Lux beside its AI surfaces");
-	assert.deepEqual(settingsGroups.find((group) => group.id === "ai")?.items.map((item) => item.id), ["agents", "tools", "llm-settings"], "the relocation strands no item");
+	assert.deepEqual(settingsGroups.find((group) => group.id === "ai")?.items.map((item) => item.id), ["agents", "tools", "llm-settings", "torch"], "the relocation strands no item");
 });
 
 test("ac-2: every shipped console capability maps to a rendered ruled item (or to the shell chrome)", () => {

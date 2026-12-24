@@ -29,6 +29,7 @@ import { Overwatch } from "./overwatch.jsx";
 import { Registry } from "./registry.jsx";
 import { Agent, MemberAgentSettings } from "./agent.jsx";
 import { SetupDiagnosticsScreen } from "./setup-paths.jsx";
+import { TorchConsoleScreen } from "./torch-console.jsx";
 import ToolSettingsScreen from "./tools-settings.jsx";
 
 function SurfaceVisibilitySettings({ data, actions }) {
@@ -110,6 +111,10 @@ function SettingsItem({ group, item, data, actions, navigate }) {
     case 'ai/tools':
       // PORCH-200: the owner tool families — gate, dependency, Install.
       return <ToolSettingsScreen actions={actions} />;
+    case 'ai/torch':
+      // PORCH-312: the standing interface home — the standing chat, the
+      // combined panel (Torch's own reads, hub-scoped), and the admin rows.
+      return <TorchConsoleScreen data={data} actions={actions} navigate={navigate} />;
     case 'platform/setup':
       // PORCH-304: Setup & Diagnostics — the shared progress record's later
       // home (the same list both setup front doors render, from the same seam).

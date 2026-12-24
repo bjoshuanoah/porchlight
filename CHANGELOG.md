@@ -5,6 +5,10 @@ under its `## v` heading is the line of record the release workflow copies
 into that release's notes (the npm-publish workflow fails loudly if the
 heading is missing).
 
+## Unreleased
+
+- **[feature]: Torch has its own user interface — the owner-settings Torch item is the standing home (PORCH-312).** The standing chat renders at the item (the SAME chat component the setup pane renders — one surface at two lifecycle states, never a second chat), beside it the combined panel (Projects | Conversations | Jobs | Workspace, the member-experience tab laws reading Torch's own stores only — `member:torch:hub:…` keysets, Torch's own id on the one projects and jobs families, Torch's own workspace jail root) and the governing admin rows: the owner-managed chat-access grant list, the model-profile assignment row (the hub's explicit unassigned copy, never a silent default), and the entity state. Setup & Diagnostics' Reopen affordance lands on the item; every interface read is chat-access gated hub-side (owner + owner-granted delegates only, one audited plain-language refusal family), names never render as DIDs, and zero key/token/URL strings render on any surface. Server: `GET /agent/me/torch/{topics,projects,workspace/tree,jobs}` ride the existing verticals (one runtime entity, the module's own projection families, the assembled jobs engine's own list read) with zero new write paths.
+
 ## v1.0.3 — 2026-12-22
 
 **The patch-level bug-fix cut.** v1.0.3 carries the fix waves that landed on main since v1.0.2 — no feature surface, no minor bump. The composition of record is the merged-on-main diff since v1.0.2, computed at cut time (PORCH-301): PRs #402, #403, #404, #405, and #406. Every rider below is a defect fix under the patch contract — the one product-surface wave that is not a straight defect fix (the migration ingestion's tolerant-archive reader, PRs #404/#405) rides under Brian's explicit 12/22/26 disposition ruling, same class as the update-flow disposition.

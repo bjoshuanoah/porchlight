@@ -97,6 +97,43 @@ export class TorchController {
 		});
 	};
 
+	// ── PORCH-312: the standing interface's visibility-panel reads ─────
+	// Read-only, chat-access gated in the service (owner + owner-granted
+	// delegates only, one audited refusal family), every one resolving
+	// through Torch's own keyset or Torch's own id on an existing family.
+
+	/** GET /me/torch/topics — the runtime topic model read through Torch's own stores. */
+	topics = async (req, res) => {
+		return delegate(res, async () => {
+			const did = await this.#actorDid(req);
+			return this.torch.topics({ actorDid: did });
+		});
+	};
+
+	/** GET /me/torch/projects — Torch's own projects rows from the module's one projects family. */
+	projects = async (req, res) => {
+		return delegate(res, async () => {
+			const did = await this.#actorDid(req);
+			return this.torch.listProjects({ actorDid: did });
+		});
+	};
+
+	/** GET /me/torch/workspace/tree — the jailed storage seam of record read at Torch's own root. */
+	workspaceTree = async (req, res) => {
+		return delegate(res, async () => {
+			const did = await this.#actorDid(req);
+			return this.torch.workspaceTree({ actorDid: did });
+		});
+	};
+
+	/** GET /me/torch/jobs — Torch's own jobs rows from the assembled jobs engine's own list read. */
+	jobs = async (req, res) => {
+		return delegate(res, async () => {
+			const did = await this.#actorDid(req);
+			return this.torch.jobs({ actorDid: did });
+		});
+	};
+
 	/** PUT /me/torch/approvals/:id {approved} — the chat-surface decision on a pending proposal (audited). */
 	decideApproval = async (req, res) => {
 		return delegate(res, async () => {

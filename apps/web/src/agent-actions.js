@@ -558,5 +558,22 @@ export function createAgentActions({ active } = {}) {
       request(connection(), `agent/families/${enc(familyId)}/members/${enc(memberId)}/permitted-profiles`, {
         method: "POST", body: JSON.stringify({ profileIds: Array.isArray(profileIds) ? profileIds : [] }),
       }),
+
+    // PORCH-312: the standing interface's reads and admin rows — every one
+    // rides the Torch REST surface the owner console composes; the reads
+    // are chat-access gated hub-side (owner + owner-granted delegates only,
+    // one audited plain-language refusal family rendered verbatim).
+    loadTorchStatus: () => request(connection(), "agent/me/torch"),
+    loadTorchConversations: () => request(connection(), "agent/me/torch/conversations"),
+    loadTorchEntries: (conversationId) => request(connection(), `agent/me/torch/conversations/${enc(conversationId)}/entries`),
+    loadTorchTopics: () => request(connection(), "agent/me/torch/topics"),
+    loadTorchProjects: () => request(connection(), "agent/me/torch/projects"),
+    loadTorchWorkspaceTree: () => request(connection(), "agent/me/torch/workspace/tree"),
+    loadTorchJobs: () => request(connection(), "agent/me/torch/jobs"),
+    loadTorchGrants: () => request(connection(), "agent/me/torch/grants"),
+    setTorchGrant: (memberId, granted) =>
+      request(connection(), `agent/me/torch/grants/${enc(memberId)}`, {
+        method: "PUT", body: JSON.stringify({ granted: Boolean(granted) }),
+      }),
   };
 }
