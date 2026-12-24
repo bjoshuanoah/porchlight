@@ -22,7 +22,6 @@ import { renderToString } from "react-dom/server";
 import {
   PROVIDER_CLASSES, advancedFormReady, agentTypeLabel, assignmentPayload, assignmentTargetLabel,
   candidatePayload, discoveryShape, fallbackEntriesPayload, fallbackEntryReady, learnedCapabilities,
-  newFallbackEntry,
   memberModelChoiceVisible, memberStateCopy, moveFallbackRow, narrowingPayload, profileFormReady,
   providerClassLabel,
 } from "../src/agent-model.js";
@@ -49,7 +48,7 @@ let FamilySurface = null;
 async function screenSurface() {
   if (Surface) return Surface;
   await build({
-    stdin: { contents: 'export { Agent, MyAgentCard, ProfilesAdmin, EndpointsAdmin, TypeAssignmentState, AssignForm, CreateProfileDialog, FallbackSetControl, FallbackSetDialog, AssignmentRow, MemberAgentEntry, DiscoveryCandidateList } from "./src/agent.jsx";', resolveDir: webRoot, loader: "jsx", sourcefile: "entry.jsx" },
+    stdin: { contents: 'export { Agent, MyAgentCard, ProfilesAdmin, EndpointsAdmin, TypeAssignmentState, AssignForm, CreateProfileDialog, FallbackSetControl, FallbackEntryChooser, FallbackSetDialog, AssignmentRow, MemberAgentEntry, DiscoveryCandidateList } from "./src/agent.jsx";', resolveDir: webRoot, loader: "jsx", sourcefile: "entry.jsx" },
     bundle: true, format: "esm", jsx: "automatic", platform: "neutral",
     external: EXTERNALS,
     outfile: join(tmpRoot, "screen.built.mjs"), logLevel: "silent",
@@ -796,8 +795,6 @@ test("PORCH-305 model ac: the fallback helpers shape the ordered entries, the pa
   assert.deepEqual(moveFallbackRow(["a", "b", "c"], 1, -1), ["b", "a", "c"]);
   assert.deepEqual(moveFallbackRow(["a", "b", "c"], 2, 1), ["a", "b", "c"]);
   assert.deepEqual(moveFallbackRow(["a", "b", "c"], 7, 1), ["a", "b", "c"], "an out-of-range index holds the boundaries");
-  // The fresh-row default of record: Ollama-class, empty model, no endpoint yet.
-  assert.deepEqual(newFallbackEntry(), { providerClass: "local-server", modelId: "", endpointRef: "" });
   // Presence law: class + model, and an endpoint of record for every class
   // except native-mlx — presence only; every deeper law stays hub-side and
   // its refusal renders verbatim.
@@ -908,63 +905,89 @@ test("PORCH-305 wire ac: the conversion review applies and the connected provide
   assert.equal(record.length, 0, "each PORCH-305 action rode exactly one request");
 });
 
-test("PORCH-305 screen ac: the fallback-set control renders ordered ENTRY rows with class, model, and endpoint of record — explicit reorder, model select where the endpoint speaks", async () => {
+test("PORCH-313 screen ac: the backup control renders the primary selection interface — ordered entry summaries with the discovery-led chooser; no type-first stepper, no endpoint picker, no typed model", async () => {
   const { FallbackSetControl } = await (await screenSurface());
-  const ENDPOINTS = [
-    { _id: "e_1", name: "Studio Ollama", providerClass: "local-server", models: ["glm-5.3", "qwen3:small"] },
-    { _id: "e_2", name: "Sleepy gateway", providerClass: "openai-spec", models: [] },
-    { _id: "e_3", name: "OpenAI (Codex)", providerClass: "connected-oauth", models: ["gpt-5.2-codex"] },
-  ];
   const control = renderToString(React.createElement(FallbackSetControl, {
-    endpoints: ENDPOINTS,
+    endpoints: [
+      { _id: "e_1", name: "Studio Ollama", providerClass: "local-server", models: ["glm-5.3", "qwen3:small"] },
+      { _id: "e_2", name: "Sleepy gateway", providerClass: "openai-spec", models: [] },
+      { _id: "e_3", name: "OpenAI (Codex)", providerClass: "connected-oauth", models: ["gpt-5.2-codex"] },
+    ],
     rows: [
       { providerClass: "openai-spec", modelId: "gpt-5.2", endpointRef: "e_2" },
       { providerClass: "local-server", modelId: "glm-5.3", endpointRef: "e_1" },
       { providerClass: "connected-oauth", modelId: "gpt-5.2-codex", endpointRef: "e_3" },
     ],
     busy: false,
+    loadDiscovery: () => Promise.resolve({ candidates: [], unreachable: [], at: null }),
+    confirmDiscoveryEndpoint: async () => null,
     onAdd: () => {}, onUpdate: () => {}, onRemove: () => {}, onMove: () => {},
   }));
-  // The control names itself and renders the stored walk order positionally,
-  // named by each entry's class of record.
+  // The control names itself and renders the stored walk order positionally —
+  // each entry summarized as the model and the provider class it rides.
   assert.match(control, /Backup models \(fallback set\)/);
-  assert.match(control, /1\. OpenAI-spec endpoint/);
-  assert.match(control, /2\. Ollama-class server \(local or Ollama Cloud\)/);
-  assert.match(control, /3\. Connected provider \(OAuth\)/);
-  assert.ok(control.indexOf("1. OpenAI-spec endpoint") < control.indexOf("2. Ollama-class server")
-    && control.indexOf("2. Ollama-class server") < control.indexOf("3. Connected provider"),
+  assert.match(control, /1\. gpt-5\.2 · OpenAI-spec endpoint/);
+  assert.match(control, /2\. glm-5\.3 · Ollama-class server \(local or Ollama Cloud\)/);
+  assert.match(control, /3\. gpt-5\.2-codex · Connected provider \(OAuth\)/);
+  assert.ok(control.indexOf("1. gpt-5.2 · OpenAI-spec endpoint") < control.indexOf("2. glm-5.3 · Ollama-class server")
+    && control.indexOf("2. glm-5.3 · Ollama-class server") < control.indexOf("3. gpt-5.2-codex · Connected provider"),
     "the entries render in the stored order — the walk's order is the entries' order");
-  // Every entry row: class select, model (typed where the chosen endpoint
-  // lists none), and the endpoint of record select (native entries carry
-  // none), plus per-row remove and explicit up/down reorder.
-  assert.match(control, /aria-label="Choose the provider class of backup 1"/);
-  assert.match(control, /aria-label="Type the model of backup 1"/, "an endpoint enumerating no models lets the model be typed");
-  assert.match(control, /aria-label="Choose the model of backup 2"/, "an endpoint that carries discovered models enumerates them");
-  assert.match(control, /aria-label="Choose the endpoint of record of backup 1"/);
+  // The type-then-provider presentation retired of record (PORCH-313): no
+  // class-first select, no endpoint picker, and no typed-model field render
+  // in the control; add and change ride the chooser (the primary interface).
+  assert.doesNotMatch(control, /Choose the provider class|Type the model|Choose the endpoint of record/);
+  assert.match(control, /aria-label="Change backup 1 through the provider list"/);
   assert.match(control, /aria-label="Move backup 1 up"/);
   assert.match(control, /aria-label="Move backup 2 down"/);
   assert.match(control, /aria-label="Remove backup 1 from the fallback set"/);
   assert.match(control, /aria-label="Add a backup model entry to the fallback set"/);
-  // A native entry rides the platform's own runtime — no endpoint select.
-  const nativeControl = renderToString(React.createElement(FallbackSetControl, {
-    endpoints: ENDPOINTS, rows: [{ providerClass: "native-mlx", modelId: "gemma4:e2b-mlx", endpointRef: null }],
-    busy: false,
-    onAdd: () => {}, onUpdate: () => {}, onRemove: () => {}, onMove: () => {},
-  }));
-  assert.ok(!nativeControl.includes("Choose the endpoint of record of backup 1"), "a native entry carries no endpoint");
   // Privacy sweep on the entry editor: names/classes/models only — never an
   // address, a DID, a credential, or a token.
   for (const needle of ["http", "did:", "serviceAddress", "credential", "token", "Bearer"]) {
     assert.ok(!control.includes(needle), `${needle} never rides the fallback entry editor`);
   }
-  // Nothing chosen yet: the honest zero names the degraded state it implies
-  // and says when nothing can be backed by yet.
+  // Nothing chosen yet: the honest zero names the degraded state it implies.
   const empty = renderToString(React.createElement(FallbackSetControl, {
     endpoints: [], rows: [], busy: false,
+    loadDiscovery: () => Promise.resolve({ candidates: [], unreachable: [], at: null }),
+    confirmDiscoveryEndpoint: async () => null,
     onAdd: () => {}, onUpdate: () => {}, onRemove: () => {}, onMove: () => {},
   }));
   assert.match(empty, /No backups configured — with none, an outage lands the honest degraded state\./);
-  assert.match(empty, /No endpoint records of record yet — add one in the LLM endpoints section to back a backup entry\./);
+});
+
+test("PORCH-313 screen ac: the entry chooser IS the primary selection interface — the define flow's candidate list, the same confirm write, hand-entry only under advanced", async () => {
+  const { FallbackEntryChooser } = await (await screenSurface());
+  // Opening the chooser runs the same scan the define flow runs on open; the
+  // providers and models come from discovery, never typed. (Server render
+  // shows the scan state; the candidate list asserts ride the source law.)
+  const chooser = renderToString(React.createElement(FallbackEntryChooser, {
+    endpoints: [{ _id: "e_3", name: "OpenAI (Codex)", providerClass: "connected-oauth", models: ["gpt-5.2-codex"] }],
+    busy: false,
+    loadDiscovery: () => Promise.resolve({ candidates: [], unreachable: [], at: null }),
+    confirmDiscoveryEndpoint: async () => null,
+    onComplete: () => {}, onCancel: () => {},
+  }));
+  assert.match(chooser, /Scanning the deployment for inference services/);
+  assert.doesNotMatch(chooser, /Type the model|Choose the endpoint of record|Enter the endpoint/);
+  // Source law: the chooser renders the define flow's OWN candidate list
+  // (one provider list — the full family together, each row self-describing
+  // its class — then that provider's models) and confirms a freshly
+  // discovered pick through the SAME confirm write the define flow uses.
+  const chooserSource = agentSource.slice(agentSource.indexOf("export function FallbackEntryChooser"), agentSource.indexOf("export function FallbackSetControl"));
+  assert.match(chooserSource, /<DiscoveryCandidateList discovery=\{discovery\} pick=\{pick\} pickModel=\{pickModel\}/,
+    "the entry chooser renders the EXACT primary candidate list — picking a provider row presents that provider's models");
+  assert.match(chooserSource, /confirmDiscoveryEndpoint\(\{ \.\.\.candidate, source: "discovery" \}\)/,
+    "a freshly discovered pick confirms through the define flow's one confirm write — no second path");
+  // The typed provider-class select renders under the labeled advanced
+  // hand-entry fallback ONLY — where the primary renders its own.
+  const discoveryBranch = chooserSource.slice(chooserSource.indexOf("{discovery !== null && !scanError && ("));
+  assert.match(discoveryBranch, /Advanced — hand-entry fallback/);
+  const advancedBranch = discoveryBranch.slice(discoveryBranch.indexOf("{advancedOpen && ("));
+  assert.match(advancedBranch, /Provider class/, "the advanced hand-entry carries the class select, where the primary renders it");
+  assert.match(advancedBranch, /Connected endpoint record/, "the advanced hand-entry resolves the connected class the same way the primary does");
+  const preAdvanced = discoveryBranch.slice(0, discoveryBranch.indexOf("{advancedOpen && ("));
+  assert.doesNotMatch(preAdvanced, /Provider class|Endpoint of record/, "no type-first select and no endpoint picker render in the discovery-led flow");
 });
 
 test("PORCH-305 screen ac: the define flow and the per-profile editor carry the entry control; the refusal renders verbatim, fail closed", () => {
@@ -975,8 +998,18 @@ test("PORCH-305 screen ac: the define flow and the per-profile editor carry the 
     "the define dialog takes the admin endpoint store of record as its entry source");
   assert.equal((agentSource.match(/<FallbackSetControl/g) || []).length, 3,
     "the control renders on the pick flow, the advanced flow, and the per-profile editor");
-  assert.match(agentSource, /const addFallbackRow = \(\) => setFallbackRows\(\(current\) => \[\.\.\.current, newFallbackEntry\(\)\]\)/,
-    "add appends the fresh-row default of record");
+  assert.match(agentSource, /const addFallbackRow = \(entry\) => setFallbackRows\(\(current\) => \[\.\.\.current, entry\]\)/,
+    "a completed chooser entry (the primary selection interface's output) appends to the define flow's ordered rows");
+  // PORCH-313: the chooser rides the same discovery sources as the primary —
+  // the define dialog forwards the scan and the confirm write into the
+  // control, and the per-profile editor takes them from the Agent surface's
+  // actions.
+  assert.match(agentSource, /loadDiscovery=\{loadDiscovery\}\s*confirmDiscoveryEndpoint=\{confirmDiscoveryEndpoint\}/,
+    "both define-flow control instances ride the define dialog's discovery props");
+  assert.match(agentSource, /export function FallbackSetDialog\(\{ open, profile, endpoints = \[\], busy, error, onClose, onSave, loadDiscovery, confirmDiscoveryEndpoint \}\)/,
+    "the per-profile editor takes the scan and the confirm write");
+  assert.ok((agentSource.match(/loadDiscovery=\{actions\?\.loadDiscovery \?\? \(\(\) => Promise\.resolve\(\{ candidates: \[\], unreachable: \[\], at: null \}\)\)\}/g) || []).length >= 2,
+    "the define dialog and the per-profile editor ride the same actions-backed discovery default");
   // The ordered entries ride both define payloads unchanged.
   assert.match(agentSource, /capabilitySource: pick\.capabilitySource, fallbackEntries: fallbackRows \}\)\)/,
     "the picked-candidate define payload carries the ordered entries");
