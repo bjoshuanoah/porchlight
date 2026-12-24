@@ -227,16 +227,6 @@ export function narrowingPayload(profiles, picks) {
 /* ---- PORCH-281 → PORCH-305: the ordered backup ENTRIES ------------------- */
 
 /**
- * The control's fresh-row default of record: an Ollama-class entry with an
- * empty model and no endpoint chosen yet (the class is one of the
- * endpoint-resolving ones, so the endpoint select sits empty until picked;
- * a native-mlx row carries none at all).
- */
-export function newFallbackEntry() {
-  return { providerClass: "local-server", modelId: "", endpointRef: "" };
-}
-
-/**
  * Entry presence law (PORCH-305): a control row is ready to submit when it
  * names a class of record and a model, and — for every class except
  * native-mlx — an endpoint record it resolves against. PRESENCE ONLY: every

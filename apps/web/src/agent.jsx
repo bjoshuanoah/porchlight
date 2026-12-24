@@ -83,7 +83,7 @@ import {
   assignmentNameRows, assignmentPayload, assignmentPickerCandidates,
   assignmentTargetLabel, candidatePayload, discoveryShape,
   endpointFormReady, endpointSaveCopy, endpointStateCopy,
-  fallbackEntriesPayload, newFallbackEntry, learnedCapabilities,
+  fallbackEntriesPayload, fallbackEntryReady, learnedCapabilities,
   memberModelChoiceVisible, memberStateCopy, modelsFromText,
   moveFallbackRow, narrowingPayload, profileFormReady, providerClassLabel,
 } from "./agent-model.js";
@@ -309,10 +309,11 @@ export function CreateProfileDialog({ open, busy, error, onClose, onSubmit, load
     event.preventDefault();
     onSubmit(payload ?? draft).then((ok) => { if (ok) onClose(); });
   };
-  // The ordered-entry editor's mechanics (each shared by both flows):
-  // append the fresh-row default, patch one row in place, drop one row, and
-  // the one-place reorder with the boundaries held.
-  const addFallbackRow = () => setFallbackRows((current) => [...current, newFallbackEntry()]);
+  // PORCH-313: adding a backup no longer appends a typed fresh row — the
+  // control's chooser (the primary selection interface) hands back a complete
+  // entry and it appends here; patch, drop, and the one-place reorder are
+  // the same mechanics as before.
+  const addFallbackRow = (entry) => setFallbackRows((current) => [...current, entry]);
   const updateFallbackRow = (index, entry) =>
     setFallbackRows((current) => current.map((row, i) => (i === index ? entry : row)));
   const removeFallbackRow = (index) =>
@@ -407,6 +408,8 @@ export function CreateProfileDialog({ open, busy, error, onClose, onSubmit, load
                     endpoints={endpoints}
                     rows={fallbackRows}
                     busy={busy}
+                    loadDiscovery={loadDiscovery}
+                    confirmDiscoveryEndpoint={confirmDiscoveryEndpoint}
                     onAdd={addFallbackRow}
                     onUpdate={updateFallbackRow}
                     onRemove={removeFallbackRow}
@@ -480,6 +483,8 @@ export function CreateProfileDialog({ open, busy, error, onClose, onSubmit, load
                     endpoints={endpoints}
                     rows={fallbackRows}
                     busy={busy}
+                    loadDiscovery={loadDiscovery}
+                    confirmDiscoveryEndpoint={confirmDiscoveryEndpoint}
                     onAdd={addFallbackRow}
                     onUpdate={updateFallbackRow}
                     onRemove={removeFallbackRow}
@@ -506,103 +511,131 @@ export function CreateProfileDialog({ open, busy, error, onClose, onSubmit, load
   );
 }
 
-/** PORCH-281 → PORCH-305: the ordered "Backup models (fallback set)" control
- * of record — shared by the define flow and the per-profile editor. Each row
- * is one ordered backup ENTRY typed like the primary: a provider-class
- * select, a model (enumerated from the chosen endpoint's discovered models
- * when the endpoint carries them, typed otherwise), and — for every class
- * except native-mlx — an endpoint record picked from the endpoint store of
- * record (the SAME rows the LLM Settings section serves). Each row carries
- * remove plus explicit up/down reorder; add appends the fresh-row default
- * (Ollama-class, empty model, no endpoint yet). Presence gating rides
- * fallbackEntryReady inside the caller; every deeper law is the hub's, and
- * its refusal renders verbatim. */
-export function FallbackSetControl({ endpoints = [], rows, busy, disabled = false, onAdd, onUpdate, onRemove, onMove }) {
-  const ordered = Array.isArray(rows) ? rows : [];
-  const endpointRows = Array.isArray(endpoints) ? endpoints : [];
+/** PORCH-313: the backup entry chooser — the SAME selection interface the
+ * primary model's define flow renders (PORCH-162): the discovery-led provider
+ * list through DiscoveryCandidateList verbatim (every provider class rendered
+ * together, each row self-describing its class), then the model buttons from
+ * that provider's discovered candidates. No type-first select and no endpoint
+ * picker render in the flow — the class and the endpoint resolve from the
+ * selected provider row: a saved row's pick carries its endpointRef, and a
+ * freshly discovered service confirms as the endpoint of record through the
+ * SAME confirm write the define flow uses (zero new write path, PORCH-305's
+ * shape). A typed model id renders ONLY under the labeled advanced
+ * hand-entry fallback, exactly where the primary renders its own (minus the
+ * profile-only fields). Every deeper law is the hub's, and its refusal
+ * renders verbatim. */
+export function FallbackEntryChooser({ endpoints = [], busy = false, loadDiscovery, confirmDiscoveryEndpoint, onComplete, onCancel }) {
+  const emptyAdvanced = { providerClass: "local-server", modelId: "", endpointRef: "" };
+  const [pick, setPick] = useState(null);
+  const [pickModel, setPickModel] = useState("");
+  const [confirmError, setConfirmError] = useState("");
+  const [scanError, setScanError] = useState("");
+  const [discovery, setDiscovery] = useState(null);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [draft, setDraft] = useState(emptyAdvanced);
+
+  // Opening the chooser runs the SAME scan the define flow runs on open.
+  useEffect(() => {
+    let stale = false;
+    void (async () => {
+      try {
+        const shape = discoveryShape(await loadDiscovery());
+        if (!stale) setDiscovery(shape);
+      } catch (failure) {
+        if (!stale) {
+          setScanError(messageOf(failure));
+          setDiscovery({ candidates: [], unreachable: [], at: null });
+        }
+      }
+    })();
+    return () => { stale = true; };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The entry completes from the picked provider row: the class rides the
+  // row, the model rides its enumerated buttons, and the endpoint is the
+  // row's own record — confirmed through the define flow's one confirm write
+  // when the pick is a freshly discovered service (never a second path).
+  const completeFromPick = async (candidate, modelId) => {
+    setConfirmError("");
+    try {
+      const endpoint = candidate.endpointRef
+        ? { _id: candidate.endpointRef }
+        : await confirmDiscoveryEndpoint({ ...candidate, source: "discovery" });
+      if (!endpoint?._id) {
+        setConfirmError("The picked service could not be confirmed as the endpoint of record.");
+        return;
+      }
+      setPick(null);
+      setPickModel("");
+      onComplete({ providerClass: candidate.providerClass, modelId, endpointRef: endpoint._id });
+    } catch (failure) {
+      setConfirmError(messageOf(failure));
+    }
+  };
+
+  const completeFromAdvanced = () => {
+    setConfirmError("");
+    const providerClass = draft.providerClass;
+    const endpointRef = providerClass === "native-mlx" ? null : (draft.endpointRef ?? "");
+    setDraft(emptyAdvanced);
+    setAdvancedOpen(false);
+    onComplete({ providerClass, modelId: draft.modelId.trim(), endpointRef });
+  };
+
   return (
-    <Box sx={{ mt: 1 }}>
-      <Typography variant="body2" sx={{ fontWeight: 600 }}>Backup models (fallback set)</Typography>
-      <Typography variant="body2" sx={{ color: "text.secondary", mb: 0.5 }}>
-        When this profile cannot answer, the walk tries these backups in order — typed like the primary: a provider class, a model, and (except native on-device) an endpoint of record. Add, remove, and reorder them here; mixing provider classes is fine.
-      </Typography>
-      {ordered.length === 0 && (
-        <EmptyLine>No backups configured — with none, an outage lands the honest degraded state.</EmptyLine>
+    <Box sx={{ mt: 1, p: 1.5, border: "1px dashed", borderColor: "var(--porch-border)", borderRadius: 2 }} data-fallback-chooser>
+      <Typography variant="body2" sx={{ fontWeight: 600 }}>Choose the backup — the same interface as the primary model</Typography>
+      {discovery === null && (
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
+          Scanning the deployment for inference services — local model servers, OpenAI-spec endpoints, and this hub's own runtime…
+        </Typography>
       )}
-      {ordered.map((row, index) => {
-        const entry = row ?? {};
-        const isNative = entry.providerClass === "native-mlx";
-        const chosen = endpointRows.find((endpoint) => endpoint._id === entry.endpointRef) ?? null;
-        const discovered = Array.isArray(chosen?.models) ? chosen.models : [];
-        // Native entries ride the platform's own runtime — switching the
-        // class to native-mlx clears the endpoint (the entry's shape of
-        // record: endpointRef null).
-        const setClass = (providerClass) =>
-          onUpdate?.(index, { ...entry, providerClass, endpointRef: providerClass === "native-mlx" ? null : entry.endpointRef });
-        const setModel = (modelId) => onUpdate?.(index, { ...entry, modelId });
-        const setEndpoint = (endpointRef) => onUpdate?.(index, { ...entry, endpointRef });
-        const upLabel = `Move backup ${index + 1} up`;
-        const downLabel = `Move backup ${index + 1} down`;
-        return (
-          <Stack key={index} spacing={1} sx={{ py: 1, borderBottom: "1px solid", borderColor: "var(--porch-border)" }} data-fallback-row={index}>
-            <Stack direction="row" spacing={1} alignItems="center">
-              <Typography variant="body2" sx={{ fontWeight: 600, flex: 1 }} data-fallback-order={index}>
-                {`${index + 1}. ${providerClassLabel(entry.providerClass)}`}
-              </Typography>
-              <IconButton size="small" aria-label={upLabel} disabled={busy || disabled || index === 0}
-                onClick={() => onMove(index, -1)}>
-                <ArrowUpwardOutlined fontSize="small" />
-              </IconButton>
-              <IconButton size="small" aria-label={downLabel} disabled={busy || disabled || index === ordered.length - 1}
-                onClick={() => onMove(index, 1)}>
-                <ArrowDownwardOutlined fontSize="small" />
-              </IconButton>
-              <Button size="small" color="error" disabled={busy || disabled}
-                aria-label={`Remove backup ${index + 1} from the fallback set`}
-                onClick={() => onRemove(index)}>
-                Remove
-              </Button>
-            </Stack>
-            <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
-              <FormControl size="small" sx={{ minWidth: 200 }}>
-                <InputLabel id={`agent-fallback-class-${index}-label`}>Provider class</InputLabel>
-                <Select labelId={`agent-fallback-class-${index}-label`} label="Provider class" value={entry.providerClass ?? ""}
-                  disabled={busy || disabled}
-                  aria-label={`Choose the provider class of backup ${index + 1}`}
-                  onChange={(event) => setClass(event.target.value)}>
+      {discovery !== null && !scanError && (
+        <Stack spacing={1} sx={{ mt: 0.5 }}>
+          <DiscoveryCandidateList discovery={discovery} pick={pick} pickModel={pickModel}
+            onPick={(candidate, modelId) => {
+              if (modelId) { void completeFromPick(candidate, modelId); return; }
+              setPick({ ...candidate });
+              setPickModel("");
+              setAdvancedOpen(false);
+            }} />
+          {!!pick && (pick.models ?? []).length === 0 && (
+            <Alert severity="info">
+              <Typography variant="body2">This service lists no models. Open its Edit dialog in the LLM endpoints section and add the model ids it serves — or use the advanced path below.</Typography>
+            </Alert>
+          )}
+          <Button size="small" variant={advancedOpen ? "text" : "outlined"} color="secondary"
+            onClick={() => { setAdvancedOpen((value) => !value); setPick(null); setPickModel(""); }}>
+            Advanced — hand-entry fallback
+          </Button>
+          {advancedOpen && (
+            <Stack spacing={1.5}>
+              <FormControl size="small" fullWidth>
+                <InputLabel id="agent-fallback-advanced-class-label">Provider class</InputLabel>
+                <Select labelId="agent-fallback-advanced-class-label" label="Provider class" value={draft.providerClass}
+                  disabled={busy}
+                  onChange={(event) => setDraft((value) => ({ ...value, providerClass: event.target.value }))}>
                   {PROVIDER_CLASSES.map((cls) => (
                     <MenuItem key={cls} value={cls}>{providerClassLabel(cls)}</MenuItem>
                   ))}
                 </Select>
               </FormControl>
-              {discovered.length > 0 && !isNative ? (
-                <FormControl size="small" fullWidth>
-                  <InputLabel id={`agent-fallback-model-${index}-label`}>Model</InputLabel>
-                  <Select labelId={`agent-fallback-model-${index}-label`} label="Model" value={entry.modelId ?? ""}
-                    disabled={busy || disabled}
-                    aria-label={`Choose the model of backup ${index + 1}`}
-                    onChange={(event) => setModel(event.target.value)}>
-                    <MenuItem value=""><Typography variant="body2">Pick from the endpoint's models…</Typography></MenuItem>
-                    {discovered.map((model) => (
-                      <MenuItem key={model} value={model}>{model}</MenuItem>
-                    ))}
-                  </Select>
-                </FormControl>
-              ) : (
-                <TextField size="small" label="Model" placeholder="e.g. glm-5.3 or gemma4:e2b-mlx" value={entry.modelId ?? ""}
-                  disabled={busy || disabled}
-                  aria-label={`Type the model of backup ${index + 1}`}
-                  onChange={(event) => setModel(event.target.value)} />
+              <TextField size="small" label="Model" placeholder="e.g. glm-5.3 or gemma4:e2b-mlx" value={draft.modelId}
+                disabled={busy}
+                onChange={(event) => setDraft((value) => ({ ...value, modelId: event.target.value }))} />
+              {draft.providerClass !== "native-mlx" && draft.providerClass !== "connected-oauth" && (
+                <TextField size="small" label="Endpoint reference (secrets)" value={draft.endpointRef ?? ""}
+                  helperText="A reference into the hub's existing secrets handling — never an address. Native classes use this hub's own runtime and carry none."
+                  onChange={(event) => setDraft((value) => ({ ...value, endpointRef: event.target.value }))} />
               )}
-              {!isNative && (
-                <FormControl size="small" sx={{ minWidth: 220 }}>
-                  <InputLabel id={`agent-fallback-endpoint-${index}-label`}>Endpoint of record</InputLabel>
-                  <Select labelId={`agent-fallback-endpoint-${index}-label`} label="Endpoint of record" value={entry.endpointRef ?? ""}
-                    disabled={busy || disabled}
-                    aria-label={`Choose the endpoint of record of backup ${index + 1}`}
-                    onChange={(event) => setEndpoint(event.target.value)}>
-                    <MenuItem value=""><Typography variant="body2">Pick an endpoint of record…</Typography></MenuItem>
-                    {endpointRows.filter((endpoint) => endpoint.providerClass !== "native-mlx").map((endpoint) => (
+              {draft.providerClass === "connected-oauth" && (
+                <FormControl size="small" fullWidth>
+                  <InputLabel id="agent-fallback-advanced-connected-label">Connected endpoint record</InputLabel>
+                  <Select labelId="agent-fallback-advanced-connected-label" label="Connected endpoint record" value={draft.endpointRef ?? ""}
+                    disabled={busy}
+                    onChange={(event) => setDraft((value) => ({ ...value, endpointRef: event.target.value }))}>
+                    <MenuItem value=""><Typography variant="body2">Pick the connected endpoint record…</Typography></MenuItem>
+                    {(endpoints ?? []).filter((endpoint) => endpoint.providerClass === "connected-oauth").map((endpoint) => (
                       <MenuItem key={endpoint._id} value={endpoint._id}>
                         {endpoint.name} · {providerClassLabel(endpoint.providerClass)}
                       </MenuItem>
@@ -610,18 +643,101 @@ export function FallbackSetControl({ endpoints = [], rows, busy, disabled = fals
                   </Select>
                 </FormControl>
               )}
+              <Button size="small" variant="contained" disabled={busy || !fallbackEntryReady(draft)}
+                onClick={completeFromAdvanced}>
+                Use this backup
+              </Button>
+            </Stack>
+          )}
+        </Stack>
+      )}
+      {scanError && <Alert severity="warning" sx={{ mt: 1 }}>{scanError}</Alert>}
+      {confirmError && <Alert severity="warning" sx={{ mt: 1 }}>{confirmError}</Alert>}
+      <Button size="small" disabled={busy} onClick={onCancel}>Close the picker</Button>
+    </Box>
+  );
+}
+
+/** PORCH-281 → PORCH-305 → PORCH-313: the ordered "Backup models (fallback
+ * set)" control of record — shared by the define flow and the per-profile
+ * editor. Adding or editing an entry opens FallbackEntryChooser — the SAME
+ * discovery-led selection interface the primary model's define flow renders
+ * (the provider list, then that provider's models); the type-then-provider
+ * presentation retired of record renders nowhere (no class-first select, no
+ * endpoint picker, no typed model id in the selection flow). Each stored row
+ * renders as its ordered summary — the model and the provider class the
+ * entry rides — with remove plus explicit up/down reorder; the entry's shape
+ * {providerClass, modelId, endpointRef} and the fallback-set write family
+ * ride unchanged (PORCH-305). Every deeper law is the hub's, and its
+ * refusal renders verbatim. */
+export function FallbackSetControl({ endpoints = [], rows, busy, disabled = false, loadDiscovery, confirmDiscoveryEndpoint, onAdd, onUpdate, onRemove, onMove }) {
+  const ordered = Array.isArray(rows) ? rows : [];
+  const endpointRows = Array.isArray(endpoints) ? endpoints : [];
+  // The chooser of record: null keeps it closed; { index } opens it on a
+  // stored row (change) or on a fresh add (index null).
+  const [chooser, setChooser] = useState(null);
+  const chooserBusy = Boolean(busy || disabled);
+  return (
+    <Box sx={{ mt: 1 }}>
+      <Typography variant="body2" sx={{ fontWeight: 600 }}>Backup models (fallback set)</Typography>
+      <Typography variant="body2" sx={{ color: "text.secondary", mb: 0.5 }}>
+        When this profile cannot answer, the walk tries these backups in order — each chosen the same way as the primary model: the provider list, then the model. Add, remove, and reorder them here; mixing provider classes is fine.
+      </Typography>
+      {ordered.length === 0 && (
+        <EmptyLine>No backups configured — with none, an outage lands the honest degraded state.</EmptyLine>
+      )}
+      {ordered.map((row, index) => {
+        const entry = row ?? {};
+        const upLabel = `Move backup ${index + 1} up`;
+        const downLabel = `Move backup ${index + 1} down`;
+        return (
+          <Stack key={index} spacing={1} sx={{ py: 1, borderBottom: "1px solid", borderColor: "var(--porch-border)" }} data-fallback-row={index}>
+            <Stack direction="row" spacing={1} alignItems="center">
+              <Typography variant="body2" sx={{ fontWeight: 600, flex: 1 }} data-fallback-order={index}>
+                {`${index + 1}. ${entry.modelId || "unspecified model"} · ${providerClassLabel(entry.providerClass)}`}
+              </Typography>
+              <IconButton size="small" aria-label={upLabel} disabled={chooserBusy || index === 0}
+                onClick={() => onMove(index, -1)}>
+                <ArrowUpwardOutlined fontSize="small" />
+              </IconButton>
+              <IconButton size="small" aria-label={downLabel} disabled={chooserBusy || index === ordered.length - 1}
+                onClick={() => onMove(index, 1)}>
+                <ArrowDownwardOutlined fontSize="small" />
+              </IconButton>
+              <Button size="small" disabled={chooserBusy}
+                aria-label={`Change backup ${index + 1} through the provider list`}
+                onClick={() => setChooser({ index })}>
+                Change
+              </Button>
+              <Button size="small" color="error" disabled={chooserBusy}
+                aria-label={`Remove backup ${index + 1} from the fallback set`}
+                onClick={() => onRemove(index)}>
+                Remove
+              </Button>
             </Stack>
           </Stack>
         );
       })}
-      {ordered.length === 0 && endpointRows.length === 0 && (
-        <EmptyLine>No endpoint records of record yet — add one in the LLM endpoints section to back a backup entry.</EmptyLine>
-      )}
-      <Button size="small" variant="outlined" disabled={busy || disabled} sx={{ mt: 1 }}
+      <Button size="small" variant="outlined" disabled={chooserBusy} sx={{ mt: 1 }}
         aria-label="Add a backup model entry to the fallback set"
-        onClick={() => onAdd()}>
+        onClick={() => setChooser({ index: null })}>
         Add a backup
       </Button>
+      {chooser && (
+        <FallbackEntryChooser
+          endpoints={endpointRows}
+          busy={chooserBusy}
+          loadDiscovery={loadDiscovery}
+          confirmDiscoveryEndpoint={confirmDiscoveryEndpoint}
+          onCancel={() => setChooser(null)}
+          onComplete={(entry) => {
+            const at = chooser.index;
+            setChooser(null);
+            if (at == null) onAdd?.(entry);
+            else onUpdate?.(at, entry);
+          }}
+        />
+      )}
     </Box>
   );
 }
@@ -631,7 +747,7 @@ export function FallbackSetControl({ endpoints = [], rows, busy, disabled = fals
  * stored ordered ENTRIES, saving through the fallback-set write. The hub's
  * refusal renders verbatim in place (fail closed — nothing closes on a
  * refused save, and nothing is invented client-side). */
-export function FallbackSetDialog({ open, profile, endpoints = [], busy, error, onClose, onSave }) {
+export function FallbackSetDialog({ open, profile, endpoints = [], busy, error, onClose, onSave, loadDiscovery, confirmDiscoveryEndpoint }) {
   // The pre-fill of record: the profile's stored ordered entries, reset
   // every open so a refused save's in-progress rows never leak into another
   // profile's edit.
@@ -655,7 +771,9 @@ export function FallbackSetDialog({ open, profile, endpoints = [], busy, error, 
             endpoints={endpoints}
             rows={rows}
             busy={busy}
-            onAdd={() => setRows((current) => [...current, newFallbackEntry()])}
+            loadDiscovery={loadDiscovery}
+            confirmDiscoveryEndpoint={confirmDiscoveryEndpoint}
+            onAdd={(entry) => setRows((current) => [...current, entry])}
             onUpdate={(index, entry) => setRows((current) => current.map((row, i) => (i === index ? entry : row)))}
             onRemove={(index) => setRows((current) => current.filter((_, i) => i !== index))}
             onMove={(index, delta) => setRows((current) => moveFallbackRow(current, index, delta))}
@@ -4406,6 +4524,8 @@ export function Agent({ data = null, actions, scope = "all" }) {
         endpoints={adminEndpoints ?? []}
         busy={adminBusy}
         error={fallbackError}
+        loadDiscovery={actions?.loadDiscovery ?? (() => Promise.resolve({ candidates: [], unreachable: [], at: null }))}
+        confirmDiscoveryEndpoint={actions?.confirmDiscoveryEndpoint ?? (async () => null)}
         onClose={() => { setFallbackTarget(null); setFallbackError(""); }}
         onSave={(entries) => saveFallbackSet(fallbackTarget, entries)}
       />
