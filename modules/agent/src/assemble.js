@@ -785,6 +785,17 @@ export function assembleAgentModule(store, options = {}) {
       emit: typeof torchOptions.emit === "function" ? torchOptions.emit : null,
       memberNames: typeof options.memberNames === "function" ? options.memberNames : null,
       providerGate: typeof torchOptions.providerGate === "function" ? torchOptions.providerGate : null,
+      // PORCH-312: the standing interface's visibility-panel seams — each
+      // RIDES an existing vertical (no new write path, no parallel store):
+      // the module's own member_projects family (keyed by Torch's id in
+      // the queries), the jailed workspace storage seam of record (Torch's
+      // own root; unwired hubs refuse in the family's own plain language),
+      // and the assembled jobs engine's own list read keyed to Torch's id.
+      projects: memberProjects,
+      workspace,
+      jobsList: options.jobs?.engine
+        ? async () => ({ jobs: await options.jobs.engine.listJobs(TORCH_MEMBER_ID), serverNow: options.jobs.engine.now() })
+        : null,
       now,
     });
     torch = {

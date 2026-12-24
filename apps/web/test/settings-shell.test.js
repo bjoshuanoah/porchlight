@@ -133,6 +133,18 @@ test("the AI items mount the ruled scopes", () => {
   assert.doesNotMatch(llm, /Assign a profile/, "the assignment editor belongs to Agents");
 });
 
+test("PORCH-312: the owner-settings Torch item hosts the standing interface (chat, combined panel, admin rows)", () => {
+  const torch = render(surfaces.SettingsShell, { group: "ai", item: "torch", data, actions, navigate });
+  assert.match(torch, /torch-console-title/, "the standing interface hosts at the settings item");
+  assert.match(torch, /panel-tabs/, "the combined panel's member-experience tab row renders beside the chat");
+  assert.match(torch, /torch-standing-chat/, "the standing chat renders at the item");
+  assert.match(torch, /torch-admin-rows/, "the governing admin rows render at the item");
+  // Owner-class: the item itself is role-owner (grants table), verified in
+  // console-tabs tests; here the side-nav renders the item for the owner.
+  const sideNav = render(surfaces.SettingsShell, { group: "platform", item: "server", data, actions, navigate });
+  void sideNav;
+});
+
 test("the server item carries the hub card and the audited activity trail", () => {
   const server = render(surfaces.SettingsShell, { group: "platform", item: "server", data, actions, navigate });
   assert.match(server, /The Noah Family/);

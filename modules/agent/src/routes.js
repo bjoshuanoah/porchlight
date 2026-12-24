@@ -31,6 +31,14 @@ export function createAgentRouter({ governance, member, torch = null }) {
     router.get("/me/torch/conversations/:id/entries", torch.entries);
     router.get("/me/torch/approvals", torch.approvals);
     router.put("/me/torch/approvals/:id", torch.decideApproval);
+    // PORCH-312: the standing interface's visibility-panel reads (the
+    // combined panel's topics, projects, workspace, and jobs rows) — the
+    // same read families the member-experience panels ride, resolved to
+    // Torch's own keyset/id only, chat-access gated in the service.
+    router.get("/me/torch/topics", torch.topics);
+    router.get("/me/torch/projects", torch.projects);
+    router.get("/me/torch/workspace/tree", torch.workspaceTree);
+    router.get("/me/torch/jobs", torch.jobs);
   }
 
   // Profiles: admin definitions, the availability flip (audited), the vision

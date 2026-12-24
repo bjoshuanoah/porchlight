@@ -2,7 +2,7 @@
 // path front doors, the optional connect-model and remote-access steps, and
 // the assistant chat panel for the assisted path. Screens own every
 // member-facing word; the pure model lives in setup-model.js.
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Alert, Box, Button, Card, CardContent, Chip, Divider, FormControlLabel,
   InputAdornment, MenuItem, Paper, Radio, RadioGroup, Stack, TextField, ToggleButton,
@@ -14,26 +14,13 @@ import {
   rowIsFailure, wantsAssistantPanel,
 } from './setup-model.js';
 import { openSetupStream } from './setup-stream.js';
-import { openTorchStream } from './torch-stream.js';
+// PORCH-312: the torch chat pane is ONE surface at two lifecycle states —
+// the setup pane and the owner-settings standing screen render the SAME
+// component from the standing interface's module.
+import { TorchChatPane } from './torch-console.jsx';
 
 const section = { mb: 3 };
 const ASSISTANT_NAME = 'Torch';
-
-/** The hub-assistant tool rows' family language — the pane's phrase bank of
- *  record for the hub tool families (the runtime contract bank never lists
- *  hub-side tools, so the pane carries the hub families verbatim). */
-const ASSISTANT_TOOL_PHRASES = Object.freeze({
-  hub_status: 'Checked the hub\'s services and boot state',
-  setup_progress: 'Read the setup progress list',
-  tunnel_status: 'Read the remote-access status',
-  model_connections: 'Tested the connected model endpoints',
-  propose_admin_action: 'Proposed a setup change for your approval',
-  apply_admin_action: 'Applied the change you approved',
-});
-
-function phraseFor(name) {
-  return ASSISTANT_TOOL_PHRASES[name] ?? `Used ${String(name ?? 'a tool')}`;
-}
 
 /** The live progress list: one row per tracked item, checker-attributed,
  *  earned states only. Failing rows render their plain reason beside the
@@ -275,104 +262,14 @@ export function SetupAccessStep({ onDecision, busy, path }) {
   </Box>;
 }
 
-/** The assisted path's chat panel: a compact conversation over the same
- *  runtime the member chat rides, seeded from the setup context. No turn
- *  composes until the hub's connect-and-test gate passes — the refusal's
- *  named code hangs the Continue affordance beside it. */
+/** The assisted path's chat panel: the SAME torch chat component the
+ *  owner-settings standing interface renders (PORCH-312 — the setup-mode
+ *  chat and the standing chat are one surface at two lifecycle states,
+ *  never a second chat), seeded from the setup context. No turn composes
+ *  until the hub's connect-and-test gate passes — the refusal's named code
+ *  hangs the Continue affordance beside it. */
 export function AssistantSetupPanel({ url, getAuth, onEventAppend = null }) {
-  const [entries, setEntries] = useState([]);
-  const [state, setState] = useState({ connected: false, established: false, attempts: 0 });
-  const [text, setText] = useState('');
-  const [refusal, setRefusal] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const scrollRef = useRef(null);
-
-  useEffect(() => {
-    const stream = openTorchStream({
-      url,
-      getAuth,
-      onEvent: (envelope) => {
-        const entry = envelope?.entry;
-        if (entry && typeof entry === 'object') {
-          setEntries((current) => current.some((row) => row.id && row.id === entry.id) ? current : [...current, entry]);
-          onEventAppend?.(envelope);
-        }
-      },
-      onState: setState,
-    });
-    return () => stream.close();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [url]);
-
-  useEffect(() => {
-    const node = scrollRef.current;
-    if (node) node.scrollTop = node.scrollHeight;
-  }, [entries.length]);
-
-  async function send(event) {
-    event?.preventDefault();
-    const message = String(text ?? '').trim();
-    if (!message || busy) return;
-    setBusy(true);
-    setRefusal(null);
-    setEntries((current) => [...current, { id: `local-${Date.now()}`, role: 'user', text: message, local: true }]);
-    setText('');
-    const stream = openTorchStream({ url, getAuth });
-    const ack = await stream.send(message).catch(() => null);
-    setBusy(false);
-    if (ack && ack.ok === false) {
-      setRefusal({ code: ack.code, message: ack.message ?? 'The assistant refused that turn.' });
-    }
-  }
-
-  async function stop() {
-    const stream = openTorchStream({ url, getAuth });
-    await stream.stop().catch(() => null);
-  }
-
-  return <Box>
-    <Stack direction="row" spacing={2} alignItems="center" sx={{ mb: 1 }}>
-      <Typography variant="subtitle2">{ASSISTANT_NAME}</Typography>
-      <Chip size="small" sx={{ height: 20, fontSize: 10 }} label={state.established ? 'live' : state.connected ? 'connecting' : 'offline'} />
-    </Stack>
-    <Box ref={scrollRef} sx={{
-      maxHeight: 320, overflow: 'auto', border: `1px solid ${cssVars.border}`,
-      borderRadius: 12, p: 1.5, display: 'flex', flexDirection: 'column', gap: 1, bgcolor: 'background.paper',
-    }} data-testid="assistant-entries">
-      {entries.length === 0 && (
-        <Typography variant="body2" color="text.secondary">
-          Ask {ASSISTANT_NAME} to check the hub, explain a step, or troubleshoot access — it proposes changes and applies them only with your approval.
-        </Typography>
-      )}
-      {entries.map((entry) => {
-        if (entry.role === 'tool') {
-          return <Typography key={entry.id ?? `${entry.at}-${entry.tool}`} variant="caption" color="text.secondary" sx={{ pl: 1 }}>
-            {phraseFor(entry.tool)}
-          </Typography>;
-        }
-        const mine = entry.role === 'user' || entry.local;
-        return (
-          <Paper key={entry.id ?? `${entry.at}-${mine}`} elevation={0} sx={{
-            alignSelf: mine ? 'flex-end' : 'flex-start',
-            bgcolor: mine ? cssVars.warm : 'background.default',
-            border: `1px solid ${cssVars.border}`,
-            borderRadius: 12, px: 1.5, py: 1, maxWidth: '92%',
-          }}>
-            <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap' }}>{entry.text}</Typography>
-          </Paper>
-        );
-      })}
-      {busy && <Typography variant="caption" color="text.secondary">{ASSISTANT_NAME} is working…</Typography>}
-    </Box>
-    {refusal && (
-      <Alert severity={providerRefused(refusal.code) ? 'warning' : 'error'} sx={{ mt: 1 }}>{refusal.message}</Alert>
-    )}
-    <Stack component="form" direction="row" spacing={1} onSubmit={send} sx={{ mt: 1 }}>
-      <TextField fullWidth size="small" value={text} onChange={(event) => setText(event.target.value)} placeholder={`Ask ${ASSISTANT_NAME}…`} />
-      <Button type="submit" variant="contained" disabled={busy || !text.trim()}>Send</Button>
-      <Button variant="text" onClick={stop}>Stop</Button>
-    </Stack>
-  </Box>;
+  return <TorchChatPane url={url} getAuth={getAuth} onEventAppend={onEventAppend} />;
 }
 
 /** Setup & Diagnostics (owner settings): the shared progress list, the
@@ -382,7 +279,6 @@ export function AssistantSetupPanel({ url, getAuth, onEventAppend = null }) {
 export function SetupDiagnosticsScreen({ actions, navigate, busy }) {
   const [view, setView] = useState(null);
   const [path, setPath] = useState(null);
-  const [assistantOpen, setAssistantOpen] = useState(false);
   const [notice, setNotice] = useState('');
   const getAuth = () => actions?.setupAuth?.() ?? null;
 
@@ -453,20 +349,16 @@ export function SetupDiagnosticsScreen({ actions, navigate, busy }) {
     <Box sx={section}>
       <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1, flexWrap: 'wrap' }}>
         <Typography variant="subtitle2">{ASSISTANT_NAME} (hub assistant)</Typography>
-        <ToggleButtonGroup
-          exclusive size="small"
-          value={assistantOpen ? 'open' : 'closed'}
-          onChange={(_event, next) => { if (next) setAssistantOpen(next === 'open'); }}
-        >
-          <ToggleButton value="open">Reopen</ToggleButton>
-        </ToggleButtonGroup>
+        {/* PORCH-312: the reopen affordance of record lands on the standing
+            interface home (the owner-settings Torch item) — the standing
+            chat and the setup chat are one surface at two lifecycle states,
+            and the settings item is that surface's ruled home. */}
+        <Button size="small" variant="outlined" data-testid="torch-reopen"
+          onClick={() => navigate?.('/settings/ai/torch')}>Reopen</Button>
       </Stack>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
         Reconnecting a model or reopening the assistant here never touches any member's choice — each member enables their own agent.
       </Typography>
-      {assistantOpen && (
-        <AssistantSetupPanel url={origin ?? window.location.origin} getAuth={getAuth} />
-      )}
     </Box>
     <Divider />
     <Box>

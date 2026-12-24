@@ -17,6 +17,12 @@
 import { randomUUID, createHash } from "node:crypto";
 import { AgentRuntime, ToolRegistry, SESSION_DEFAULT } from "@porchlight/agent-runtime";
 import { fail } from "./errors.js";
+// PORCH-312: the standing interface's panel projections reuse the SAME
+// projections the member-experience panel renders — one projection family,
+// never a second one.
+import { sessionProjection } from "./conversation.service.js";
+import { topicProjection } from "./memory.service.js";
+import { projectProjection } from "./projects.service.js";
 
 export const TORCH_MEMBER_ID = "torch:hub";
 export const TORCH_AGENT_TYPE = "hub-admin";
@@ -202,7 +208,7 @@ export class TorchService {
 	 *   now?: () => string,
 	 * }} deps
 	 */
-	constructor({ torch, chatGrants, approvals, audit, backend, inference, tools, ownerDid, emit = null, memberNames = null, providerGate = null, now = defaultNow }) {
+	constructor({ torch, chatGrants, approvals, audit, backend, inference, tools, ownerDid, emit = null, memberNames = null, providerGate = null, projects = null, workspace = null, jobsList = null, now = defaultNow }) {
 		for (const [name, dep] of [["torch", torch], ["chatGrants", chatGrants], ["approvals", approvals]]) {
 			if (!dep || typeof dep.findOne !== "function") {
 				throw new TypeError(`TorchService: the ${name} collection is required`);
@@ -231,6 +237,15 @@ export class TorchService {
 		this.emit = emit;
 		this.memberNames = typeof memberNames === "function" ? memberNames : null;
 		this.providerGate = typeof providerGate === "function" ? providerGate : null;
+		// PORCH-312 visibility-panel seams. Every one RIDES an existing
+		// vertical (no new write path, no parallel store): the projects read
+		// is the module's own member_projects family keyed to Torch's id,
+		// the workspace read is the jailed storage seam of record at Torch's
+		// own root, and the jobs read is the assembled jobs engine's own
+		// list read. All read-only; all Torch-scoped.
+		this.projects = projects && typeof projects.find === "function" ? projects : null;
+		this.workspace = workspace && typeof workspace.tree === "function" ? workspace : null;
+		this.jobsList = typeof jobsList === "function" ? jobsList : null;
 		this.now = now;
 		// The same runtime session shape the member conversation builds —
 		// the loop, memory stream, topic/session/keyset stores, and tool
@@ -574,11 +589,12 @@ export class TorchService {
 		return entity.memory.bySession(session);
 	}
 
-	/** The conversation sessions of record (actor-gated). */
+	/** The conversation sessions of record (actor-gated) — the SAME sessionProjection family the member panel renders (never a second shape). */
 	async conversations({ actorDid }) {
 		await this.requireChatAccess(actorDid);
 		const entity = this.#runtime.agentFor(TORCH_MEMBER_ID);
-		return entity.sessions.list();
+		const rows = await entity.sessions.list();
+		return { conversations: rows.map((row) => sessionProjection(row)) };
 	}
 
 	/**
@@ -598,5 +614,66 @@ export class TorchService {
 			stopped += 1;
 		}
 		return { stopped: stopped > 0 };
+	}
+
+	//
+	// ── PORCH-312: the standing interface's visibility-panel reads ─────
+	// Every read is chat-access gated (owner + owner-granted delegates
+	// only, one audited refusal family), resolves ONLY through Torch's own
+	// stores (keyset `member:torch:hub:…`) or through Torch's own id on an
+	// existing family, and writes NOTHING: reads ride the same services
+	// and projections the member-experience panels render — no parallel
+	// read path, no new storage seam, no invented row anywhere.
+	//
+
+	/** The ONE entity of record's runtime agent (the single Torch context every panel read composes through). */
+	#entityOf() {
+		return this.#runtime.agentFor(TORCH_MEMBER_ID);
+	}
+
+	/** The topics of record: the runtime library's topic model read through Torch's own stores — the same runtime topic rows and projection the member memory view renders, with no member curation invented (Torch curates nothing member-side; its own curation records are the only trail). */
+	async topics({ actorDid }) {
+		await this.requireChatAccess(actorDid);
+		const entity = this.#entityOf();
+		const [topicRows, curation] = await Promise.all([
+			entity.topics.list(),
+			typeof entity.memory.curationState === "function"
+				? entity.memory.curationState()
+				: Promise.resolve(new Map()),
+		]);
+		return { topics: topicRows.map((t) => topicProjection(t, curation.get(t.name) ?? null)) };
+	}
+
+	/** Torch's own projects of record: the module's member_projects family read keyed to Torch's id ONLY (a member's project row never appears — the query names torch:hub and nothing else), projected through the projects family's own projection joined to Torch's conversation projections. Torch's registry holds no project write path, so its rows exist only if the machinery ever filed them — an empty list is the honest state, never invented. */
+	async listProjects({ actorDid }) {
+		await this.requireChatAccess(actorDid);
+		if (!this.projects) {
+			return fail("E_STORE_NOT_CONFIGURED", "The projects record family is not wired on this hub yet — Torch's project rows come through the same family once it is.");
+		}
+		const rows = await this.projects.find({ memberId: TORCH_MEMBER_ID });
+		const sessionRows = (await this.#entityOf().sessions.list()).map((row) => sessionProjection(row));
+		return {
+			projects: (rows ?? [])
+				.sort((a, b) => String(b.updatedAt ?? b.createdAt ?? "").localeCompare(String(a.updatedAt ?? a.createdAt ?? "")))
+				.map((row) => projectProjection(row, sessionRows)),
+		};
+	}
+
+	/** Torch's own workspace tree: the jailed storage seam of record read at Torch's own root (the same read the member browser renders — its refusals carry through verbatim when the hub never configured the workspace). Torch's registry holds no workspace tool family, so its root holds only what the machinery ever wrote there; an empty tree is the honest state, never invented. */
+	async workspaceTree({ actorDid }) {
+		await this.requireChatAccess(actorDid);
+		if (!this.workspace) {
+			return fail("E_STORE_NOT_CONFIGURED", "The workspace storage seam of record is not wired on this hub yet — the workspace browser opens once it is.");
+		}
+		return this.workspace.tree(TORCH_MEMBER_ID);
+	}
+
+	/** Torch's own jobs of record: the assembled jobs engine's own list read, keyed to Torch's id ONLY (Torch never holds a member's jobs — the ownerId of record is torch:hub or nothing). An unwired engine refuses in the jobs family's own plain language. */
+	async jobs({ actorDid }) {
+		await this.requireChatAccess(actorDid);
+		if (!this.jobsList) {
+			return fail("E_STORE_NOT_CONFIGURED", "The jobs engine is not wired on this hub yet — the jobs list opens once it is.");
+		}
+		return this.jobsList();
 	}
 }

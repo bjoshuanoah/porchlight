@@ -41,6 +41,12 @@ export const settingsGroups = [
 			// and the model profiles the admin defines and keeps available or
 			// withheld.
 			{ id: 'llm-settings', label: 'LLM Settings', sections: ['LLM endpoints', 'Model profiles'] },
+			// PORCH-312: Torch's standing interface home — the owner-settings
+			// nav item hosting the standing chat, the combined panel (Torch's
+			// own sessions, topics, projects, workspace, jobs, hub-scoped),
+			// and the governing admin rows (grant list, profile assignment,
+			// entity state). Owner-side only.
+			{ id: 'torch', label: 'Torch', sections: ['Torch'] },
 			// PORCH-184: the member's own personality editor moved home — the
 			// agent block in user settings (the specced home of the plain
 			// editor; pair 8). This governance shell carries hub
@@ -141,6 +147,11 @@ export const consoleCapabilities = {
 	readToolSurface: 'ai/tools',
 	flipToolGate: 'ai/tools',
 	provisionToolDependency: 'ai/tools',
+	// ai/torch (PORCH-312): the standing interface — the visibility reads,
+	// the owner-managed chat grant flips, and the standing chat itself.
+	readTorchInterface: 'ai/torch',
+	flipTorchChatGrant: 'ai/torch',
+	chatWithTorch: 'ai/torch',
 };
 
 /** Resolve the group/item pair for a deep-linkable settings route fragment
@@ -182,6 +193,11 @@ export const settingsItemGrants = {
 	'home/registry': { role: 'owner' },
 	'ai/agents': { role: 'owner' },
 	'ai/llm-settings': { role: 'owner' },
+	// PORCH-312: the standing interface home is an owner act end to end —
+	// only the owner reaches the item (a delegate's chat access is Torch's
+	// own owner-managed grant list on that item, and the hub still refuses
+	// every non-granted principal on every surface).
+	'ai/torch': { role: 'owner' },
 	// PORCH-200: the Tools surface is an owner act end to end — members
 	// never see the item and the hub refuses their calls.
 	'ai/tools': { role: 'owner' },
