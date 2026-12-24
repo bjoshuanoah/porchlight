@@ -1058,6 +1058,8 @@ test("PORCH-305 screen ac: the connected providers render honest rows — states
   const html = renderToString(React.createElement(EndpointsAdmin, {
     endpoints: [], error: "", busy: false, deleteError: "",
     connected: [OPENAI_ROW, XAI_ROW],
+    connectOptions: ["openai"],
+    connectConstraints: { openai: "OpenAI's published sign-in contract requires the callback to land on the hub machine (a 127.0.0.1 loopback address)." },
     connectedError: "",
     connectError: "",
     removeError: "The OpenAI connection can't be removed yet — these model profiles still use it: Premium. Remove or reassign those profiles first.",
@@ -1076,11 +1078,33 @@ test("PORCH-305 screen ac: the connected providers render honest rows — states
     "every contract flag renders verbatim: term and detail");
   assert.match(html, /can't be removed yet/, "the guarded removal's refusal renders verbatim in the section");
   assert.match(html, /Premium/, "the removal refusal names the referencing profiles");
-  // The Big-3 connect affordance names its provider; a provider already
-  // carrying a row (flagged) renders its state instead of a connect.
-  assert.match(html, /aria-label="Connect anthropic"/, "a Big-3 provider with no row offers its connect");
-  assert.ok(!html.includes("Connect xai"), "a flagged provider never offers connect — its flags render verbatim instead");
+  // PORCH-311: the hub's options of record carry the connect affordances —
+  // ONLY the offered provider renders a Connect button; the hidden
+  // providers render rows (their states, reasons, flags, removal) and
+  // NOTHING invites connecting them anywhere on this surface.
+  assert.ok(!html.includes("Connect openai"), "a provider already carrying its row renders its state, not a connect");
+  for (const provider of ["anthropic", "xai"]) {
+    assert.ok(!html.includes(`Connect ${provider}`), `${provider}'s connect affordance renders nowhere (hidden per ruling)`);
+  }
   assert.match(html, /aria-label="Remove openai"/);
+  assert.match(html, /aria-label="Remove xai"/, "a stored row keeps its guarded removal even while hidden");
+  // The offered provider's affordance + constraint render once no row carries it yet.
+  const htmlOffering = renderToString(React.createElement(EndpointsAdmin, {
+    endpoints: [], error: "", busy: false, deleteError: "",
+    connected: [],
+    connectOptions: ["openai"],
+    connectConstraints: { openai: "OpenAI's published sign-in contract requires the callback to land on the hub machine (a 127.0.0.1 loopback address)." },
+    connectedError: "", connectError: "", removeError: "",
+    onConnect: async () => null,
+    onRemoveConnected: async () => false,
+    onRecheckConnected: async () => null,
+  })).replace(/&#x27;/g, "'").replace(/&quot;/g, '"');
+  assert.match(htmlOffering, /aria-label="Connect openai"/, "the offered provider renders its connect");
+  assert.match(htmlOffering, /land on the hub machine/, "the plain-language redirect constraint renders beside the Connect affordance");
+  assert.ok(!htmlOffering.includes("Connect anthropic") && !htmlOffering.includes("Connect xai"),
+    "no hidden provider renders a connect affordance anywhere on the surface");
+  assert.match(htmlOffering, /Anthropic and xAI connect options aren't offered on this hub right now\./,
+    "the section copy names the hidden state in family language");
   // Privacy sweep: the OAuth material lives in the hub's secrets handling as
   // references — no token, bearer, or credential text ever rides this DOM.
   for (const needle of ["Bearer", "eyJ", "sk-", "accessToken", "refresh_token", "did:"]) {

@@ -1030,10 +1030,11 @@ declare module "@porchlight/agent" {
       workspaceEmit?: (memberId: string, event: object) => void;
       /** PORCH-264: the migration's own stage-report seam (the hub's roster channel registry); the routing key is the ACTOR's did — the owner wizard's channel — and the subject member rides the envelope's memberId. */
       migrationEmit?: (actorDid: string, event: object) => void;
-      /** PORCH-305: the Big-3 connected providers' transport seam — the OAuth fetch and the loopback callback listener ride the hub's own transport layer (boundary law PORCH-189). Absent → the connect write refuses plainly (fail closed). */
+      /** PORCH-305: the Big-3 connected providers' transport seam — the OAuth fetch and the loopback callback listener ride the hub's own transport layer (boundary law PORCH-189). PORCH-311: the seam also carries the hub's own SERVED origin of record (the front-tunnel address, re-read fresh per call) for the hosted-redirect resolution. Absent → the connect write refuses plainly (fail closed). */
       connectedProvidersSeam?: {
         fetchImpl?: typeof fetch;
-        listener?: (opts: { ports: number[]; path: string; onCallback: (query: Record<string, string>) => void }) => Promise<{ port: number; close: () => void }>;
+        listener?: (opts: { ports: number[]; path: string; onCallback: (query: Record<string, string>) => void }) => Promise<{ port: number; origin: string; close: () => void }>;
+        publicOrigin?: () => string | null;
       };
       /** PORCH-191: the hub state root the tooldeps manifest of record loads from (the reader's engine state). */
       toolDepsRoot?: string | null;

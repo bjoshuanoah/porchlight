@@ -20,7 +20,7 @@ export { PERSONALITY_GUIDE_LAW, PERSONALITY_DRAFT_OPEN, PERSONALITY_DRAFT_CLOSE,
 export { createHubInferenceProviders } from "./inference/providers.js";
 // PORCH-305, the December 2026 rework of record, Brian: the Big-3 connected
 // providers — the service of record plus the per-class transport.
-export { ConnectedProvidersService, CONNECTED_PROVIDER_MECHANICS, CONNECTED_PROVIDER_FLAGS, connectedProviderLabel } from "./services/connected-providers.service.js";
+export { ConnectedProvidersService, CONNECTED_PROVIDER_MECHANICS, CONNECTED_PROVIDER_FLAGS, CONNECTED_PROVIDERS, CONNECTED_PROVIDER_HIDDEN, CONNECTED_PROVIDER_OPTIONS, connectedProviderLabel } from "./services/connected-providers.service.js";
 export { createConnectedOauthProvider } from "./inference/connected-oauth.js";
 export { ToolDelegationService, HOME_TOOLS, createHomeTools } from "./tools/delegation.service.js";
 export { ToolGateService } from "./services/tool-gates.service.js";

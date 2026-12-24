@@ -1353,8 +1353,12 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       // PORCH-305: the Big-3 connected providers' loopback callback
       // transport of record — the hub's ONE transport layer owns the socket
       // path; the agent module's connect flow binds nothing itself
-      // (boundary law PORCH-189).
-      connectedProvidersSeam: { listener: connectedProviderLoopbackListener },
+      // (boundary law PORCH-189). PORCH-311: the seam also carries the
+      // hub's own served origin of record (the front-tunnel URL, re-read
+      // fresh per call) so the redirect resolves from the hub's own origin
+      // configuration wherever the provider's verified contract accepts a
+      // hosted origin.
+      connectedProvidersSeam: { listener: connectedProviderLoopbackListener, publicOrigin: hubUrl },
       // PORCH-264: the migration's own stage reporting — one envelope per
       // real import stage transition through the roster channel registry
       // (the wizard's no-polling law; routing key = the ACTOR's did, so

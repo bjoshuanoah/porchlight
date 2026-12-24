@@ -21,10 +21,22 @@
  * language — never a silent 401 downgrade.
  *
  * xAI law of record: xAI publishes no local-application OAuth flow (API
- * keys only; verified against docs.x.ai, 2026-12-23). The connect write
- * therefore lands a "flagged" row naming exactly that, with NO flow — the
- * hub never ships an invented OAuth. Any connected-row call with provider
- * xai refuses fail closed (there is nothing to call).
+ * keys only; verified against docs.x.ai, 2026-12-23). No flow ships and no
+ * flagged row is ever minted by the connect write — the option is hidden
+ * outright (PORCH-311, below). A pre-existing xai flagged row keeps its
+ * honest rendering, its guarded removal, and never-silent degradation.
+ *
+ * PORCH-311, the December 2026 build correction of record (Brian): (1) the
+ * connect flow resolves its redirect origin from the HUB'S OWN origin
+ * configuration (the front-tunnel/public address the hub serves from) where
+ * one exists and the provider's verified contract accepts a hosted origin;
+ * the loopback listener's own bound shape is the local fallback (and the
+ * contract-capped shape — OpenAI's published contract caps redirect_uri at
+ * 127.0.0.1, cited in the mechanics below); no hardcoded localhost rides
+ * the mint anywhere. (2) The Anthropic and xAI connect options render
+ * nowhere and start no flow ("hide those options for now" — a hidden
+ * option is nothing rendered, never a broken affordance); existing stored
+ * connections keep their guarded removal and never-silent degradation.
  */
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { fail, typed } from "./errors.js";
@@ -59,6 +71,19 @@ export const CONNECTED_PROVIDER_MECHANICS = {
     endpointName: "OpenAI (Codex)",
     /** Verified against github.com/openai/codex codex-rs/login/src (refresh rides client_id only), 2026-12-23. */
     refreshBody: "form",
+    /** PORCH-311 doc verification of record (ac-2): OpenAI's published
+     * Sign-in-with-ChatGPT / Codex local-systems contract caps redirect_uri
+     * at an HTTP loopback callback on 127.0.0.1 — "Keep the scheme, host,
+     * and path unchanged ... Do not substitute with localhost" (verified
+     * against developers.openai.com/siwc/token-sharing-open-source/sign-in,
+     * 2026-12-23). A hosted origin is NOT accepted for this flow class: the
+     * flow of record stays the listener's loopback shape even when the hub
+     * serves a public origin, and the connect surface names that constraint
+     * in plain language (never a flow only the hub machine can complete
+     * unwarned, never invented terms). */
+    hostedRedirect: false,
+    redirectConstraint:
+      "OpenAI's published sign-in contract requires the callback to land on the hub machine (a 127.0.0.1 loopback address). Finish the OpenAI sign-in in a browser on the computer running the hub — a sign-in started from another device can't complete for this provider.",
   },
   anthropic: {
     /** Verified against platform.claude.com "Sign in with Claude" flow docs (Beta), 2026-12-23. */
@@ -76,11 +101,31 @@ export const CONNECTED_PROVIDER_MECHANICS = {
     /** The Messages API base of record. Verified against platform.claude.com API docs, 2026-12-23. */
     serviceAddress: "https://api.anthropic.com",
     endpointName: "Anthropic (Claude)",
+    /** PORCH-311: the Anthropic connect option is HIDDEN (Brian, December
+     * 2026: "let's hide those options for now") — no Anthropic flow starts
+     * while hidden. This contract entry records the mechanism decision for a
+     * later ruling: the published redirect-URI rules
+     * (platform.claude.com OAuth-apps docs, verified 2026-12-23) accept
+     * exactly-registered URIs, so the owner's registered app CAN carry the
+     * hub's hosted callback origin (a new non-local URI starts a review of
+     * the live app) — hostedRedirect stays true where the flow ever
+     * reopens. */
+    hostedRedirect: true,
   },
 };
 
 /** The Big-3 provider keys of record (models.js connectedProvider.provider). */
 export const CONNECTED_PROVIDERS = ["openai", "anthropic", "xai"];
+
+/** PORCH-311, the hiding law of record ("hide those options for now",
+ * Brian, December 2026): the providers whose connect option renders NOWHERE
+ * and starts NO flow. A connect write for a hidden provider refuses audited
+ * with plain family language; a pre-existing stored row keeps its honest
+ * rendering, its guarded removal, and never-silent degradation. */
+export const CONNECTED_PROVIDER_HIDDEN = new Set(["anthropic", "xai"]);
+
+/** The connect options of record: the provider keys whose connect affordance exists on this hub. */
+export const CONNECTED_PROVIDER_OPTIONS = CONNECTED_PROVIDERS.filter((provider) => !CONNECTED_PROVIDER_HIDDEN.has(provider));
 
 /** The provider-flag contract terms of record (ac-4). Every unverifiable term lives here, never on the wire silently. */
 export const CONNECTED_PROVIDER_FLAGS = {
@@ -142,10 +187,20 @@ const randomFlowToken = () => base64url(randomBytes(32));
  *     unreachable, exactly like the profile removal guardrail).
  *   fetchImpl?: typeof fetch,
  *   listener?: (opts: { ports: number[], path: string, onCallback: (query: object) => void }) =>
- *     Promise<{ port: number, close: () => void }>,
+ *     Promise<{ port: number, origin: string, close: () => void }>,
  *     The loopback listener seam (tests inject a fake; the default binds
- *     127.0.0.1). The exchange itself is unit-testable through
+ *     127.0.0.1 and names its own bound origin — the loopback shape of
+ *     record resolves from the transport, never a hardcoded literal in this
+ *     service). The exchange itself is unit-testable through
  *     complete({code, state}) without any listener.
+ *   publicOrigin?: () => string | null,
+ *     The hub's own SERVED origin of record (the front-tunnel/public
+ *     address), re-read fresh per call — PORCH-311's redirect resolution
+ *     reads it where the provider's contract accepts a hosted origin.
+ *   mechanics?: typeof CONNECTED_PROVIDER_MECHANICS,
+ *     The contract table of record; the hub wiring injects nothing (the
+ *     verified constants apply). A seam may supply a table for a
+ *     contract change of record — every entry stays doc-cited.
  * }} [seam]
  * @param {() => string} [now]
  */
@@ -164,6 +219,8 @@ export class ConnectedProvidersService {
     this.profiles = seam.profiles ?? null;
     this.fetchImpl = typeof seam.fetchImpl === "function" ? seam.fetchImpl : fetch;
     this.listener = typeof seam.listener === "function" ? seam.listener : null;
+    this.publicOrigin = typeof seam.publicOrigin === "function" ? seam.publicOrigin : null;
+    this.mechanics = seam.mechanics ?? CONNECTED_PROVIDER_MECHANICS;
     this.now = now;
     // The pending sign-in flows of record (in-memory only: a hub restart
     // drops the browser-side flow honestly — the owner restarts the
@@ -173,13 +230,20 @@ export class ConnectedProvidersService {
   }
 
   /**
-   * The connect write of record. xai → a flagged row and NO flow (xAI
-   * publishes no local-app OAuth; the hub never invents one). openai → the
-   * Codex public client id and the localhost loopback flow. anthropic →
-   * the owner-supplied "Sign in with Claude" client id (refused plainly
-   * without it). One connected connection per provider: a live connected
-   * row refuses the reconnect plainly; a flagged/revoked row is superseded
-   * by the new flow.
+   * The connect write of record. The connect OPTIONS of record are the
+   * non-hidden providers (PORCH-311: Anthropic and xAI render nowhere and
+   * start no flow — a write for either refuses audited). openai → the Codex
+   * public client id and the loopback flow (its published contract caps
+   * redirect_uri at 127.0.0.1 — the doc-verified redirectConstraint rides
+   * the result and renders on the connect surface). One connected
+   * connection per provider: a live connected row refuses the reconnect
+   * plainly; a flagged/revoked row is superseded by the new flow.
+   * Redirect resolution of record (PORCH-311): where the hub serves a
+   * public origin AND the provider's verified contract accepts a hosted
+   * origin, redirect_uri mints from the hub's own origin configuration; the
+   * loopback listener's own bound shape is the local fallback — no
+   * hardcoded localhost anywhere in the flow, and the callback validation
+   * rides the resolved origin (complete's origin check on hosted flows).
    */
   async connect({ actorDid, isAdmin, provider, clientId = null } = {}) {
     const denied = await requireAdmin({ actorDid, isAdmin, audit: this.audit, action: "connected-provider-connect" });
@@ -187,39 +251,79 @@ export class ConnectedProvidersService {
     if (!CONNECTED_PROVIDERS.includes(provider)) {
       return fail("E_VALIDATION", `The connected provider must be one of ${CONNECTED_PROVIDERS.join(", ")}.`);
     }
-    const existing = await this.connections.findOne({ provider });
-    if (provider === "xai") return this.#flagXai({ actorDid, existing });
-    const mech = CONNECTED_PROVIDER_MECHANICS[provider];
-    if (existing?.state === "connected") {
-      return fail("E_CONNECTED_PROVIDER_EXISTS", `A ${connectedProviderLabel(provider)} connection is already connected — remove it before reconnecting.`);
-    }
-    let effectiveClientId = mech.clientId ?? null;
-    if (provider === "anthropic") {
-      if (typeof clientId !== "string" || clientId.trim().length === 0) {
-        return fail("E_VALIDATION", "The Anthropic connection needs the client id of your registered “Sign in with Claude” application.");
-      }
-      effectiveClientId = clientId.trim();
-    }
-    // The loopback transport lives in the hub's own wiring (the agent module
-    // imports no socket transport, boundary law PORCH-189): a wiring without
-    // the seam refuses plainly — never a silent stall, never a fake URL.
-    if (!this.listener) {
+    if (CONNECTED_PROVIDER_HIDDEN.has(provider)) {
       await this.audit.record({
         type: "connected-provider-connect-refused",
         actorIdentityRef: actorDid,
         outcome: "denied",
-        detail: { provider, reason: "the hub wiring carries no local callback transport" },
+        detail: { provider, reason: "the provider's connect option is not offered on this hub (hidden per ruling of record)" },
       });
-      return fail("E_VALIDATION", "This hub build cannot finish the sign-in locally yet — no local callback transport is wired. The provider stays unconnected, nothing stored.");
+      return fail("E_VALIDATION", `${connectedProviderLabel(provider)} connect isn't offered on this hub.`);
     }
-    const listener = await this.listener({
-      ports: [...mech.redirectPorts],
-      path: mech.callbackPath,
-      onCallback: (query) => {
-        void this.complete({ code: query?.code, error: query?.error, state: query?.state }).catch(() => {});
-      },
-    });
-    const callbackAddress = `http://127.0.0.1:${listener.port}${mech.callbackPath}`;
+    const existing = await this.connections.findOne({ provider });
+    if (existing?.state === "connected") {
+      return fail("E_CONNECTED_PROVIDER_EXISTS", `A ${connectedProviderLabel(provider)} connection is already connected — remove it before reconnecting.`);
+    }
+    const mech = this.mechanics[provider] ?? CONNECTED_PROVIDER_MECHANICS[provider];
+    let effectiveClientId = mech.clientId ?? null;
+    if (mech.clientId === null && provider !== "xai") {
+      if (typeof clientId !== "string" || clientId.trim().length === 0) {
+        return fail("E_VALIDATION", "The connection needs the client id of your registered provider application.");
+      }
+      effectiveClientId = clientId.trim();
+    }
+    // The served public origin of record, re-read fresh per call — the hub
+    // config file stays the single source of truth (never a stale copy).
+    const servedOrigin = this.publicOrigin ? (this.publicOrigin() ?? null) : null;
+    const hosted = Boolean(servedOrigin) && mech.hostedRedirect !== false;
+    let redirectOrigin = null;
+    let callbackAddress = null;
+    let listener = null;
+    if (hosted) {
+      // PORCH-311 hosted-origin mint: the hub's own served origin carries
+      // the callback — the flow completes through that origin from any
+      // browser; the callback (the hub's own route) validates the presented
+      // origin against the minted one (complete()).
+      redirectOrigin = servedOrigin.replace(/\/$/, "");
+      callbackAddress = `${redirectOrigin}${mech.hostedCallbackPath ?? mech.callbackPath}`;
+    } else {
+      // The local shape: the callback transport lives in the hub's own
+      // wiring (the agent module imports no socket transport, boundary law
+      // PORCH-189) and names its OWN bound origin — a wiring without the
+      // seam fails closed, and a loopback literal never rides this mint.
+      if (!this.listener) {
+        await this.audit.record({
+          type: "connected-provider-connect-refused",
+          actorIdentityRef: actorDid,
+          outcome: "denied",
+          detail: { provider, reason: "the hub wiring carries no local callback transport" },
+        });
+        return fail("E_VALIDATION", "This hub build cannot finish the sign-in locally yet — no local callback transport is wired. The provider stays unconnected, nothing stored.");
+      }
+      listener = await this.listener({
+        ports: [...mech.redirectPorts],
+        path: mech.callbackPath,
+        onCallback: (query) => {
+          void this.complete({ code: query?.code, error: query?.error, state: query?.state }).catch(() => {});
+        },
+      });
+      if (typeof listener?.origin !== "string" || listener.origin.length === 0) {
+        try {
+          listener?.close?.();
+        } catch {
+          // nothing bound — nothing to close
+        }
+        await this.audit.record({
+          type: "connected-provider-connect-refused",
+          actorIdentityRef: actorDid,
+          outcome: "denied",
+          detail: { provider, reason: "the local callback transport carried no origin to mint the redirect from" },
+        });
+        return fail("E_VALIDATION", "This hub build could not resolve its local callback address — the provider stays unconnected, nothing stored.");
+      }
+      redirectOrigin = listener.origin;
+      callbackAddress = `${listener.origin}${mech.callbackPath}`;
+    }
     const state = randomFlowToken();
     this.pendingFlows.set(state, {
       provider,
@@ -227,6 +331,13 @@ export class ConnectedProvidersService {
       verifier: codeVerifier(),
       nonce: provider === "anthropic" ? randomFlowToken() : null,
       callbackAddress,
+      // The resolved origin of record — hosted flows validate every
+      // callback against exactly it ("callback validation rides the
+      // resolved origin", PORCH-311).
+      redirectOrigin,
+      // "hosted" completes through the hub's own route (the origin check);
+      // "loopback" completes through the loopback listener's exact path.
+      shape: hosted ? "hosted" : "loopback",
       listener,
       actorDid,
     });
@@ -246,7 +357,7 @@ export class ConnectedProvidersService {
       // No PKCE verifier, no state, no code: browser-side flow material
       // never lands an audit row ("PORCH-305, the December 2026 rework of record, Brian").
     });
-    return { authorizeUrl: authorizeUrl.toString(), provider, callbackAddress };
+    return { authorizeUrl: authorizeUrl.toString(), provider, callbackAddress, redirectConstraint: mech.redirectConstraint ?? null };
   }
 
   /**
@@ -257,7 +368,7 @@ export class ConnectedProvidersService {
    * persists code/verifier/token anywhere but `inference_secrets`.
    * Returns the honest completion summary or throws the plain refusal.
    */
-  async complete({ code, error, state } = {}) {
+  async complete({ code, error, state, origin = null } = {}) {
     const flow = this.pendingFlows.get(state);
     if (!flow) {
       await this.audit.record({
@@ -270,6 +381,22 @@ export class ConnectedProvidersService {
     }
     this.pendingFlows.delete(state);
     try {
+      // PORCH-311: the callback validation rides the RESOLVED ORIGIN — a
+      // hosted flow validates every callback against the exact origin the
+      // authorize request minted; loopback flows validate through the
+      // listener's exact-path serving (the state token rides both).
+      if (flow.shape === "hosted") {
+        const presented = typeof origin === "string" && origin.length > 0 ? origin.replace(/\/$/, "") : null;
+        if (!presented || presented !== flow.redirectOrigin) {
+          await this.audit.record({
+            type: "connected-provider-connect-refused",
+            actorIdentityRef: flow.actorDid ?? null,
+            outcome: "denied",
+            detail: { provider: flow.provider, reason: "the callback arrived from an origin other than the one the sign-in minted" },
+          });
+          return fail("E_VALIDATION", "This sign-in callback arrived from a different address than the sign-in started from — nothing was stored.");
+        }
+      }
       return await this.#exchange(flow, { code, error });
     } finally {
       try {
@@ -417,48 +544,15 @@ export class ConnectedProvidersService {
     return { provider, state: "connected", endpointId };
   }
 
-  /** The xAI write of record: a flagged row naming the unverified OAuth contract — NO flow, NO invented OAuth. */
-  async #flagXai({ actorDid, existing }) {
-    const reason = "xAI publishes no local-application OAuth flow — API keys only (docs.x.ai). No sign-in flow can be shipped for xAI; use an API-key endpoint instead.";
-    const flags = CONNECTED_PROVIDER_FLAGS.xai;
-    let row;
-    if (existing) {
-      await this.connections.updateOne({ _id: existing._id }, {
-        $set: { state: "flagged", reason, flags, clientId: existing.clientId ?? null, updatedAt: this.now() },
-      });
-      row = await this.connections.findOne({ _id: existing._id });
-    } else {
-      row = {
-        _id: `conn_${randomUUID()}`,
-        provider: "xai",
-        state: "flagged",
-        reason,
-        clientId: null,
-        credentialRef: null,
-        refreshRef: null,
-        expiresAt: null,
-        endpointRef: null,
-        flags,
-        lastRefreshAt: null,
-        createdAt: this.now(),
-        createdBy: actorDid ?? null,
-        updatedAt: null,
-      };
-      await this.connections.insertOne(row);
-    }
-    await this.audit.record({
-      type: "connected-provider-xai-flagged",
-      actorIdentityRef: actorDid ?? null,
-      detail: { provider: "xai", reason },
-    });
-    return row;
-  }
-
   /**
    * The honest admin read: every connection row with its state, reason,
-   * flags, endpoint name/models, and refresh bookkeeping. ZERO token
-   * strings, zero refs, zero addresses — the refs and the endpoint record
-   * never ride this projection (privacy law of record, TS 2).
+   * flags, endpoint name/models, and refresh bookkeeping, PLUS the connect
+   * options of record (PORCH-311: only the non-hidden providers — the
+   * rendered surface invents nothing, the sweep passes because the hub
+   * itself carries the option set) and each option's plain-language
+   * redirect constraint. ZERO token strings, zero refs, zero addresses —
+   * the refs and the endpoint record never ride this projection (privacy
+   * law of record, TS 2).
    */
   async list({ actorDid, isAdmin } = {}) {
     const denied = await requireAdmin({ actorDid, isAdmin, audit: this.audit, action: "connected-provider-list" });
@@ -480,7 +574,11 @@ export class ConnectedProvidersService {
         updatedAt: row.updatedAt ?? null,
       });
     }
-    return { providers: rows };
+    const constraints = {};
+    for (const provider of CONNECTED_PROVIDER_OPTIONS) {
+      constraints[provider] = this.mechanics[provider]?.redirectConstraint ?? null;
+    }
+    return { providers: rows, options: [...CONNECTED_PROVIDER_OPTIONS], constraints };
   }
 
   /**

@@ -629,7 +629,7 @@ export class GovernanceController {
     });
   };
 
-  /** POST /connected-providers/:provider/connect — the connect write: {authorizeUrl} back, the loopback listener completes the exchange. xai lands the flagged row and NO flow. */
+  /** POST /connected-providers/:provider/connect — the connect write: {authorizeUrl} back (plus the plain-language redirect constraint of record), the callback completes through the resolved origin. Anthropic and xAI start no flow — hidden per ruling (PORCH-311), the write refuses audited. */
   connectedProviderConnect = async (req, res) => {
     return delegate(res, async () => {
       const did = await this.#actor(req);
@@ -653,6 +653,32 @@ export class GovernanceController {
         provider: req.params?.provider,
       });
     });
+  };
+
+  /** GET /connected-providers/:provider/callback — PORCH-311: the hosted-origin callback of record. The owner's browser lands the provider's redirect at the hub's own served origin; the state token matches the pending flow and complete() validates the presented origin against the one the flow minted. No session gate: the flow carries its own actor. The browser gets the plain family-language completion page — never transport JSON, never a hub-internal detail. */
+  connectedProviderCallback = async (req, res) => {
+    const query = req.query ?? {};
+    // The presented origin of record, resolved the way a front-tunnel proxy
+    // presents it (forwarded headers first, the direct request otherwise).
+    const host = req.get?.("x-forwarded-host") ?? req.get?.("host") ?? null;
+    const proto = req.get?.("x-forwarded-proto") ?? req.protocol ?? "http";
+    const origin = typeof host === "string" && host.length > 0 ? `${proto}://${host}` : null;
+    let connected = false;
+    try {
+      const outcome = await this.connectedProviders.complete({
+        code: typeof query.code === "string" ? query.code : null,
+        error: typeof query.error === "string" ? query.error : null,
+        state: typeof query.state === "string" ? query.state : null,
+        origin,
+      });
+      connected = Boolean(outcome && typeof outcome === "object" && "provider" in outcome);
+    } catch {
+      connected = false; // the hub-side audit row already speaks the refusal; the page stays plain
+    }
+    const page = connected
+      ? "<!doctype html><html><body><p>Porchlight: sign-in complete. You can close this window and return to the hub.</p></body></html>"
+      : "<!doctype html><html><body><p>Porchlight: that sign-in didn't complete — nothing was stored. Back on the hub, remove the pending attempt and start the sign-in again.</p></body></html>";
+    res.status(200).set("cache-control", "no-store").set("content-type", "text/html; charset=utf-8").send(page);
   };
 
   #body(req) {
