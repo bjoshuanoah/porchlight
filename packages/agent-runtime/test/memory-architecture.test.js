@@ -12,7 +12,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { AgentRuntime, MapBackend, SESSION_DEFAULT } from "../src/index.js";
+import { AgentRuntime, MapBackend, SESSION_DEFAULT, memoryToolDescriptors } from "../src/index.js";
 
 /**
  * The inference double: distinguishes the four seams the loop runs — the
@@ -686,4 +686,86 @@ test("PORCH-279: the notes seam refuses pixel payloads — zero base64 bytes rid
 	const rows = (await entity.engine.executeMemoryTool("notes", { mode: "read" }, { session: SESSION_DEFAULT })).notes;
 	assert.equal(rows.length, 1, "only the honest text note is on record");
 	assert.doesNotMatch(rows[0].text, /QUJDREVGRw==/);
+});
+
+// PORCH-315 (pair of record: Brian's live request — "the agent needs to be
+// able to search messages from another session"): the cross-conversation
+// recall search. One substring pass over the member's own ENTIRE stream —
+// every conversation, not just the acting one — each matched conversation
+// carrying its id of record and label, each topic group its [topicId], so a
+// follow-up session-scope read pulls the thread in full.
+test("PORCH-315: search_conversations recalls across every conversation the agent holds — conversation and topic identity, member-own-store-only, the honest empty, and the audit row", async () => {
+	const backend = new MapBackend();
+	const runtime = buildRuntime({ inference: inferenceDouble().provider, backend });
+	const entity = runtime.agentFor("alice");
+
+	// Two conversations, two members: the doorknob thread in an older
+	// conversation and a live turn in the acting one.
+	const older = await entity.sessions.create({ id: "s000008-87867819", label: "The doorknob hunt" });
+	await entity.memory.append({ role: "user", text: "can you figure out the doorknob lock?", topic: "doorknob", session: older.id });
+	await entity.memory.append({ role: "agent", text: "the doorknob spindle needs a screwdriver and a new spring", topic: "doorknob", session: older.id });
+	await entity.memory.append({ role: "user", text: "unrelated chatter in the same thread", topic: "doorknob", session: older.id });
+	const active = await entity.sessions.create({ id: "s000009-11111111", label: "Today" });
+	await entity.memory.append({ role: "user", text: "what was that doorknob finding again?", topic: "recall", session: active.id });
+
+	// The declared set carries the tool with its real parameter schema.
+	const descriptors = memoryToolDescriptors();
+	const declared = descriptors.find((t) => t.name === "search_conversations");
+	assert.ok(declared, "the cross-conversation search declares in the loop's named memory family");
+	assert.deepEqual(declared.parameters.required, ["query"], "the declaration is executable — a real parameter schema");
+	assert.ok(descriptors.some((t) => t.name === "search_session_messages"), "the session-scoped primitive stays beside it");
+
+	const search = await entity.engine.executeMemoryTool("search_conversations", { query: "doorknob" }, { session: active.id });
+
+	// Both conversations surface, recent-first, each carrying its identity,
+	// including the label the member gave the other conversation.
+	assert.equal(search.total, 3, "a curation-exempt, exact-substring count across BOTH conversations");
+	assert.deepEqual(search.conversations.map((c) => [c.sessionId, c.label, c.current]), [
+		["s000009-11111111", "Today", true],
+		["s000008-87867819", "The doorknob hunt", false],
+	], "each match cites its source conversation and the member's label for it");
+	const olderGroup = search.conversations[1];
+	assert.equal(olderGroup.topics[0].topic, "doorknob", "the topic identity rides");
+	assert.ok(olderGroup.topics[0].topicId, "the topic group carries its [topicId] for a follow-up topic read");
+	assert.ok(olderGroup.topics[0].matches.some((m) => m.text === "the doorknob spindle needs a screwdriver and a new spring"), "the recalled finding surfaces verbatim");
+
+	// The actor's label lands beside the recall: the acting conversation is
+	// marked, so the member knows where the turn is happening.
+	assert.equal(search.conversations[0].current, true);
+
+	// The member can open the real source: the returned session id drives
+	// the existing session-scope read, full thread, and the returned
+	// topicId drives the topic-family read.
+	const thread = await entity.engine.executeMemoryTool("get_session_messages", { sessionId: search.conversations[1].sessionId }, { session: active.id });
+	assert.ok(thread.topics.some((t) => t.messages.some((m) => m.text.includes("screwdriver"))), "the follow-up session-scope recall opens the matched conversation");
+	const topicPull = await entity.engine.executeMemoryTool("get_topic_messages", { topicId: olderGroup.topics[0].topicId }, { session: active.id });
+	assert.ok(topicPull.messages.length >= 3, "the follow-up topic read opens the matched thread");
+
+	// The audit row of record: exactly one member-scoped row per call, with
+	// agent attribution inside the member's own store — zero egress.
+	await entity.engine.executeMemoryTool("search_conversations", { query: "doorknob" }, { session: active.id });
+	const rows = await entity.sessions.auditSearches();
+	assert.equal(rows.length, 2, "one audit row per call, nothing invented on repeat");
+	for (const row of rows) {
+		assert.equal(row.attributedTo, "agent-runtime", "the row carries agent attribution");
+		assert.equal(row.conversation, "s000009-11111111", "the row names the acting conversation");
+		assert.equal(row.query, "doorknob");
+		assert.equal(row.matched, 3, "the row records the recall's yield");
+		assert.ok(typeof row.at === "string" && row.id.startsWith("search-"), "the row is a structured, timestamped record");
+	}
+
+	// Another member's conversation never appears on ANY path: bob's own
+	// store carries nothing of alice's — his search reads his own stream.
+	const bob = runtime.agentFor("bob");
+	await bob.memory.append({ role: "user", text: "my own unrelated line", topic: "private", session: "s-own" });
+	const bobSearch = await bob.engine.executeMemoryTool("search_conversations", { query: "doorknob" }, { session: "s-own" });
+	assert.equal(bobSearch.total, 0, "another member's conversations never surface on any path");
+	assert.deepEqual(bobSearch.conversations, []);
+
+	// The honest empty: nothing on record matches, nothing is composed —
+	// and the audit row still lands.
+	const empty = await entity.engine.executeMemoryTool("search_conversations", { query: "quantum entanglement" }, { session: active.id });
+	assert.deepEqual(empty.conversations, [], "an honest empty result");
+	assert.equal(empty.total, 0);
+	assert.equal((await entity.sessions.auditSearches()).length, 3, "the empty search lands its own audit row");
 });

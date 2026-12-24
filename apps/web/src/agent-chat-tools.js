@@ -61,6 +61,8 @@ export const PANE_TOOL_PHRASES = Object.freeze({
 	get_topic_messages: "Reread a topic's conversation",
 	search_session_messages: "Searched your conversations",
 	get_session_messages: "Reread a conversation's messages",
+	// PORCH-315: the cross-conversation recall search
+	search_conversations: "Searched all your conversations",
 	manage_topic_memory: "Updated what your agent remembers",
 	notes: "Jotted a note",
 	important_info: "Saved something important",

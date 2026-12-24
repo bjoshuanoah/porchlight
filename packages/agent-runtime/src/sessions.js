@@ -121,6 +121,42 @@ export class SessionsStore {
 	}
 
 	/**
+	 * The PORCH-315 recall-search audit row: one row per cross-conversation
+	 * search (the search_conversations memory tool call), machine-attributed
+	 * to the agent runtime exactly as the PORCH-302 repair rows carry it —
+	 * the runtime carries no member or owner identity and the row stays
+	 * inside the member's own store (member-own-store-only, zero egress).
+	 * The row records the acting conversation and the query — enough to
+	 * reproduce the recall.
+	 * @param {{ conversation: string, query: string, matched: number, conversations: number }} input
+	 * @returns {Promise<object>} the landed audit row
+	 */
+	async auditConversationSearch({ conversation, query, matched, conversations }) {
+		const row = {
+			id: `search-${randomUUID().slice(0, 8)}`,
+			at: new Date().toISOString(),
+			conversation,
+			query,
+			matched,
+			conversations,
+			attributedTo: "agent-runtime",
+		};
+		await this.#store.set(`audit:conversation-search:${conversation}:${row.id}`, row);
+		return row;
+	}
+
+	/**
+	 * Every recall-search audit row of record (PORCH-315), oldest first —
+	 * the member-side read of the search calls the agent has run.
+	 * @returns {Promise<object[]>}
+	 */
+	async auditSearches() {
+		return (await this.#store.list("audit:conversation-search:"))
+			.map((r) => r.value)
+			.sort((a, b) => String(a.at).localeCompare(String(b.at)) || String(a.id).localeCompare(String(b.id)));
+	}
+
+	/**
 	 * The session's active topic pointer (PORCH-178): the runtime's topic
 	 * boundary of record — conversation entries append to the named topic
 	 * until a topic boundary moves it (the member's explicit new topic, the
