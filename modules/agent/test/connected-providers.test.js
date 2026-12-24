@@ -1,15 +1,20 @@
 // PORCH-305, the December 2026 rework of record, Brian — the Big-3
 // connected providers over the REAL services (the real service + route
 // verticals; the OAuth wire and the loopback listener are the injected
-// seams). The laws under test: xai lands flagged and ships NO flow; the
-// openai/anthropic flows ride their published mechanics (cited in
+// seams), amended by PORCH-311 (the December 2026 build correction): the
+// Anthropic and xAI connect options render nowhere and start no flow, the
+// redirect resolves from the hub's own served origin where the provider's
+// verified contract accepts a hosted origin (the loopback transport's own
+// bound shape otherwise, and the contract-capped shape for OpenAI), and the
+// callback validation rides the resolved origin. The laws under test: the
+// openai flow rides its published mechanics (cited in
 // connected-providers.service.js); tokens live ONLY as
 // inference_secrets rows (refs everywhere else, zero token text in any
 // surface store); refresh rotates in place and lands its audit row; an
 // upstream revocation flips the row "revoked", lands its audit row, and
 // refuses plainly to the transport; the guarded removal refuses naming
-// every referencing profile and deletes clean when nothing references;
-// the discovery scan shows connected endpoints as candidates beside the
+// every referencing profile and deletes clean when nothing references; the
+// discovery scan shows connected endpoints as candidates beside the
 // other classes.
 
 import { test } from "node:test";
@@ -18,7 +23,7 @@ import assert from "node:assert/strict";
 import express from "express";
 
 import { makeAgentHub, assertDenied } from "./helpers/fixture.js";
-import { createConnectedOauthProvider } from "../src/index.js";
+import { createConnectedOauthProvider, CONNECTED_PROVIDER_MECHANICS } from "../src/index.js";
 
 const ADMIN = "did:porch:admin";
 const MEMBER = "did:porch:member";
@@ -54,17 +59,74 @@ function makeWire() {
   return wire;
 }
 
-/** The loopback-listener seam: nothing binds; the exchange rides complete({code, state}). */
-const fakeListener = async ({ ports, path }) => ({ port: ports[0], url: `http://127.0.0.1:${ports[0]}${path}`, close() {} });
+/** The loopback-listener seam: nothing binds; the exchange rides complete({code, state}). The seam names its OWN bound origin (the loopback transport of record carries it — the minted redirect never hardcodes a literal, PORCH-311). */
+const fakeListener = async ({ ports, path }) => ({ port: ports[0], origin: `http://127.0.0.1:${ports[0]}`, url: `http://127.0.0.1:${ports[0]}${path}`, close() {} });
 
-function connectedHub({ admins = [ADMIN], discoverySeam = null } = {}) {
+function connectedHub({ admins = [ADMIN], discoverySeam = null, publicOrigin = null, mechanics = null, listener = null } = {}) {
   const wire = makeWire();
   const hub = makeAgentHub({
     admins,
-    connectedProvidersSeam: { fetchImpl: wire, listener: fakeListener },
+    connectedProvidersSeam: {
+      fetchImpl: wire,
+      listener: listener ?? fakeListener,
+      ...(publicOrigin !== null ? { publicOrigin } : {}),
+      ...(mechanics ? { mechanics } : {}),
+    },
     ...(discoverySeam ? { discoverySeam } : {}),
   });
   return { hub, wire };
+}
+
+/** A stored connection of record seeded DIRECTLY into the stores — the
+ * pre-existing row class of record (PORCH-311: connections that landed
+ * before the hide keep their whole behavior). Shape rides the live
+ * landing: the connected row + its endpoint record + its secret rows. */
+async function seedConnectedConnection(hub, provider, {
+  state = "connected",
+  accessToken = `${provider}-access-SECRET`,
+  refreshToken = `${provider}-refresh-SECRET`,
+  expiresAt = "2020-01-01T00:00:00.000Z",
+  serviceAddress = "https://api.example.internal",
+  flags = [],
+} = {}) {
+  const endpointId = `endpoint_${provider}`;
+  await hub.store.collection("inference_endpoints").insertOne({
+    _id: endpointId,
+    name: provider === "openai" ? "OpenAI (Codex)" : provider === "anthropic" ? "Anthropic (Claude)" : provider === "xai" ? "xAI" : provider,
+    providerClass: "connected-oauth",
+    serviceAddress,
+    serviceIdentity: provider,
+    models: [],
+    modelCapabilities: {},
+    source: "connected-oauth",
+    credentialRef: null,
+    probe: { status: "alive", reason: null, at: "2026-12-23T00:00:00.000Z" },
+    disclosedAt: "2026-12-23T00:00:00.000Z",
+    disclosedBy: ADMIN,
+  });
+  if (accessToken) {
+    await hub.store.collection("inference_secrets").insertOne({ _id: `secref_${provider}_a`, credential: accessToken, connectionId: `conn_${provider}`, kind: "access", createdAt: "2026-12-23T00:00:00.000Z" });
+  }
+  if (refreshToken) {
+    await hub.store.collection("inference_secrets").insertOne({ _id: `secref_${provider}_r`, credential: refreshToken, connectionId: `conn_${provider}`, kind: "refresh", createdAt: "2026-12-23T00:00:00.000Z" });
+  }
+  await hub.store.collection("connected_providers").insertOne({
+    _id: `conn_${provider}`,
+    provider,
+    state,
+    reason: state === "connected" ? null : "seeded",
+    clientId: provider === "anthropic" ? "siwc-owner-app" : null,
+    credentialRef: accessToken ? `secref_${provider}_a` : null,
+    refreshRef: refreshToken ? `secref_${provider}_r` : null,
+    expiresAt: state === "connected" ? expiresAt : null,
+    endpointRef: endpointId,
+    flags,
+    lastRefreshAt: null,
+    createdAt: "2026-12-23T00:00:00.000Z",
+    createdBy: ADMIN,
+    updatedAt: null,
+  });
+  return endpointId;
 }
 
 async function connectAndComplete({ hub, wire, provider, clientId = null, tokenBody }) {
@@ -79,30 +141,31 @@ async function connectAndComplete({ hub, wire, provider, clientId = null, tokenB
   return { row, started };
 }
 
-test("ac-1: xai lands the flagged row — no flow, no endpoint, no invented OAuth — and the audit row names the unverified contract", async () => {
+test("ac-3 (PORCH-311): the Anthropic and xAI connect options render nowhere — a connect write for either refuses audited with plain family language, no row, no flow", async () => {
   const { hub, wire } = connectedHub();
-  const row = await hub.mod.connectedProvidersService.connect({ actorDid: ADMIN, isAdmin: true, provider: "xai" });
-  assert.equal(row.state, "flagged");
-  assert.equal(row.endpointRef, null, "no endpoint record: there is nothing to call");
-  assert.equal(row.clientId, null);
-  assert.match(row.reason, /no local-application OAuth/);
-  assert.match(row.reason, /API keys only/);
-  assert.deepEqual(row.flags.map((flag) => flag.term), ["oauth-flow"]);
-  assert.match(row.flags[0].detail, /docs\.x\.ai/, "the flag cites the published docs");
-  // No flow material ever started.
-  assert.equal(wire.calls.length, 0, "xai ships NO OAuth flow");
+  for (const provider of ["anthropic", "xai"]) {
+    await assertDenied(
+      await hub.mod.connectedProvidersService.connect({ actorDid: ADMIN, isAdmin: true, provider }).catch((e) => e),
+      "E_VALIDATION",
+      /isn't offered on this hub/,
+    );
+  }
+  // Nothing was ever rendered into existence: no flow ride, no endpoint, no secret, no row of any kind.
+  assert.equal(wire.calls.length, 0, "no OAuth flow material ever started");
+  assert.equal((await hub.store.collection("connected_providers").find({})).length, 0);
   assert.equal((await hub.store.collection("inference_endpoints").find({})).length, 0);
   assert.equal((await hub.store.collection("inference_secrets").find({})).length, 0);
   const audits = await hub.store.collection("agent_audit").find({});
-  const flagged = audits.filter((r) => r.type === "connected-provider-xai-flagged");
-  assert.equal(flagged.length, 1);
-  assert.match(JSON.stringify(flagged[0].detail), /docs\.x\.ai/);
-  // A repeat write re-flags honestly.
-  const again = await hub.mod.connectedProvidersService.connect({ actorDid: ADMIN, isAdmin: true, provider: "xai" });
-  assert.equal(again.state, "flagged");
-  // The honest list renders the flagged row.
+  const refusals = audits.filter((r) => r.type === "connected-provider-connect-refused" && r.outcome === "denied");
+  assert.deepEqual(refusals.map((r) => r.detail?.provider).sort(), ["anthropic", "xai"]);
+  for (const row of refusals) {
+    assert.match(row.detail.reason, /not offered on this hub/, "the audited refusal names the hide");
+  }
+  // The honest list carries the connect OPTIONS of record — the rendered surface invents nothing.
   const list = await hub.mod.connectedProvidersService.list({ actorDid: ADMIN, isAdmin: true });
-  assert.deepEqual(list.providers.map((provider) => provider.state), ["flagged"]);
+  assert.deepEqual(list.providers, []);
+  assert.deepEqual(list.options, ["openai"]);
+  assert.ok(list.constraints.openai && list.constraints.openai.length > 0);
 });
 
 test("ac-2: a non-admin connect refuses (and lands its audited refusal)", async () => {
@@ -133,6 +196,9 @@ test("ac-3: the openai (Codex) flow rides the published mechanics; the exchange 
   assert.ok(u.searchParams.get("code_challenge").length >= 43, "a real S256 challenge rides the URL");
   assert.ok(u.searchParams.get("state").length >= 43);
   assert.equal(u.searchParams.get("redirect_uri"), "http://127.0.0.1:1455/auth/callback");
+  // PORCH-311: the plain-language redirect constraint of record rides the connect result —
+  // the flow only completes from the hub machine, and the surface says so.
+  assert.ok(started.redirectConstraint && /127\.0\.0\.1/.test(started.redirectConstraint) && /hub machine/.test(started.redirectConstraint));
   // The token POST was form-encoded at the published token endpoint.
   const tokenCall = wire.calls[0];
   assert.ok(tokenCall.url.startsWith("https://auth.openai.com/oauth/token"));
@@ -175,33 +241,88 @@ test("ac-3: the openai (Codex) flow rides the published mechanics; the exchange 
   );
 });
 
-test("ac-3: the anthropic flow requires the owner's client id and rides the published JSON mechanics", async () => {
-  const { hub, wire } = connectedHub();
-  await assertDenied(
-    await hub.mod.connectedProvidersService.connect({ actorDid: ADMIN, isAdmin: true, provider: "anthropic" }).catch((e) => e),
-    "E_VALIDATION",
-    /client id/,
-  );
-  const { started } = await connectAndComplete({
-    hub,
-    wire,
-    provider: "anthropic",
-    clientId: "siwc-owner-app",
-    tokenBody: { access_token: "anthropic-access-SECRET", refresh_token: "anthropic-refresh-SECRET", expires_in: 3600 },
-  });
+test("ac-1 (PORCH-311): the hub's served origin composes the verified contract — OpenAI's mint stays the loopback shape when the contract caps the flow", async () => {
+  // The hub serves a public origin (the front-tunnel address), yet OpenAI's
+  // published contract caps redirect_uri at 127.0.0.1 (ac-2 citation) — the
+  // mint resolves through the contract, never past it.
+  const { hub } = connectedHub({ publicOrigin: () => "https://hub.family" });
+  const service = hub.mod.connectedProvidersService;
+  const started = await service.connect({ actorDid: ADMIN, isAdmin: true, provider: "openai" });
   const u = new URL(started.authorizeUrl);
-  assert.equal(`${u.protocol}//${u.host}${u.pathname}`, "https://auth.claude.com/oauth/authorize");
-  assert.equal(u.searchParams.get("client_id"), "siwc-owner-app");
-  assert.equal(u.searchParams.get("scope"), "openid email profile offline_access");
-  assert.equal(u.searchParams.get("code_challenge_method"), "S256");
-  assert.ok(u.searchParams.get("nonce"), "the docs' nonce rides the authorize URL");
-  const tokenCall = wire.calls[0];
-  assert.ok(tokenCall.url.startsWith("https://auth.claude.com/v1/oauth/token"));
-  assert.equal(tokenCall.init.headers["content-type"], "application/json");
-  const sentBody = JSON.parse(tokenCall.init.body);
-  assert.equal(sentBody.grant_type, "authorization_code");
-  assert.equal(sentBody.client_id, "siwc-owner-app");
-  assert.ok(sentBody.code_verifier);
+  assert.equal(u.searchParams.get("redirect_uri"), "http://127.0.0.1:1455/auth/callback",
+    "the served origin does NOT mint a hosted redirect where the contract caps the flow");
+  assert.ok(started.redirectConstraint && /127\.0\.0\.1/.test(started.redirectConstraint) && /hub machine/.test(started.redirectConstraint),
+    "the connect result carries the plain-language constraint the surface renders");
+  // And with NO served origin at all, the same loopback local fallback mints.
+  const { hub: localHub } = connectedHub({ publicOrigin: () => null });
+  const localStarted = await localHub.mod.connectedProvidersService.connect({ actorDid: ADMIN, isAdmin: true, provider: "openai" });
+  assert.equal(new URL(localStarted.authorizeUrl).searchParams.get("redirect_uri"), "http://127.0.0.1:1455/auth/callback");
+});
+
+test("ac-1 (PORCH-311): the hosted-redirect fixture — a served public origin with a hosted-accepting contract mints the authorize request against that origin and the callback completes through it, refusing any other origin", async () => {
+  // The contract table override rides the seam: this fixture proves the
+  // resolution MECHANISM of record (the entry stays doc-cited); today's
+  // shipped OpenAI contract caps at loopback, so the mechanism is exercised
+  // through a hosted-accepting entry.
+  const hostedMechanics = {
+    ...CONNECTED_PROVIDER_MECHANICS,
+    openai: { ...CONNECTED_PROVIDER_MECHANICS.openai, hostedRedirect: true, redirectConstraint: null },
+  };
+  const { hub, wire } = connectedHub({ publicOrigin: () => "https://hub.family", mechanics: hostedMechanics });
+  const service = hub.mod.connectedProvidersService;
+  const started = await service.connect({ actorDid: ADMIN, isAdmin: true, provider: "openai" });
+  const u = new URL(started.authorizeUrl);
+  assert.equal(u.searchParams.get("redirect_uri"), "https://hub.family/auth/callback",
+    "the hub's own served origin carries the redirect_uri");
+  // The callback lands through the minted origin and completes.
+  const state = u.searchParams.get("state");
+  wire.queue.push({ body: { access_token: "openai-access-SECRET", refresh_token: "openai-refresh-SECRET", expires_in: 3600 } });
+  await service.complete({ code: "authcode_hosted", state, origin: "https://hub.family/" });
+  const row = await hub.store.collection("connected_providers").findOne({ provider: "openai" });
+  assert.equal(row.state, "connected", "the callback completed through the hub's own origin");
+  // A flow minted against the served origin refuses every other origin fail closed — audited, nothing stored.
+  await hub.store.collection("connected_providers").deleteOne({ provider: "openai" }); // the completed row clears so the next flow can mint
+  const second = await service.connect({ actorDid: ADMIN, isAdmin: true, provider: "openai" });
+  const secondState = new URL(second.authorizeUrl).searchParams.get("state");
+  await assertDenied(
+    await service.complete({ code: "authcode_evil", state: secondState, origin: "https://evil.example" }).catch((e) => e),
+    "E_VALIDATION",
+    /different address than the sign-in started from/,
+  );
+  assert.equal((await hub.store.collection("connected_providers").find({})).length, 0, "the refused callback stored nothing");
+  assert.ok((await hub.store.collection("agent_audit").find({})).some(
+    (r) => r.type === "connected-provider-connect-refused" && r.outcome === "denied" && /origin other than the one the sign-in minted/.test(JSON.stringify(r.detail)),
+  ));
+  // An origin-less callback refuses too (fail closed on the hosted shape).
+  const third = await service.connect({ actorDid: ADMIN, isAdmin: true, provider: "openai" });
+  const thirdState = new URL(third.authorizeUrl).searchParams.get("state");
+  await assertDenied(
+    await service.complete({ code: "authcode_noorigin", state: thirdState, origin: null }).catch((e) => e),
+    "E_VALIDATION",
+    /different address/,
+  );
+});
+
+test("ac-3 (PORCH-311): a pre-existing Anthropic connection keeps its whole behavior — the published JSON refresh mechanics ride unchanged, its degradation stays never-silent", async () => {
+  const { hub, wire } = connectedHub();
+  // The stored row predates the hide: it keeps rendering, refreshing, and its removal.
+  await seedConnectedConnection(hub, "anthropic", { serviceAddress: "https://api.anthropic.com" });
+  const endpointRow = (await hub.store.collection("inference_endpoints").find({}))[0];
+  // The refresh rides the published JSON token endpoint exactly as before.
+  wire.queue.push({ body: { access_token: "anthropic-access-2", refresh_token: "anthropic-refresh-2", expires_in: 7200 } });
+  const token = await hub.mod.connectedProvidersService.accessTokenFor(endpointRow);
+  assert.equal(token, "anthropic-access-2");
+  const refreshCall = wire.calls[0];
+  assert.ok(refreshCall.url.startsWith("https://auth.claude.com/v1/oauth/token"));
+  assert.equal(refreshCall.init.headers["content-type"], "application/json");
+  const sentBody = JSON.parse(refreshCall.init.body);
+  assert.ok(sentBody.refresh_token || sentBody.code, "the refresh POST carried its grant material");
+  const refreshed = await hub.store.collection("connected_providers").findOne({ provider: "anthropic" });
+  assert.ok(refreshed.lastRefreshAt, "the stored row's bookkeeping moved");
+  // The list still renders the row honestly, beside the openai-only options of record.
+  const list = await hub.mod.connectedProvidersService.list({ actorDid: ADMIN, isAdmin: true });
+  assert.deepEqual(list.providers.map((provider) => provider.provider), ["anthropic"]);
+  assert.deepEqual(list.options, ["openai"]);
 });
 
 test("ac-3: a declined authorization callback stores nothing and says so plainly", async () => {
@@ -362,13 +483,8 @@ test("ac-2: the transport speaks the published Codex Responses wire — request 
 
 test("ac-2: the transport speaks the published Anthropic Messages wire — request shape, settled text, tool_use projection, and the tool round", async () => {
   const { hub, wire } = connectedHub();
-  const { row: _row } = await connectAndComplete({
-    hub,
-    wire,
-    provider: "anthropic",
-    clientId: "siwc-owner-app",
-    tokenBody: { access_token: "anthropic-access-SECRET", refresh_token: "anthropic-refresh-SECRET", expires_in: 3600 },
-  });
+  // A stored connection predating the hide (PORCH-311): the transport reads it exactly as before.
+  await seedConnectedConnection(hub, "anthropic", { expiresAt: "2099-01-01T00:00:00.000Z", serviceAddress: "https://api.anthropic.com" });
   const endpointRow = (await hub.store.collection("inference_endpoints").find({}))[0];
   const provider = createConnectedOauthProvider({
     connectedService: hub.mod.connectedProvidersService,
@@ -574,7 +690,7 @@ test("ac-2: the discovery scan shows connected endpoints as candidates beside th
   assert.equal(live.endpoints[0].state, "alive");
 });
 
-test("ac-3: the routes stay thin transport — the admin list, the connect write, the flagged xai row, and the guarded removal over the real express vertical", async () => {
+test("ac-3: the routes stay thin transport — the admin list carries the options of record, the hidden providers' connect writes refuse, and the guarded removal over the real express vertical", async () => {
   const { hub } = connectedHub();
   const app = express();
   app.use(express.json());
@@ -582,10 +698,10 @@ test("ac-3: the routes stay thin transport — the admin list, the connect write
   const listener = app.listen(0);
   await new Promise((resolve) => listener.once("listening", resolve));
   const port = listener.address().port;
-  const call = async (path, { method = "GET", token = null, body = null } = {}) => {
+  const call = async (path, { method = "GET", token = null, body = null, headers = {} } = {}) => {
     const response = await fetch(`http://127.0.0.1:${port}/agent${path}`, {
       method,
-      headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}), ...headers },
       body: body ? JSON.stringify(body) : undefined,
     });
     return { status: response.status, body: await response.json() };
@@ -598,27 +714,87 @@ test("ac-3: the routes stay thin transport — the admin list, the connect write
     assert.equal(unsigned.status, 401);
     const memberHit = await call("/connected-providers", { token: memberToken });
     assert.equal(memberHit.status, 403);
-    // The xai connect route lands the flagged row (POST → return the row).
-    const flagResponse = await call("/connected-providers/xai/connect", { method: "POST", token: adminToken, body: {} });
-    assert.equal(flagResponse.status, 200);
-    assert.equal(flagResponse.body.state, "flagged");
-    assert.ok(!flagResponse.body.authorizeUrl, "no flow was ever shipped");
-    // The list route renders the flagged row honestly.
+    // PORCH-311: the hidden providers' connect writes refuse plainly — a discoverable flow start never exists.
+    for (const provider of ["anthropic", "xai"]) {
+      const refused = await call(`/connected-providers/${provider}/connect`, { method: "POST", token: adminToken, body: {} });
+      assert.equal(refused.status, 400);
+      assert.match(refused.body.error, /isn't offered on this hub/);
+      assert.ok(!refused.body.authorizeUrl, "no flow material ever returned");
+    }
+    // The list route carries the connect OPTIONS of record (hidden sweep passes hub-side).
     const listResponse = await call("/connected-providers", { token: adminToken });
     assert.equal(listResponse.status, 200);
-    assert.equal(listResponse.body.providers[0].provider, "xai");
-    assert.equal(listResponse.body.providers[0].state, "flagged");
-    // The removal route deletes the flagged row clean (no endpoint to guard).
+    assert.deepEqual(listResponse.body.providers, []);
+    assert.deepEqual(listResponse.body.options, ["openai"]);
+    assert.match(listResponse.body.constraints.openai, /hub machine/);
+    // A pre-existing flagged xAI row keeps its guarded removal (existing rows unaffected by the hide).
+    await hub.store.collection("connected_providers").insertOne({
+      _id: "conn_xai",
+      provider: "xai",
+      state: "flagged",
+      reason: "xAI publishes no local-application OAuth flow — API keys only (docs.x.ai).",
+      clientId: null,
+      credentialRef: null,
+      refreshRef: null,
+      expiresAt: null,
+      endpointRef: null,
+      flags: [{ term: "oauth-flow", detail: "xAI publishes no local-application OAuth flow (docs.x.ai)." }],
+      lastRefreshAt: null,
+      createdAt: "2026-12-23T00:00:00.000Z",
+      createdBy: ADMIN,
+      updatedAt: null,
+    });
+    const flaggedList = await call("/connected-providers", { token: adminToken });
+    assert.equal(flaggedList.body.providers[0].provider, "xai");
+    assert.equal(flaggedList.body.providers[0].state, "flagged");
+    assert.deepEqual(flaggedList.body.options, ["openai"], "a stored row never re-opens the connect option");
     const removed = await call("/connected-providers/xai", { method: "DELETE", token: adminToken });
     assert.equal(removed.status, 200);
     assert.equal(removed.body.removed, true);
-    const gone = await call("/connected-providers", { token: adminToken });
-    assert.deepEqual(gone.body.providers, []);
-    // Removing a provider that never connected is a named 404.
+    // The removal route is a named 404 for a provider that never connected.
     const missing = await call("/connected-providers/openai", { method: "DELETE", token: adminToken });
     assert.equal(missing.status, 404);
   } finally {
     listener.close();
+  }
+});
+
+test("ac-1 (PORCH-311): the hosted callback route completes the flow through the hub's OWN served origin — the browser lands the plain completion page, and a hostile origin lands the plain refusal", async () => {
+  const hostedMechanics = {
+    ...CONNECTED_PROVIDER_MECHANICS,
+    openai: { ...CONNECTED_PROVIDER_MECHANICS.openai, hostedRedirect: true, redirectConstraint: null },
+  };
+  const { hub, wire } = connectedHub({ publicOrigin: () => "https://hub.family", mechanics: hostedMechanics });
+  const service = hub.mod.connectedProvidersService;
+  const started = await service.connect({ actorDid: ADMIN, isAdmin: true, provider: "openai" });
+  const state = new URL(started.authorizeUrl).searchParams.get("state");
+  const app = express();
+  app.use("/agent", hub.mod.api);
+  const httpListener = app.listen(0);
+  await new Promise((resolve) => httpListener.once("listening", resolve));
+  const port = httpListener.address().port;
+  const callback = async (query, headers = {}) => {
+    const response = await fetch(`http://127.0.0.1:${port}/agent/connected-providers/openai/callback?${query}`, { headers });
+    return { status: response.status, text: await response.text() };
+  };
+  try {
+    wire.queue.push({ body: { access_token: "openai-access-SECRET", expires_in: 3600 } });
+    // The redirect's own origin presents through the front-tunnel's forwarded headers.
+    const landed = await callback(`code=authcode_route&state=${encodeURIComponent(state)}`, { "x-forwarded-host": "hub.family", "x-forwarded-proto": "https" });
+    assert.equal(landed.status, 200);
+    assert.match(landed.text, /sign-in complete/, "the browser sees the plain completion page");
+    assert.equal((await hub.store.collection("connected_providers").findOne({ provider: "openai" })).state, "connected");
+    // A hostile origin's callback lands the plain refusal page and stores nothing.
+    await hub.store.collection("connected_providers").deleteOne({ provider: "openai" }); // the completed row clears so the next flow can mint
+    const hostileStart = await service.connect({ actorDid: ADMIN, isAdmin: true, provider: "openai" });
+    const hostileState = new URL(hostileStart.authorizeUrl).searchParams.get("state");
+    const hostile = await callback(`code=x&state=${encodeURIComponent(hostileState)}`, { "x-forwarded-host": "evil.example", "x-forwarded-proto": "https" });
+    assert.equal(hostile.status, 200);
+    assert.doesNotMatch(hostile.text, /evil|hub\.family|state/, "the page leaks nothing — plain language only");
+    assert.match(hostile.text, /didn't complete/);
+    assert.equal((await hub.store.collection("connected_providers").find({})).length, 0, "nothing stored by the refused callback");
+  } finally {
+    httpListener.close();
   }
 });
 

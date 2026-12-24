@@ -710,9 +710,10 @@ function EndpointRow({ endpoint, busy, onEdit, onDelete }) {
  * one. Privacy law: this surface names states, reasons, and references
  * only — no token, no bearer material, no credential text ever rides the
  * DOM (the OAuth tokens live in the hub's secrets handling as references,
- * by schema law). */
-function ConnectedProviderRow({ row, busy, onConnect, onRemove }) {
-  const connectable = ["openai", "anthropic", "xai"].includes(row?.provider);
+ * by schema law). PORCH-311: the connect affordance exists ONLY for the
+ * hub's own options of record (carried on the read) — a hidden provider's
+ * row renders its state and removal, never a Connect button. */
+function ConnectedProviderRow({ row, busy, onConnect, onRemove, connectable = false }) {
   const flagged = row?.state === "flagged";
   const revoked = row?.state === "revoked";
   const connected = row?.state === "connected";
@@ -769,15 +770,20 @@ function connectedStateLabel(state) {
  * (discovery-first, manual first-class); removal rides the guarded delete
  * whose refusal names the referencing profiles; connects open the provider's
  * authorize URL in a new tab and the list re-reads the state the hub
- * resolved. */
+ * resolved. PORCH-311: the hub's read carries the connect OPTIONS of record
+ * (Anthropic and xAI are hidden — nothing rendered for them) and each
+ * option's plain-language redirect constraint, rendered beside the Connect
+ * affordance instead of offering a flow the hub machine alone can complete. */
 export function EndpointsAdmin({
   endpoints, error, busy, deleteError, onRefresh, onOpenAdd, onEdit, onDelete,
   connected = null, connectedError = "", connectError = "", removeError = "",
+  connectOptions = null, connectConstraints = null,
   onConnect = null, onRemoveConnected = null, onRecheckConnected = null,
 }) {
   const rows = Array.isArray(connected) ? connected : [];
-  const bigThree = ["openai", "anthropic", "xai"];
-  const connecting = bigThree.filter((provider) => !rows.some((row) => row?.provider === provider));
+  const options = Array.isArray(connectOptions) ? connectOptions : [];
+  const constraints = connectConstraints && typeof connectConstraints === "object" ? connectConstraints : {};
+  const connecting = options.filter((provider) => !rows.some((row) => row?.provider === provider));
   // Connect of record: the hub opens the flow and returns its authorize URL;
   // the surface opens it in a new tab and names the family-language
   // "finish the sign-in in your browser" state — completion re-reads through
@@ -819,7 +825,7 @@ export function EndpointsAdmin({
         )
       )} />
       <Typography variant="body2" sx={{ color: "text.secondary", mb: 1 }}>
-        The Big-3 owner-connected providers (OpenAI, Anthropic, xAI), each with its state of record as the hub resolved it. Connect rides the provider's own sign-in in your browser — the tokens ride the hub's secrets handling as references and never render here, and any contract term the provider's published docs cannot verify flags for review instead of shipping.
+        Connect rides the provider's own sign-in in your browser — the tokens ride the hub's secrets handling as references and never render here, and any contract term the provider's published docs cannot verify flags for review instead of shipping. Anthropic and xAI connect options aren't offered on this hub right now.
       </Typography>
       {connectedError && <Alert severity="warning" sx={{ mb: 1.5 }}>{connectedError}</Alert>}
       {connectError && <Alert severity="warning" sx={{ mb: 1.5 }}>{connectError}</Alert>}
@@ -832,7 +838,7 @@ export function EndpointsAdmin({
         </Alert>
       )}
       {typeof onConnect === "function" && (
-        <Stack direction="row" spacing={1} sx={{ mb: 1 }}>
+        <Stack direction="row" spacing={1} sx={{ mb: 0.5 }}>
           {connecting.map((provider) => (
             <Button key={provider} size="small" variant={rows.some((row) => row?.provider === provider) ? "text" : "outlined"}
               disabled={busy} aria-label={`Connect ${provider}`}
@@ -842,11 +848,21 @@ export function EndpointsAdmin({
           ))}
         </Stack>
       )}
+      {/* PORCH-311: the plain-language redirect constraint of record renders
+          beside the Connect affordance itself — never a flow the hub machine
+          alone can complete unwarned, never an invented term. */}
+      {connecting.map((provider) => (
+        constraints[provider] ? (
+          <Typography key={`constraint-${provider}`} variant="body2" sx={{ color: "text.secondary", mb: 1 }}>
+            {constraints[provider]}
+          </Typography>
+        ) : null
+      ))}
       {rows.length === 0 && !connectedError && (
         <EmptyLine>No connected providers yet — connect one above and finish the sign-in in your browser.</EmptyLine>
       )}
       {rows.map((row) => (
-        <ConnectedProviderRow key={row?._id ?? row?.provider} row={row} busy={busy}
+        <ConnectedProviderRow key={row?._id ?? row?.provider} row={row} busy={busy} connectable={options.includes(row?.provider)}
           onConnect={(rowItem) => void connect(rowItem)}
           onRemove={typeof onRemoveConnected === "function" ? onRemoveConnected : () => {}} />
       ))}
@@ -3649,7 +3665,12 @@ export function Agent({ data = null, actions, scope = "all" }) {
   // verbatim reasons and contract flags, the connect (the hub's authorize
   // URL opens in a new tab and completion re-reads), and the guarded
   // removal. Each refusal lands in its own slot and renders verbatim.
+  // PORCH-311: the hub's read also carries the connect OPTIONS of record
+  // and each option's plain-language redirect constraint — the rendered
+  // surface invents nothing (the hidden-sweep passes hub-side).
   const [connected, setConnected] = useState(null);
+  const [connectedOptions, setConnectedOptions] = useState([]);
+  const [connectConstraints, setConnectConstraints] = useState({});
   const [connectedError, setConnectedError] = useState("");
   const [connectError, setConnectError] = useState("");
   const [removeConnectedError, setRemoveConnectedError] = useState("");
@@ -3822,6 +3843,8 @@ export function Agent({ data = null, actions, scope = "all" }) {
           const listed = await actions.loadConnectedProviders();
           if (stale) return;
           setConnected(Array.isArray(listed?.providers) ? listed.providers : Array.isArray(listed?.rows) ? listed.rows : []);
+          setConnectedOptions(Array.isArray(listed?.options) ? listed.options : []);
+          setConnectConstraints(listed?.constraints && typeof listed.constraints === "object" ? listed.constraints : {});
         } catch (failure) {
           if (!stale) {
             setConnected(null);
@@ -3949,6 +3972,8 @@ export function Agent({ data = null, actions, scope = "all" }) {
     try {
       const listed = await actions.loadConnectedProviders();
       setConnected(Array.isArray(listed?.providers) ? listed.providers : Array.isArray(listed?.rows) ? listed.rows : []);
+      setConnectedOptions(Array.isArray(listed?.options) ? listed.options : []);
+      setConnectConstraints(listed?.constraints && typeof listed.constraints === "object" ? listed.constraints : {});
       setConnectedError("");
     } catch (failure) {
       setConnected(null);
@@ -4325,6 +4350,8 @@ export function Agent({ data = null, actions, scope = "all" }) {
             onEdit={(endpoint) => setEditEndpointTarget(endpoint)}
             onDelete={deleteEndpointRow}
             connected={connected}
+            connectOptions={connectedOptions}
+            connectConstraints={connectConstraints}
             connectedError={connectedError}
             connectError={connectError}
             removeError={removeConnectedError}

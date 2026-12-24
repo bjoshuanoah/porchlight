@@ -8,6 +8,10 @@
  * Binds 127.0.0.1 and falls back along the provider's preferred ports
  * (Codex's registered localhost:1455 first, per its login flow), then to an
  * ephemeral port — a busy port degrades honestly, never silently. The
+ * listener names its OWN bound origin so the connect flow mints the
+ * loopback redirect from the transport's actual bind address, never a
+ * hardcoded literal in the flow (PORCH-311: the loopback transport IS the
+ * local fallback; the minted decision resolves, never a constant). The
  * callback lands the exchange through the service's
  * complete({ code, state }) seam; the response page is the plain
  * family-language completion.
@@ -19,7 +23,7 @@ export type ConnectedLoopbackListener = (opts: {
   ports: number[];
   path: string;
   onCallback: (query: Record<string, string>) => void;
-}) => Promise<{ port: number; close: () => void }>;
+}) => Promise<{ port: number; origin: string; close: () => void }>;
 
 function listenOn(
   port: number,
@@ -49,11 +53,11 @@ export const connectedProviderLoopbackListener: ConnectedLoopbackListener = asyn
   for (const port of ports) {
     try {
       const bound = await listenOn(port, path, onCallback);
-      return { port: bound.port, close: () => bound.server.close() };
+      return { port: bound.port, origin: `http://127.0.0.1:${bound.port}`, close: () => bound.server.close() };
     } catch {
       continue; // busy port — the fallback chain rides on, never silent-stalls
     }
   }
   const bound = await listenOn(0, path, onCallback);
-  return { port: bound.port, close: () => bound.server.close() };
+  return { port: bound.port, origin: `http://127.0.0.1:${bound.port}`, close: () => bound.server.close() };
 };

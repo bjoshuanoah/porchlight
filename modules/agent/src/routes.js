@@ -50,14 +50,25 @@ export function createAgentRouter({ governance, member, torch = null }) {
   router.put("/profiles/fallback-conversions", governance.applyFallbackConversions);
   router.delete("/profiles/:profileId", governance.deleteProfile);
 
-  // PORCH-305: the Big-3 connected providers — the honest connection list,
-  // the connect write ({authorizeUrl} back; the loopback listener completes
-  // the exchange; xai lands its flagged row and ships no flow), and the
-  // guarded removal (refuses while profiles reference the endpoint, fail
-  // closed). The admin gate rides the services.
+  // PORCH-305: the Big-3 connected providers — the honest connection list
+  // (carrying the connect options + redirect constraints of record, PORCH-311),
+  // the connect write ({authorizeUrl} back; the redirect resolves from the
+  // hub's own served origin where the provider's verified contract accepts a
+  // hosted origin, the loopback listener's bound shape otherwise; Anthropic
+  // and xAI start no flow — hidden per ruling), and the guarded removal
+  // (refuses while profiles reference the endpoint, fail closed). The admin
+  // gate rides the services.
   router.get("/connected-providers", governance.connectedProviderList);
   router.post("/connected-providers/:provider/connect", governance.connectedProviderConnect);
   router.delete("/connected-providers/:provider", governance.connectedProviderRemove);
+  // PORCH-311: the hosted-origin callback of record — where a flow minted
+  // its redirect against the hub's own served origin, the provider's
+  // redirect lands HERE (in the owner's browser, at the hub's address). The
+  // validation is the flow's state token plus complete()'s origin check
+  // against the minted origin; the flow carries its own actor, so no
+  // session gate rides the path. The browser gets the plain completion
+  // page, never transport JSON.
+  router.get("/connected-providers/:provider/callback", governance.connectedProviderCallback);
 
   // Assignments: type defaults, member-specific overrides, revocation, and
   // the explicit unassigned state for a queried type.
