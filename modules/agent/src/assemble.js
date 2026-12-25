@@ -394,6 +394,9 @@ export function assembleAgentModule(store, options = {}) {
     {
       isAdmin,
       familiesForMember: options.familyFacts?.familiesForMember ?? null,
+      // PORCH-318: the from→to audit rows' resolved names ride the SAME
+      // identity-plane seam every other service resolves names through.
+      memberNames: typeof options.memberNames === "function" ? options.memberNames : null,
       publishChange,
     },
     now,
@@ -796,6 +799,10 @@ export function assembleAgentModule(store, options = {}) {
       jobsList: options.jobs?.engine
         ? async () => ({ jobs: await options.jobs.engine.listJobs(TORCH_MEMBER_ID), serverNow: options.jobs.engine.now() })
         : null,
+      // PORCH-318: the assignment row's never-silent model state reads
+      // through the module's ONE resolution seam + provenance of record.
+      resolution,
+      provenance,
       now,
     });
     torch = {

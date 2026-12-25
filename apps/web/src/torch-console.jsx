@@ -23,7 +23,10 @@ import { ConversationSidebar } from './agent-chat-sidebar.jsx';
 import { ProjectsPanel } from './agent-projects-panel.jsx';
 import { WorkspaceBrowser } from './agent-workspace-panel.jsx';
 import { JobsPanel } from './agent-jobs-panel.jsx';
-import { TypeAssignmentState } from './agent.jsx';
+// PORCH-318: the profile-assignment admin row renders the ONE shared
+// assign control (the same component Setup & Diagnostics renders) — two
+// renderings of one write, never a parallel affordance.
+import { HubAdminAssignRow } from './agent.jsx';
 
 const ASSISTANT_NAME = 'Torch';
 
@@ -187,8 +190,8 @@ export function TorchConsoleScreen({ data, actions, navigate = null, initial = n
   const [status, setStatus] = useState(() => initial?.status ?? null);
   const [grants, setGrants] = useState(() => initial?.grants ?? { rows: [], error: '' });
   const [grantBusy, setGrantBusy] = useState(false);
-  const [assignments, setAssignments] = useState(() => initial?.assignments ?? null);
-  const [assignError, setAssignError] = useState('');
+  // PORCH-318: the profile-assignment row owns its own reads and write (the
+  // shared HubAdminAssignRow) — the screen seeds it from the initial payload.
   const [grantedNotice, setGrantedNotice] = useState('');
   const [panel, setPanel] = useState('conversations');
   const [conversations, setConversations] = useState(() => initial?.conversations ?? { rows: [], error: '' });
@@ -211,14 +214,6 @@ export function TorchConsoleScreen({ data, actions, navigate = null, initial = n
       }
     })();
     void loadInto(setGrants, actions?.loadTorchGrants, (r) => r?.grants);
-    void (async () => {
-      try {
-        const next = await actions?.loadAssignments?.({ agentType: 'hub-admin' });
-        setAssignments(next ?? null);
-      } catch (cause) {
-        setAssignError(cause?.message || '');
-      }
-    })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -272,7 +267,6 @@ export function TorchConsoleScreen({ data, actions, navigate = null, initial = n
   }
 
   const hubUnwired = status !== null && !status?.entity;
-  const assignmentState = assignments && typeof assignments === 'object' && ('state' in assignments) ? assignments : null;
   const conversationsProps = {
     conversations: conversations.rows,
     selectedId: activeConversation,
@@ -385,13 +379,17 @@ export function TorchConsoleScreen({ data, actions, navigate = null, initial = n
       <Box>
         <Stack direction="row" spacing={1} alignItems="center" sx={{ flexWrap: 'wrap', mb: 0.5 }}>
           <Typography variant="subtitle2">Model profile assignment</Typography>
-          {navigate && <Button size="small" onClick={() => navigate('/settings/ai/agents')}>Assign in Lux &amp; AI Settings</Button>}
         </Stack>
-        {assignError && <Alert severity="error">{assignError}</Alert>}
-        {assignmentState && <TypeAssignmentState typeState={assignmentState} error={assignError} />}
-        {assignments === null && !assignError && (
-          <Typography variant="body2" color="text.secondary">The assignment state of record opens from the agent surface's own read.</Typography>
-        )}
+        {/* PORCH-318: the assign/reassign affordance ON the profile-assignment
+            admin row — the same shared control Setup & Diagnostics renders.
+            Options are the profile store's rows; picking assigns through the
+            one profile-assignments write. The explicit unassigned copy renders
+            verbatim; the hub's named degraded state renders when it exists. */}
+        <HubAdminAssignRow
+          actions={actions}
+          seeds={{ typeState: initial?.assignments ?? undefined, profiles: initial?.profiles ?? undefined }}
+          model={status?.model ?? null}
+        />
       </Box>
 
       <Box>
