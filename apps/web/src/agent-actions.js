@@ -14,6 +14,17 @@ import { destinationCandidates } from "./jobs-editor-model.js";
 
 const enc = encodeURIComponent;
 
+/** PORCH-319: the torch entries page read's query — the member entries
+ * route's own before/topic params (the deep-link topic pointer rides the
+ * same seam), a bare history read when neither carries. */
+function torchEntriesQuery(conversationId, before = null, topic = null) {
+  const query = [
+    before ? `before=${enc(before)}` : "",
+    topic ? `topic=${enc(topic)}` : "",
+  ].filter(Boolean).join("&");
+  return `agent/me/torch/conversations/${enc(conversationId)}${query ? `?${query}` : ""}`;
+}
+
 function identityConnection(active) {
   if (!active?.url || !active.identityToken || !active.identity?.id) {
     throw new Error("Open your connected identity on this device first.");
@@ -565,7 +576,24 @@ export function createAgentActions({ active } = {}) {
     // one audited plain-language refusal family rendered verbatim).
     loadTorchStatus: () => request(connection(), "agent/me/torch"),
     loadTorchConversations: () => request(connection(), "agent/me/torch/conversations"),
-    loadTorchEntries: (conversationId) => request(connection(), `agent/me/torch/conversations/${enc(conversationId)}/entries`),
+    loadTorchEntries: (conversationId, { before = null, topic = null } = {}) =>
+      request(connection(), torchEntriesQuery(conversationId, before, topic)),
+    // PORCH-319: the standing surface's conversation writes ride the ONE
+    // conversation write family keyed to torch:hub (the same machinery the
+    // member pane's own actions rides) — confirm-then-delete at the surface's
+    // dialog, the label write the member rename rides.
+    startTorchConversation: (label = null) =>
+      request(connection(), "agent/me/torch/conversations", {
+        method: "POST", body: JSON.stringify({ label: label ?? null }),
+      }),
+    renameTorchConversation: (conversationId, label) =>
+      request(connection(), `agent/me/torch/conversations/${enc(conversationId)}`, {
+        method: "PUT", body: JSON.stringify({ label: String(label ?? "") }),
+      }),
+    deleteTorchConversation: (conversationId, confirm = false) =>
+      request(connection(), `agent/me/torch/conversations/${enc(conversationId)}`, {
+        method: "DELETE", body: JSON.stringify({ confirm: confirm === true }),
+      }),
     loadTorchTopics: () => request(connection(), "agent/me/torch/topics"),
     loadTorchProjects: () => request(connection(), "agent/me/torch/projects"),
     loadTorchWorkspaceTree: () => request(connection(), "agent/me/torch/workspace/tree"),

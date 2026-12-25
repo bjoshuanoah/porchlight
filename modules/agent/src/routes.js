@@ -28,7 +28,10 @@ export function createAgentRouter({ governance, member, torch = null }) {
     router.put("/me/torch/grants/:memberId", torch.setGrant);
     router.get("/me/torch/grants", torch.grants);
     router.get("/me/torch/conversations", torch.conversations);
+    router.post("/me/torch/conversations", torch.createConversation);
+    router.put("/me/torch/conversations/:id", torch.rename);
     router.get("/me/torch/conversations/:id/entries", torch.entries);
+    router.delete("/me/torch/conversations/:id", torch.destroy);
     router.get("/me/torch/approvals", torch.approvals);
     router.put("/me/torch/approvals/:id", torch.decideApproval);
     // PORCH-312: the standing interface's visibility-panel reads (the

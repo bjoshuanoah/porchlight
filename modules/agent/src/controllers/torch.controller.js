@@ -86,11 +86,37 @@ export class TorchController {
 		});
 	};
 
-	/** GET /me/torch/conversations/:id/entries — one conversation's history (actor-gated). */
+	/** POST /me/torch/conversations {label?} — start a fresh conversation on Torch's stream (the one create family). */
+	createConversation = async (req, res) => {
+		return delegate(res, async () => {
+			const did = await this.#actorDid(req);
+			const body = typeof req.body === "object" && req.body !== null ? req.body : {};
+			return this.torch.startConversation({ actorDid: did, label: body.label ?? null });
+		});
+	};
+
+	/** PUT /me/torch/conversations/:id {label} — rename a conversation on Torch's stream (the one label write family). */
+	rename = async (req, res) => {
+		return delegate(res, async () => {
+			const did = await this.#actorDid(req);
+			return this.torch.renameConversation({ actorDid: did, session: String(req.params?.id ?? ""), label: req.body?.label });
+		});
+	};
+
+	/** GET /me/torch/conversations/:id/entries — one conversation's history page (actor-gated; the shared page shape the member read composes). */
 	entries = async (req, res) => {
 		return delegate(res, async () => {
 			const did = await this.#actorDid(req);
-			return { entries: await this.torch.entries({ actorDid: did, session: String(req.params?.id ?? "") }) };
+			return this.torch.entries({ actorDid: did, session: String(req.params?.id ?? "") });
+		});
+	};
+
+	/** DELETE /me/torch/conversations/:id {confirm} — the owner-class confirm-then-delete of a Torch conversation (actor-gated, audited in the one delete family). */
+	destroy = async (req, res) => {
+		return delegate(res, async () => {
+			const did = await this.#actorDid(req);
+			const body = typeof req.body === "object" && req.body !== null ? req.body : {};
+			return this.torch.deleteConversation({ actorDid: did, session: String(req.params?.id ?? ""), confirm: body.confirm === true });
 		});
 	};
 

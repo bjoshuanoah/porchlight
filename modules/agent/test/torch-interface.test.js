@@ -22,16 +22,18 @@ import { fileURLToPath } from "node:url";
 import express from "express";
 
 import { makeAgentHub } from "./helpers/fixture.js";
+import { MapBackend } from "@porchlight/agent-runtime";
 import { TORCH_MEMBER_ID, TORCH_ATTRIBUTION } from "../src/services/torch.service.js";
 
 const OWNER = "did:porch:admin";
 const ALICE = "did:porch:alice";
 
-async function hubWithFixture({ jobsRows = null, workspaceRoot = null, infer = true } = {}) {
+async function hubWithFixture({ jobsRows = null, workspaceRoot = null, infer = true, ...extraOptions } = {}) {
   const calls = { bootstrapStatus: 0, hubStatus: 0 };
   const engine = { askedFor: [] };
   const hub = makeAgentHub({
     admins: [OWNER],
+    ...extraOptions,
     ...(infer
       ? {
           inferenceProviders: { "local-server": { name: "stub", providerClass: "local-server", complete: async () => ({ text: "hub checks out green." }) } },
@@ -266,4 +268,108 @@ test("a standing-interface turn composes no setup directive block: no setup stat
   const source = readFileSync(join(here, "../src/services/torch.service.js"), "utf8");
   assert.ok(!source.includes("help this user set everything up"), "no setup directive composes here");
   assert.ok(!source.includes("compositionGroup"), "no composition-group directive seam rides the standing chat");
+});
+
+// ---------------------------------------------------------------------------
+// PORCH-319 — the parity surface's conversation seam: the member entries-page
+// shape (one builder, one shape) and the ONE conversation write family
+// (create/rename/delete), keyed to torch:hub
+// ---------------------------------------------------------------------------
+
+test("the standing chat's history read composes the member entries-page shape through the one builder — torch:hub only", async () => {
+  const { mod } = await hubWithFixture();
+  const turn = await mod.torch.service.converse({ actorDid: OWNER, text: "How is the hub?" });
+  const session = turn.session;
+  const page = await mod.torch.service.entries({ actorDid: OWNER, session });
+  assert.equal(page.session.id, session, "the page's session row is the runtime session of record");
+  assert.ok(Array.isArray(page.entries) && page.entries.length > 0, "the page carries the conversation's entries");
+  assert.equal(page.entries[0].role, "user", "the turn's user row composes");
+  assert.ok(Array.isArray(page.topics), "the page carries the session topic index (the selector's read path)");
+  assert.equal(page.hasMore, false, "the page bound rides the read");
+  // The gating class carries: an ungranted member refuses the read.
+  await assert.rejects(
+    () => mod.torch.service.entries({ actorDid: ALICE, session }),
+    (error) => error.code === "E_NOT_PERMITTED" && /Only the owner/.test(error.message),
+  );
+  // And a foreign conversation id on a GRANTED caller resolves nowhere —
+  // the read stays Torch-scoped (a member's session id is never reachable).
+  await mod.torch.service.setChatGrant({ actorDid: OWNER, memberId: ALICE, granted: true });
+  const aliceEntity = mod.conversationService.memberEntity(ALICE);
+  const aliceSession = (await aliceEntity.sessions.list())[0];
+  if (aliceSession) {
+    const foreign = await mod.torch.service.entries({ actorDid: OWNER, session: aliceSession.id });
+    assert.equal(foreign.entries.length, 0, "a member's session id resolves nowhere on Torch's read (Torch's own store is the only resolution)");
+  }
+});
+
+test("the standing surface's conversation lifecycle rides the ONE member write family keyed to torch:hub — owner-class confirmed, audited", async () => {
+  const { hub, mod } = await hubWithFixture({ memberBackend: new MapBackend(), jobsRows: [], workspaceRoot: mkdtempSync(join(tmpdir(), "torch-ws-live-")) });
+  const app = express();
+  app.use(express.json());
+  app.use("/agent", mod.api);
+  const listener = app.listen(0);
+  await new Promise((resolve) => listener.once("listening", resolve));
+  const port = listener.address().port;
+  const tokenOf = (did) => hub.sign(did);
+  const call = async (method, path, token, body = undefined) => {
+    const response = await fetch(`http://127.0.0.1:${port}${path}`, {
+      method,
+      headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body !== undefined ? { "content-type": "application/json" } : {}) },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    });
+    return { status: response.status, body: await response.json().catch(() => ({})) };
+  };
+
+  try {
+    // The write routes refuse the ungranted member with the audited family.
+    for (const [method, path] of [
+      ["POST", "/agent/me/torch/conversations"],
+      ["PUT", "/agent/me/torch/conversations/sX9"],
+      ["DELETE", "/agent/me/torch/conversations/sX9"],
+    ]) {
+      const memberCall = await call(method, path, tokenOf(ALICE), method === "POST" ? {} : method === "PUT" ? { label: "No" } : { confirm: true });
+      assert.equal(memberCall.status, 403, `${method} ${path} refuses the ungranted member (got ${memberCall.status}: ${JSON.stringify(memberCall.body)})`);
+      assert.equal(memberCall.body.code, "E_NOT_PERMITTED");
+    }
+
+    // The owner starts a fresh conversation.
+    const created = await call("POST", "/agent/me/torch/conversations", tokenOf(OWNER), { label: "Setup notes" });
+    assert.equal(created.status, 200, `create opens for the owner: ${JSON.stringify(created.body)}`);
+    const conversationId = created.body.conversation?.id;
+    assert.ok(conversationId, "create returns the conversation projection");
+    assert.equal(created.body.conversation.label, "Setup notes");
+
+    // The rename rides the ONE label write family; the entries page's
+    // session projection carries the label.
+    const renamed = await call("PUT", `/agent/me/torch/conversations/${conversationId}`, tokenOf(OWNER), { label: "Hub repair" });
+    assert.equal(renamed.status, 200, JSON.stringify(renamed.body));
+    assert.equal(renamed.body.conversation.label, "Hub repair");
+    const page = await call("GET", `/agent/me/torch/conversations/${conversationId}/entries`, tokenOf(OWNER));
+    assert.equal(page.body.session.label, "Hub repair");
+
+    // Delete: the confirm law lives in the family — a bare call never
+    // deletes; the confirm composes the audited removal and the id
+    // resolves nowhere after.
+    const bare = await call("DELETE", `/agent/me/torch/conversations/${conversationId}`, tokenOf(OWNER), {});
+    assert.equal(bare.status, 400, "a bare delete refuses before anything moves");
+    assert.equal(bare.body.code, "E_CONVERSATION_DELETE_UNCONFIRMED");
+    const landed = await call("DELETE", `/agent/me/torch/conversations/${conversationId}`, tokenOf(OWNER), { confirm: true });
+    assert.equal(landed.status, 200, JSON.stringify(landed.body));
+    assert.equal(landed.body.deleted, true);
+    const after = await call("GET", `/agent/me/torch/conversations/${conversationId}/entries`, tokenOf(OWNER));
+    assert.equal(after.status, 404, "the deleted conversation resolves nowhere after");
+
+    // The audited rows of record: the family's own delete audit keys the
+    // conversation's owner; the torch surface's own attribution row carries
+    // the ACTOR beside the agent attribution (names, never DIDs where
+    // resolvable).
+    const deletedRows = await auditRows(mod, "conversation-deleted");
+    assert.ok(deletedRows.length >= 1, "the landed delete audited in the ONE family");
+    const torchRows = await auditRows(mod, "torch-conversation-deleted");
+    assert.equal(torchRows.length, 1, "the surface's own attribution row landed");
+    assert.equal(torchRows[0].actorIdentityRef, OWNER);
+    assert.equal(torchRows[0].detail.agent, TORCH_ATTRIBUTION);
+  } finally {
+    listener.close();
+  }
 });
