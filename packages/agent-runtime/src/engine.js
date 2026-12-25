@@ -1291,6 +1291,24 @@ export class MemoryEngine {
 	// ——— the memory tool family (ac-4, ac-6) ————————————————————————————
 
 	/**
+	 * The retrieval family's own rows (PORCH-314): a prior retrieval tool
+	 * result never rides the next one's output. Each successful recall used
+	 * to feed every later recall (self-amplification: the recorded rereads
+	 * of s000008-87867819 grew 4.77 MB → 10.2 MB → 22.38 MB serialized
+	 * until the write died against the storage seam's bound), and the
+	 * family's own words are the amplifying cargo by construction. Every
+	 * other role (member, agent) carries on; the record itself is untouched
+	 * — the exclusion is the retrieval family's read projection only.
+	 * @type {ReadonlySet<string>}
+	 */
+	static #RETRIEVAL_TOOLS = new Set(["get_topic_messages", "search_session_messages", "get_session_messages", "search_conversations"]);
+
+	/** Whether one stream row is a retrieval-family row the family omits from its own outputs. */
+	static #isRetrievalRow(row) {
+		return row.role === "tool" && MemoryEngine.#RETRIEVAL_TOOLS.has(String(row.tool ?? ""));
+	}
+
+	/**
 	 * Execute one memory tool against the agent's own stream. The loop
 	 * dispatches here BEFORE the registry seam: memory tools never resolve
 	 * member-derived authority, never run delegation checks, and never land
@@ -1324,7 +1342,8 @@ export class MemoryEngine {
 		assertArgs(args, { topicId: "string" });
 		const topic = await this.#topics.get(args.topicId.trim());
 		if (!topic) throw new Error(`No topic carries the [${args.topicId}] id — the [Memory] section and topic lines carry valid ids.`);
-		const rows = (await this.#memory.byTopic(topic.name)).filter((e) => e.role !== "curation");
+		// PORCH-314: the family's own prior rows never ride the recall.
+		const rows = (await this.#memory.byTopic(topic.name)).filter((e) => e.role !== "curation" && !MemoryEngine.#isRetrievalRow(e));
 		return {
 			topic: { id: topic.id, name: topic.name, title: topic.title ?? topic.name, summary: topic.summary ?? null, deprecated: Boolean(topic.deprecated) },
 			messages: rows.map((e) => ({ role: e.role, text: e.text, at: e.at, session: e.session })),
@@ -1335,7 +1354,8 @@ export class MemoryEngine {
 		assertArgs(args, { query: "string", sessionId: "optional-string" });
 		const sid = await this.#resolveSessionFor(args.sessionId || session);
 		const needle = args.query.toLowerCase();
-		const rows = (await this.#memory.bySession(sid)).filter((e) => e.text.toLowerCase().includes(needle));
+		// PORCH-314: the family's own prior rows never ride the search.
+		const rows = (await this.#memory.bySession(sid)).filter((e) => e.text.toLowerCase().includes(needle) && !MemoryEngine.#isRetrievalRow(e));
 		const groups = [];
 		for (const row of rows) {
 			let group = groups.find((g) => g.topic === row.topic);
@@ -1352,7 +1372,12 @@ export class MemoryEngine {
 	async #getSessionMessages(args, session) {
 		assertArgs(args, { sessionId: "optional-string" });
 		const sid = await this.#resolveSessionFor(args.sessionId || session);
-		const rows = await this.#memory.bySession(sid);
+		// PORCH-314: the family's own prior rows never ride the recall —
+		// the recorded trigger of s000008-87867819 was exactly this
+		// self-feeding reread shape (each recall's 4.77 MB / 10.2 MB output
+		// re-entered the next, until one serialized ~22.38 MB and the
+		// record write died at the driver's 17 MiB common buffer).
+		const rows = (await this.#memory.bySession(sid)).filter((e) => !MemoryEngine.#isRetrievalRow(e));
 		const groups = [];
 		for (const row of rows) {
 			let group = groups.find((g) => g.topic === row.topic);

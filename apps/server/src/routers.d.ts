@@ -818,6 +818,9 @@ declare module "@porchlight/agent-runtime" {
 		});
 		agentFor(memberId: string): RuntimeEntity;
 	}
+	/** PORCH-314: the tool-record cap of record (well under the storage seam's bson bounds) and its capper. */
+	export const TOOL_RECORD_TEXT_CAP: number;
+	export function capToolRecord(outcome: unknown, cap?: number): Record<string, unknown> | null;
 	/** PORCH-235 test seam: the runtime's member-scoped store group (the read-time seeding discipline). */
 	export function createMemberStores(opts: { memberId: string; backend: KeyValueBackend; refuse?: () => void }): {
 		memory: unknown;

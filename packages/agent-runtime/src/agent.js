@@ -59,6 +59,52 @@ export const QUIET_CLOSE_DESCRIPTOR = Object.freeze({
 	}),
 });
 
+/**
+ * PORCH-314 (the ERR_OUT_OF_RANGE record wedge of s000008-87867819): the
+ * tool-record cap of record. Every tool entry's text — the serialized
+ * outcome (PORCH-181's record-first law) — is capped at
+ * TOOL_RECORD_TEXT_CAP BEFORE memory.append, well below the storage seam's
+ * two real bounds: bson's 16,777,216-byte document limit and the driver's
+ * module-level 17 MiB common serialization buffer (MAXSIZE = 1024 * 1024 *
+ * 17 = 17825792) whose Buffer.write threw the recorded RangeError
+ * (bound 17825792, received 17825794). A record near either bound can
+ * never store as one member_kv document anyway — an oversized outcome
+ * composes honestly instead: a bounded excerpt plus a plain-language
+ * notice rides the record (the never-silent law), the wire projection
+ * re-enters valid JSON, and the turn continues.
+ */
+export const TOOL_RECORD_TEXT_CAP = 4 * 1024 * 1024;
+
+/**
+ * Cap one tool outcome for the record: null when the serialized outcome
+ * already fits the cap (the returned-unchanged signal); otherwise the
+ * outcome with its result shrunk to a bounded head excerpt (string
+ * results) or replaced by the plain-language notice (structured results —
+ * their serialized shape can never be truncated honestly) until the
+ * capped outcome serializes under the cap. Deterministic: the shrink
+ * halves the excerpt until it fits.
+ * @param {unknown} outcome the tool outcome ({ ok, result, ... })
+ * @param {number} [cap] the cap of record (TOOL_RECORD_TEXT_CAP)
+ * @returns {object|null} the capped outcome, or null when no cap applies
+ */
+export function capToolRecord(outcome, cap = TOOL_RECORD_TEXT_CAP) {
+	const serialized = JSON.stringify(outcome);
+	if (serialized.length <= cap) return null;
+	const notice =
+		`[The tool result was too large to keep in full: it serialized to ${serialized.length.toLocaleString("en-US")} characters, above this conversation's ` +
+		`${cap.toLocaleString("en-US")}-character record cap. A bounded excerpt rides in its place; nothing was silently dropped — retrieve smaller slices ` +
+		`(one topic at a time) instead of whole-conversation recall.]`;
+	const result = outcome && typeof outcome === "object" ? outcome.result : undefined;
+	let excerpt = typeof result === "string" ? result : "";
+	let shaped;
+	for (;;) {
+		shaped = { ...(outcome && typeof outcome === "object" ? outcome : { ok: true }), result: excerpt ? `${excerpt}\n\n${notice}` : notice };
+		if (JSON.stringify(shaped).length <= cap || excerpt.length === 0) break;
+		excerpt = excerpt.slice(0, Math.max(Math.floor(excerpt.length / 2), 0));
+	}
+	return shaped;
+}
+
 /** PORCH-209 tool-sight promotion: the maximum image rows one turn may promote from tool results. */
 const TOOL_RESULT_MEDIA_CAP = 12;
 
@@ -874,7 +920,14 @@ export class AgentEntity {
 				// so the conversation surface can render them inline. The
 				// call's argument payload rides the entry (PORCH-181) so the
 				// wire projection re-enters it exactly as it was called.
-				const entry = await this.memory.append({ role: "tool", text: JSON.stringify(outcome), topic: activeTopic, session: sid, tool: call.name, args: call.args ?? {} });
+				// PORCH-314: the record's text is capped under the storage
+				// seam's real bounds BEFORE the append — an oversized outcome
+				// (the trigger of record: a whole-conversation recall whose
+				// serialized text hit the driver's 17 MiB common buffer,
+				// ERR_OUT_OF_RANGE, bound 17825792, received 17825794) records
+				// its bounded excerpt honestly instead of wedging the turn.
+				const recordOutcome = capToolRecord(outcome) ?? outcome;
+				const entry = await this.memory.append({ role: "tool", text: JSON.stringify(recordOutcome), topic: activeTopic, session: sid, tool: call.name, args: call.args ?? {} });
 				emit({
 					type: "tool_call_end",
 					tool: call.name,
