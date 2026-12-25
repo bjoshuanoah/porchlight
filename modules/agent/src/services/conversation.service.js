@@ -233,6 +233,34 @@ export function parseGoalDirective(text) {
   return { objective, completionCondition, scope };
 }
 
+/**
+ * PORCH-314 (the never-silent record-seam degradation): classify a storage-seam
+ * write failure — the out-of-range record write (the bson/driver bound family:
+ * RangeError ERR_OUT_OF_RANGE "offset out of range") and the BSON size-bound
+ * family the driver raises past the 16,777,216-byte document limit. These
+ * compose as their own NAMED degradation (E_RECORD_SEAM) on the member's pane
+ * with plain family language: the raw driver copy (the leaked ERR_OUT_OF_RANGE
+ * "The value of \"offset\" is out of range…" block of record) never renders,
+ * and the real failure detail rides the runtime's audit trail instead.
+ * @param {unknown} failure the thrown compose failure
+ * @returns {{ code: string, message: string } | null} the named record-seam
+ *   degradation, or null when the failure is of another family
+ */
+export function classifyRecordSeam(failure) {
+  if (!failure || typeof failure !== "object") return null;
+  const code =
+    typeof failure.code === "string" ? failure.code : typeof failure.cause?.code === "string" ? failure.cause.code : null;
+  const message = typeof failure.message === "string" ? failure.message : "";
+  const outOfRange = failure.name === "RangeError" && (code === "ERR_OUT_OF_RANGE" || /out of range/i.test(message));
+  const sizeBound = /BSONObjectTooLarge|object to serialize too large|maximum( allowed)? document|exceeds maximum size/i.test(message);
+  if (!outOfRange && !sizeBound) return null;
+  return {
+    code: "E_RECORD_SEAM",
+    message:
+      "Your agent composed this turn but could not save its tool activity to the conversation's record — one record exceeded what the conversation's memory store can hold (E_RECORD_SEAM). Your message stays on this conversation's record; sending it again is safe. Nothing was saved as a reply.",
+  };
+}
+
 /** Extract the last complete drafted personality section from a turn's reply. */
 export function personalityDraftOf(text) {
   if (typeof text !== "string") return null;
@@ -1750,7 +1778,13 @@ export class ConversationService {
       // refused turn never leaves a stuck Stop control or a lingering
       // Thinking row). The member's own words never sit in the record
       // with silence where a plain-language failure should be.
-      const code = typeof failure?.code === "string" && failure.code ? failure.code : "E_TURN_COMPOSE_FAILED";
+      // PORCH-314: a storage-SEAM record failure (the out-of-range/BSON
+      // bound family the member_kv write raised on s000008-87867819)
+      // composes as its own named degradation — the driver's raw copy
+      // (ERR_OUT_OF_RANGE, "The value of \"offset\" ...") never renders
+      // on the member's pane; the real detail rides the audit trail.
+      const seam = classifyRecordSeam(failure);
+      const code = seam ? seam.code : typeof failure?.code === "string" && failure.code ? failure.code : "E_TURN_COMPOSE_FAILED";
       const composeReason = typeof failure?.message === "string" && failure.message.trim() ? failure.message.trim() : "unknown failure";
       this.#runtime.logLine(did, `turn compose degradation (${failure?.name ?? "Error"}/${code}): ${composeReason}`);
       sink({
@@ -1759,7 +1793,9 @@ export class ConversationService {
         session,
         turnId,
         code,
-        message: `Your agent could not compose this turn (${code}) — ${composeReason}. Your message stays on this conversation's record; sending it again is safe. Nothing was saved as a reply.`,
+        message: seam
+          ? seam.message
+          : `Your agent could not compose this turn (${code}) — ${composeReason}. Your message stays on this conversation's record; sending it again is safe. Nothing was saved as a reply.`,
       });
       // A failed turn still settles honestly for the member's surface: the
       // activity family's turn_end rides the existing settled+empty shape,
