@@ -1420,6 +1420,120 @@ export function TypeAssignmentState({ typeState, error }) {
   );
 }
 
+/** PORCH-318: the Torch profile-assignment row of record — the assign
+ * affordance on the profile-assignment admin row, rendered at BOTH ruling
+ * placements (the standing interface's admin row and Setup & Diagnostics's
+ * model-assignment row — two renderings of ONE control). ZERO new
+ * machinery: an existing-profiles client presentation over the ONE
+ * profile-assignments vertical (actions.assignProfile → POST
+ * /agent/assignments, the write family every member agent's assignment
+ * rides). The options ARE the profile store's rows of record
+ * (actions.loadAdminProfiles — the same read family the connect step and
+ * the other assignment controls use; one profile store): no provider-class
+ * select, no endpoint picker, no credential entry — picking a profile
+ * assigns it, and reassignment replaces hub-side (live apply from the next
+ * turn, no restart). The explicit unassigned copy renders verbatim from the
+ * hub's own assignment read (TypeAssignmentState); a degraded model view
+ * renders the hub's named state (never-silent). Every refusal renders
+ * verbatim — the client never re-enforces. */
+export function HubAdminAssignRow({ actions, seeds = null, model = null, testId = "torch-assignment-row" }) {
+  const [profiles, setProfiles] = useState(seeds?.profiles ?? null);
+  const [typeState, setTypeState] = useState(seeds?.typeState ?? undefined); // undefined = still reading
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const reading = profiles === null || typeState === undefined;
+
+  useEffect(() => {
+    if (!reading) return undefined;
+    void (async () => {
+      try {
+        const next = await actions?.loadAdminProfiles?.();
+        setProfiles(next?.profiles ?? []);
+      } catch (cause) {
+        setError(cause?.message || "The hub refused the profile store read.");
+        setProfiles([]);
+      }
+      try {
+        const next = await actions?.loadAssignments?.({ agentType: "hub-admin" });
+        setTypeState(next ?? null);
+      } catch (cause) {
+        setError(cause?.message || "The hub refused the assignment read.");
+        setTypeState(null);
+      }
+    })();
+    return undefined;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reading]);
+
+  async function assign(selectedProfileId) {
+    if (!selectedProfileId) return;
+    setBusy(true);
+    setError("");
+    try {
+      // The ONE profile-assignments write path (replace semantics hub-side:
+      // the swap is the write; history rides the audit trail).
+      await actions.assignProfile({ agentType: "hub-admin" }, selectedProfileId);
+      const next = await actions.loadAssignments?.({ agentType: "hub-admin" });
+      setTypeState(next ?? null);
+      setNotice("Profile assigned — the next turn rides it; no restart.");
+    } catch (cause) {
+      setError(cause?.message || "The hub refused the assignment.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // The never-silent state line: the hub's named model state (degraded and
+  // running compose; the unassigned state keeps its single explicit copy in
+  // TypeAssignmentState — never a duplicated or invented line).
+  const stateCopy = model && model.state !== "unassigned" ? memberStateCopy(model) : null;
+  // The control's options ARE the profile store's rows (measured in the DOM,
+  // "the options are profile rows"): picking one assigns it. The member
+  // card's own selection pattern (SelectableProfileRow) is the presentation
+  // of record — no provider-class select, no endpoint picker, no credential
+  // entry anywhere in the flow.
+  const assignedLabel = typeState?.state === "assigned" ? "Reassign" : "Assign";
+
+  return (
+    <Stack spacing={1} data-testid={testId}>
+      {stateCopy && (
+        <Alert severity={stateCopy.tone} data-testid={`${testId}-state`}>
+          <Typography variant="body2" sx={{ fontWeight: 600 }}>{stateCopy.line}</Typography>
+          {stateCopy.reason && <Typography variant="body2">{stateCopy.reason}</Typography>}
+        </Alert>
+      )}
+      <TypeAssignmentState typeState={typeState ?? null} error={error} />
+      {!reading && (
+        <Box data-testid={`${testId}-control`}>
+          {(profiles ?? []).length === 0 && (
+            <EmptyLine>No model profiles exist yet — creating one stays first-class in LLM Settings (Settings → AI → LLM Settings).</EmptyLine>
+          )}
+          {(profiles ?? []).map((profile) => (
+            <Stack
+              key={profile._id}
+              direction={{ xs: "column", sm: "row" }} spacing={{ xs: 0.5, sm: 1.5 }}
+              sx={{ py: 0.75, borderBottom: "1px solid", borderColor: "var(--porch-border)" }}
+              alignItems={{ sm: "center" }}
+              data-testid={`${testId}-option-${profile._id}`}
+            >
+              <Typography variant="body2" sx={{ fontWeight: 600, minWidth: { sm: 160 } }}>{profile.name}</Typography>
+              <Typography variant="body2" sx={{ color: "text.secondary", flex: 1 }}>
+                {profile.modelId} · {providerClassLabel(profile.providerClass)}
+                {!profile.memberSelectable ? " (withheld from members)" : ""}
+              </Typography>
+              <Button size="small" variant="outlined" disabled={busy} data-testid={`${testId}-select-${profile._id}`} onClick={() => void assign(profile._id)}>
+                {assignedLabel}
+              </Button>
+            </Stack>
+          ))}
+        </Box>
+      )}
+      {notice && <Alert severity="success" onClose={() => setNotice("")}>{notice}</Alert>}
+    </Stack>
+  );
+}
+
 /** The assign form: exactly one target — the household-member agent type or
  * a member (picked by name through the shared add-user picker; PORCH-159:
  * no surface accepts or expects a DID) — and the profile to ride. The hub

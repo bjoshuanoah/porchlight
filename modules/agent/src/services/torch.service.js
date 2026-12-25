@@ -205,10 +205,12 @@ export class TorchService {
 	 *   emit?: (did: string, envelope: object) => void,  the live fan-out keyed by the acting actor's DID
 	 *   memberNames?: (dids: string[]) => Promise<Array<{ did: string, displayName: string | null }>>,
 	 *   providerGate?: () => Promise<{ ok: boolean, reason: string | null }>,  the connect-and-test gate of record (PORCH-304: no turn composes without a passing provider test)
+	 *   resolution?: ResolutionService,  THE one resolution seam (PORCH-318: the assignment row's never-silent model view reads through it, never a parallel path)
+	 *   provenance?: ProvenanceService,  the inference provenance of record (the degraded/fallback named states the row renders)
 	 *   now?: () => string,
 	 * }} deps
 	 */
-	constructor({ torch, chatGrants, approvals, audit, backend, inference, tools, ownerDid, emit = null, memberNames = null, providerGate = null, projects = null, workspace = null, jobsList = null, now = defaultNow }) {
+	constructor({ torch, chatGrants, approvals, audit, backend, inference, tools, ownerDid, emit = null, memberNames = null, providerGate = null, projects = null, workspace = null, jobsList = null, resolution = null, provenance = null, now = defaultNow }) {
 		for (const [name, dep] of [["torch", torch], ["chatGrants", chatGrants], ["approvals", approvals]]) {
 			if (!dep || typeof dep.findOne !== "function") {
 				throw new TypeError(`TorchService: the ${name} collection is required`);
@@ -246,6 +248,12 @@ export class TorchService {
 		this.projects = projects && typeof projects.find === "function" ? projects : null;
 		this.workspace = workspace && typeof workspace.tree === "function" ? workspace : null;
 		this.jobsList = typeof jobsList === "function" ? jobsList : null;
+		// PORCH-318: the assignment row's never-silent state reads through the
+		// ONE resolution seam at Torch's own id (running/degraded named, the
+		// unassigned state rides the assignment row's own read family) —
+		// never a parallel resolution path.
+		this.resolution = resolution && typeof resolution.memberModelView === "function" ? resolution : null;
+		this.provenance = provenance && typeof provenance.latestForMember === "function" ? provenance : null;
 		this.now = now;
 		// The same runtime session shape the member conversation builds —
 		// the loop, memory stream, topic/session/keyset stores, and tool
@@ -301,6 +309,24 @@ export class TorchService {
 	/** The entity of record (null before first use). */
 	async entity() {
 		return this.torch.findOne({ _id: "hub" });
+	}
+
+	/**
+	 * PORCH-318: the assignment row's never-silent model state of record —
+	 * THE one resolution seam read at Torch's own id and agent type
+	 * (running/degraded named with the hub's own reason; the unassigned
+	 * state remains the assignment row's own read family rendering the
+	 * explicit unassigned copy). Unwired resolution (a hub assembled before
+	 * the seam existed) resolves null — never an invented state.
+	 */
+	async modelView(actorDid) {
+		await this.requireChatAccess(actorDid);
+		if (!this.resolution) return null;
+		return this.resolution.memberModelView({
+			memberId: TORCH_MEMBER_ID,
+			agentType: TORCH_AGENT_TYPE,
+			provenance: this.provenance ?? null,
+		});
 	}
 
 	/** The owner DID of record (resolved live — the fact may resolve asynchronously). */

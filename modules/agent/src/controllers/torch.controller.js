@@ -51,6 +51,11 @@ export class TorchController {
 			return {
 				entity: await this.torch.entity(),
 				access: access ?? { role: null },
+				// PORCH-318: the assignment row's never-silent model state (owner
+				// and granted delegates only; the assignment WRITE stays the
+				// owner/admin gate on the one /agent/assignments path). The
+				// ungranted caller's refusal renders from the access verdict.
+				...(access ? { model: await this.torch.modelView(did) } : {}),
 			};
 		});
 	};

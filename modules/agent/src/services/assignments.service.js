@@ -14,6 +14,9 @@
  */
 import { fail } from "./errors.js";
 import { requireAdmin, memberProjection } from "./profiles.service.js";
+// PORCH-318: the hub-admin target's resolved agent name rides the Torch
+// attribution constants of record — one naming home, never a duplicated label.
+import { TORCH_AGENT_TYPE, TORCH_ATTRIBUTION } from "./torch.service.js";
 
 function validTarget(target) {
   const hasType = typeof target?.agentType === "string" && target.agentType.length > 0;
@@ -46,6 +49,10 @@ export class AssignmentService {
     this.seam = seam;
     this.isAdmin = typeof seam.isAdmin === "function" ? seam.isAdmin : () => false;
     this.familiesForMember = typeof seam.familiesForMember === "function" ? seam.familiesForMember : null;
+    // PORCH-318: the audit rows' resolved names ride the SAME identity-plane
+    // member-name seam every other service's from→to rows resolve through
+    // (names, never DIDs). Unwired → the row omits the name, never invents one.
+    this.memberNames = typeof seam.memberNames === "function" ? seam.memberNames : null;
     this.publishChange = typeof seam.publishChange === "function" ? seam.publishChange : null;
     this.now = now;
   }
@@ -66,6 +73,14 @@ export class AssignmentService {
     const normalized = shape.hasType
       ? { agentType: target.agentType, memberId: null }
       : { agentType: null, memberId: target.memberId };
+    // PORCH-318: the audited from→to pair — the assignment this write
+    // replaces (null when the target was unassigned) resolves its previous
+    // profile through the same profile store; names resolve hub-side
+    // (never DIDs), and a failing name seam omits the name, never invents.
+    const previous = await this.assignments.findOne(
+      shape.hasType ? { agentType: normalized.agentType } : { memberId: normalized.memberId },
+    );
+    const previousProfile = previous ? await this.profiles.get(previous.profileRef) : null;
     // Replace semantics: one current assignment per target — the swap is the
     // write; history rides the audit trail, never competing rows. The target
     // fields ALSO ride top-level (flat index columns the resolution and
@@ -81,6 +96,10 @@ export class AssignmentService {
       assignedAt: this.now(),
     };
     await this.assignments.insertOne(row);
+    // PORCH-318: the actor's display name resolves hub-side through the
+    // identity seam — a failing seam omits the name, never invents or
+    // renders a DID.
+    const actorName = await this.#actorNameOf(actorDid);
     await this.audit.record({
       type: "profile-assigned",
       actorIdentityRef: actorDid,
@@ -88,6 +107,13 @@ export class AssignmentService {
         target: normalized.agentType ? { agentType: normalized.agentType } : { memberId: normalized.memberId },
         profileId: profile._id,
         profileName: profile.name,
+        // PORCH-318: the audited from→to pair with resolved names — the
+        // actor's display name and the target agent's name resolve
+        // hub-side, never a DID; unwired seams omit the name.
+        from: previousProfile ? { profileName: previousProfile.name, modelId: previousProfile.modelId } : null,
+        to: { profileName: profile.name, modelId: profile.modelId },
+        ...(normalized.agentType === TORCH_AGENT_TYPE ? { agentName: TORCH_ATTRIBUTION } : {}),
+        ...(actorName ? { actorName } : {}),
         source: "admin",
       },
     });
@@ -297,6 +323,22 @@ export class AssignmentService {
       void this.audit
         .record({ type: "profile-change-publish-failed", actorIdentityRef: null, detail: { event, reason: String(error?.message ?? error) } })
         .catch(() => {});
+    }
+  }
+
+  /**
+   * PORCH-318: the audit rows' resolved actor name — the SAME identity-plane
+   * seam every other service's from→to rows ride (agents.service's
+   * #memberNameOf pattern). Never a DID; a failing seam resolves nothing.
+   */
+  async #actorNameOf(actorDid) {
+    if (typeof this.memberNames !== "function" || !actorDid) return null;
+    try {
+      const rows = await this.memberNames([actorDid]);
+      const row = Array.isArray(rows) ? rows.find((candidate) => candidate?.did === actorDid) : null;
+      return row?.displayName ?? row?.name ?? null;
+    } catch {
+      return null;
     }
   }
 }

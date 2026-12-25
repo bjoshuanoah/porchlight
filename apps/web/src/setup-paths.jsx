@@ -18,6 +18,10 @@ import { openSetupStream } from './setup-stream.js';
 // the setup pane and the owner-settings standing screen render the SAME
 // component from the standing interface's module.
 import { TorchChatPane } from './torch-console.jsx';
+// PORCH-318: the model-assignment row renders the SAME shared assign
+// control the standing interface's profile-assignment row renders — two
+// renderings of one write (one profile store, one assignment family).
+import { HubAdminAssignRow } from './agent.jsx';
 
 const section = { mb: 3 };
 const ASSISTANT_NAME = 'Torch';
@@ -276,7 +280,7 @@ export function AssistantSetupPanel({ url, getAuth, onEventAppend = null }) {
  *  remaining steps with a resume affordance, the model hand-off, the
  *  assistant reopen, and the access decision re-entry. Available any time
  *  after landing; carries no setup state of its own. */
-export function SetupDiagnosticsScreen({ actions, navigate, busy }) {
+export function SetupDiagnosticsScreen({ actions, navigate, busy, seeds = null }) {
   const [view, setView] = useState(null);
   const [path, setPath] = useState(null);
   const [notice, setNotice] = useState('');
@@ -359,6 +363,17 @@ export function SetupDiagnosticsScreen({ actions, navigate, busy }) {
       <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
         Reconnecting a model or reopening the assistant here never touches any member's choice — each member enables their own agent.
       </Typography>
+      {/* PORCH-318: the model-assignment row — the SAME shared control the
+          standing interface's profile-assignment row renders (one profile
+          store, one assignment write; the existing profiles are the
+          first-class options; the explicit unassigned copy renders verbatim
+          and the hub's named degraded state renders when it exists). */}
+      <Box sx={{ mt: 1, maxWidth: 560 }}>
+        <Typography variant="body2" sx={{ fontWeight: 600, mb: 0.5 }} data-testid="setup-assignment-heading">
+          {ASSISTANT_NAME}'s model profile assignment
+        </Typography>
+        <HubAdminAssignRow actions={actions} testId="setup-assignment-row" seeds={seeds} />
+      </Box>
     </Box>
     <Divider />
     <Box>
