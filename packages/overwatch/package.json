@@ -1,6 +1,6 @@
 {
   "name": "@porchlight/overwatch",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "private": true,
   "description": "Overwatch cross-camera entity layer — PORCH-126 spike: merges per-camera DetectedObject streams into PropertyEntity trajectories with zone handoffs.",
   "license": "MIT",

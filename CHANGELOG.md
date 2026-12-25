@@ -5,6 +5,15 @@ under its `## v` heading is the line of record the release workflow copies
 into that release's notes (the npm-publish workflow fails loudly if the
 heading is missing).
 
+## v1.0.4 — 2026-12-25
+
+**The patch-level bug-fix cut.** v1.0.4 carries the fix waves of record since v1.0.3 — no feature surface, no minor bump. The composition of record is the release-branch diff since v1.0.3, computed at cut time (PORCH-317): PR #423 (PORCH-314) and PR #408 (PORCH-302). Every rider is a defect fix under the patch contract. Torch (PORCH-303, PR #409; Brian 12/25/26: "Yeah. Torch is a feature.") does NOT ride — the hub admin agent stays on main and rides the next minor cut from main.
+
+- **[fix]: The agent's tool record can no longer wedge the conversation with ERR_OUT_OF_RANGE (PORCH-314, PR #423).** Every tool entry's record caps at 4 MiB under the storage seam's real bounds (bson's 16 MiB document limit and the driver's 17 MiB common serialization buffer whose Buffer.write threw the recorded wedge: bound 17825792, received 17825794 on s000008-87867819): an oversized tool outcome records a bounded excerpt plus the plain-language notice while the turn composes and saves its reply, and the recall family stops self-amplifying — `get_session_messages`/`get_topic_messages`/`search_session_messages` never carry their own prior multi-MB outputs into the next recall, so whole-conversation rereads stay bounded by the member's own transcript.
+- **[fix]: The compose seam sanitizes before it would refuse (PORCH-302, PR #408).** A stored poisoned pointer composes a valid key and self-heals in place through the audited pointer-write seam — exactly one member-scoped repair audit row, the typed refusal envelope stays reserved for normalization survivors, and the heal is never silent.
+
+**The update path is unchanged, as always:** `npm install -g porchlight` applies the new release live, runs the data migration, and restarts into the good bytes behind the version gate. No manual repair, no second step.
+
 ## v1.0.3 — 2026-12-22
 
 **The patch-level bug-fix cut.** v1.0.3 carries the fix waves that landed on main since v1.0.2 — no feature surface, no minor bump. The composition of record is the merged-on-main diff since v1.0.2, computed at cut time (PORCH-301): PRs #402, #403, #404, #405, and #406. Every rider below is a defect fix under the patch contract — the one product-surface wave that is not a straight defect fix (the migration ingestion's tolerant-archive reader, PRs #404/#405) rides under Brian's explicit 12/22/26 disposition ruling, same class as the update-flow disposition.

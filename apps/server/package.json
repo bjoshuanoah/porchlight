@@ -1,6 +1,6 @@
 {
   "name": "@porchlight/server",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Porchlight Express API — transport layer (routes, controllers) and hub runtime entrypoint. Domain logic lives in service-layer packages.",
   "license": "MIT",
   "author": "Brian Noah",
@@ -23,15 +23,15 @@
     "test": "node --import ../../scripts/register.mjs --test 'test/**/*.test.ts'"
   },
   "dependencies": {
-    "@porchlight/agent": "1.0.3",
-    "@porchlight/agent-runtime": "1.0.3",
-    "@porchlight/home": "1.0.3",
-    "@porchlight/identity": "1.0.3",
-    "@porchlight/jobs": "1.0.3",
-    "@porchlight/overwatch": "1.0.3",
-    "@porchlight/recognition": "1.0.3",
-    "@porchlight/shared": "1.0.3",
-    "@porchlight/social": "1.0.3",
+    "@porchlight/agent": "1.0.4",
+    "@porchlight/agent-runtime": "1.0.4",
+    "@porchlight/home": "1.0.4",
+    "@porchlight/identity": "1.0.4",
+    "@porchlight/jobs": "1.0.4",
+    "@porchlight/overwatch": "1.0.4",
+    "@porchlight/recognition": "1.0.4",
+    "@porchlight/shared": "1.0.4",
+    "@porchlight/social": "1.0.4",
     "express": "^4.19.2",
     "mongodb": "^6.10.0",
     "mqtt": "^5.16.1",
@@ -40,7 +40,7 @@
     "web-push": "^3.6.7"
   },
   "devDependencies": {
-    "@porchlight/web": "1.0.3",
+    "@porchlight/web": "1.0.4",
     "@types/express": "^4.17.21",
     "@types/node": "^22.7.4",
     "mongodb-memory-server": "^11.4.0",

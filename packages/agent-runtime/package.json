@@ -1,6 +1,6 @@
 {
   "name": "@porchlight/agent-runtime",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "The Porchlight agent runtime library (PORCH-147): the agent loop, per-member memory streams, topics, SOUL injection, keysets, and MCP client as the MIT open-source unit — one agent entity per member on the hub, cross-member state access fails closed at the storage seam.",
   "license": "MIT",
   "author": "Brian Noah",

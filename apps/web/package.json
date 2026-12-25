@@ -1,6 +1,6 @@
 {
   "name": "@porchlight/web",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "private": true,
   "description": "Hub-served Porchlight web and mobile-web SPA",
   "license": "MIT",
@@ -23,8 +23,8 @@
     "@mui/material": "^7.3.0",
     "@noble/ed25519": "^3.2.0",
     "@noble/hashes": "^2.4.0",
-    "@porchlight/agent-runtime": "1.0.3",
-    "@porchlight/shared": "1.0.3",
+    "@porchlight/agent-runtime": "1.0.4",
+    "@porchlight/shared": "1.0.4",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "socket.io-client": "^4.8.4",

@@ -1,6 +1,6 @@
 {
   "name": "@porchlight/stream",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "private": true,
   "description": "Porchlight engine stream serving — one upstream ffmpeg per camera demuxed into copy/rgb/jpeg/pcm lanes, per-camera localhost relay listeners, in-process subscriptions, MJPEG live view, and the stream health plane (PORCH-154).",
   "license": "MIT",
@@ -22,7 +22,7 @@
     "build": "echo 'stream ships plain JS (no build)'"
   },
   "dependencies": {
-    "@porchlight/hal": "1.0.3",
+    "@porchlight/hal": "1.0.4",
     "mqtt": "^5.16.1",
     "yaml": "^2.9.1"
   },
