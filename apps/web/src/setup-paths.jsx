@@ -266,14 +266,15 @@ export function SetupAccessStep({ onDecision, busy, path }) {
   </Box>;
 }
 
-/** The assisted path's chat panel: the SAME torch chat component the
- *  owner-settings standing interface renders (PORCH-312 — the setup-mode
- *  chat and the standing chat are one surface at two lifecycle states,
- *  never a second chat), seeded from the setup context. No turn composes
- *  until the hub's connect-and-test gate passes — the refusal's named code
- *  hangs the Continue affordance beside it. */
-export function AssistantSetupPanel({ url, getAuth, onEventAppend = null }) {
-  return <TorchChatPane url={url} getAuth={getAuth} onEventAppend={onEventAppend} />;
+/** The assisted path's chat panel: the SAME torch chat components the
+ *  owner-settings standing interface renders (PORCH-319 — the member chat
+ *  column over the ONE torch wiring hook and transport; the setup-mode chat
+ *  and the standing chat are one surface at two lifecycle states, never a
+ *  second chat). No turn composes until the hub's connect-and-test gate
+ *  passes — the refusal's named code classes the alert severity beside the
+ *  Continue affordance the connect step hangs. */
+export function AssistantSetupPanel({ url, getAuth, onEventAppend = null, onExit = null }) {
+  return <TorchChatPane url={url} getAuth={getAuth} onEventAppend={onEventAppend} onExit={onExit} />;
 }
 
 /** Setup & Diagnostics (owner settings): the shared progress list, the

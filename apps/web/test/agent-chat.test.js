@@ -2092,15 +2092,21 @@ test("delete affordance ac (PORCH-288): the row menu gains a Delete item that on
     "the surface's affordance opens the pane's confirm intent (the dialog of record)");
   assert.match(actionsSource, /deleteConversation: \(conversationId\) => request\(connection\(\), `agent\/me\/conversations\/\$\{enc\(conversationId\)\}`, \{\s*method: "DELETE", body: JSON\.stringify\(\{ confirm: true \}\),\s*\}\)/,
     "the confirm composes the audited route with { confirm: true } — the bare path does not exist");
-  // The confirm dialog (modeled on the workspace delete confirm): the
-  // plain-language shape, the hub's refusal rendered verbatim, the confirm
-  // busy-gated, and cancel doing nothing else.
-  assert.match(agentSource, /data-testid="conversation-delete-dialog"/);
-  assert.match(agentSource, /data-testid="conversation-delete-confirm"/);
-  assert.match(agentSource, /data-testid="conversation-delete-error"/, "the refusal slot renders the hub's own copy verbatim");
-  assert.match(agentSource, /This cannot be undone/, "the confirm names the irreversible shape plainly");
-  assert.match(agentSource, /disabled=\{deleteIntent\?\.busy\}/, "the confirm is busy-gated");
-  assert.match(agentSource, /\{deleteIntent\?\.error && \(/, "no refusal renders when the hub refused nothing");
+  // The confirm dialog of record (PORCH-319: the shared component the member
+  // pane AND Torch's standing interface render — one dialog, one confirm
+  // law): the plain-language shape, the hub's refusal rendered verbatim, the
+  // confirm busy-gated, and cancel doing nothing else.
+  const deleteDialogSource = await src("agent-delete-dialog.jsx");
+  assert.match(agentSource, /import \{ ConversationDeleteDialog \} from "\.\/agent-delete-dialog\.jsx"/,
+    "the member pane renders the SHARED confirm dialog component");
+  assert.match(agentSource, /<ConversationDeleteDialog\s+intent=\{deleteIntent\}/,
+    "the pane's intent state rides the shared dialog's intent");
+  assert.match(deleteDialogSource, /data-testid="conversation-delete-dialog"/);
+  assert.match(deleteDialogSource, /data-testid="conversation-delete-confirm"/);
+  assert.match(deleteDialogSource, /data-testid="conversation-delete-error"/, "the refusal slot renders the hub's own copy verbatim");
+  assert.match(deleteDialogSource, /This cannot be undone/, "the confirm names the irreversible shape plainly");
+  assert.match(deleteDialogSource, /disabled=\{Boolean\(intent\?\.busy\)\}/, "the confirm is busy-gated");
+  assert.match(deleteDialogSource, /intent\?\.error && \(/, "no refusal renders when the hub refused nothing");
 });
 
 test("delete fan-out ac (PORCH-288): the conversation.delete envelope removes the row live — the list and the projects panel re-renders from the same envelope — and the open pane lands on the member's most-recent remaining conversation", async () => {

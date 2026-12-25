@@ -1158,74 +1158,9 @@ export class ConversationService {
       return fail("E_CONVERSATION_NOT_FOUND", "That conversation is not on your agent's stream.");
     }
     await this.#resolveSession(did, sessionId);
-    const record = await this.#runtime.agentFor(did).sessions.get(sessionId);
     const entity = this.#runtime.agentFor(did);
-    let entries = await entity.memory.bySession(sessionId);
-    // PORCH-284: the session's COMPLETE topic index rides every entries
-    // read — the selector's read path of record is the one store's full
-    // topic set for this session, never bounded by the served messages
-    // window (the pane's loaded window is its own rendering state). Built
-    // from the full session stream before any windowing or slicing, in the
-    // stream's first-appearance order; rows ride the shared memory
-    // projection (id of record, title, curation state) exactly as the
-    // memory view's topics read renders them. Read-only: nothing in the
-    // store is reorganized or rewritten by this index.
-    const [topicRows, curation] = await Promise.all([
-      entity.topics.list(),
-      entity.memory.curationState(),
-    ]);
-    const indexNames = [];
-    entries.forEach((entry) => {
-      const name = entry?.topic;
-      if (typeof name === "string" && name && !indexNames.includes(name)) indexNames.push(name);
-    });
-    const topicRowByName = new Map(topicRows.map((row) => [row.name, row]));
-    // Every session entry's topic has a store row (the runtime's ensure
-    // precedes its append), so the map resolves; an unresolvable name
-    // renders nowhere rather than inventing a row.
-    const topicIndex = indexNames
-      .filter((name) => topicRowByName.has(name))
-      .map((name) => {
-        const row = topicRowByName.get(name);
-        return topicProjection(row, curation.get(row.name) ?? null);
-      });
-    // PORCH-235: the topic pointer's resolution and session-consistency
-    // check, resolved fresh against the one store on every read.
-    let scopedTopicName = null;
-    if (topic !== null && topic !== undefined && topic !== "") {
-      if (typeof topic !== "string" || !topic.trim()) {
-        return fail("E_CONVERSATION_NOT_FOUND", "That conversation pointer does not resolve on your stream.");
-      }
-      const topicRow = (await entity.topics.list()).find((row) => row?.id === topic) ?? null;
-      if (!topicRow) {
-        return fail("E_CONVERSATION_NOT_FOUND", "That conversation pointer does not resolve on your stream.");
-      }
-      let lastTopicIndex = -1;
-      entries.forEach((entry, index) => {
-        if (entry?.topic === topicRow.name) lastTopicIndex = index;
-      });
-      if (lastTopicIndex < 0) {
-        return fail("E_CONVERSATION_NOT_FOUND", "That topic is not part of this conversation.");
-      }
-      scopedTopicName = topicRow.name;
-      // The window of record ends at the topic's own last entry: the
-      // landed view opens at the topic's reading position.
-      entries = entries.slice(0, lastTopicIndex + 1);
-    }
-    const cap = pageLimit(limit);
-    const cursor = typeof before === "string" && before ? before : null;
-    const eligible = cursor ? entries.filter((e) => String(e.id).localeCompare(cursor) < 0) : entries;
-    const windowStart = Math.max(0, eligible.length - cap);
-    const window = eligible.slice(windowStart);
-    return {
-      session: sessionProjection(record),
-      entries: window,
-      hasMore: windowStart > 0,
-      // PORCH-284: the complete session topic index — every topic of the
-      // session, regardless of the served window.
-      topics: topicIndex,
-      ...(scopedTopicName ? { topic: scopedTopicName } : {}),
-    };
+    const record = await entity.sessions.get(sessionId);
+    return agentEntriesPage({ entity, record, sessionId, before, limit, topic });
   }
 
   /**
@@ -1234,17 +1169,20 @@ export class ConversationService {
    * first exchange.
    * @returns {Promise<{agent: object, conversation: object}>}
    */
-  async createConversation(did, { label = null } = {}) {
+  async createConversation(did, { label = null, agent = undefined } = {}) {
     this.#requireStore();
-    const agent = await this.agents.forMember(did);
-    if (!agent) {
+    // PORCH-319: the standing caller may pass the agent row of record
+    // directly (Torch's hub entity rides a different identity family); the
+    // member path resolves its own.
+    const agentRow = agent !== undefined ? agent : await this.agents.forMember(did);
+    if (!agentRow) {
       return fail("E_AGENT_REQUIRED", "Name your agent first — the conversations open once it exists.");
     }
     if (label !== null && (typeof label !== "string" || label.trim().length === 0)) {
       return fail("E_VALIDATION", "A conversation label is plain words — an empty one never stores.");
     }
     const row = await this.#runtime.agentFor(did).sessions.create({ label: normalizeLabelOrNothing(label) });
-    return { agent: agentProjection(agent), conversation: sessionProjection(row) };
+    return { agent: agentProjection(agentRow), conversation: sessionProjection(row) };
   }
 
   /**
@@ -1254,10 +1192,10 @@ export class ConversationService {
    * carries for memory, applied to the name).
    * @returns {Promise<{agent: object, conversation: object}>}
    */
-  async renameConversation(did, sessionId, label) {
+  async renameConversation(did, sessionId, label, { agent = undefined } = {}) {
     this.#requireStore();
-    const agent = await this.agents.forMember(did);
-    if (!agent) {
+    const agentRow = agent !== undefined ? agent : await this.agents.forMember(did);
+    if (!agentRow) {
       return fail("E_AGENT_REQUIRED", "Name your agent first — the conversations open once it exists.");
     }
     if (typeof label !== "string" || label.trim().length === 0) {
@@ -1266,7 +1204,7 @@ export class ConversationService {
     await this.#resolveSession(did, sessionId);
     const renamed = await this.#runtime.agentFor(did).sessions.rename(sessionId, label);
     this.#emit(did, sessionId, { type: "conversation.label", did, session: sessionId, label: renamed.label, namedBy: "member" });
-    return { agent: agentProjection(agent), conversation: sessionProjection(renamed) };
+    return { agent: agentProjection(agentRow), conversation: sessionProjection(renamed) };
   }
 
   /**
@@ -1299,7 +1237,7 @@ export class ConversationService {
    * retry completes).
    * @returns {Promise<{ deleted: boolean, alreadyGone?: boolean }>}
    */
-  async deleteConversation(did, sessionId, { confirm = false } = {}) {
+  async deleteConversation(did, sessionId, { confirm = false, agent = undefined } = {}) {
     if (typeof did !== "string" || did.length === 0) {
       return fail("E_VALIDATION", "Every conversation deletion names its member.");
     }
@@ -1308,8 +1246,12 @@ export class ConversationService {
     }
     const sid = sessionId.trim();
     this.#requireStore();
-    const agent = await this.agents.forMember(did);
-    if (!agent) {
+    // PORCH-319: the standing caller may pass the agent row of record directly
+    // (a surface whose entity rides a different identity family — Torch's hub
+    // entity has no memberAgents row); the caller OWNS that verification. The
+    // member path resolves its own.
+    const agentRow = agent !== undefined ? agent : await this.agents.forMember(did);
+    if (!agentRow) {
       return fail("E_AGENT_REQUIRED", "Name your agent first — the conversations open once it exists.");
     }
     const entity = this.#runtime.agentFor(did);
@@ -1383,7 +1325,10 @@ export class ConversationService {
     // conversation id left dangling in a project row.
     const projects = typeof this.#projects === "function" ? this.#projects() : null;
     if (projects && typeof projects.retireConversation === "function") {
-      await projects.retireConversation({ memberId: did, conversationId: sid });
+      // PORCH-319: the standing caller's agent row of record threads through
+      // (Torch's hub entity rides a different identity family); the member
+      // path resolves its own inside the service.
+      await projects.retireConversation({ memberId: did, conversationId: sid, ...(agent !== undefined ? { agent: agentRow } : {}) });
     }
     // The store removals — per-key writes, each idempotent, the session
     // record last so a mid-write failure leaves every read resolvable and
@@ -2717,6 +2662,85 @@ export class ConversationService {
     return true;
   }
 
+}
+
+/**
+ * PORCH-319: the shared entries-page assembler — ONE page shape (the
+ * member-experience history read) whose single builder every chat surface
+ * consumes: the member read above and the Torch standing surface's read
+ * alike feed the pane from the same {session, entries, hasMore, topics}
+ * page. Topic pointer resolution, the topic index, and the page window
+ * ride the same code — read-only, no writes, no second shape anywhere.
+ * @param {{ entity: object, record: object, sessionId: string, before?: string | null, limit?: unknown, topic?: string | null }} input
+ * @returns {Promise<{session: object, entries: object[], hasMore: boolean, topics: object[], topic?: string}>}
+ */
+export async function agentEntriesPage({ entity, record, sessionId, before = null, limit, topic = null }) {
+  let entries = await entity.memory.bySession(sessionId);
+  // PORCH-284: the session's COMPLETE topic index rides every entries
+  // read — the selector's read path of record is the one store's full
+  // topic set for this session, never bounded by the served messages
+  // window (the pane's loaded window is its own rendering state). Built
+  // from the full session stream before any windowing or slicing, in the
+  // stream's first-appearance order; rows ride the shared memory
+  // projection (id of record, title, curation state) exactly as the
+  // memory view's topics read renders them. Read-only: nothing in the
+  // store is reorganized or rewritten by this index.
+  const [topicRows, curation] = await Promise.all([
+    entity.topics.list(),
+    entity.memory.curationState(),
+  ]);
+  const indexNames = [];
+  entries.forEach((entry) => {
+    const name = entry?.topic;
+    if (typeof name === "string" && name && !indexNames.includes(name)) indexNames.push(name);
+  });
+  const topicRowByName = new Map(topicRows.map((row) => [row.name, row]));
+  // Every session entry's topic has a store row (the runtime's ensure
+  // precedes its append), so the map resolves; an unresolvable name
+  // renders nowhere rather than inventing a row.
+  const topicIndex = indexNames
+    .filter((name) => topicRowByName.has(name))
+    .map((name) => {
+      const row = topicRowByName.get(name);
+      return topicProjection(row, curation.get(row.name) ?? null);
+    });
+  // PORCH-235: the topic pointer's resolution and session-consistency
+  // check, resolved against this read's topic rows of record.
+  let scopedTopicName = null;
+  if (topic !== null && topic !== undefined && topic !== "") {
+    if (typeof topic !== "string" || !topic.trim()) {
+      return fail("E_CONVERSATION_NOT_FOUND", "That conversation pointer does not resolve on your stream.");
+    }
+    const topicRow = topicRows.find((row) => row?.id === topic) ?? null;
+    if (!topicRow) {
+      return fail("E_CONVERSATION_NOT_FOUND", "That conversation pointer does not resolve on your stream.");
+    }
+    let lastTopicIndex = -1;
+    entries.forEach((entry, index) => {
+      if (entry?.topic === topicRow.name) lastTopicIndex = index;
+    });
+    if (lastTopicIndex < 0) {
+      return fail("E_CONVERSATION_NOT_FOUND", "That topic is not part of this conversation.");
+    }
+    scopedTopicName = topicRow.name;
+    // The window of record ends at the topic's own last entry: the
+    // landed view opens at the topic's reading position.
+    entries = entries.slice(0, lastTopicIndex + 1);
+  }
+  const cap = pageLimit(limit);
+  const cursor = typeof before === "string" && before ? before : null;
+  const eligible = cursor ? entries.filter((e) => String(e.id).localeCompare(cursor) < 0) : entries;
+  const windowStart = Math.max(0, eligible.length - cap);
+  const window = eligible.slice(windowStart);
+  return {
+    session: sessionProjection(record),
+    entries: window,
+    hasMore: windowStart > 0,
+    // PORCH-284: the complete session topic index — every topic of the
+    // session, regardless of the served window.
+    topics: topicIndex,
+    ...(scopedTopicName ? { topic: scopedTopicName } : {}),
+  };
 }
 
 /** @returns {number} a page bound: the caller's limit clamped to the record */

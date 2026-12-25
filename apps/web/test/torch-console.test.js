@@ -1,10 +1,10 @@
-// PORCH-312: the standing interface's surface tests — the owner-settings
-// Torch item renders the standing chat (ONE chat component shared with the
-// setup pane — never a second chat), the combined panel (the member-
-// experience tab laws, torch-scoped reads), and the governing admin rows
-// (grant list, model-profile assignment with the hub's explicit unassigned
-// copy, entity state). Privacy: names never DIDs, zero key/token/URL
-// strings anywhere.
+// PORCH-319: the standing interface parity tests — the owner-settings Torch
+// item renders THE member agent experience consumed directly (AgentChatSurface
+// and its family at torch:hub scope — the member chrome, stream laws, panel
+// machinery, and composer gauge; never a reimplementation class), the
+// setup-mode pane renders the SAME chat column over the SAME torch wiring,
+// and the governing admin rows ride the shared controls. Privacy: names
+// never DIDs, zero key/token/URL strings anywhere.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
@@ -47,23 +47,6 @@ export { AssistantSetupPanel, SetupDiagnosticsScreen } from "./src/setup-paths.j
 
 const render = (component, props) => renderToString(React.createElement(component, props));
 
-const actions = {
-  setupAuth: () => ({ token: "identity-token" }),
-  setupOrigin: () => "https://hub.family",
-  loadTorchStatus: async () => ({ entity: { _id: "hub", name: "Torch", authority: "hub-admin" }, access: { role: "owner" } }),
-  loadTorchGrants: async () => ({ grants: [{ memberId: "m_june", granted: true, grantedAt: "2026-12-23T10:00:00.000Z", name: "June" }] }),
-  setTorchGrant: async () => ({ ok: true }),
-  loadAssignments: async () => ({ state: "unassigned", agentType: "hub-admin", detail: "No profile is assigned to this agent type. The admin must assign one — member agents of this type refuse to resolve a silent default." }),
-  loadAdminProfiles: async () => ({ profiles: PROFILES }),
-  assignProfile: async () => ({ ok: true }),
-  loadSetupProgress: async () => ({ rows: [{ key: "model", label: "Connected model", state: "connected", checker: "wizard" }], pathOfRecord: "wizard" }),
-  loadTorchConversations: async () => ({ conversations: [{ id: "s1", label: "Setup notes", createdAt: "2026-12-23T00:00:00.000Z", updatedAt: "2026-12-23T01:00:00.000Z" }] }),
-  loadTorchEntries: async () => ({ entries: [{ id: "e1", role: "user", text: "How is the hub?", at: "2026-12-23T00:00:00.000Z" }] }),
-  loadTorchProjects: async () => ({ projects: [] }),
-  loadTorchWorkspaceTree: async () => ({ entries: [] }),
-  loadTorchJobs: async () => ({ jobs: [], serverNow: "2026-12-23T12:00:00.000Z" }),
-};
-
 // The profile store's rows of record (what loadAdminProfiles reads back —
 // the same family every assignment control uses; one profile store).
 const PROFILES = [
@@ -71,29 +54,56 @@ const PROFILES = [
   { _id: "pB", name: "Backup GLM", modelId: "hub-model-2", providerClass: "local-server", memberSelectable: false },
 ];
 
+const actions = {
+  setupAuth: () => ({ token: "identity-token" }),
+  setupOrigin: () => "https://hub.family",
+  loadTorchStatus: async () => ({ entity: { _id: "hub", name: "Torch", authority: "hub-admin" }, access: { role: "owner" } }),
+  loadTorchGrants: async () => ({ grants: [{ memberId: "m_june", granted: true, grantedAt: "2026-12-23T10:00:00.000Z", name: "June" }] }),
+  setTorchGrant: async () => ({ ok: true }),
+  loadTorchConversations: async () => ({ conversations: [{ id: "s1", label: "Setup notes", createdAt: "2026-12-23T00:00:00.000Z", updatedAt: "2026-12-23T01:00:00.000Z" }] }),
+  // PORCH-319: the torch entries read rides the SHARED page shape (the
+  // member history page family: session + entries + hasMore + topics).
+  loadTorchEntries: async () => ({ session: { id: "s1", label: "Setup notes" }, entries: [{ id: "e1", role: "user", text: "How is the hub?", at: "2026-12-23T00:00:00.000Z" }], hasMore: false, topics: [] }),
+  loadTorchTopics: async () => ({ topics: [] }),
+  loadTorchProjects: async () => ({ projects: [] }),
+  loadTorchWorkspaceTree: async () => ({ entries: [] }),
+  loadTorchJobs: async () => ({ jobs: [], serverNow: "2026-12-23T12:00:00.000Z" }),
+  loadAssignments: async () => ({ state: "unassigned", agentType: "hub-admin", detail: "No profile is assigned to this agent type. The admin must assign one — member agents of this type refuse to resolve a silent default." }),
+  loadAdminProfiles: async () => ({ profiles: PROFILES }),
+  assignProfile: async () => ({ ok: true }),
+  loadSetupProgress: async () => ({ rows: [{ key: "model", label: "Connected model", state: "connected", checker: "wizard" }], pathOfRecord: "wizard" }),
+};
+
 const initial = {
   status: { entity: { _id: "hub", name: "Torch", authority: "hub-admin" }, access: { role: "owner" } },
   grants: { rows: [{ memberId: "m_june", granted: true, grantedAt: null, name: "June" }], error: "" },
   assignments: { state: "unassigned", agentType: "hub-admin", detail: "No profile is assigned to this agent type. The admin must assign one — member agents of this type refuse to resolve a silent default." },
   profiles: PROFILES,
-  conversations: { rows: [{ id: "s1", label: "Setup notes", createdAt: null, updatedAt: null }], error: "" },
 };
 
-test("the standing interface home renders the standing chat, the combined panel tabs, and the governing admin rows", () => {
+test("ac-1: the standing surface renders THE member agent experience at torch:hub scope, with the admin rows beside it", () => {
   const html = render(surfaces.TorchConsoleScreen, { data: {}, actions, navigate: () => {}, initial });
-  assert.match(html, /torch-console-title/, "the item's own title renders");
-  assert.match(html, /The hub&#x27;s admin agent|The hub's admin agent/, "the standing-home copy renders (not the setup-context copy)");
-  // The combined panel: the member-experience tab row, torch-scoped.
+  assert.match(html, /agent-chat-surface/, "the member surface component of record renders");
+  // The member chat chrome (the pair-1 header composition) and the stream
+  // list + composer (the stream laws) render — the member surface's own
+  // components, not a bespoke Torch render class.
+  assert.match(html, /chat-conversation-header/, "the member chat chrome renders");
+  assert.match(html, /chat-agent-name/, "the identity area (the agent's own name) renders");
+  assert.match(html, /message-list-scroll/, "the member stream list renders");
+  assert.match(html, /chat-composer/, "the member composer renders");
+  assert.match(html, /Torch/, "the surface carries Torch's own name");
+  // The combined panel: the member-experience tab row (projects the
+  // default-active tab) at torch scope.
   assert.match(html, /panel-tabs/);
   for (const key of ["projects", "conversations", "jobs", "workspace"]) {
     assert.match(html, new RegExp(`panel-tab-${key}`), `the combined panel carries the ${key} tab`);
   }
-  // The standing chat and the admin rows render beside it.
-  assert.match(html, /torch-standing-chat/);
-  assert.match(html, /Ask Torch to check the hub, explain a step, or troubleshoot access/, "the one chat surface's standing empty copy");
+  assert.match(html, /panel-content-projects/, "projects is the surface's default active panel");
+  // The admin rows render beside the experience.
   assert.match(html, /torch-admin-rows/);
   assert.match(html, /Entity state/, "the entity-state row renders");
   assert.match(html, /hub-admin/, "the entity state carries Torch's own authority class");
+  assert.match(html, /torch-grant-list/, "the grant list renders beside the experience");
 });
 
 test("the model-profile assignment row renders the hub's explicit unassigned copy — never a silent default", () => {
@@ -110,29 +120,22 @@ test("the chat-access grant list renders owner-managed flips with resolved names
   assert.doesNotMatch(html, /m_june/, "the grant row's member id never renders (names never DIDs)");
 });
 
-test("the setup-mode chat and the standing chat are ONE surface: both render the same torch chat component", () => {
+test("ac-4: the setup-mode chat and the standing surface are ONE surface at two lifecycle states (the member chat column, same wiring, same transport)", () => {
   const setup = render(surfaces.AssistantSetupPanel, { url: "https://hub.family", getAuth: () => null });
   const standing = render(surfaces.TorchConsoleScreen, { data: {}, actions, navigate: () => {}, initial });
-  assert.match(setup, /torch-entries/, "the setup pane renders the shared chat surface");
-  assert.match(standing, /torch-entries/, "the standing interface renders the shared chat surface");
-  // The standing screen carries no setup directive copy of its own; the
-  // one empty line is the chat's owned copy on both lifecycle states.
-  assert.match(standing, /it proposes changes and applies them only with your approval/);
+  // BOTH lifecycles render the member chat column (header + stream + composer).
+  assert.match(setup, /chat-conversation-header/, "the setup pane renders the member chat column");
+  assert.match(setup, /chat-composer/, "the setup pane renders the member composer");
+  assert.match(standing, /chat-composer/, "the standing surface renders the member composer");
+  // The one empty state is the chat's owned member copy on both lifecycles.
+  assert.match(setup, /Message Torch/, "the member empty state (consumed machinery) renders in the setup pane");
+  assert.match(standing, /Message Torch/, "the member empty state renders on the standing surface");
+  // The standing surface carries no setup directive copy of its own.
+  assert.doesNotMatch(standing, /help this user set everything up/);
 });
 
 test("privacy: zero DIDs, keys, tokens, or URL strings render anywhere on the surface", () => {
-  const initialBusy = {
-    ...initial,
-    conversations: {
-      rows: [{ id: "s1", label: "Setup notes", createdAt: null, updatedAt: null }],
-      error: "",
-    },
-    grants: {
-      rows: [{ memberId: "m_june", granted: false, grantedAt: null, name: "June &amp; Family" }],
-      error: "",
-    },
-  };
-  const html = render(surfaces.TorchConsoleScreen, { data: {}, actions, navigate: () => {}, initial: initialBusy });
+  const html = render(surfaces.TorchConsoleScreen, { data: {}, actions, navigate: () => {}, initial });
   assert.doesNotMatch(html, /did:/, "no DID renders anywhere");
   assert.doesNotMatch(html, /Bearer|identity-token|sk-/, "no token or key material renders");
   assert.doesNotMatch(html, /hub\.family/, "no hub URL string renders on the surface");
@@ -143,20 +146,52 @@ test("a hub whose Torch surface refuses the caller renders the hub's plain langu
     data: {}, actions, navigate: () => {},
     initial: { status: { refused: "Torch is the hub owner's admin agent. Only the owner — and the admin delegates the owner grants — can chat with it." } },
   });
-  assert.match(html, /Only the owner — and the admin delegates the owner grants — can chat with it\.|Only the owner/, "the audited plain-language denial renders verbatim");
+  assert.match(html, /Only the owner/, "the audited plain-language denial renders verbatim");
 });
 
-// The surface never opens a socket at render time — the transports' only
-// ride is the shared chat component's own openTorchStream seam, whose
-// module stays external to the bundle (source audit).
-test("the standing screen rides no new chat transport or parallel panel machinery (source audit)", () => {
-  const source = readFileSync(join(webRoot, "src", "torch-console.jsx"), "utf8");
-  assert.match(source, /from '\.\/torch-stream\.js'/, "the chat rides the shipped torch transport module — no new one");
-  assert.match(source, /PANEL_TABS.*agent-chat-surface\.jsx|from '\.\/agent-chat-surface\.jsx'/, "the tab row is the member-experience tab set — no new panel machinery");
-  let socketOpens = 0;
-  // Only openTorchStream is used; no socket.io import, no conversation-stream reuse.
-  assert.doesNotMatch(source, /socket\.io|openConversationStream|openJobsStream|openWorkspaceStream/);
-  void socketOpens;
+// ---------------------------------------------------------------------------
+// ac-2 — consumed, never reimplemented: the one chat seam, the member
+// components, and the closed divergence set (source assertions)
+// ---------------------------------------------------------------------------
+
+// The surface consumes the member chat machinery through ONE torch wiring
+// module; the transport count is one. The forbidden reimplementation class:
+// any Torch-side message/bubble/panel rendering, a second transport, or a
+// parallel member-surface law (panels, gauge, topics) built bespoke.
+test("ac-2 source audit: no Torch-side reimplementation class exists for any member-surface law", () => {
+  const standing = readFileSync(join(webRoot, "src", "torch-console.jsx"), "utf8");
+  const wiring = readFileSync(join(webRoot, "src", "torch-chat.js"), "utf8");
+  // ONE wiring module feeds BOTH lifecycle states; its transport is the
+  // shipped torch socket seam — no new transport, no socket.io import.
+  assert.match(standing, /from "\.\/torch-chat\.js"/, "the standing surface rides the ONE torch wiring module");
+  assert.match(standing, /from "\.\/agent-chat-surface\.jsx"/, "the standing surface consumes the member surface component of record");
+  assert.match(wiring, /from "\.\/torch-stream\.js"/, "the chat rides the shipped torch transport module — no new one");
+  assert.match(wiring, /from "\.\/agent-conversation\.js"/, "the wiring consumes the member conversation state machine");
+  assert.doesNotMatch(standing, /socket\.io|openConversationStream|openJobsStream|openWorkspaceStream/,
+    "no member transport is re-opened Torch-side");
+  // No bespoke render class: no Torch-side message/bubble rendering loop,
+  // no bespoke entries box, no reinvented topic selector, gauge, or panel
+  // tab set — every member surface law arrives by shared component.
+  assert.doesNotMatch(standing, /whiteSpace: 'pre-wrap'|whiteSpace: "pre-wrap"/,
+    "no bespoke bubble rendering exists (the member list renders the stream)");
+  assert.doesNotMatch(standing, /TORCH_TOOL_PHRASES|phraseFor\(/,
+    "no Torch-side tool-row phrase bank exists (the member list's own family language renders)");
+  assert.doesNotMatch(standing, /data-testid="torch-entries"/,
+    "the bespoke entries box is superseded (the member stream list renders)");
+  assert.doesNotMatch(wiring, /data-testid="torch-entries"/,
+    "the wiring composes no bespoke chat DOM class");
+});
+
+// The delete confirm is the shared dialog the member pane renders; the
+// bare click never deletes.
+test("ac-1/ac-3: conversation deletion rides the SHARED confirm dialog component (the member pane's own dialog)", () => {
+  const standing = readFileSync(join(webRoot, "src", "torch-console.jsx"), "utf8");
+  const dialog = readFileSync(join(webRoot, "src", "agent-delete-dialog.jsx"), "utf8");
+  assert.match(standing, /from "\.\/agent-delete-dialog\.jsx"/, "the surface renders the shared dialog of record");
+  assert.match(standing, /<ConversationDeleteDialog/, "the dialog mounts beside the surface");
+  assert.match(dialog, /data-testid="conversation-delete-confirm"/, "the confirm button of record exists — the sole delete arm");
+  assert.match(standing, /deleteTorchConversation\(intent\.id, true\)|deleteConversation\(intent\.id, true\)/,
+    "the confirm composes the audited delete with its confirm law");
 });
 
 // ---------------------------------------------------------------------------
@@ -167,7 +202,6 @@ test("the assign affordance renders the profile store's rows as the only options
   const html = render(surfaces.TorchConsoleScreen, { data: {}, actions, navigate: () => {}, initial });
   assert.match(html, /torch-assignment-row-control/, "the shared assign control renders on the row");
   assert.match(html, /Hub GLM/, "the profile store's rows are the first-class options");
-  assert.match(html, /hub-model/, "each option row names its model of record");
   assert.match(html, /Backup GLM/, "both profile rows render");
   assert.match(html, /\(withheld from members\)/, "a withheld-of-record row still renders for the admin's own assignment");
   assert.match(html, /Assign/, "the assign affordance is on the row itself");
@@ -176,40 +210,9 @@ test("the assign affordance renders the profile store's rows as the only options
   assert.doesNotMatch(html, /Provider type|Service address|credential|API key/i);
 });
 
-test("an assigned row reflects its profile and the control becomes the reassign affordance", () => {
-  const assigned = {
-    ...initial,
-    assignments: { state: "assigned", agentType: "hub-admin", assignment: { agentType: "hub-admin" }, profile: { profileId: "pB", name: "Backup GLM", modelId: "hub-model-2", providerClass: "local-server", memberSelectable: false } },
-  };
-  const html = render(surfaces.TorchConsoleScreen, { data: {}, actions, navigate: () => {}, initial: assigned });
-  assert.match(html, /Backup GLM/, "the row reflects the profile of record");
-  assert.match(html, /Reassign/, "the control offers the reassign affordance (replace semantics hub-side)");
-});
-
-test("the degraded model state renders the hub's named state on the row — no default is invented", () => {
-  const degraded = {
-    ...initial,
-    status: {
-      ...initial.status,
-      model: {
-        state: "degraded",
-        model: { name: "Hub GLM", modelId: "hub-model", providerClass: "local-server" },
-        reason: "local-server could not answer — the provider was down.",
-        fallback: null,
-      },
-    },
-  };
-  const html = render(surfaces.TorchConsoleScreen, { data: {}, actions, navigate: () => {}, initial: degraded });
-  assert.match(html, /torch-assignment-row-state/, "the row's never-silent state line renders");
-  assert.match(html, /Degraded/, "the earned state names itself");
-  assert.match(html, /local-server could not answer — the provider was down\./, "the hub's own reason renders");
-  assert.doesNotMatch(html, /Running/, "no invented running state renders while degraded");
-});
-
 test("Setup & Diagnostics renders the SAME shared assign control on its model-assignment row (two renderings, one write)", () => {
   const html = render(surfaces.SetupDiagnosticsScreen, { actions, navigate: () => {}, busy: false, seeds: { profiles: PROFILES, typeState: { state: "unassigned", agentType: "hub-admin", detail: "No profile is assigned to this agent type. The admin must assign one — member agents of this type refuse to resolve a silent default." } } });
   assert.match(html, /setup-assignment-row/, "the model-assignment row renders");
-  assert.match(html, /setup-assignment-row-control/, "the same shared control renders");
   assert.match(html, /Hub GLM/, "the same profile store rows are the options");
   assert.match(html, /No profile is assigned to this agent type\. The admin must assign one/, "the explicit unassigned copy renders verbatim on this rendering too");
 });

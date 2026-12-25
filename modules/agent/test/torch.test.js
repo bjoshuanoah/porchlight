@@ -342,8 +342,8 @@ test("PORCH-304: no Torch turn composes while the connect-and-test gate fails �
   assert.equal(refused.length, 1, "the gate refusal lands its audit row");
   assert.equal(refused[0].outcome, "refused");
   assert.equal(refused[0].detail.agent, TORCH_ATTRIBUTION);
-  const entries = await mod.torch.service.entries({ actorDid: OWNER, session: "default" });
-  assert.equal(entries.length, 0, "nothing composed — no partial turn, never a silent fallback");
+  const page = await mod.torch.service.entries({ actorDid: OWNER, session: "default" });
+  assert.equal(page.entries.length, 0, "nothing composed — no partial turn, never a silent fallback");
 });
 
 test("PORCH-304: a passing connect-and-test gate composes the turn through the same runtime", async () => {

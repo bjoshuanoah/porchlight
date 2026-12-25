@@ -19,8 +19,10 @@ import { AgentRuntime, ToolRegistry, SESSION_DEFAULT } from "@porchlight/agent-r
 import { fail } from "./errors.js";
 // PORCH-312: the standing interface's panel projections reuse the SAME
 // projections the member-experience panel renders — one projection family,
-// never a second one.
-import { sessionProjection } from "./conversation.service.js";
+// never a second one. PORCH-319: the standing chat's history read resolves
+// the SAME entries-page shape through the ONE page builder the member read
+// uses (consumed, never reimplemented).
+import { sessionProjection, agentEntriesPage } from "./conversation.service.js";
 import { topicProjection } from "./memory.service.js";
 import { projectProjection } from "./projects.service.js";
 
@@ -207,10 +209,11 @@ export class TorchService {
 	 *   providerGate?: () => Promise<{ ok: boolean, reason: string | null }>,  the connect-and-test gate of record (PORCH-304: no turn composes without a passing provider test)
 	 *   resolution?: ResolutionService,  THE one resolution seam (PORCH-318: the assignment row's never-silent model view reads through it, never a parallel path)
 	 *   provenance?: ProvenanceService,  the inference provenance of record (the degraded/fallback named states the row renders)
+	 *   conversations?: () => ConversationService | null,  the lazy member conversation machinery (PORCH-319: the standing chat's history page and the audited conversation delete ride the ONE family)
 	 *   now?: () => string,
 	 * }} deps
 	 */
-	constructor({ torch, chatGrants, approvals, audit, backend, inference, tools, ownerDid, emit = null, memberNames = null, providerGate = null, projects = null, workspace = null, jobsList = null, resolution = null, provenance = null, now = defaultNow }) {
+	constructor({ torch, chatGrants, approvals, audit, backend, inference, tools, ownerDid, emit = null, memberNames = null, providerGate = null, projects = null, workspace = null, jobsList = null, resolution = null, provenance = null, conversations = null, now = defaultNow }) {
 		for (const [name, dep] of [["torch", torch], ["chatGrants", chatGrants], ["approvals", approvals]]) {
 			if (!dep || typeof dep.findOne !== "function") {
 				throw new TypeError(`TorchService: the ${name} collection is required`);
@@ -253,6 +256,13 @@ export class TorchService {
 		// unassigned state rides the assignment row's own read family) —
 		// never a parallel resolution path.
 		this.resolution = resolution && typeof resolution.memberModelView === "function" ? resolution : null;
+		// PORCH-319: the standing chat's history page and the audited
+		// conversation delete ride the ONE member conversation machinery
+		// (lazy-wired: the conversation service assembles below the Torch
+		// block; a getter resolves it per ride). Private field — the
+		// public conversations({actorDid}) read method stays the surface's
+		// own read seam.
+		this.#conversations = typeof conversations === "function" ? conversations : null;
 		this.provenance = provenance && typeof provenance.latestForMember === "function" ? provenance : null;
 		this.now = now;
 		// The same runtime session shape the member conversation builds —
@@ -277,6 +287,14 @@ export class TorchService {
 	// The live-turn map of record (actor:session → AbortController) — the
 	// abort seam the chat surface's stop control addresses.
 	#active = new Map();
+	/** PORCH-319: the lazy member conversation machinery (history page + the ONE delete family). */
+	#conversations = null;
+
+	/** The lazy member conversation machinery, or null before wiring. */
+	#conversationsOf() {
+		const service = this.#conversations?.() ?? null;
+		return service && typeof service.createConversation === "function" ? service : null;
+	}
 
 	/** The Torch runtime (tests read the entity through it). */
 	get runtime() {
@@ -568,6 +586,12 @@ export class TorchService {
 		const entity = this.#runtime.agentFor(TORCH_MEMBER_ID);
 		const sid = await this.#resolveSession(session);
 		const before = (await entity.memory.bySession(sid)).length;
+		// PORCH-319: the turn fans the SAME closed wire vocabulary every
+		// member conversation composes (conversation.token/entry/tool and
+		// the activity family, the settle's state frame) — the member
+		// surface's stream machinery consumes it verbatim, keyed to the
+		// acting actor's DID. The settled turn never rides the ack.
+		const turnId = randomUUID();
 		const sink = (event) => {
 			try {
 				this.emit?.(actorDid, event);
@@ -587,15 +611,40 @@ export class TorchService {
 				text,
 				session: sid,
 				signal: controller.signal,
-				onEvent: (event) => sink({ type: "torch.entry", did: actorDid, session: sid, ...event }),
+				onToken: (delta) => sink({ type: "conversation.token", did: actorDid, session: sid, turnId, delta }),
+				// PORCH-168's law carries: every tool entry reports AS the loop
+				// appends it — the pane renders the turn's real tool activity
+				// live and a refusal never sits silent.
+				onTool: ({ entry }) => {
+					if (!entry) return;
+					sink({ type: "conversation.tool", did: actorDid, session: sid, turnId, entry });
+				},
+				// PORCH-165 reopen's law carries: EVERY agent and user entry
+				// reports AS the loop appends it.
+				onAgentEntry: (entry) => sink({ type: "conversation.entry", did: actorDid, session: sid, entry }),
+				onUserEntry: (entry) => sink({ type: "conversation.entry", did: actorDid, session: sid, entry }),
+				// The activity family (thinking/tool_call_*/provider_retry/
+				// turn_end) rides the SAME translation the member wire composes.
+				onEvent: (event) => {
+					const { type: kind, ...fields } = event ?? {};
+					if (typeof kind !== "string") return;
+					sink({ type: `conversation.${kind}`, did: actorDid, session: sid, turnId, ...fields });
+				},
 			});
 		} finally {
 			this.#active.delete(turnKey);
 		}
+		// The settle's state frame of record (provenance beside turnId — the
+		// pane's model line and the row's association ride it).
+		sink({
+			type: "conversation.state",
+			did: actorDid,
+			session: sid,
+			turnId,
+			provenance: result?.provenance ?? null,
+		});
 		const entries = (await entity.memory.bySession(sid)).slice(before);
-		const settled = entries[entries.length - 1];
-		if (settled) sink({ type: "torch.entry", did: actorDid, session: sid, entry: settled });
-		return { text: result.text, entries, toolsUsed: result.toolsUsed ?? [], session: sid };
+		return { text: result.text, entries, toolsUsed: result.toolsUsed ?? [], session: sid, turnId };
 	}
 
 	async #resolveSession(session) {
@@ -608,11 +657,28 @@ export class TorchService {
 		return session;
 	}
 
-	/** One conversation's history for the chat surface (actor-gated). */
-	async entries({ actorDid, session }) {
+	/**
+	 * One conversation's history for the chat surface (actor-gated) — the
+	 * SAME page shape the member read composes (PORCH-319: one builder, one
+	 * shape; the pane's machinery consumes it verbatim, topic pointer and
+	 * page window included). Resolved fresh from Torch's own stores.
+	 */
+	async entries({ actorDid, session, before = null, limit = null, topic = null }) {
 		await this.requireChatAccess(actorDid);
+		await this.ensureEntity();
+		const sid = await this.#resolveSession(session);
 		const entity = this.#runtime.agentFor(TORCH_MEMBER_ID);
-		return entity.memory.bySession(session);
+		let record = await entity.sessions.get(sid);
+		// The standing conversation of record exists from first read (the
+		// member history read's own law) — the page's session projection
+		// carries the family-shaped row, never an invented one.
+		if (!record && sid === SESSION_DEFAULT) {
+			record = await entity.sessions.create({ id: SESSION_DEFAULT });
+		}
+		if (!record) {
+			return fail("E_CONVERSATION_NOT_FOUND", "That conversation is not on Torch's stream.");
+		}
+		return agentEntriesPage({ entity, record, sessionId: sid, before, limit, topic });
 	}
 
 	/** The conversation sessions of record (actor-gated) — the SAME sessionProjection family the member panel renders (never a second shape). */
@@ -621,6 +687,87 @@ export class TorchService {
 		const entity = this.#runtime.agentFor(TORCH_MEMBER_ID);
 		const rows = await entity.sessions.list();
 		return { conversations: rows.map((row) => sessionProjection(row)) };
+	}
+
+	/**
+	 * Start a fresh conversation on Torch's stream (PORCH-319) — the ONE
+	 * conversation create family keyed to Torch's id (the same machinery
+	 * the member pane's Start affordance rides, never a second write path).
+	 */
+	async startConversation({ actorDid, label = null }) {
+		await this.requireChatAccess(actorDid);
+		const conversations = this.#conversationsOf();
+		if (!conversations) {
+			return fail("E_STORE_NOT_CONFIGURED", "Agent conversation storage is not wired on this hub yet — nothing was created.");
+		}
+		return conversations.createConversation(TORCH_MEMBER_ID, {
+			label: typeof label === "string" && label.trim().length > 0 ? label : null,
+			agent: (await this.entity()) ?? { name: TORCH_DISPLAY_NAME },
+		});
+	}
+
+	/**
+	 * Rename a conversation on Torch's stream (PORCH-319) — the ONE label
+	 * write family keyed to Torch's id.
+	 */
+	async renameConversation({ actorDid, session, label }) {
+		await this.requireChatAccess(actorDid);
+		const conversations = this.#conversationsOf();
+		if (!conversations) {
+			return fail("E_STORE_NOT_CONFIGURED", "Agent conversation storage is not wired on this hub yet — nothing was renamed.");
+		}
+		return conversations.renameConversation(TORCH_MEMBER_ID, session, label, {
+			agent: (await this.entity()) ?? { name: TORCH_DISPLAY_NAME },
+		});
+	}
+
+	/**
+	 * The conversation delete of record (PORCH-319): the owner-class
+	 * confirm-then-delete riding the member conversation machinery's ONE
+	 * delete family, keyed to Torch's own stream. The confirm law lives in
+	 * the family (an unconfirmed delete refuses before anything moves);
+	 * the service re-verifies chat access, names a live turn's refusal
+	 * plainly (Torch's own active-turn map is the one truth), and the
+	 * audited removal lands exactly the member family's rows.
+	 */
+	async deleteConversation({ actorDid, session, confirm = false }) {
+		await this.requireChatAccess(actorDid);
+		if (typeof session !== "string" || session.trim().length === 0) {
+			return fail("E_CONVERSATION_NOT_FOUND", "That conversation is not on Torch's stream.");
+		}
+		const sid = session.trim();
+		for (const turnKey of this.#active.keys()) {
+			if (turnKey.endsWith(`:${sid}`)) {
+				return fail(
+					"E_CONVERSATION_TURN_IN_FLIGHT",
+					"Torch is mid-turn in that conversation — try again once it finishes.",
+				);
+			}
+		}
+		const conversations = this.#conversationsOf();
+		if (!conversations) {
+			return fail("E_STORE_NOT_CONFIGURED", "Agent conversation storage is not wired on this hub yet — nothing was deleted.");
+		}
+		const result = await conversations.deleteConversation(TORCH_MEMBER_ID, sid, {
+			confirm: confirm === true,
+			// PORCH-319: Torch's hub entity has no memberAgents row — the
+			// standing surface passes the entity of record the delete family
+			// stores over; the delete family itself re-verifies the live
+			// record before anything moves.
+			agent: (await this.entity()) ?? { name: TORCH_DISPLAY_NAME },
+		});
+		// The torch surface's own attribution of record: the ACTOR's audited
+		// row beside the family's own (the family keys the conversation's
+		// owner; the acting owner or delegate is the actor on this surface).
+		if (result?.deleted === true) {
+			await this.audit.record({
+				type: "torch-conversation-deleted",
+				actorIdentityRef: actorDid,
+				detail: { conversationId: sid, agent: TORCH_ATTRIBUTION },
+				outcome: "recorded",
+			});
+		}
+		return result;
 	}
 
 	/**

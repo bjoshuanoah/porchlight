@@ -66,6 +66,10 @@ import { SOCIAL_DRAFT_TOOL, draftHandoff } from "./agent-social.js";
 // the ruled panel tabs (the left panel's chrome) ride the surface's own
 // module; the entry validates tab keys against their vocabulary.
 import { AgentChatSurface, PANEL_TABS } from "./agent-chat-surface.jsx";
+// PORCH-319: the conversation delete confirm dialog of record — the shared
+// component every chat surface renders (the member pane's own composition
+// rides it; Torch's standing interface renders the SAME dialog).
+import { ConversationDeleteDialog } from "./agent-delete-dialog.jsx";
 import { trackedAgentHref } from "./agent-deeplink.js";
 import { OwnerAgentRoster } from "./agent-roster.jsx";
 // PORCH-258: the migration view — the roster row's clickable migration
@@ -2920,26 +2924,11 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
         the sole path to the hub's audited DELETE ({ confirm: true }). The
         hub's refusal (the in-flight family copy among them) renders
         verbatim in the error slot. */}
-    <Dialog data-testid="conversation-delete-dialog" open={Boolean(deleteIntent)} onClose={closeDeleteIntent}>
-      <DialogTitle>Delete “{deleteIntent?.label ?? "this conversation"}”?</DialogTitle>
-      <DialogContent>
-        <Typography variant="body2" color="text.secondary">
-          This removes the conversation and its messages — for you and your agent.
-        </Typography>
-        <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-          This cannot be undone — the conversation does not come back.
-        </Typography>
-        {deleteIntent?.error && (
-          <Typography data-testid="conversation-delete-error" variant="caption" color="error" sx={{ display: "block", mt: 1 }}>
-            {deleteIntent.error}
-          </Typography>
-        )}
-      </DialogContent>
-      <DialogActions>
-        <Button size="small" onClick={closeDeleteIntent} sx={{ textTransform: "none" }}>Cancel</Button>
-        <Button size="small" color="error" data-testid="conversation-delete-confirm" onClick={submitConversationDelete} disabled={deleteIntent?.busy} sx={{ textTransform: "none" }}>Delete</Button>
-      </DialogActions>
-    </Dialog>
+    <ConversationDeleteDialog
+      intent={deleteIntent}
+      onClose={closeDeleteIntent}
+      onConfirm={submitConversationDelete}
+    />
     </>
   ) : (
     <Paper elevation={0} sx={surface}>

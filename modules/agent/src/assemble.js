@@ -803,6 +803,12 @@ export function assembleAgentModule(store, options = {}) {
       // through the module's ONE resolution seam + provenance of record.
       resolution,
       provenance,
+      // PORCH-319: the standing chat's history page and the audited
+      // conversation delete ride the ONE member conversation machinery
+      // (lazy-wired — the conversation service assembles below this block;
+      // the getter resolves it per ride, never a second page or delete
+      // family).
+      conversations: () => conversationService,
       now,
     });
     torch = {

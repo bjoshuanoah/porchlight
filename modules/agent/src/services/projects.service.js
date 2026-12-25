@@ -400,12 +400,15 @@ export class MemberProjectsService {
    * projects mutation is audited).
    * @returns {Promise<{ projects: number }>}
    */
-  async retireConversation({ memberId, conversationId }) {
+  async retireConversation({ memberId, conversationId, agent = null }) {
     if (typeof conversationId !== "string" || !conversationId.trim()) {
       throw new TypeError("MemberProjectsService.retireConversation: the deleted conversation must be named");
     }
-    const agent = await this.#agentOf(memberId);
-    const rows = (await this.projects.find({ memberId, agentId: agent._id }) ?? []);
+    // PORCH-319: a standing caller may pass the agent row of record directly
+    // (Torch's hub entity rides a different identity family); the member
+    // path resolves its own.
+    const agentRow = agent ?? (await this.#agentOf(memberId));
+    const rows = (await this.projects.find({ memberId, agentId: agentRow._id }) ?? []);
     const retired = [];
     for (const row of rows) {
       const ids = Array.isArray(row.conversationIds) ? row.conversationIds : [];
@@ -422,8 +425,8 @@ export class MemberProjectsService {
       // The audited attribution of record: the owning member's resolved
       // display name beside the ids (PORCH-238) — names, never DIDs.
       detail: {
-        agentId: agent._id,
-        ...(await this.#attribution(memberId, agent)),
+        agentId: agentRow._id,
+        ...(await this.#attribution(memberId, agentRow)),
         conversationId,
         projects: retired,
       },
