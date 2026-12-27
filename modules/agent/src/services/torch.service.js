@@ -585,6 +585,15 @@ export class TorchService {
 		}
 		const entity = this.#runtime.agentFor(TORCH_MEMBER_ID);
 		const sid = await this.#resolveSession(session);
+		// PORCH-320: the session row of record exists from the turn — the
+		// member send's #ensureDefault carry. A first exchange never leaves
+		// its conversation rowless on the panel: the conversations list
+		// composes every landed row, the landed pane binds, and the post-turn
+		// projection carries a real row. Non-default sessions are verified
+		// above, so this is a no-op for them.
+		if (!(await entity.sessions.get(sid))) {
+			await entity.sessions.create({ id: sid });
+		}
 		const before = (await entity.memory.bySession(sid)).length;
 		// PORCH-319: the turn fans the SAME closed wire vocabulary every
 		// member conversation composes (conversation.token/entry/tool and

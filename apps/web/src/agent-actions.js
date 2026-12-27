@@ -22,7 +22,12 @@ function torchEntriesQuery(conversationId, before = null, topic = null) {
     before ? `before=${enc(before)}` : "",
     topic ? `topic=${enc(topic)}` : "",
   ].filter(Boolean).join("&");
-  return `agent/me/torch/conversations/${enc(conversationId)}${query ? `?${query}` : ""}`;
+  // PORCH-319: the torch entries page read's query — the member entries
+  // route's own before/topic params (the deep-link topic pointer rides the
+  // same seam), a bare history read when neither carries. PORCH-320: the
+  // path carries the SAME /entries segment the member read rides (the
+  // missing segment 404'd every landed read).
+  return `agent/me/torch/conversations/${enc(conversationId)}/entries${query ? `?${query}` : ""}`;
 }
 
 function identityConnection(active) {

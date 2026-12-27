@@ -29,6 +29,20 @@ import { openTorchStream } from "./torch-stream.js";
 export const TORCH_ENTITY_KEY = "torch:hub";
 
 /**
+ * PORCH-320: the pane's land law — when nothing is selected yet, the pane
+ * lands on the most recent conversation (the member surface's own entry
+ * law, `setSelectedId(current ?? rows[0]?.id ?? null)`); a landed
+ * selection holds. @param {Array<object>|null} rows @param {string|null} current
+ * @returns {string|null} the conversation id of record to land, or null
+ *   when the store is empty too (the session-less pane renders its live
+ *   model instead).
+ */
+export function landedConversationId(rows, current = null) {
+  if (typeof current === "string" && current) return current;
+  return (Array.isArray(rows) ? rows : []).find((row) => typeof row?.id === "string" && row.id)?.id ?? null;
+}
+
+/**
  * The torch conversation wiring of record: the selected conversation's
  * model, the conversation list, the stream fact, and the send/stop seams —
  * fed to the member chat components verbatim.
@@ -135,20 +149,6 @@ export function useTorchConversation({ actions, url, getAuth, onRefusal = null, 
     // (re)handshake (the transport's own law), so only the url keys the seam.
   }, [url]);
 
-  // The conversation list of record: one read; a refusal renders the hub's
-  // own plain language verbatim in the panel's slots.
-  useEffect(() => {
-    if (typeof actions?.loadTorchConversations !== "function") return;
-    void (async () => {
-      try {
-        const read = await actions.loadTorchConversations();
-        setConversations(conversationsFromList(read));
-      } catch (cause) {
-        setConversationsError(cause?.message || "The hub refused that read.");
-      }
-    })();
-  }, [actions?.loadTorchConversations]);
-
   /** Open (or re-open) one conversation: the entries page of record loads
    *  fresh from the one store (a device switch starts fresh; the store's
    *  truth re-reads on open). */
@@ -168,6 +168,30 @@ export function useTorchConversation({ actions, url, getAuth, onRefusal = null, 
       setPaneError(cause?.message || "The hub refused that read.");
     }
   }, [actions?.loadTorchEntries, updateModel]);
+
+  // The conversation list of record: one read; a refusal renders the hub's
+  // own plain language verbatim in the panel's slots. PORCH-320: the landed
+  // pane follows the member surface's own entry law — the list read lands
+  // the pane on the most recent conversation when nothing is selected yet
+  // (the landed view reads the store page here), so a turn that settled
+  // while the pane was closed renders at entry, and a landed pane binds its
+  // sends and its live stream to the conversation it renders.
+  useEffect(() => {
+    if (typeof actions?.loadTorchConversations !== "function") return;
+    void (async () => {
+      try {
+        const read = await actions.loadTorchConversations();
+        const rows = conversationsFromList(read);
+        setConversations(rows);
+        const land = landedConversationId(rows, selectedIdRef.current);
+        if (land && land !== selectedIdRef.current) {
+          await openConversation(land);
+        }
+      } catch (cause) {
+        setConversationsError(cause?.message || "The hub refused that read.");
+      }
+    })();
+  }, [actions?.loadTorchConversations, openConversation]);
 
   const send = useCallback(async (text) => {
     const message = typeof text === "string" ? text.trim() : "";
@@ -284,8 +308,13 @@ export function useTorchConversation({ actions, url, getAuth, onRefusal = null, 
   })();
 
   return {
-    // The conversation model of the selected session (null = still reading).
-    conversation: selectedId ? modelOf(selectedId) : null,
+    // PORCH-320: the session-less pane renders its LIVE model (the member
+    // pane's own no-selection law — the state renders whatever the fan-out
+    // applied, the member's echo beside it). The standing surface opens
+    // unlanded and a fresh agent has no conversation row yet: a first
+    // message's echo, thinking status, and streamed tokens render there
+    // live; null only reads while the store is empty too.
+    conversation: selectedId ? modelOf(selectedId) : modelOf(CONVERSATION_DEFAULT_ID) ?? null,
     conversations,
     conversationsError,
     conversationsList: conversations ?? [],

@@ -36,6 +36,7 @@ let surfaces;
       contents: `
 export { TorchConsoleScreen, TorchChatPane } from "./src/torch-console.jsx";
 export { AssistantSetupPanel, SetupDiagnosticsScreen } from "./src/setup-paths.jsx";
+export { landedConversationId, TORCH_ENTITY_KEY } from "./src/torch-chat.js";
 `,
       resolveDir: webRoot, loader: "jsx", sourcefile: "entry.jsx",
     },
@@ -230,4 +231,18 @@ test("source audit: both renderings ride the ONE shared control; the wire carrie
   assert.match(row, /actions\.assignProfile\(\{ agentType: "hub-admin" \}, selectedProfileId\)/, "the shared control's write is the one assignment write");
   const wire = readFileSync(join(webRoot, "src", "agent-actions.js"), "utf8");
   assert.equal((wire.match(/agent\/assignments", \{\s*method: "POST"/g) ?? []).length, 1, "exactly ONE assignments POST exists on the wire");
+});
+
+// PORCH-320: the standing pane's land law — the member surface's own entry
+// law over the torch model map. The unlanded pane lands on the most recent
+// row (the live turn's conversation), a landed selection holds, and an
+// empty store lands nowhere (the session-less live model renders: the
+// first message's echo, thinking status, and streamed tokens render live
+// and the "dead until reload" class retires).
+test("ac-1 land law: the pane lands on the most recent conversation when nothing is selected, a landed selection holds, an empty store lands nowhere", () => {
+  const land = surfaces.landedConversationId;
+  assert.deepEqual([land([{ id: "s2" }, { id: "s1" }], null), land([{ id: "s3", label: "Newer" }], null), land([], null)], ["s2", "s3", null],
+    "the unlanded pane lands on the most recent row; an empty store lands nowhere");
+  assert.equal(land([{ id: "s2" }], "s9"), "s9", "a landed selection holds");
+  assert.equal(land(null, null), null, "a refused read lands nowhere honestly");
 });
