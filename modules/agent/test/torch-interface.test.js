@@ -196,13 +196,19 @@ test("the jobs read rides the ONE assembled jobs engine keyed to Torch's id only
 test("the conversation list rides the member-experience session projection family — no second conversation shape", async () => {
   const { mod } = await hubWithFixture();
   await mod.torch.service.converse({ actorDid: OWNER, text: "How is the hub?" });
-  // A named conversation on the standing stream (the runtime's REAL session
-  // identity — the standing default carries no index row by design, the
-  // member chat's own session law).
-  const created = await mod.torch.service.runtime.agentFor(TORCH_MEMBER_ID).sessions.create({ label: "Setup notes" });
+  // PORCH-320: the standing send lands its session row (the member send's
+  // own #ensureDefault law carries verbatim) — the standing default
+  // composes on the conversations list, so a first exchange binds its pane
+  // and renders its row.
   const view = await mod.torch.service.conversations({ actorDid: OWNER });
-  assert.equal(view.conversations.length, 1, "the named conversation renders");
-  const row = view.conversations[0];
+  assert.equal(view.conversations.length, 1, "the standing default rides the list");
+  assert.equal(view.conversations[0].id, "default", "the standing send's session row landed");
+  // A named conversation on the standing stream (the runtime's REAL session
+  // identity — a minted id).
+  const created = await mod.torch.service.runtime.agentFor(TORCH_MEMBER_ID).sessions.create({ label: "Setup notes" });
+  const later = await mod.torch.service.conversations({ actorDid: OWNER });
+  assert.equal(later.conversations.length, 2, "both conversations render");
+  const row = later.conversations.find((candidate) => candidate.id === created.id);
   assert.equal(row.id, created.id, "the projection carries the runtime session id");
   assert.equal(row.label, "Setup notes");
   assert.ok("createdAt" in row && "updatedAt" in row, "the projection carries the family-facing timestamps");
@@ -240,6 +246,16 @@ test("the interface REST routes refuse an ungranted member and open for the owne
       const ownerCall = await call(path, tokenOf(OWNER));
       assert.equal(ownerCall.status, 200, `${path} opens for the owner`);
     }
+    // PORCH-320: the conversations route carries the projection VERBATIM —
+    // the flat { conversations } shape the panel's list parser composes.
+    // The double re-wrap that rendered the standing surface's row list
+    // empty (and with it the pane's landed view) is pinned out.
+    await mod.torch.service.converse({ actorDid: OWNER, text: "How is the hub?" });
+    const list = await call("/agent/me/torch/conversations", tokenOf(OWNER));
+    assert.equal(list.status, 200, JSON.stringify(list.body));
+    assert.ok(Array.isArray(list.body.conversations), `the projection rides flat: ${JSON.stringify(list.body)}`);
+    assert.equal(list.body.conversations[0]?.id, "default", "the standing default's row rides the route");
+    assert.ok(!Array.isArray(list.body.conversations?.conversations), "no nested re-wrap composes");
   } finally {
     listener.close();
   }

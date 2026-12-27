@@ -82,7 +82,15 @@ export class TorchController {
 	conversations = async (req, res) => {
 		return delegate(res, async () => {
 			const did = await this.#actorDid(req);
-			return { conversations: await this.torch.conversations({ actorDid: did }) };
+			// PORCH-320: the service result rides VERBATIM — it already
+			// carries { conversations } (the projection's own shape). The
+			// extra re-wrap here keyed this route nested
+			// ({ conversations: { conversations } }), so the client's
+			// list parser composed an empty row list — the standing
+			// surface's conversations panel never saw a row, and with
+			// nothing landed (PORCH-320's pane law) a live turn rendered
+			// nowhere.
+			return this.torch.conversations({ actorDid: did });
 		});
 	};
 
