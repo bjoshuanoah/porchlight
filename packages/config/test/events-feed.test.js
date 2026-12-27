@@ -220,7 +220,10 @@ describe("REST /api/events + the disabled feed + the config of record", () => {
 		const root = tmpRoot("porch-events-rest2-");
 		t.after(() => fsDefault.rmSync(root, { recursive: true, force: true }));
 		const client = fakeClient();
-		const service = createConfigService({ root, consoleDist: null, busUrl: "mqtt://fake-bus", eventsClient: client });
+		// The fixture clock rides (the fixture dates sit 30 days behind the
+		// real one — the retention sweep pruned the landed row the moment
+		// the real clock crossed the retention wall, Dec 27, 2026).
+		const service = createConfigService({ root, consoleDist: null, busUrl: "mqtt://fake-bus", eventsClient: client, now: () => NOW });
 		const serviceHandle = await service.start(0);
 		const { port } = serviceHandle;
 		t.after(async () => {
