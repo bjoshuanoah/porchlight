@@ -34,9 +34,9 @@ let surfaces;
   await esbuild.build({
     stdin: {
       contents: `
-export { TorchConsoleScreen, TorchChatPane } from "./src/torch-console.jsx";
+export { TorchConsoleScreen, TorchChatPane, loadInto } from "./src/torch-console.jsx";
 export { AssistantSetupPanel, SetupDiagnosticsScreen } from "./src/setup-paths.jsx";
-export { landedConversationId, TORCH_ENTITY_KEY } from "./src/torch-chat.js";
+export { landedConversationId, TORCH_ENTITY_KEY, useTorchConversation } from "./src/torch-chat.js";
 `,
       resolveDir: webRoot, loader: "jsx", sourcefile: "entry.jsx",
     },
@@ -245,4 +245,86 @@ test("ac-1 land law: the pane lands on the most recent conversation when nothing
     "the unlanded pane lands on the most recent row; an empty store lands nowhere");
   assert.equal(land([{ id: "s2" }], "s9"), "s9", "a landed selection holds");
   assert.equal(land(null, null), null, "a refused read lands nowhere honestly");
+});
+
+// ---------------------------------------------------------------------------
+// PORCH-321 — the projects tab resolves past the loader and the +
+// conversation CTA of record rides the ONE create write
+// ---------------------------------------------------------------------------
+
+// ac-3's probe settled the mechanism: the GET /agent/me/torch/projects read
+// returns 200 { projects: [] } on the live shape (Torch's rows are honest
+// zeros — the machinery-filed family is empty, never pending), and the
+// pre-fix loading formula (rows.length === 0 && !error) conflated that
+// settled zero with an in-flight read — the indefinite loader. The settled
+// state carries `loaded` explicitly; a refusal settles the same way with
+// its error copy.
+test("ac-1 loader law: the panel read settles past an honest empty and past a refusal alike — the indefinite-loader state is retired", async () => {
+  const settled = [];
+  await surfaces.loadInto((s) => settled.push(s), async () => ({ projects: [] }), (r) => r?.projects);
+  assert.deepEqual(settled[0], { rows: [], error: "", loaded: true },
+    "a 200 honest zero is a settled read, never still-loading");
+
+  const refused = [];
+  await surfaces.loadInto((s) => refused.push(s), async () => { throw new Error("The hub refused that read."); }, (r) => r?.projects);
+  assert.deepEqual(refused[0], { rows: [], error: "The hub refused that read.", loaded: true },
+    "a refused read settles with its earned copy, never a loader");
+});
+
+// The surface render past settle: the projects tab (the default panel)
+// renders its real content — the honest empty copy on a zero store, the
+// machinery-filed section on a filed one — and the loading row never holds.
+test("ac-1: the settled projects tab renders real content — a genuine zero renders the honest copy, a filed row renders its section; no loader holds", () => {
+  const settled = { ...initial, projects: { rows: [], error: "", loaded: true }, jobs: { rows: [], error: "", loaded: true } };
+  const html = render(surfaces.TorchConsoleScreen, { data: {}, actions, navigate: () => {}, initial: settled });
+  assert.match(html, /projects-empty/, "the genuine zero renders its honest copy");
+  assert.doesNotMatch(html, /projects-loading/, "no indefinite loader holds on a settled empty");
+
+  const filed = { ...initial, projects: { rows: [{ id: "proj_torch", name: "Setup notes", conversationIds: [], conversations: [] }], error: "", loaded: true } };
+  const filedHtml = render(surfaces.TorchConsoleScreen, { data: {}, actions, navigate: () => {}, initial: filed });
+  assert.match(filedHtml, /projects-project-row/, "a machinery-filed project renders its section");
+  assert.match(filedHtml, /Setup notes/, "the filed row renders with its name");
+  assert.doesNotMatch(filedHtml, /projects-loading/);
+});
+
+// ac-2: the + conversation CTA of record (top of General, per-project
+// sections) renders from the surface's projects wiring since it now passes
+// onStartConversation — the wiring renders only for a function, so the CTA
+// on the panel proves the affordance of record is carried from torch:hub.
+// (The section-body render is one wiring for both placements: the
+// per-project CTA renders when its section opens — the shipped
+// minimize-by-default law keeps it absent from this entry render.)
+test("ac-2: the + conversation affordance of record renders on the torch projects panel", () => {
+  const seated = { ...initial, projects: { rows: [{ id: "proj_torch", name: "Setup notes", conversationIds: [], conversations: [] }], error: "", loaded: true } };
+  const html = render(surfaces.TorchConsoleScreen, { data: {}, actions, navigate: () => {}, initial: seated });
+  assert.match(html, /projects-unfiled-add-cta/, "the General + conversation CTA renders at the top of General");
+  assert.match(html, /projects-project-toggle/, "the machinery-filed project section renders beside it");
+});
+
+// ac-2: the CTA's write path — the torch hook's create rides the ONE
+// conversation create write (actions.startTorchConversation, the POST
+// /agent/me/torch/conversations family), never a parallel path. The probe
+// component composes the real hook and fires the exact wiring the + CTA
+// calls; the fake actions record the ride.
+test("ac-2: the CTA wiring rides the ONE create write and opens the landed conversation", async () => {
+  const calls = { create: [], entries: [] };
+  const fakeActions = {
+    startTorchConversation: async (label) => {
+      calls.create.push(label);
+      return { agent: { name: "Torch" }, conversation: { id: "s-new", label: null, createdAt: "2026-12-27T00:00:00.000Z", updatedAt: "2026-12-27T00:00:00.000Z" } };
+    },
+    loadTorchEntries: async (sid) => { calls.entries.push(sid); return { session: { id: sid, label: null }, entries: [], hasMore: false, topics: [] }; },
+  };
+  let torch = null;
+  function Probe() {
+    torch = surfaces.useTorchConversation({ actions: fakeActions, url: "https://hub.family", getAuth: () => ({}) });
+    return null;
+  }
+  renderToString(React.createElement(Probe));
+  assert.ok(torch, "the real torch hook composes");
+  const row = await torch.startConversation(null);
+  assert.deepEqual(calls.create, [null], "the create write fired once with no label");
+  assert.equal(row?.id, "s-new", "the landed row rides back");
+  assert.deepEqual(calls.entries, ["s-new"], "the fresh conversation opens into its context per the entry law");
+  assert.equal(torch.paneError, "", "a landed creation is silent of errors");
 });

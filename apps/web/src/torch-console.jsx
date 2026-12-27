@@ -46,12 +46,20 @@ function refusalSeverity(code) {
   return providerRefused(code) ? "warning" : "error";
 }
 
-async function loadInto(setState, loader, pick) {
+// PORCH-321: the panel read of record. The settled state carries `loaded`
+// EXPLICITLY — an honest empty (`rows: []`, 200 from the hub) is a settled
+// read, never still-loading: the pre-fix loading formula (`rows.length === 0
+// && !error`) conflated the hub's honest zeros with an in-flight read and
+// held the projects tab (and the jobs tab, same formula) on its indefinite
+// loader forever — Torch's reads return zeros that are real states, not
+// pending fetches. A refusal settles the same way with its error copy (
+// the never-silent law). Exported for the regression test.
+export async function loadInto(setState, loader, pick) {
   try {
     const result = await loader();
-    setState({ rows: pick(result) ?? [], error: "" });
+    setState({ rows: pick(result) ?? [], error: "", loaded: true });
   } catch (cause) {
-    setState({ rows: [], error: cause?.message || "The hub refused that read." });
+    setState({ rows: [], error: cause?.message || "The hub refused that read.", loaded: true });
   }
 }
 
@@ -140,9 +148,11 @@ export function TorchConsoleScreen({ data, actions, navigate = null, initial = n
   // PORCH-222's reshape carries: projects is the default active panel on
   // entry (the promoted main tab — the member surface's own law).
   const [panel, setPanel] = useState("projects");
-  const [projects, setProjects] = useState({ rows: [], error: "" });
-  const [workspace, setWorkspace] = useState({ entries: null, error: "" });
-  const [jobs, setJobs] = useState({ rows: [], error: "" });
+  // PORCH-321: the panel states seed from `initial` (test entry renders a
+  // settled read directly) and carry the explicit `loaded` fact.
+  const [projects, setProjects] = useState(() => initial?.projects ?? { rows: [], error: "", loaded: false });
+  const [workspace, setWorkspace] = useState(() => initial?.workspace ?? { entries: null, error: "", loaded: false });
+  const [jobs, setJobs] = useState(() => initial?.jobs ?? { rows: [], error: "", loaded: false });
   const [deleteIntent, setDeleteIntent] = useState(null);
 
   const origin = actions?.setupOrigin?.() ?? (typeof window !== "undefined" ? window.location.origin : null);
@@ -168,9 +178,9 @@ export function TorchConsoleScreen({ data, actions, navigate = null, initial = n
     if (panel === "workspace") void (async () => {
       try {
         const tree = await actions?.loadTorchWorkspaceTree?.();
-        setWorkspace({ entries: tree?.entries ?? tree ?? null, error: "" });
+        setWorkspace({ entries: tree?.entries ?? tree ?? null, error: "", loaded: true });
       } catch (cause) {
-        setWorkspace({ entries: null, error: cause?.message || "The hub refused that read." });
+        setWorkspace({ entries: null, error: cause?.message || "The hub refused that read.", loaded: true });
       }
     })();
     if (panel === "jobs") void loadInto(setJobs, actions?.loadTorchJobs, (r) => r?.jobs);
@@ -248,24 +258,33 @@ export function TorchConsoleScreen({ data, actions, navigate = null, initial = n
         respondingIds={torch.respondingIds}
         workspace={{
           entries: workspace.entries,
-          loading: workspace.entries === null && !workspace.error,
+          loading: !workspace.loaded,
           error: workspace.error,
           onReload: () => { setPanel("workspace"); },
           persistScope: "torch",
         }}
         jobs={{
           rows: jobs.rows,
-          loading: jobs.rows.length === 0 && !jobs.error,
+          loading: !jobs.loaded,
           error: jobs.error,
           onReload: () => { setPanel("jobs"); },
         }}
         projects={{
           rows: projects.rows,
           conversations: torch.conversationsList,
-          loading: projects.rows.length === 0 && !projects.error,
+          loading: !projects.loaded,
           error: projects.error,
           onOpenConversation: (conversationId) => { setPanel("conversations"); void torch.selectConversation(conversationId); },
           onReload: () => { setPanel("projects"); },
+          // PORCH-321: the new-conversation affordance of record — the +
+          // CTA at the top of General (and per-project sections) rides the
+          // ONE torch create family (nothing was wired before, so the
+          // affordance never rendered and creation had no path). Torch's
+          // project rows render machinery-filed memberships only (the
+          // surface holds no filing write and invents none), so a fresh
+          // conversation auto-files under General — the standing default
+          // membership; the row renders in the panel's General group.
+          onStartConversation: (projectId) => void torch.startConversation(),
           activeId: selectedSid,
         }}
         panel={panel}
