@@ -23,6 +23,8 @@
 // of record, which is always family language by construction; anything
 // else never renders (the controller and the loopback transport filter).
 
+import { LAMP_MARK_DATA_URI } from "./connected-callback-mark.js";
+
 /** Minimal HTML escaping — every text slot escapes before it renders. */
 function escapeHtml(text) {
   return String(text)
@@ -129,21 +131,7 @@ export function connectedProviderCallbackPage({ connected, label = null, detail 
 </head>
 <body>
 <div class="mark" aria-hidden="true">
-  <svg width="76" height="76" viewBox="0 0 76 76" xmlns="http://www.w3.org/2000/svg">
-    <defs>
-      <radialGradient id="porch-lamp-glow" cx="50%" cy="50%" r="50%">
-        <stop offset="0%" stop-color="#FFBE57" stop-opacity=".5" />
-        <stop offset="55%" stop-color="#FFBE57" stop-opacity=".16" />
-        <stop offset="100%" stop-color="#FFBE57" stop-opacity="0" />
-      </radialGradient>
-    </defs>
-    <rect x="8" y="8" width="60" height="60" rx="16" fill="url(#porch-lamp-glow)" />
-    <rect x="28" y="26" width="20" height="28" rx="6" fill="none" stroke="#FCFAE8" stroke-width="2" opacity=".88" />
-    <rect x="31" y="16" width="14" height="7" rx="2.5" fill="none" stroke="#FCFAE8" stroke-width="2" opacity=".88" />
-    <circle cx="38" cy="40" r="4.2" fill="#FFBE57" />
-    <circle cx="38" cy="40" r="7.5" fill="#FFBE57" opacity=".26" />
-    <path d="M38 54v8M32.5 56v6M43.5 56v6" stroke="#FCFAE8" stroke-width="2" stroke-linecap="round" opacity=".55" />
-  </svg>
+  <img src="${LAMP_MARK_DATA_URI}" alt="" width="76" height="72" style="display:block" />
 </div>
 <div class="wordmark" aria-hidden="true">porchlight</div>
 <main class="panel">
