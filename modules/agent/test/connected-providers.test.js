@@ -463,15 +463,24 @@ test("ac-2: the transport speaks the published Codex Responses wire — request 
   const responseCall = wire.calls.find((c) => c.url.startsWith("https://chatgpt.com/backend-api/codex") && !c.url.includes("/models"));
   assert.ok(responseCall, "the call rode the Codex backend address of record");
   assert.equal(responseCall.init.headers.authorization, "Bearer openai-access-SECRET");
+  // The live route's non-negotiables (HTTP 400 {"detail":"Store must be set to false"} / {"detail":"Stream must be set to true"} otherwise, 2026-12-31).
+  assert.equal(responseCall.init.headers.accept, "text/event-stream");
   const sentBody = JSON.parse(responseCall.init.body);
   assert.equal(sentBody.instructions, "You are the hub");
   assert.equal(sentBody.model, "gpt-5-codex");
   assert.equal(sentBody.stream, true);
+  assert.equal(sentBody.store, false);
   assert.deepEqual(sentBody.input[0], { type: "message", role: "user", content: [{ type: "input_text", text: "what changed?" }] });
   assert.deepEqual(sentBody.tools, [{ type: "function", name: "read_workspace", description: "Read a workspace file", parameters: { type: "object", properties: { path: { type: "string" } } } }]);
   assert.ok(!JSON.stringify(sentBody).includes("SECRET"));
   // The tool-round re-entry: the synthesized function_call/function_call_output pair rides the same input shape.
-  wire.queue.push({ body: { model: "gpt-5-codex", output: [{ type: "message", content: [{ type: "output_text", text: "done" }] }] } });
+  // The live route never serves a settled JSON body — every re-entry answers as the same SSE.
+  wire.queue.push({
+    sse: [
+      "data: " + JSON.stringify({ type: "response.output_text.delta", delta: "done" }) + "\n\n",
+      "data: " + JSON.stringify({ type: "response.completed", response: { model: "gpt-5-codex" } }) + "\n\n",
+    ],
+  });
   const settled = await provider.complete({
     endpointRef: endpointRow._id,
     modelId: "gpt-5-codex",
@@ -484,6 +493,9 @@ test("ac-2: the transport speaks the published Codex Responses wire — request 
   const reentry = JSON.parse(wire.calls.at(-1).init.body);
   const functionCall = reentry.input.find((item) => item.type === "function_call");
   const functionOutput = reentry.input.find((item) => item.type === "function_call_output");
+  // The re-entry rides the same non-negotiables: store:false + stream:true, always.
+  assert.equal(reentry.stream, true);
+  assert.equal(reentry.store, false);
   assert.equal(functionCall.name, "read_workspace");
   assert.equal(functionOutput.call_id, functionCall.call_id);
   assert.equal(functionOutput.output, "the notes");

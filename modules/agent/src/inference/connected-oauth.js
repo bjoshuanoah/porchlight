@@ -12,6 +12,14 @@
  *    against github.com/openai/codex codex-rs/backend-client/src/client.rs
  *    and developers.openai.com, 2026-12-23 — NOT a versioned public API
  *    contract, hence the backend-contract flag on every openai row).
+ *    PORCH-326 re-verify 2026-12-31 against the live route (the E_PROVIDER_DEGRADED
+ *    HTTP 400 of record on the connected turn): the route refuses a request body
+ *    without explicit {"store": false} and {"stream": true} — HTTP 400
+ *    {"detail":"Store must be set to false"}, then (once store:false rides)
+ *    {"detail":"Stream must be set to true"} — so EVERY call streams and
+ *    stores nothing, and a turn without token streaming settles the same SSE
+ *    pass (aggregate text via responsesStream; the never-streamed JSON read
+ *    of the settled body is gone).
  *  - "anthropic": POST {serviceAddress}/v1/messages with Bearer +
  *    anthropic-version (verified against platform.claude.com Messages API
  *    docs, 2026-12-23; the OAuth access token's inference use is a flag on
@@ -189,16 +197,22 @@ export function createConnectedOauthProvider({ connectedService, endpoints, fetc
       ...(instructions ? { instructions } : {}),
       input,
       model: call?.modelId,
-      stream: typeof call?.onToken === "function",
+      // Live-verified against the ChatGPT Codex Responses route, 2026-12-31:
+      // the route refuses a body without them — {"detail":"Store must be set
+      // to false"}, then {"detail":"Stream must be set to true"} — so every
+      // call stores nothing and streams; the settled shape rides the same
+      // SSE pass whatever the turn's token streaming asked for.
+      store: false,
+      stream: true,
     };
     const tools = responsesTools(call?.tools);
     if (tools.length > 0) body.tools = tools;
     return body;
   };
 
-  /** The Codex Responses SSE exchange: response.output_text.delta → onToken; function-call items accumulate into the settled toolCalls of record. */
+  /** The Codex Responses SSE exchange: response.output_text.delta → onToken (when the turn streams tokens); function-call items accumulate into the settled toolCalls of record. */
   const responsesStream = async (response, call) => {
-    const onToken = call.onToken;
+    const onToken = typeof call?.onToken === "function" ? call.onToken : null;
     const decoder = new TextDecoder();
     let buffer = "";
     let full = "";
@@ -211,7 +225,7 @@ export function createConnectedOauthProvider({ connectedService, endpoints, fetc
     };
     const forward = (delta) => {
       full += delta;
-      onToken(delta);
+      if (onToken) onToken(delta);
     };
     let aborted = false;
     try {
@@ -281,43 +295,22 @@ export function createConnectedOauthProvider({ connectedService, endpoints, fetc
     return { text: full, modelId };
   };
 
-  /** The settled non-stream Codex Responses response of record (same shape the openai-spec provider settles). */
-  const responsesResponse = (doc, call) => {
-    let text = "";
-    const toolCalls = [];
-    for (const item of Array.isArray(doc?.output) ? doc.output : []) {
-      if (item?.type === "message") {
-        for (const part of Array.isArray(item.content) ? item.content : []) {
-          if (part?.type === "output_text" && typeof part.text === "string") text += part.text;
-        }
-      }
-      if (item?.type === "function_call") {
-        toolCalls.push({ name: typeof item.name === "string" ? item.name : "", raw: item.arguments });
-      }
-    }
-    const calls = toolCalls.filter((callRow) => callRow.name.length > 0);
-    return {
-      text,
-      modelId: typeof doc?.model === "string" && doc.model.length > 0 ? doc.model : call?.modelId ?? null,
-      ...(calls.length > 0 ? { toolCalls: calls.map((callRow) => ({ name: callRow.name, args: parseToolArguments(callRow.raw) })) } : {}),
-    };
-  };
-
   const completeOpenai = async (call, row, token) => {
-    const streaming = typeof call?.onToken === "function";
     const response = await postJson({
       // Verified route: the ChatGPT backend responses path the Codex client calls (mechanics of record carry the /responses suffix), 2026-12-23.
       url: pathOn(row.serviceAddress, "/responses"),
-      headers: { authorization: `Bearer ${token}` },
+      // Live-verified 2026-12-31: the route answers only the SSE stream
+      // (store:false + stream:true are not negotiable — see responsesBody),
+      // so the wire announces the stream the responsesStream settles.
+      headers: { authorization: `Bearer ${token}`, accept: "text/event-stream" },
       body: responsesBody(call),
       call,
     });
     if (!response.ok) throw new Error(`The OpenAI (Codex) model endpoint refused the request (HTTP ${String(response.status)}).`);
     if (response.aborted) return { text: "", modelId: call?.modelId ?? null, aborted: true };
-    if (!streaming) {
-      const doc = await response.json().catch(() => null);
-      return responsesResponse(doc, call);
-    }
+    // Every call settles the same SSE pass — a turn without token streaming
+    // aggregates the full text through the identical parser (the settled
+    // JSON body read of record is gone; the live route never serves one).
     return responsesStream(response, call);
   };
 
