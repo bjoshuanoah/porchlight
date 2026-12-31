@@ -247,6 +247,14 @@ export function DiscoveryCandidateList({ discovery, pick, pickModel, onPick }) {
               </Button>
             ))}
           </Stack>
+          {candidate.modelDiscovery?.state === "unreachable" && (
+            // PORCH-326: the connected provider's listing never came back —
+            // the named state renders on the candidate itself (never silent),
+            // and its stored model ids ride unchanged beside it.
+            <Alert severity="warning" sx={{ mt: 0.75 }}>
+              <Typography variant="body2">{candidate.modelDiscovery.reason ?? "The provider's model listing never came back — run discovery in the LLM endpoints section (the connected row's Run discovery affordance)."}</Typography>
+            </Alert>
+          )}
         </Paper>
       ))}
       {discovery.candidates.length === 0 && (
@@ -801,6 +809,13 @@ export function FallbackSetDialog({ open, profile, endpoints = [], busy, error, 
 function EndpointRow({ endpoint, busy, onEdit, onDelete }) {
   const copy = endpointStateCopy(endpoint);
   const native = endpoint.providerClass === "native-mlx";
+  // PORCH-326: the connected-provider listing state of record renders on the
+  // endpoint row in plain language — the discovered count and its timestamp,
+  // or the unreachable listing's verbatim reason (never silent, stored ids
+  // never drop). The retry affordance itself rides the connected row below
+  // (the only place the provider key actually lives).
+  const discovery = endpoint.providerClass === "connected-oauth" ? (endpoint.modelDiscovery ?? null) : null;
+  const modelCount = Array.isArray(endpoint.models) ? endpoint.models.length : 0;
   return (
     <Stack spacing={0.5} sx={{ py: 0.75, borderBottom: "1px solid", borderColor: "var(--porch-border)" }}>
       <Stack direction={{ xs: "column", sm: "row" }} spacing={{ xs: 0.5, sm: 1.5 }} alignItems={{ sm: "center" }}>
@@ -820,6 +835,23 @@ function EndpointRow({ endpoint, busy, onEdit, onDelete }) {
           <Button size="small" color="error" disabled={busy} onClick={() => onDelete(endpoint)}>Remove</Button>
         </Stack>
       </Stack>
+      {discovery?.state === "listed" && (
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
+          {modelCount} model{modelCount === 1 ? "" : "s"} discovered from the provider — the Edit dialog and the profile picker carry them{discovery.at ? ` · ${discovery.at}` : ""}
+        </Typography>
+      )}
+      {discovery?.state === "unreachable" && (
+        <Alert severity="warning">
+          <Typography variant="body2">
+            The provider's model listing didn't come back: {discovery.reason ?? "the listing was refused"}. Run discovery below (the connected row's Run discovery affordance); the stored model ids and the manual entry in this endpoint's Edit dialog are untouched.
+          </Typography>
+        </Alert>
+      )}
+      {endpoint.providerClass === "connected-oauth" && discovery === null && (
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
+          This provider's model list hasn't been pulled yet — run discovery from the connected row below, or type model ids by hand in the Edit dialog (the manual path).
+        </Typography>
+      )}
       {copy.reason && <Typography variant="body2" sx={{ color: "text.secondary" }}>{copy.reason}</Typography>}
     </Stack>
   );
@@ -835,7 +867,7 @@ function EndpointRow({ endpoint, busy, onEdit, onDelete }) {
  * by schema law). PORCH-311: the connect affordance exists ONLY for the
  * hub's own options of record (carried on the read) — a hidden provider's
  * row renders its state and removal, never a Connect button. */
-function ConnectedProviderRow({ row, busy, onConnect, onRemove, connectable = false }) {
+function ConnectedProviderRow({ row, busy, onConnect, onRemove, onRediscover = null, connectable = false }) {
   const flagged = row?.state === "flagged";
   const revoked = row?.state === "revoked";
   const connected = row?.state === "connected";
@@ -855,6 +887,16 @@ function ConnectedProviderRow({ row, busy, onConnect, onRemove, connectable = fa
             sx={{ py: 0, px: 1, minHeight: 28, "& .MuiAlert-message": { p: 0 } }}>
             <Typography variant="body2" sx={{ fontWeight: 600 }}>{stateLabel}</Typography>
           </Alert>
+          {connected && typeof onRediscover === "function" && (
+            // PORCH-326: the listing re-run of record — fresh connect OR
+            // reconnect refreshes the list, this affordance re-runs it, and
+            // a refused listing leaves the stored ids exactly as they were.
+            <Button size="small" variant="outlined" disabled={busy}
+              aria-label={`Run discovery for ${row?.provider}`}
+              onClick={() => onRediscover(row)}>
+              Run discovery
+            </Button>
+          )}
           {connectable && !connected && !flagged && (
             <Button size="small" variant="outlined" disabled={busy}
               aria-label={`Connect ${row?.provider}`}
@@ -901,6 +943,7 @@ export function EndpointsAdmin({
   connected = null, connectedError = "", connectError = "", removeError = "",
   connectOptions = null, connectConstraints = null,
   onConnect = null, onRemoveConnected = null, onRecheckConnected = null,
+  onRediscoverConnected = null,
 }) {
   const rows = Array.isArray(connected) ? connected : [];
   const options = Array.isArray(connectOptions) ? connectOptions : [];
@@ -986,7 +1029,8 @@ export function EndpointsAdmin({
       {rows.map((row) => (
         <ConnectedProviderRow key={row?._id ?? row?.provider} row={row} busy={busy} connectable={options.includes(row?.provider)}
           onConnect={(rowItem) => void connect(rowItem)}
-          onRemove={typeof onRemoveConnected === "function" ? onRemoveConnected : () => {}} />
+          onRemove={typeof onRemoveConnected === "function" ? onRemoveConnected : () => {}}
+          onRediscover={typeof onRediscoverConnected === "function" ? onRediscoverConnected : null} />
       ))}
     </Paper>
   );
@@ -4217,6 +4261,27 @@ export function Agent({ data = null, actions, scope = "all" }) {
     }
   };
 
+  // PORCH-326: the connected provider's model-discovery re-run — the retry
+  // affordance behind the endpoint row's named state. The row re-reads
+  // endpoint + connected state after the run, so exactly what the provider's
+  // listing answered renders (models, listed stamp, or the verbatim refusal
+  // in the section's error slot); the stored ids the run refused to replace
+  // stay visible.
+  const rediscoverConnectedRow = async (row) => {
+    setAdminBusy(true);
+    try {
+      if (typeof actions?.rediscoverProviderModels === "function") {
+        await actions.rediscoverProviderModels(row?.provider);
+      }
+    } catch (failure) {
+      // The hub's plain-language refusal renders verbatim in the endpoint
+      // section's error slot, beside the state row it names.
+      setEndpointsError(messageOf(failure));
+    }
+    await reloadEndpoints();
+    await reloadConnected();
+  };
+
   const removeConnectedRow = async (row) => {
     setAdminBusy(true);
     setRemoveConnectedError("");
@@ -4579,6 +4644,7 @@ export function Agent({ data = null, actions, scope = "all" }) {
             onConnect={connectProviderRow}
             onRemoveConnected={removeConnectedRow}
             onRecheckConnected={reloadConnected}
+            onRediscoverConnected={rediscoverConnectedRow}
           />
           <ProfilesAdmin
             profiles={adminProfiles ?? []}

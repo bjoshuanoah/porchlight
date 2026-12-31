@@ -220,7 +220,11 @@ test("ac-3: the openai (Codex) flow rides the published mechanics; the exchange 
   assert.equal(endpoints.length, 1);
   assert.equal(endpoints[0].providerClass, "connected-oauth");
   assert.equal(endpoints[0].serviceAddress, "https://chatgpt.com/backend-api/codex");
-  assert.deepEqual(endpoints[0].models, [], "an honest zero: no published entitlement list to copy");
+  // The fresh row carries no invented list: in this fixture the listing pass rides the wire
+  // unscripted (the honest 5xx stub), so the row carries the honest zero beside its named
+  // unreachable stamp (PORCH-326).
+  assert.deepEqual(endpoints[0].models, [], "an honest zero: nothing invented for the endpoint list");
+  assert.equal(endpoints[0].modelDiscovery?.state, "unreachable");
   // The tokens live ONLY as secret rows.
   const secrets = await hub.store.collection("inference_secrets").find({});
   assert.deepEqual(secrets.map((s) => s.credential).sort(), ["openai-access-SECRET", "openai-refresh-SECRET"]);
@@ -378,7 +382,9 @@ test("ac-3: refresh rotates the refresh token in place and lands the audit row w
   wire.queue.push({ body: { access_token: "nope" } });
   const again = await hub.mod.connectedProvidersService.accessTokenFor(endpointRow);
   assert.equal(again, "openai-access-2");
-  assert.equal(wire.calls.length, 2);
+  // PORCH-326: the exchange's listing call rode the wire unscripted here (answered the honest 5xx
+  // stub and stamped the named unreachable state — nothing else) before the refresh POST.
+  assert.equal(wire.calls.length, 3);
 });
 
 test("ac-5: an upstream revocation flips the row revoked, lands the audit row, and refuses plainly to the transport — never silent", async () => {
@@ -452,7 +458,9 @@ test("ac-2: the transport speaks the published Codex Responses wire — request 
   assert.equal(result.text, "Hello");
   assert.deepEqual(result.toolCalls, [{ name: "read_workspace", args: { path: "notes.md" } }]);
   assert.equal(result.modelId, "gpt-5-codex");
-  const responseCall = wire.calls.find((c) => c.url.startsWith("https://chatgpt.com/backend-api/codex"));
+  // PORCH-326: the connect completion now also rides the provider's listing
+  // call — the Responses call is picked specifically, never the listing.
+  const responseCall = wire.calls.find((c) => c.url.startsWith("https://chatgpt.com/backend-api/codex") && !c.url.includes("/models"));
   assert.ok(responseCall, "the call rode the Codex backend address of record");
   assert.equal(responseCall.init.headers.authorization, "Bearer openai-access-SECRET");
   const sentBody = JSON.parse(responseCall.init.body);

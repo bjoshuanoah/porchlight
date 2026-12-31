@@ -71,6 +71,10 @@ export function createAgentRouter({ governance, member, torch = null }) {
   // gate rides the services.
   router.get("/connected-providers", governance.connectedProviderList);
   router.post("/connected-providers/:provider/connect", governance.connectedProviderConnect);
+  // PORCH-326: the model-discovery re-run of record (the retry affordance) —
+  // the admin re-runs the connected provider's own listing and the endpoint's
+  // model list + discovery stamp update to exactly what it answered.
+  router.post("/connected-providers/:provider/rediscover", governance.connectedProviderRediscover);
   router.delete("/connected-providers/:provider", governance.connectedProviderRemove);
   // PORCH-311: the hosted-origin callback of record — where a flow minted
   // its redirect against the hub's own served origin, the provider's

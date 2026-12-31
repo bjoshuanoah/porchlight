@@ -436,6 +436,23 @@ export const agentModels = {
           at: { type: "string" },
         },
       },
+      /**
+       * PORCH-326: the connected-provider listing state of record
+       * (connected-oauth rows only) — the outcome of the provider's own
+       * model listing call: { state: "listed" | "unreachable", reason, at }.
+       * Absent/null on rows that have never run a listing. An unreachable
+       * listing keeps the last-known model list beside the named
+       * plain-language reason — existing stored ids never drop, never
+       * silent. Zero credential material on this stamp, ever.
+       */
+      modelDiscovery: {
+        type: ["object", "null"],
+        properties: {
+          state: { type: "string", enum: ["listed", "unreachable"] },
+          reason: { type: ["string", "null"] },
+          at: { type: "string" },
+        },
+      },
       disclosedAt: { type: "string" },
       disclosedBy: { type: ["string", "null"] },
     },

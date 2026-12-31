@@ -39,8 +39,33 @@
  * connections keep their guarded removal and never-silent degradation.
  */
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createRequire } from "node:module";
 import { fail, typed } from "./errors.js";
 import { requireAdmin } from "./profiles.service.js";
+
+/** The hub's own version of record for the listing call's client_version query — the hub identifies itself as itself, never as a codex-cli mimic. */
+const MODULE_VERSION = createRequire(import.meta.url)("../../package.json").version;
+
+/**
+ * The listing body parse of record per provider shape (PORCH-326):
+ *  - "codex": the Codex backend catalog, { models: [{ slug, … }] } — only the
+ *    catalog's own listable rows (visibility absent or "list") are picker
+ *    candidates; anything else the catalog marks is not offered.
+ *  - "openai": the standard { data: [{ id }] } shape.
+ * Unparsable or empty listings return [] — the caller renders the named
+ * degradation, never a guessed list.
+ */
+function listedModels(doc, shape) {
+  if (!doc || typeof doc !== "object") return [];
+  const rows = shape === "codex" ? (Array.isArray(doc.models) ? doc.models : []) : (Array.isArray(doc.data) ? doc.data : []);
+  return [...new Set(rows.map((row) => {
+    if (!row || typeof row !== "object") return null;
+    const id = shape === "codex" ? row.slug : row.id;
+    if (typeof id !== "string" || id.trim().length === 0) return null;
+    if (shape === "codex" && typeof row.visibility === "string" && row.visibility.length > 0 && row.visibility !== "list") return null;
+    return id.trim();
+  }).filter(Boolean))];
+}
 
 /**
  * The OAuth mechanics of record, each constant cited against the published
@@ -84,6 +109,10 @@ export const CONNECTED_PROVIDER_MECHANICS = {
     hostedRedirect: false,
     redirectConstraint:
       "OpenAI's published sign-in contract requires the callback to land on the hub machine (a 127.0.0.1 loopback address). Finish the OpenAI sign-in in a browser on the computer running the hub — a sign-in started from another device can't complete for this provider.",
+    /** PORCH-326 doc verification of record (Brian, Dec 31, 2026: "I KNOW that open AI lists available models"): the model catalog call the Codex client itself rides — GET {serviceAddress}/models with the Bearer access token; the body is the Codex catalog shape ({ models: [{ slug, … }] }), NOT the OpenAI-API /v1/models shape. Cited against github.com/openai/codex codex-rs/model-provider/src/models_endpoint.rs and codex-api/src/endpoint/models.rs, 2026-12-31. NOT a versioned public API contract — the same flagged posture the serviceAddress carries (the backend-contract flag). */
+    modelsListPath: "/models",
+    /** The Codex catalog row shape (slug-keyed); the picker-eligible entries are the catalog's own listable ones. Verified against codex-api/src/endpoint/models.rs (ModelsResponse), 2026-12-31. */
+    modelsListShape: "codex",
   },
   anthropic: {
     /** Verified against platform.claude.com "Sign in with Claude" flow docs (Beta), 2026-12-23. */
@@ -101,6 +130,9 @@ export const CONNECTED_PROVIDER_MECHANICS = {
     /** The Messages API base of record. Verified against platform.claude.com API docs, 2026-12-23. */
     serviceAddress: "https://api.anthropic.com",
     endpointName: "Anthropic (Claude)",
+    /** PORCH-326: the provider's own models listing the published API documents — GET /v1/models with the Bearer access token, rows { data: [{ id }] } (verified against platform.claude.com API docs, 2026-12-31). Mechanism of record for a later re-opening ruling; no flow starts while hidden. */
+    modelsListPath: "/v1/models",
+    modelsListShape: "openai",
     /** PORCH-311: the Anthropic connect option is HIDDEN (Brian, December
      * 2026: "let's hide those options for now") — no Anthropic flow starts
      * while hidden. This contract entry records the mechanism decision for a
@@ -133,7 +165,7 @@ export const CONNECTED_PROVIDER_FLAGS = {
     { term: "scope-set", detail: "The hub requests the login scopes only; the Codex client also requests api.connectors.read/api.connectors.invoke (verified against github.com/openai/codex codex-rs/login/src, 2026-12-23)." },
     { term: "backend-contract", detail: "The ChatGPT-backend Responses route follows the Codex client's own calls, not a versioned public API contract — OpenAI names Codex app-server the supported path (verified against github.com/openai/codex and developers.openai.com, 2026-12-23)." },
     { term: "token-lifetime", detail: "No published access-token lifetime; the hub trusts each token response's expires_in (verified against github.com/openai/codex login flow, 2026-12-23)." },
-    { term: "model-entitlements", detail: "The model list a given entitlement serves is published nowhere (it varies by account/plan); the endpoint record starts with an empty model list and the define flow names nothing unverified (verified absent across OpenAI's published docs, 2026-12-23)." },
+    { term: "model-entitlements", detail: "The model catalog a given entitlement serves rides the provider's own listing call (the Codex backend model catalog — not a versioned public contract), not a published entitlement list; the hub pulls it automatically on connect and on an explicit re-run fills the endpoint's model list, and an unreachable listing renders the named state — nothing assumed (verified against github.com/openai/codex codex-rs/model-provider/src/models_endpoint.rs and codex-api/src/endpoint/models.rs, 2026-12-31)." },
   ],
   anthropic: [
     { term: "beta-contract", detail: "\"Sign in with Claude\" is a documented Beta service — endpoints, parameters, and behavior can change during the beta (verified against platform.claude.com, 2026-12-23)." },
@@ -516,8 +548,10 @@ export class ConnectedProvidersService {
         providerClass: "connected-oauth",
         serviceAddress: mech.serviceAddress ?? null,
         serviceIdentity: mech.endpointName,
-        // Honest zero: no published entitlement list (see the
-        // model-entitlements flag) — the define flow names nothing unverified.
+        // PORCH-326: the model list itself lands in the discovery pass that
+        // follows (the provider's own listing call over the ONE credential
+        // seam) — a listing that doesn't answer leaves the honest empty
+        // list beside the named "unreachable" stamp; nothing assumed here.
         models: [],
         modelCapabilities: {},
         source: "connected-oauth",
@@ -548,6 +582,20 @@ export class ConnectedProvidersService {
       await this.connections.updateOne({ _id: rowId }, { $set: row });
     } else {
       await this.connections.insertOne(row);
+    }
+    // PORCH-326: the connect completion discovers the provider's served
+    // models in the same pass — the exchange carries the token of record,
+    // so the discovery rides THE SAME credential handling (accessTokenFor)
+    // and nothing token-shaped ever touches the endpoint row. A listing
+    // that comes back fills the endpoint's model ids (stored ids unioned
+    // in — never dropped); a listing that doesn't stamps the named
+    // "unreachable" state and touches nothing else (the fresh row keeps
+    // its honest empty list; the plain-language reason renders on the
+    // endpoint — never silent).
+    const endpointRow = await this.endpoints.findOne({ _id: endpointId });
+    if (endpointRow) {
+      const outcome = await this.#discoverModels({ provider, endpoint: endpointRow });
+      await this.#applyListing({ actorDid: flow.actorDid ?? null, provider, endpoint: endpointRow, outcome });
     }
     await this.audit.record({
       type: "connected-provider-connect-completed",
@@ -666,6 +714,123 @@ export class ConnectedProvidersService {
     const row = await this.connections.findOne({ endpointRef: endpointRow._id });
     if (!row) return null;
     return { provider: row.provider, state: row.state, reason: row.reason ?? null, endpointId: row._id };
+  }
+
+  /**
+   * PORCH-326 (Brian, Dec 31, 2026: "it doesn't list the models. let's fix
+   * that… I KNOW that open AI lists available models"): the connected
+   * provider's model discovery of record. ONE read, the provider's OWN
+   * listing call (the mechanics' doc-cited modelsListPath/shape), riding the
+   * ONE credential seam (accessTokenFor — the token resolves through the
+   * hub's secrets handling, rides the Authorization header and nothing else,
+   * never stored or rendered on the endpoint record). Never throws: the
+   * outcome is a named state — "listed" with the provider's own model ids,
+   * or "unreachable" with the plain-language reason of record. A stored
+   * model list is never touched by a read that didn't come back.
+   */
+  async #discoverModels({ provider, endpoint }) {
+    const at = this.now();
+    const mech = this.mechanics?.[provider] ?? null;
+    if (!mech || typeof mech.modelsListPath !== "string" || mech.modelsListPath.length === 0) {
+      return { state: "unreachable", reason: `${connectedProviderLabel(provider)} publishes no model listing this hub runs — the endpoint keeps its stored model list`, at };
+    }
+    const address = typeof endpoint?.serviceAddress === "string" && endpoint.serviceAddress.length > 0 ? endpoint.serviceAddress.replace(/\/$/, "") : null;
+    if (!address) {
+      return { state: "unreachable", reason: `${connectedProviderLabel(provider)} has no service address of record to list models from — the endpoint keeps its stored model list`, at };
+    }
+    let token;
+    try {
+      // The ONE credential seam: the connection's expiry refresh and honest
+      // revocation flip all ride here exactly as inference itself does.
+      token = await this.accessTokenFor({ _id: endpoint._id ?? null });
+    } catch (error) {
+      return { state: "unreachable", reason: error?.message ?? `${connectedProviderLabel(provider)} model listing could not resolve its connection's credential`, at };
+    }
+    try {
+      const url = `${address}${mech.modelsListPath}?client_version=${encodeURIComponent(MODULE_VERSION)}`;
+      const response = await this.fetchImpl(url, { headers: { authorization: `Bearer ${token}` } });
+      if (!response.ok) {
+        // The provider's response body never rides the reason (never an echo of endpoint internals).
+        const reason = (response.status === 401 || response.status === 403)
+          ? `${connectedProviderLabel(provider)} refused the model listing call (HTTP ${String(response.status)}) — the connection's token was rejected; reconnect the provider to continue`
+          : `${connectedProviderLabel(provider)} did not answer the model listing call (HTTP ${String(response.status)}) — the endpoint keeps its stored model list`;
+        return { state: "unreachable", reason, at: this.now() };
+      }
+      const doc = await response.json().catch(() => null);
+      const models = listedModels(doc, mech.modelsListShape);
+      if (models.length === 0) {
+        const reason = `${connectedProviderLabel(provider)} answered the model listing call without any models this hub can serve — the endpoint keeps its stored model list`;
+        return { state: "unreachable", reason, at: this.now() };
+      }
+      return { state: "listed", models, at: this.now() };
+    } catch {
+      return { state: "unreachable", reason: `${connectedProviderLabel(provider)} model listing could not be reached — the endpoint keeps its stored model list; run discovery again`, at: this.now() };
+    }
+  }
+
+  /**
+   * PORCH-326: the listing outcome's write of record. A listed outcome fills
+   * the endpoint row's models — the provider's own ids first, every
+   * previously stored id kept (the union: manual ids never drop) — and
+   * stamps the row's modelDiscovery state. An unreachable outcome stamps the
+   * named degradation and TOUCHES NOTHING ELSE: the stored ids stay exactly
+   * as they were (never dropped silently), and the plain-language reason
+   * renders on the endpoint row (never silent). Both outcomes audit, and
+   * every stamp carries zero credential or token material.
+   */
+  async #applyListing({ actorDid, provider, endpoint, outcome }) {
+    if (!this.endpoints || typeof this.endpoints.updateOne !== "function") {
+      return { ...outcome, endpointId: endpoint?._id ?? null };
+    }
+    const stamp = { state: outcome.state, reason: outcome.reason ?? null, at: outcome.at };
+    if (outcome.state === "listed") {
+      const stored = Array.isArray(endpoint.models) ? endpoint.models.filter((m) => typeof m === "string" && m) : [];
+      const merged = [...new Set([...outcome.models, ...stored])];
+      await this.endpoints.updateOne({ _id: endpoint._id }, { $set: { models: merged, modelDiscovery: stamp } });
+      await this.audit.record({
+        type: "connected-provider-models-listed",
+        actorIdentityRef: actorDid ?? null,
+        detail: { provider, endpointId: endpoint._id, modelCount: merged.length, listedCount: outcome.models.length },
+      });
+      return { ...outcome, endpointId: endpoint._id, models: merged };
+    }
+    await this.endpoints.updateOne({ _id: endpoint._id }, { $set: { modelDiscovery: stamp } });
+    await this.audit.record({
+      type: "connected-provider-models-unreachable",
+      actorIdentityRef: actorDid ?? null,
+      outcome: "denied",
+      detail: { provider, endpointId: endpoint._id, reason: outcome.reason ?? null },
+    });
+    return { ...outcome, endpointId: endpoint._id };
+  }
+
+  /**
+   * PORCH-326: the explicit re-run of record (the retry affordance rides
+   * this): the admin re-runs the connected provider's model discovery and
+   * the endpoint's model list + discovery stamp update to exactly what the
+   * provider's own listing answered. Admin-gated, audited, plain-language
+   * refusals — a flagged or revoked connection refuses (the reconnect is the
+   * fix), existing stored ids never drop.
+   */
+  async rediscoverModels({ actorDid, isAdmin, provider } = {}) {
+    const denied = await requireAdmin({ actorDid, isAdmin, audit: this.audit, action: "connected-provider-models" });
+    if (denied) return denied;
+    if (!CONNECTED_PROVIDERS.includes(provider)) {
+      return fail("E_VALIDATION", `The connected provider must be one of ${CONNECTED_PROVIDERS.join(", ")}.`);
+    }
+    const row = await this.connections.findOne({ provider });
+    if (!row) {
+      return fail("E_CONNECTED_PROVIDER_NOT_FOUND", `No ${connectedProviderLabel(provider)} connection exists to run model discovery against.`);
+    }
+    if (row.state === "flagged" || row.state === "revoked") {
+      return fail("E_PROVIDER_UNCONFIGURED", `The ${connectedProviderLabel(provider)} connection is ${row.state} — reconnect the provider before running model discovery.`);
+    }
+    const endpoint = row.endpointRef ? await this.endpoints?.findOne({ _id: row.endpointRef }) : null;
+    if (!endpoint) {
+      return fail("E_ENDPOINT_NOT_FOUND", `The ${connectedProviderLabel(provider)} connection has no endpoint record behind it — reconnect the provider.`);
+    }
+    const outcome = await this.#discoverModels({ provider, endpoint });
+    return this.#applyListing({ actorDid: actorDid ?? null, provider, endpoint, outcome });
   }
 
   /**

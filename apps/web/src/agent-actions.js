@@ -503,6 +503,12 @@ export function createAgentActions({ active } = {}) {
       method: "POST",
       body: JSON.stringify(String(clientId ?? "").trim() ? { clientId: String(clientId).trim() } : {}),
     }),
+    // PORCH-326: the model-discovery re-run of record (the endpoint row's
+    // retry affordance) — the hub re-runs the provider's own listing and the
+    // endpoint's model list + discovery stamp update to exactly what it
+    // answered; the refusal renders verbatim.
+    rediscoverProviderModels: (providerId) =>
+      request(connection(), `agent/connected-providers/${enc(providerId)}/rediscover`, { method: "POST", body: JSON.stringify({}) }),
     removeConnectedProvider: (providerId) =>
       request(connection(), `agent/connected-providers/${enc(providerId)}`, { method: "DELETE" }),
     // PORCH-169: guarded profile removal — the hub's refusal names every

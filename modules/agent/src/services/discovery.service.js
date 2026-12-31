@@ -162,11 +162,14 @@ export function defaultProbeService(endpoint, timeoutMs, credentialText = null) 
     return Promise.resolve({ status: "alive", models: [], reason: null, modelCapabilities: {} });
   }
   // PORCH-305, the December 2026 rework of record, Brian: the connected
-  // OAuth class has no enumeration protocol to probe — the connection row
+  // OAuth class has no provider-class probe of its own — the connection row
   // (connected/flagged/revoked) is its ONE live state of record and renders
   // on the connected-providers surface. The endpoint row itself can only
   // exist because a sign-in exchange completed, so the verdict is alive and
-  // the stored model list rides (no invented enumeration, ever).
+  // the stored model list rides (no invented enumeration, ever). PORCH-326:
+  // model enumeration rides the connector's own listing call at connect and
+  // on the explicit re-run (ConnectedProvidersService), never this probe —
+  // the row's modelDiscovery stamp carries that outcome verbatim.
   if (endpoint.providerClass === "connected-oauth") {
     return Promise.resolve({ status: "alive", models: endpoint.models ?? [], reason: null, modelCapabilities: {} });
   }
@@ -333,7 +336,9 @@ export class InferenceDiscoveryService {
     // "connected-oauth", carrying the row's models. Read-only and additive:
     // nothing probes, nothing writes, and the honest state (including any
     // flagged/revoked connection) renders on the connected-providers
-    // surface, which stays the single state source.
+    // surface, which stays the single state source. PORCH-326: the row's
+    // own model-discovery state rides beside the models — an unreachable
+    // listing renders its named reason in the picker flow, never silent.
     for (const endpoint of connectedOAuthRows) {
       candidates.push({
         providerClass: "connected-oauth",
@@ -341,6 +346,7 @@ export class InferenceDiscoveryService {
         serviceIdentity: endpoint.serviceIdentity ?? endpoint.name ?? endpoint.serviceAddress ?? null,
         models: Array.isArray(endpoint.models) ? endpoint.models : [],
         modelCapabilities: endpoint.modelCapabilities && typeof endpoint.modelCapabilities === "object" ? endpoint.modelCapabilities : {},
+        modelDiscovery: endpoint.modelDiscovery && typeof endpoint.modelDiscovery === "object" ? endpoint.modelDiscovery : null,
         status: "alive",
         reason: null,
         endpointRef: endpoint._id,
@@ -484,6 +490,10 @@ export class InferenceDiscoveryService {
         serviceIdentity: endpoint.serviceIdentity ?? null,
         models: Array.isArray(endpoint.models) ? endpoint.models : [],
         modelCapabilities: endpoint.modelCapabilities && typeof endpoint.modelCapabilities === "object" ? endpoint.modelCapabilities : {},
+        // PORCH-326: the connected-provider listing state rides verbatim —
+        // the endpoint row renders the named state (listed count, or the
+        // unreachable reason with its retry affordance), never silent.
+        modelDiscovery: endpoint.modelDiscovery && typeof endpoint.modelDiscovery === "object" ? endpoint.modelDiscovery : null,
         source: endpoint.source ?? null,
         credentialSet: Boolean(endpoint.credentialRef),
         state: verdict.status,
