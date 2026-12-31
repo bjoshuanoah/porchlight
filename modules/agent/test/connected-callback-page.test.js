@@ -2,7 +2,9 @@
 // deterministic DOM-fixture matrix over connectedProviderCallbackPage (the
 // renderer of record). Every terminal state renders branded markup — the
 // navy brand canvas (PORCH-095's mode-invariant brand-moment law), the
-// porchlight wordmark and porch-lamp mark, the family-language copy — and
+// porchlight wordmark and the ACTUAL shipped lamp mark (lamp-mark.png,
+// Brian's follow-up ruling: "use the actual icon. not some weird made-up
+// icon"), the family-language copy — and
 // never the bare white HTML shell the page replaced (Brian's Dec 31, 2026
 // ruling). The plain-language law never leaks provider internals or flow
 // material. The real render proof (chrome-headless-shell screenshots
@@ -11,6 +13,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 import { connectedProviderCallbackPage } from "../src/index.js";
 
@@ -31,7 +34,15 @@ const branded = (page) => {
   assert.match(page, /theme-color" content="#0B1622"/, "the mode-invariant navy brand canvas rides the page");
   assert.match(page, /--porch-brand-canvas: #0B1622/, "the brand canvas token is defined in-page");
   assert.match(page, /class="wordmark"[^>]*>porchlight<\/div>/, "the porchlight wordmark renders");
-  assert.match(page, /<svg[\s\S]*porch-lamp-glow[\s\S]*#FFBE57/, "the porch-lamp brand mark (the amber glow family) renders");
+  assert.match(page, /<img src="data:image\/png;base64,/, "the actual lamp-mark brand icon renders inline (a data-URI <img>, never an invented lamp SVG)");
+  const markUri = page.match(/<img src="(data:image\/png;base64,[^"]+)"/)?.[1];
+  assert.ok(markUri, "the lamp-mark <img> carries its inline data URI");
+  assert.ok(
+    Buffer.from(markUri.slice("data:image/png;base64,".length), "base64").equals(
+      readFileSync(new URL("../../../apps/web/public/lamp-mark.png", import.meta.url)),
+    ),
+    "the icon is the ACTUAL shipped lamp-mark.png asset byte-for-byte (Brian's ruling: never a made-up icon)",
+  );
   assert.match(page, /class="footer">A place for family<\/div>/, "the family footer renders");
   return page;
 };
