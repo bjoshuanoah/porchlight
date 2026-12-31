@@ -177,6 +177,45 @@ export const CONNECTED_PROVIDER_FLAGS = {
   ],
 };
 
+/**
+ * PORCH-328: the connection row's plain-language clause of record, per flag
+ * term class. PRESENTATION ONLY — the flags of record above stay the
+ * machine source exactly as shipped (the full verification content:
+ * scope identifiers, doc citations, verification URLs, code paths). Each
+ * clause is ONE plain sentence: what the hub verified beside the practical
+ * consequence for the owner. The surface renders these clauses by default
+ * and the raw flag fields only behind its details affordance; no clause
+ * ever invents a claim the stored record does not carry.
+ */
+export const CONNECTED_PROVIDER_FLAG_PLAIN = {
+  "scope-set": "The hub signs in asking for the standard sign-in details only — fewer permissions than the provider's own app requests.",
+  "backend-contract": "The hub verified how this connection talks with the provider, but the provider hasn't published it as a permanent public contract — if the provider changes how it works, the connection may need an update.",
+  "token-lifetime": "The provider doesn't publish how long a sign-in lasts, so the hub follows the provider's own expiry signal — a connection that runs out shows up here as ended, never failing quietly.",
+  "beta-contract": "The provider publishes this sign-in as a beta — how it works can change.",
+  "inference-token-usage": "The provider documents this sign-in token as your sign-in identity, not as an API credential — the hub uses it for the API anyway, and a refusal from the provider shows up here instead of failing quietly.",
+  "redirect-registration": "The sign-in only completes when the provider app you registered carries this hub's sign-in web address — otherwise the sign-in refuses with the reason shown.",
+  "oauth-flow": "The provider offers API keys only — it publishes no app sign-in — so this connection can't sign in and sits flagged.",
+};
+
+/**
+ * The clause for one flag of a rendered row. The model-entitlements clause
+ * composes from the row's own fields (the endpoint's model list): the
+ * empty-list consequence names the fill-from-the-define-flow posture, and
+ * a served list names exactly that. An unrecorded term still renders —
+ * never silent — with the neutral review clause, never an invented
+ * consequence.
+ */
+export function flagPlainClause(row, flag) {
+  if (!flag || typeof flag.term !== "string") return null;
+  if (flag.term === "model-entitlements") {
+    const models = Array.isArray(row?.endpointModels) ? row.endpointModels : (Array.isArray(row?.models) ? row.models : []);
+    return models.length === 0
+      ? "The connection starts with an empty model list — the provider doesn't publish which models your plan includes, so the list fills from what the connection actually serves when you set up a profile."
+      : "The model list rides what the connection actually serves — the provider doesn't publish a fixed list, so it changes with what the connection answers.";
+  }
+  return CONNECTED_PROVIDER_FLAG_PLAIN[flag.term] ?? "The hub flagged this term for review — open the details to read exactly what the hub checked.";
+}
+
 function defaultNow() {
   return new Date().toISOString();
 }
@@ -622,14 +661,22 @@ export class ConnectedProvidersService {
     const rows = [];
     for (const row of await this.connections.find({})) {
       const endpoint = this.endpoints && row.endpointRef ? await this.endpoints.findOne({ _id: row.endpointRef }) : null;
+      // PORCH-328: the row carries BOTH surfaces of a flag — the plain
+      // clause the row speaks by default (composed from this row's own
+      // fields; the machine record above is untouched) and the raw flags
+      // verbatim, which the client renders only behind its details
+      // affordance.
+      const flags = Array.isArray(row.flags) ? row.flags : [];
+      const endpointModels = Array.isArray(endpoint?.models) ? endpoint.models : [];
       rows.push({
         provider: row.provider,
         state: row.state,
         reason: row.reason ?? null,
-        flags: Array.isArray(row.flags) ? row.flags : [],
+        flags,
+        flagClauses: flags.map((flag) => ({ term: flag?.term ?? null, plain: flagPlainClause({ endpointModels }, flag) })),
         clientId: row.clientId ?? null,
         endpointName: endpoint?.name ?? null,
-        endpointModels: Array.isArray(endpoint?.models) ? endpoint.models : [],
+        endpointModels,
         expiresAt: row.expiresAt ?? null,
         lastRefreshAt: row.lastRefreshAt ?? null,
         createdAt: row.createdAt ?? null,

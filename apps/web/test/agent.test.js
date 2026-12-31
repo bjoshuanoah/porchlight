@@ -1098,13 +1098,22 @@ test("PORCH-305 screen ac: the conversion review renders at the source law — f
     "the apply rides the conversion write of record");
 });
 
-test("PORCH-305 screen ac: the connected providers render honest rows — states, verbatim reasons and flags, model counts; no token material anywhere", async () => {
+test("PORCH-305 screen ac / PORCH-328: the connected providers render honest rows — states, plain flag clauses, raw evidence only behind the details affordance; no token material anywhere", async () => {
   const { EndpointsAdmin } = await (await screenSurface());
   const OPENAI_ROW = { _id: "conn_1", provider: "openai", state: "connected", clientId: "client_public_1",
-    endpointName: "OpenAI (Codex)", models: ["gpt-5.2", "gpt-5.2-mini"], flags: [], reason: null };
+    endpointName: "OpenAI (Codex)", models: ["gpt-5.2", "gpt-5.2-mini"], flags: [
+      { term: "scope-set", detail: "The hub requests the login scopes only; the Codex client also requests api.connectors.read/api.connectors.invoke (verified against github.com/openai/codex codex-rs/login/src, 2026-12-23)." },
+      { term: "token-lifetime", detail: "No published access-token lifetime; the hub trusts each token response's expires_in (verified against github.com/openai/codex login flow, 2026-12-23)." },
+      { term: "model-entitlements", detail: "The model catalog a given entitlement serves rides the provider's own listing call (verified against github.com/openai/codex, 2026-12-31)." },
+    ], flagClauses: [
+      { term: "scope-set", plain: "The hub signs in asking for the standard sign-in details only — fewer permissions than the provider's own app requests." },
+      { term: "token-lifetime", plain: "The provider doesn't publish how long a sign-in lasts, so the hub follows the provider's own expiry signal — a connection that runs out shows up here as ended, never failing quietly." },
+      { term: "model-entitlements", plain: "The model list rides what the connection actually serves — the provider doesn't publish a fixed list, so it changes with what the connection answers." },
+    ], reason: null };
   const XAI_ROW = { _id: "conn_2", provider: "xai", state: "flagged",
     reason: "The provider's published terms cannot verify the training opt-out.",
-    flags: [{ term: "Training on workspace content", detail: "unverified against the published docs" }] };
+    flags: [{ term: "Training on workspace content", detail: "unverified against the published docs" }],
+    flagClauses: [{ term: "Training on workspace content", plain: "The provider doesn't publish where your content stands — the hub flagged this term for review." }] };
   // SSR escapes quotes and apostrophes in rendered text — sweep through a
   // de-escaped copy of the markup (the llm-endpoints htmlOf pattern).
   const html = renderToString(React.createElement(EndpointsAdmin, {
@@ -1126,13 +1135,35 @@ test("PORCH-305 screen ac: the connected providers render honest rows — states
   assert.match(html, /Flagged/, "the flagged row names the state the hub resolved");
   assert.match(html, /The provider's published terms cannot verify the training opt-out\./,
     "the flagged row speaks the hub's verbatim reason");
-  assert.match(html, /Training on workspace content: unverified against the published docs/,
-    "every contract flag renders verbatim: term and detail");
+  // PORCH-328 ac-1: the row speaks one plain-language clause per flag —
+  // what the hub verified beside the practical consequence.
+  assert.match(html, /signs in asking for the standard sign-in details only/, "the scope-set clause speaks plainly and names what was verified");
+  assert.match(html, /doesn't publish how long a sign-in lasts, so the hub follows the provider's own expiry signal/, "the token-lifetime clause names the expiry-trust posture");
+  assert.match(html, /shows up here as ended, never failing quietly/, "the token-lifetime clause names the degraded state's posture");
+  assert.match(html, /The model list rides what the connection actually serves/, "the model-entitlements clause composes from the record's served list");
+  assert.match(html, /3 flagged terms/, "the flag count still renders on the summary line");
+  assert.match(html, /aria-label="Flag details for openai"/, "the row carries its details affordance");
+  // PORCH-328 ac-2: the raw evidence fields render NOWHERE by default — the
+  // collapsed details affordance mounts no children, so citations, scope
+  // identifiers, verification URLs, and code paths enter the DOM only after
+  // the owner opens the details.
+  for (const needle of ["github.com", "openai/codex", "codex-rs", "api.connectors", "openid", "expires_in", "2026-12-23", "Training on workspace content"]) {
+    assert.ok(!html.includes(needle), `"${needle}" (raw evidence prose) renders nowhere by default — it lives behind the details affordance`);
+  }
+  // PORCH-328 ac-4: the composition law pinned at source — the clause lines
+  // render from row.flagClauses (the hub-composed plain sentences) and the
+  // raw fields render ONLY inside the details Collapse; nothing renders a
+  // flag detail outside it.
+  const rowSource = agentSource.slice(agentSource.indexOf("function ConnectedProviderRow"), agentSource.indexOf("function connectedStateLabel"));
+  assert.match(rowSource, /clauses\.map\(\(clause, index\) =>/, "the default render rides the composed clauses");
+  assert.match(rowSource, /<Collapse in=\{detailsOpen\} unmountOnExit/, "the collapsed details affordance mounts nothing (unmountOnExit)");
+  assert.ok(rowSource.indexOf("<Collapse") < rowSource.indexOf("flag?.detail"),
+    "the raw term/detail fields render only inside the details affordance — never in the default render");
   assert.match(html, /can't be removed yet/, "the guarded removal's refusal renders verbatim in the section");
   assert.match(html, /Premium/, "the removal refusal names the referencing profiles");
   // PORCH-311: the hub's options of record carry the connect affordances —
   // ONLY the offered provider renders a Connect button; the hidden
-  // providers render rows (their states, reasons, flags, removal) and
+  // providers render rows (their states, reasons, clauses, removal) and
   // NOTHING invites connecting them anywhere on this surface.
   assert.ok(!html.includes("Connect openai"), "a provider already carrying its row renders its state, not a connect");
   for (const provider of ["anthropic", "xai"]) {
@@ -1148,15 +1179,20 @@ test("PORCH-305 screen ac: the connected providers render honest rows — states
     connectConstraints: { openai: "OpenAI's published sign-in contract requires the callback to land on the hub machine (a 127.0.0.1 loopback address)." },
     connectedError: "", connectError: "", removeError: "",
     onConnect: async () => null,
-    onRemoveConnected: async () => false,
+    onRemoveConnected: async () => null,
     onRecheckConnected: async () => null,
   })).replace(/&#x27;/g, "'").replace(/&quot;/g, '"');
   assert.match(htmlOffering, /aria-label="Connect openai"/, "the offered provider renders its connect");
   assert.match(htmlOffering, /land on the hub machine/, "the plain-language redirect constraint renders beside the Connect affordance");
   assert.ok(!htmlOffering.includes("Connect anthropic") && !htmlOffering.includes("Connect xai"),
     "no hidden provider renders a connect affordance anywhere on the surface");
-  assert.match(htmlOffering, /Anthropic and xAI connect options aren't offered on this hub right now\./,
-    "the section copy names the hidden state in family language");
+  // PORCH-328 ac-3: the intro copy reads one plain sentence per idea, each
+  // its own line, with the hidden-provider notice in family language.
+  assert.match(htmlOffering, /Connect rides the provider's own sign-in in your browser\./);
+  assert.match(htmlOffering, /Your tokens stay hidden inside the hub — they never render here\./);
+  assert.match(htmlOffering, /Anything the provider's published docs can't verify shows up as a flagged term for your review instead of being guessed\./);
+  assert.match(htmlOffering, /Anthropic and xAI connect options aren't offered on this hub right now\./);
+  assert.doesNotMatch(htmlOffering, /sign-in in your browser — the tokens/, "the retired multi-clause intro sentence renders nowhere");
   // Privacy sweep: the OAuth material lives in the hub's secrets handling as
   // references — no token, bearer, or credential text ever rides this DOM.
   for (const needle of ["Bearer", "eyJ", "sk-", "accessToken", "refresh_token", "did:"]) {
