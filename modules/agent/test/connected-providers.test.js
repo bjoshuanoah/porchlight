@@ -23,7 +23,7 @@ import assert from "node:assert/strict";
 import express from "express";
 
 import { makeAgentHub, assertDenied } from "./helpers/fixture.js";
-import { createConnectedOauthProvider, CONNECTED_PROVIDER_MECHANICS } from "../src/index.js";
+import { createConnectedOauthProvider, CONNECTED_PROVIDER_MECHANICS, connectedProviderCallbackPage } from "../src/index.js";
 
 const ADMIN = "did:porch:admin";
 const MEMBER = "did:porch:member";
@@ -759,7 +759,7 @@ test("ac-3: the routes stay thin transport — the admin list carries the option
   }
 });
 
-test("ac-1 (PORCH-311): the hosted callback route completes the flow through the hub's OWN served origin — the browser lands the plain completion page, and a hostile origin lands the plain refusal", async () => {
+test("ac-1 (PORCH-311/PORCH-325): the hosted callback route completes the flow through the hub's OWN served origin — the browser lands the branded completion page, and a hostile origin lands the branded plain refusal", async () => {
   const hostedMechanics = {
     ...CONNECTED_PROVIDER_MECHANICS,
     openai: { ...CONNECTED_PROVIDER_MECHANICS.openai, hostedRedirect: true, redirectConstraint: null },
@@ -782,16 +782,25 @@ test("ac-1 (PORCH-311): the hosted callback route completes the flow through the
     // The redirect's own origin presents through the front-tunnel's forwarded headers.
     const landed = await callback(`code=authcode_route&state=${encodeURIComponent(state)}`, { "x-forwarded-host": "hub.family", "x-forwarded-proto": "https" });
     assert.equal(landed.status, 200);
-    assert.match(landed.text, /sign-in complete/, "the browser sees the plain completion page");
+    // PORCH-325: the branded terminal of record — the page is the renderer's
+    // output for this verdict EXACTLY (the shared one-page law with the
+    // loopback terminal), carrying the brand markup, never a bare shell.
+    assert.equal(landed.text, connectedProviderCallbackPage({ connected: true, label: "OpenAI (Codex)" }),
+      "the hosted callback renders the ONE branded page (both origins brand the same)");
+    assert.match(landed.text, /Sign-in complete/);
+    assert.match(landed.text, /OpenAI \(Codex\) connection is set up on this hub/);
+    assert.match(landed.text, /theme-color" content="#0B1622"/, "the brand's navy canvas rides the page, never the white bare shell");
+    assert.match(landed.text, /<style>/, "the page carries its own brand stylesheet");
     assert.equal((await hub.store.collection("connected_providers").findOne({ provider: "openai" })).state, "connected");
-    // A hostile origin's callback lands the plain refusal page and stores nothing.
+    // A hostile origin's callback lands the branded plain refusal page and stores nothing.
     await hub.store.collection("connected_providers").deleteOne({ provider: "openai" }); // the completed row clears so the next flow can mint
     const hostileStart = await service.connect({ actorDid: ADMIN, isAdmin: true, provider: "openai" });
     const hostileState = new URL(hostileStart.authorizeUrl).searchParams.get("state");
     const hostile = await callback(`code=x&state=${encodeURIComponent(hostileState)}`, { "x-forwarded-host": "evil.example", "x-forwarded-proto": "https" });
     assert.equal(hostile.status, 200);
     assert.doesNotMatch(hostile.text, /evil|hub\.family|state/, "the page leaks nothing — plain language only");
-    assert.match(hostile.text, /didn't complete/);
+    assert.match(hostile.text, /Sign-in didn&#39;t complete/);
+    assert.match(hostile.text, /Nothing was stored/);
     assert.equal((await hub.store.collection("connected_providers").find({})).length, 0, "nothing stored by the refused callback");
   } finally {
     httpListener.close();

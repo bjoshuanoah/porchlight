@@ -304,7 +304,21 @@ export class ConnectedProvidersService {
         ports: [...mech.redirectPorts],
         path: mech.callbackPath,
         onCallback: (query) => {
-          void this.complete({ code: query?.code, error: query?.error, state: query?.state }).catch(() => {});
+          // The verdict of record rides back to the transport: the listener
+          // awaits it and renders the branded terminal with the actual
+          // outcome (PORCH-325 — the loopback page never declares a success
+          // the exchange refused). The typed E_VALIDATION refusal's own
+          // family language rides as the detail line; anything else renders
+          // the generic refusal copy, never internals.
+          return this.complete({ code: query?.code, error: query?.error, state: query?.state })
+            .then((outcome) => ({
+              connected: Boolean(outcome && typeof outcome === "object" && "provider" in outcome),
+              label: outcome?.provider ? connectedProviderLabel(outcome.provider) : null,
+            }))
+            .catch((error) => ({
+              connected: false,
+              detail: error?.code === "E_VALIDATION" && typeof error.message === "string" && error.message.trim().length > 0 ? error.message : null,
+            }));
         },
       });
       if (typeof listener?.origin !== "string" || listener.origin.length === 0) {
