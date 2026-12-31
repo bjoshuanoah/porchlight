@@ -6,6 +6,8 @@
  * facts inside the assignment service.
  */
 import { delegate } from "./transport.js";
+import { connectedProviderCallbackPage } from "../services/connected-callback-page.js";
+import { connectedProviderLabel } from "../services/connected-providers.service.js";
 
 export class GovernanceController {
   /**
@@ -655,7 +657,7 @@ export class GovernanceController {
     });
   };
 
-  /** GET /connected-providers/:provider/callback — PORCH-311: the hosted-origin callback of record. The owner's browser lands the provider's redirect at the hub's own served origin; the state token matches the pending flow and complete() validates the presented origin against the one the flow minted. No session gate: the flow carries its own actor. The browser gets the plain family-language completion page — never transport JSON, never a hub-internal detail. */
+  /** GET /connected-providers/:provider/callback — PORCH-311: the hosted-origin callback of record. The owner's browser lands the provider's redirect at the hub's own served origin; the state token matches the pending flow and complete() validates the presented origin against the one the flow minted. No session gate: the flow carries its own actor. The browser gets the hub's branded completion page (PORCH-325) in plain family language — never transport JSON, never a hub-internal detail. */
   connectedProviderCallback = async (req, res) => {
     const query = req.query ?? {};
     // The presented origin of record, resolved the way a front-tunnel proxy
@@ -663,7 +665,7 @@ export class GovernanceController {
     const host = req.get?.("x-forwarded-host") ?? req.get?.("host") ?? null;
     const proto = req.get?.("x-forwarded-proto") ?? req.protocol ?? "http";
     const origin = typeof host === "string" && host.length > 0 ? `${proto}://${host}` : null;
-    let connected = false;
+    let page;
     try {
       const outcome = await this.connectedProviders.complete({
         code: typeof query.code === "string" ? query.code : null,
@@ -671,13 +673,20 @@ export class GovernanceController {
         state: typeof query.state === "string" ? query.state : null,
         origin,
       });
-      connected = Boolean(outcome && typeof outcome === "object" && "provider" in outcome);
-    } catch {
-      connected = false; // the hub-side audit row already speaks the refusal; the page stays plain
+      page = connectedProviderCallbackPage({
+        connected: Boolean(outcome && typeof outcome === "object" && "provider" in outcome),
+        label: outcome?.provider ? connectedProviderLabel(outcome.provider) : null,
+      });
+    } catch (error) {
+      // The hub-side audit row already speaks the refusal; the page stays
+      // plain. Only the typed E_VALIDATION refusal's own family language
+      // renders as the body's detail line (the never-silent class) —
+      // anything else renders the generic refusal copy, never internals.
+      page = connectedProviderCallbackPage({
+        connected: false,
+        detail: error?.code === "E_VALIDATION" && typeof error.message === "string" && error.message.trim().length > 0 ? error.message : null,
+      });
     }
-    const page = connected
-      ? "<!doctype html><html><body><p>Porchlight: sign-in complete. You can close this window and return to the hub.</p></body></html>"
-      : "<!doctype html><html><body><p>Porchlight: that sign-in didn't complete — nothing was stored. Back on the hub, remove the pending attempt and start the sign-in again.</p></body></html>";
     res.status(200).set("cache-control", "no-store").set("content-type", "text/html; charset=utf-8").send(page);
   };
 

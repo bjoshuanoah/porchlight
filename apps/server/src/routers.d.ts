@@ -969,6 +969,17 @@ declare module "@porchlight/jobs" {
 }
 
 declare module "@porchlight/agent" {
+  /** PORCH-325: the OAuth family's ONE branded callback terminal — the hosted callback route AND the hub's loopback transport render the same page. */
+  export function connectedProviderCallbackPage(verdict?: { connected: boolean; label?: string | null; detail?: string | null }): string;
+  /** PORCH-305: the connected-providers service of record (the loopback contract e2e composes the real service with the real transport). */
+  export const ConnectedProvidersService: new (
+    connections: unknown,
+    audit: unknown,
+    seam?: Record<string, unknown>,
+    now?: () => string,
+  ) => {
+    connect(input: { actorDid: string; isAdmin?: boolean; provider: string; clientId?: string | null }): Promise<{ authorizeUrl: string; callbackAddress: string; redirectConstraint?: string | null }>;
+  };
   /** PORCH-148: the agent module's model-profile machinery. */
   export const agentModels: Record<string, unknown>;
   /** PORCH-149: the five MCP-for-the-home tool descriptors of record. */
@@ -1036,7 +1047,7 @@ declare module "@porchlight/agent" {
       /** PORCH-305: the Big-3 connected providers' transport seam — the OAuth fetch and the loopback callback listener ride the hub's own transport layer (boundary law PORCH-189). PORCH-311: the seam also carries the hub's own SERVED origin of record (the front-tunnel address, re-read fresh per call) for the hosted-redirect resolution. Absent → the connect write refuses plainly (fail closed). */
       connectedProvidersSeam?: {
         fetchImpl?: typeof fetch;
-        listener?: (opts: { ports: number[]; path: string; onCallback: (query: Record<string, string>) => void }) => Promise<{ port: number; origin: string; close: () => void }>;
+        listener?: (opts: { ports: number[]; path: string; onCallback: (query: Record<string, string>) => Promise<{ connected: boolean; label?: string | null; detail?: string | null } | void> | { connected: boolean; label?: string | null; detail?: string | null } | void }) => Promise<{ port: number; origin: string; close: () => void }>;
         publicOrigin?: () => string | null;
       };
       /** PORCH-191: the hub state root the tooldeps manifest of record loads from (the reader's engine state). */
