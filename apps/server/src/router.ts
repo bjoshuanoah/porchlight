@@ -1304,6 +1304,15 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       // governance roster and the Lux & AI Settings re-render live (the
       // socket law: events, never polling).
       onLuxChange: (envelope: unknown) => rosterChannels.fanoutAll(envelope),
+      // PORCH-329: the connect completion's fan-out — the connected
+      // providers' service emits ONE member-safe
+      // `connected-provider.completed` envelope (the connection, the
+      // provider, and the row fields the surface renders; never a token or
+      // secret) after the exchange lands, and this hub's EXISTING roster
+      // channel registry carries it to every connected client — any open
+      // connect surface re-renders the row live, no refresh, no navigation,
+      // no page load, no polling.
+      onConnectedChange: (envelope: unknown) => rosterChannels.fanoutAll(envelope),
       // PORCH-207: the settled agent-entry notification seam — the general
       // agent-message law rides the social module's push pipeline from ONE
       // emission point (the conversation service's settle), late-bound here

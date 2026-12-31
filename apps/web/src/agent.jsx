@@ -4130,11 +4130,40 @@ export function Agent({ data = null, actions, scope = "all" }) {
   // subscriber reloads the rows of record on it, event-triggered — never
   // a poll cadence, never a refresh instruction. The migration envelopes
   // keep riding the wizard's own subscription.
+  // PORCH-329: the SAME stream carries the connect completion's
+  // `connected-provider.completed` fan-out — the open connect surface
+  // re-renders the connection row and the model candidacy from live hub
+  // state (the reload reads the list of record), no manual refresh, no
+  // navigation, no page load, no polling; the authorize tab is never the
+  // state's only observer.
   useEffect(() => {
     if (typeof actions?.subscribeRoster !== "function") return undefined;
     return actions.subscribeRoster({
-      onEvent: (envelope) => { if (envelope?.type === "lux.changed") void reloadRoster(); },
+      onEvent: (envelope) => {
+        if (envelope?.type === "lux.changed") void reloadRoster();
+        // The completion's re-read covers BOTH surfaces: the connection row
+        // (the connected list) and the provider's model candidacy (the
+        // endpoint read that fills the Edit dialog and the profile picker).
+        else if (envelope?.type === "connected-provider.completed") { void reloadConnected(); void reloadEndpoints(); }
+      },
     });
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps — one mount pass
+
+  // PORCH-329 ac-3: the restored-from-cache re-compose — a bfcache restore
+  // (back navigation, tab restore) resumes the page with its in-memory
+  // row state, which can predate hub facts that changed while the page
+  // slept; the resume re-reads the live list of record BEFORE the surface
+  // presents any row as truth. The standing subscriptions were torn down
+  // while parked, so this re-read is the restore's one truth pass (never
+  // presenting a stale row until the next event).
+  useEffect(() => {
+    const onShow = (event) => {
+      if (!event?.persisted) return;
+      void reloadConnected();
+      void reloadEndpoints();
+    };
+    window.addEventListener("pageshow", onShow);
+    return () => window.removeEventListener("pageshow", onShow);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps — one mount pass
 
   useEffect(() => {

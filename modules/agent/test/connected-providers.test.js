@@ -62,7 +62,7 @@ function makeWire() {
 /** The loopback-listener seam: nothing binds; the exchange rides complete({code, state}). The seam names its OWN bound origin (the loopback transport of record carries it — the minted redirect never hardcodes a literal, PORCH-311). */
 const fakeListener = async ({ ports, path }) => ({ port: ports[0], origin: `http://127.0.0.1:${ports[0]}`, url: `http://127.0.0.1:${ports[0]}${path}`, close() {} });
 
-function connectedHub({ admins = [ADMIN], discoverySeam = null, publicOrigin = null, mechanics = null, listener = null } = {}) {
+function connectedHub({ admins = [ADMIN], discoverySeam = null, publicOrigin = null, mechanics = null, listener = null, onConnectedChange = null } = {}) {
   const wire = makeWire();
   const hub = makeAgentHub({
     admins,
@@ -73,6 +73,7 @@ function connectedHub({ admins = [ADMIN], discoverySeam = null, publicOrigin = n
       ...(mechanics ? { mechanics } : {}),
     },
     ...(discoverySeam ? { discoverySeam } : {}),
+    ...(onConnectedChange ? { onConnectedChange } : {}),
   });
   return { hub, wire };
 }
@@ -909,4 +910,108 @@ test("PORCH-328: an unrecorded flag term never renders a silent row nor an inven
   assert.equal(row.flagClauses[0].term, "some-future-term");
   assert.match(row.flagClauses[0].plain, /flagged this term for review/, "the neutral review clause renders — never silent");
   assert.doesNotMatch(row.flagClauses[0].plain, /consequence|refuse|beta|expire/, "no invented consequence for a term the record does not class");
+});
+/* ---- PORCH-329: the connect surface learns on its own ---- */
+
+test("ac-1 (PORCH-329): the completion publishes ONE member-safe event on the module's event seam — the connection, the provider, and the row fields the surface renders (with the model candidacy the discovery pass landed); no token, no secret, no ref (payload sweep)", async () => {
+  const connectedEvents = [];
+  const { hub, wire } = connectedHub({ onConnectedChange: (event) => connectedEvents.push(event) });
+  const service = hub.mod.connectedProvidersService;
+  const started = await service.connect({ actorDid: ADMIN, isAdmin: true, provider: "openai" });
+  const state = new URL(started.authorizeUrl).searchParams.get("state");
+  wire.queue.push({ body: { access_token: "openai-access-SECRET", refresh_token: "openai-refresh-SECRET", expires_in: 3600 } });
+  // The discovery pass rides the SAME exchange: the listing body next (the Codex catalog shape).
+  wire.queue.push({ body: { models: [{ slug: "gpt-5-codex", visibility: "list" }, { slug: "gpt-5-codex-mini", visibility: "list" }] } });
+  await service.complete({ code: "authcode_openai", state });
+  assert.equal(connectedEvents.length, 1, "exactly one completion envelope per landed exchange — nothing else fans out");
+  const envelope = connectedEvents[0];
+  assert.equal(envelope.type, "connected-provider.completed");
+  assert.equal(envelope.provider, "openai");
+  assert.equal(envelope.state, "connected");
+  assert.equal(envelope.endpointName, "OpenAI (Codex)");
+  assert.deepEqual(envelope.endpointModels, ["gpt-5-codex", "gpt-5-codex-mini"], "the landed model candidacy rides the envelope");
+  assert.ok(envelope.at);
+  assert.ok(envelope.expiresAt);
+  // The envelope's row fields compose from the SAME record the admin read renders — the surface re-renders from live state, never from a guessed copy.
+  const list = await service.list({ actorDid: ADMIN, isAdmin: true });
+  const row = list.providers.find((candidate) => candidate.provider === "openai");
+  assert.deepEqual(envelope.endpointModels, row.endpointModels);
+  assert.equal(envelope.endpointName, row.endpointName);
+  // The member-safe sweep: the envelope rides a channel family member sessions subscribe to — no token or secret material, no refs, no credentials.
+  const dump = JSON.stringify(envelope);
+  for (const banned of ["SECRET", "secref", "credentialRef", "refreshRef", "endpointRef", "access_token", "refresh_token", "Bearer ", "authcode"]) {
+    assert.ok(!dump.includes(banned), `the member-safe payload carries no ${banned}`);
+  }
+});
+
+test("ac-1 (PORCH-329) pinned regression: a failed exchange publishes nothing, and the landed completion's event is the one emission the stale-after-refresh behavior lacked — row truth reaching the surface only after the manual re-check fails this build", async () => {
+  const connectedEvents = [];
+  const { hub, wire } = connectedHub({ onConnectedChange: (event) => connectedEvents.push(event) });
+  const service = hub.mod.connectedProvidersService;
+  // The pre-fix report of record (Brian, live use): the connection only appeared after closing the window and manually re-checking. A landed exchange with zero envelopes is exactly that failing shape.
+  const started = await service.connect({ actorDid: ADMIN, isAdmin: true, provider: "openai" });
+  const state = new URL(started.authorizeUrl).searchParams.get("state");
+  await assertDenied(await service.complete({ error: "access_denied", code: null, state }).catch((e) => e), "E_VALIDATION");
+  assert.deepEqual(connectedEvents, [], "a declined sign-in publishes no completion event");
+  await assertDenied(await service.complete({ code: "x", state: "not-a-real-flow" }).catch((e) => e), "E_VALIDATION");
+  assert.deepEqual(connectedEvents, [], "a foreign state publishes no completion event");
+  const second = await service.connect({ actorDid: ADMIN, isAdmin: true, provider: "openai" });
+  const secondState = new URL(second.authorizeUrl).searchParams.get("state");
+  wire.queue.push({ body: { access_token: "openai-access-SECRET", expires_in: 3600 } });
+  await service.complete({ code: "authcode_openai", state: secondState });
+  assert.equal(connectedEvents.length, 1, "the landed exchange publishes its ONE completion envelope — the pre-fix behavior never would");
+});
+
+test("ac-1 (PORCH-329): a throwing emit never starves the landed connection — the row, the endpoint, and the audit row stand (the surface's next read still resolves the true state)", async () => {
+  const { hub, wire } = connectedHub({ onConnectedChange: () => { throw new Error("transport gone"); } });
+  const { row } = await connectAndComplete({
+    hub,
+    wire,
+    provider: "openai",
+    tokenBody: { access_token: "openai-access-SECRET", expires_in: 3600 },
+  });
+  assert.equal(row.state, "connected");
+  assert.ok((await hub.store.collection("agent_audit").find({})).some((r) => r.type === "connected-provider-connect-completed"), "the landed exchange lands its audit row despite the transport-local emit failure");
+});
+
+test("ac-2 (PORCH-329): the authorize tab's completion is not the state's only observer — the hosted callback's completion rides the SAME event fan-out (every connected client updates the same way), and the branded terminal renders at the redirect itself, no refresh", async () => {
+  const hostedMechanics = {
+    ...CONNECTED_PROVIDER_MECHANICS,
+    openai: { ...CONNECTED_PROVIDER_MECHANICS.openai, hostedRedirect: true, redirectConstraint: null },
+  };
+  const connectedEvents = [];
+  const { hub, wire } = connectedHub({
+    publicOrigin: () => "https://hub.family",
+    mechanics: hostedMechanics,
+    onConnectedChange: (event) => connectedEvents.push(event),
+  });
+  const service = hub.mod.connectedProvidersService;
+  const started = await service.connect({ actorDid: ADMIN, isAdmin: true, provider: "openai" });
+  const state = new URL(started.authorizeUrl).searchParams.get("state");
+  const app = express();
+  app.use("/agent", hub.mod.api);
+  const httpListener = app.listen(0);
+  await new Promise((resolve) => httpListener.once("listening", resolve));
+  const port = httpListener.address().port;
+  try {
+    wire.queue.push({ body: { access_token: "openai-access-SECRET", expires_in: 3600 } });
+    const response = await fetch(`http://127.0.0.1:${port}/agent/connected-providers/openai/callback?code=authcode_tab&state=${encodeURIComponent(state)}`, { headers: { "x-forwarded-host": "hub.family", "x-forwarded-proto": "https" } });
+    const page = await response.text();
+    // The tab lands the branded terminal AT THE REDIRECT — the page is the redirect's own target; the tab never reloads anything to see the verdict.
+    assert.equal(response.status, 200);
+    assert.match(page, /Sign-in complete/);
+    assert.match(page, /OpenAI \(Codex\) connection is set up on this hub/);
+    // The OTHER observers: the fan-out rode the same completion, exactly once.
+    assert.equal(connectedEvents.length, 1, "the completion fans out to every connected client — the sign-in tab is never the state's only observer");
+    assert.equal(connectedEvents[0].type, "connected-provider.completed");
+    assert.equal(connectedEvents[0].provider, "openai");
+    assert.equal((await hub.store.collection("connected_providers").findOne({ provider: "openai" })).state, "connected");
+    // The sweep: the fan-out payload carries no token or secret.
+    const dump = JSON.stringify(connectedEvents[0]);
+    for (const banned of ["SECRET", "secref", "credentialRef", "refreshRef", "access_token", "Bearer "]) {
+      assert.ok(!dump.includes(banned), `the fan-out payload carries no ${banned}`);
+    }
+  } finally {
+    httpListener.close();
+  }
 });

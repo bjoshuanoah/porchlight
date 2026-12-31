@@ -176,6 +176,14 @@ import { HeartbeatService } from "./services/heartbeat.service.js";
  *     PORCH-189). Absent → the connect write refuses plainly (fail closed)
  *     while complete({code, state}) stays testable through the injected
  *     exchange seam.
+ *   onConnectedChange?: (event: object) => void,
+ *     PORCH-329: the connect completion's event seam — the hub's existing
+ *     event channel (the roster channel registry's fan-out). The module
+ *     emits the ONE member-safe `connected-provider.completed` envelope
+ *     after a successful exchange lands (the connection, the provider, and
+ *     the row fields the surface renders; never a token or secret) and
+ *     nothing else. Default no-op (the surface learns through the
+ *     re-check affordance exactly as before).
  *   log?: (memberId: string, line: string) => void | null,
  *     The member-tagged log sink the profile router rides. Zero telemetry
  *     default (null).
@@ -383,6 +391,12 @@ export function assembleAgentModule(store, options = {}) {
     endpoints: inferenceEndpoints,
     secrets: inferenceSecrets,
     profiles: inferenceProfiles,
+    // PORCH-329: the connect completion's member-safe envelope rides the
+    // hub's existing event channel (the roster channel registry's
+    // fan-out) — every open connect surface re-renders the row live, no
+    // refresh, no polling. A test seam that carries its own `emit`
+    // overrides (the spread stays last, the standing order).
+    emit: typeof options.onConnectedChange === "function" ? options.onConnectedChange : null,
     ...(options.connectedProvidersSeam ?? {}),
   }, now);
   const isAdmin = options.adminFacts?.isAdmin ?? (() => false);

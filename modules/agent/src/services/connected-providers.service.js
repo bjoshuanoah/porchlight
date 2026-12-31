@@ -291,6 +291,12 @@ export class ConnectedProvidersService {
     this.fetchImpl = typeof seam.fetchImpl === "function" ? seam.fetchImpl : fetch;
     this.listener = typeof seam.listener === "function" ? seam.listener : null;
     this.publicOrigin = typeof seam.publicOrigin === "function" ? seam.publicOrigin : null;
+    // PORCH-329: the connect completion's event seam — the hub's existing
+    // event channel (the roster channel registry's fan-out). The service
+    // emits ONE member-safe `connected-provider.completed` envelope after a
+    // successful exchange; absent → the surface learns through the
+    // re-check affordance exactly as before (no guessed emission).
+    this.emit = typeof seam.emit === "function" ? seam.emit : null;
     this.mechanics = seam.mechanics ?? CONNECTED_PROVIDER_MECHANICS;
     this.now = now;
     // The pending sign-in flows of record (in-memory only: a hub restart
@@ -642,6 +648,37 @@ export class ConnectedProvidersService {
       detail: { provider, endpointId, credentialSet: true, refreshSet: refreshRef !== null, expiresAt },
       // Token text never lands an audit row ("PORCH-305, the December 2026 rework of record, Brian").
     });
+    // PORCH-329: the completion event of record — ONE member-safe envelope
+    // on the hub's EXISTING event channel (the roster channel registry's
+    // fan-out), composed from the row the surface renders: the connection,
+    // the provider, and the row fields (state, endpoint name, the model
+    // candidacy the surface re-reads). Never a token, never a secret, never
+    // a ref, never the credential-bearing fields — a member session rides
+    // the same channel family, so the payload stays member-safe by
+    // construction. The emission carries the completion's truth to every
+    // CONNECTED CLIENT at once (the exchange's browser tab is never the
+    // state's only observer); the local loopback exchange tab lands its own
+    // branded terminal through the onCallback verdict (PORCH-325). A
+    // failed exchange publishes nothing (the refusal rows speak); an emit
+    // seam that throws never starves the landed connection (the row and
+    // the endpoint of record both stand — the surface re-reads live).
+    if (this.emit) {
+      try {
+        const surfaceEndpoint = await this.endpoints?.findOne?.({ _id: endpointId }) ?? null;
+        this.emit({
+          type: "connected-provider.completed",
+          at: this.now(),
+          provider,
+          state: "connected",
+          endpointName: surfaceEndpoint?.name ?? null,
+          endpointModels: Array.isArray(surfaceEndpoint?.models) ? [...surfaceEndpoint.models] : [],
+          expiresAt,
+        });
+      } catch {
+        // transport-local delivery; the landed connection stands (never
+        // silent: the next re-check read still resolves the true state)
+      }
+    }
     return { provider, state: "connected", endpointId };
   }
 
