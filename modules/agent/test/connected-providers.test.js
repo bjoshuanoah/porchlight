@@ -23,7 +23,7 @@ import assert from "node:assert/strict";
 import express from "express";
 
 import { makeAgentHub, assertDenied } from "./helpers/fixture.js";
-import { createConnectedOauthProvider, CONNECTED_PROVIDER_MECHANICS, connectedProviderCallbackPage } from "../src/index.js";
+import { createConnectedOauthProvider, CONNECTED_PROVIDER_MECHANICS, CONNECTED_PROVIDER_FLAGS, connectedProviderCallbackPage } from "../src/index.js";
 
 const ADMIN = "did:porch:admin";
 const MEMBER = "did:porch:member";
@@ -840,4 +840,73 @@ test("no-transport hub: a wiring without the loopback listener seam refuses the 
   assert.equal(refusal.outcome, "denied");
   assert.equal(refusal.detail.provider, "openai");
   assert.equal(await hub.mod.connectedProvidersService.connections.findOne({ provider: "openai" }), null, "nothing stored");
+});
+
+// PORCH-328 (the connected-provider row round): the row speaks one
+// plain-language sentence per flag, composed from the stored record's
+// fields; the raw evidence fields (scope identifiers, doc citations,
+// verification URLs, code paths) stay only in the machine source of
+// record, rendered just behind the surface's details affordance.
+test("PORCH-328 ac-1: the list carries one plain clause per flag — what the hub verified beside the owner's consequence, composed from the record's own fields", async () => {
+  const { hub, wire } = connectedHub();
+  // The real openai row class of record: all four flags ride it; the
+  // endpoint's model list is the honest zero (the listing never answered
+  // in this fixture, so the empty-list consequence is the one the record
+  // carries).
+  await connectAndComplete({ hub, wire, provider: "openai", tokenBody: { access_token: "openai-access-SECRET", refresh_token: "openai-refresh-SECRET", expires_in: 3600 } });
+  const list = await hub.mod.connectedProvidersService.list({ actorDid: ADMIN, isAdmin: true });
+  const row = list.providers.find((provider) => provider.provider === "openai");
+  assert.ok(row, "the connected row renders");
+  assert.deepEqual(row.flagClauses.map((clause) => clause.term),
+    ["scope-set", "backend-contract", "token-lifetime", "model-entitlements"],
+    "one plain clause per flag, term-aligned");
+  for (const clause of row.flagClauses) {
+    assert.ok(typeof clause.plain === "string" && clause.plain.length > 0, "the clause never renders silent");
+    // The engineering prose stays OUT of the clause: no citation host, no
+    // verification URL, no scope identifier, no code path, no doc date.
+    assert.doesNotMatch(clause.plain, /github\.com|developers\.openai\.com|platform\.claude\.com|docs\.x\.ai|https?:\/\//, "no citations or URLs in the clause");
+    assert.doesNotMatch(clause.plain, /api\.connectors|openid profile email offline_access|codex-rs|127\.0\.0\.1/, "no scope identifiers or code paths in the clause");
+    assert.doesNotMatch(clause.plain, /2026-12-23|2026-12-31/, "no doc dates in the clause");
+  }
+  // The model-entitlements clause composes from the row's own fields: the
+  // honest zero carries the empty-list-fills-from-the-define-flow
+  // consequence, and a served list carries the rides-what-it-serves fact —
+  // nothing invented either way.
+  const modelClause = row.flagClauses.find((clause) => clause.term === "model-entitlements");
+  assert.match(modelClause.plain, /empty model list/, "the empty-list consequence composes from the record's zero");
+  assert.match(modelClause.plain, /fills from what the connection actually serves/, "the fill-from-define-flow posture names itself");
+  const endpointId = (await hub.store.collection("inference_endpoints").find({}))[0]._id;
+  await hub.store.collection("inference_endpoints").updateOne({ _id: endpointId }, { $set: { models: ["gpt-6.2-sol"] } });
+  const relisted = await hub.mod.connectedProvidersService.list({ actorDid: ADMIN, isAdmin: true });
+  const relistedModelClause = relisted.providers.find((provider) => provider.provider === "openai").flagClauses.find((clause) => clause.term === "model-entitlements");
+  assert.match(relistedModelClause.plain, /what the connection actually serves/, "a served list composes the consequence the record now carries");
+  assert.doesNotMatch(relistedModelClause.plain, /empty model list/, "the empty-list consequence retires once the record carries a list");
+});
+
+test("PORCH-328 ac-2/ac-4: the machine source of record stays untouched — the raw flag fields keep the full verification content verbatim for the details affordance", async () => {
+  const { hub, wire } = connectedHub();
+  await connectAndComplete({ hub, wire, provider: "openai", tokenBody: { access_token: "openai-access-SECRET", refresh_token: "openai-refresh-SECRET", expires_in: 3600 } });
+  const list = await hub.mod.connectedProvidersService.list({ actorDid: ADMIN, isAdmin: true });
+  const row = list.providers.find((provider) => provider.provider === "openai");
+  const stored = await hub.store.collection("connected_providers").findOne({ provider: "openai" });
+  assert.deepEqual(row.flags, stored.flags, "the raw flags render exactly as stored — nothing deleted, nothing reworded");
+  for (const flag of row.flags) {
+    const machineFlag = CONNECTED_PROVIDER_FLAGS[stored.provider].find((entry) => entry.term === flag.term);
+    assert.equal(flag.detail, machineFlag.detail, "the machine detail of record rides verbatim (the details affordance's content)");
+  }
+  assert.ok(row.flags.some((flag) => flag.detail.includes("github.com/openai/codex")), "the citations live in the machine fields, ready for the details affordance");
+});
+
+test("PORCH-328: an unrecorded flag term never renders a silent row nor an invented consequence", async () => {
+  const { hub } = connectedHub();
+  await seedConnectedConnection(hub, "anthropic", {
+    state: "flagged",
+    flags: [{ term: "some-future-term", detail: "The published docs verified something a later hub build added." }],
+  });
+  const list = await hub.mod.connectedProvidersService.list({ actorDid: ADMIN, isAdmin: true });
+  const row = list.providers.find((provider) => provider.provider === "anthropic");
+  assert.equal(row.flagClauses.length, 1);
+  assert.equal(row.flagClauses[0].term, "some-future-term");
+  assert.match(row.flagClauses[0].plain, /flagged this term for review/, "the neutral review clause renders — never silent");
+  assert.doesNotMatch(row.flagClauses[0].plain, /consequence|refuse|beta|expire/, "no invented consequence for a term the record does not class");
 });

@@ -22,7 +22,7 @@
 // Pure logic and copy ride agent-model.js; the wire rides agent-actions.js.
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
-  Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle,
+  Alert, Box, Button, Collapse, Dialog, DialogActions, DialogContent, DialogTitle,
   FormControl, FormControlLabel, IconButton, InputLabel, MenuItem, Paper,
   Select, Stack, Switch, TextField, Typography,
 } from "@mui/material";
@@ -901,9 +901,14 @@ function EndpointRow({ endpoint, busy, onEdit, onDelete }) {
 
 /** PORCH-305: one connected-provider row of record in the LLM Settings
  * connected section — the provider, its state of record (connected /
- * revoked / flagged), the hub's verbatim reason and every contract flag
- * rendered verbatim, and the endpoint's model count where the read carries
- * one. Privacy law: this surface names states, reasons, and references
+ * revoked / flagged), the hub's verbatim reason, and — PORCH-328 — every
+ * contract flag spoken as ONE plain-language sentence (composed hub-side
+ * from the stored record's fields), with the raw flag fields (term and
+ * detail: scope identifiers, doc citations, verification URLs, code paths)
+ * rendered ONLY behind the row's details affordance after explicit owner
+ * interaction. The raw fields read the stored record unchanged — nothing
+ * is deleted; the machine source of record keeps the full verification
+ * content. Privacy law: this surface names states, reasons, and references
  * only — no token, no bearer material, no credential text ever rides the
  * DOM (the OAuth tokens live in the hub's secrets handling as references,
  * by schema law). PORCH-311: the connect affordance exists ONLY for the
@@ -913,14 +918,22 @@ function ConnectedProviderRow({ row, busy, onConnect, onRemove, onRediscover = n
   const flagged = row?.state === "flagged";
   const revoked = row?.state === "revoked";
   const connected = row?.state === "connected";
-  const models = Array.isArray(row?.models) ? row.models : [];
+  const models = Array.isArray(row?.models) ? row.models : Array.isArray(row?.endpointModels) ? row.endpointModels : [];
+  const clauses = Array.isArray(row?.flagClauses) ? row.flagClauses : [];
+  const flags = Array.isArray(row?.flags) ? row.flags : [];
+  // PORCH-328: the details affordance of record — collapsed by default; the
+  // raw evidence fields render only after the owner opens it. `unmountOnExit`
+  // keeps the engineering prose OUT of the DOM until asked: a collapsed
+  // affordance mounts no children, so citations, URLs, and scope identifiers
+  // never ride the default render.
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const stateLabel = connectedStateLabel(row?.state);
   return (
     <Stack spacing={0.5} sx={{ py: 0.75, borderBottom: "1px solid", borderColor: "var(--porch-border)" }}>
       <Stack direction={{ xs: "column", sm: "row" }} spacing={{ xs: 0.5, sm: 1.5 }} alignItems={{ sm: "center" }}>
         <Typography variant="body2" sx={{ fontWeight: 600, minWidth: { sm: 160 } }}>{row?.provider}</Typography>
         <Typography variant="body2" sx={{ color: "text.secondary", flex: 1 }}>
-          {stateLabel}{Array.isArray(row?.flags) && row.flags.length > 0 ? ` · ${row.flags.length} flagged ${row.flags.length === 1 ? "term" : "terms"}` : ""}
+          {stateLabel}{flags.length > 0 ? ` · ${flags.length} flagged ${flags.length === 1 ? "term" : "terms"}` : ""}
           {row?.endpointName ? ` · ${row.endpointName}` : ""}
           {models.length > 0 ? ` · ${models.length} model${models.length === 1 ? "" : "s"}` : ""}
         </Typography>
@@ -954,13 +967,34 @@ function ConnectedProviderRow({ row, busy, onConnect, onRemove, onRediscover = n
         </Stack>
       </Stack>
       {row?.reason && <Typography variant="body2" sx={{ color: "text.secondary" }}>{row.reason}</Typography>}
-      {(row?.flags ?? []).map((flag, index) => (
-        <Box key={index} sx={{ pl: 1 }}>
-          <Typography variant="body2" sx={{ color: "text.secondary" }}>
-            {`${flag?.term}: ${flag?.detail}`}
-          </Typography>
-        </Box>
+      {/* PORCH-328: the row speaks one plain-language clause per flag — what
+          the hub verified and what it means for the owner. The raw evidence
+          fields ride the details affordance below, never this default
+          rendering. */}
+      {clauses.map((clause, index) => (
+        <Typography key={index} variant="body2" sx={{ color: "text.secondary", pl: 1 }}>
+          {clause?.plain}
+        </Typography>
       ))}
+      {flags.length > 0 && (
+        <Box sx={{ pl: 1 }}>
+          <Button size="small" aria-expanded={detailsOpen}
+            aria-label={`Flag details for ${row?.provider}`}
+            onClick={() => setDetailsOpen((current) => !current)}>
+            {detailsOpen ? "Hide details" : "Details"}
+          </Button>
+          <Collapse in={detailsOpen} unmountOnExit>
+            <Typography variant="body2" sx={{ color: "text.secondary" }}>
+              What the hub checked, exactly as recorded:
+            </Typography>
+            {flags.map((flag, index) => (
+              <Typography key={index} variant="body2" sx={{ color: "text.secondary" }}>
+                {`${flag?.term}: ${flag?.detail}`}
+              </Typography>
+            ))}
+          </Collapse>
+        </Box>
+      )}
     </Stack>
   );
 }
@@ -1031,9 +1065,25 @@ export function EndpointsAdmin({
           <Button size="small" startIcon={<RefreshOutlined />} disabled={busy} onClick={onRecheckConnected}>Re-check</Button>
         )
       )} />
-      <Typography variant="body2" sx={{ color: "text.secondary", mb: 1 }}>
-        Connect rides the provider's own sign-in in your browser — the tokens ride the hub's secrets handling as references and never render here, and any contract term the provider's published docs cannot verify flags for review instead of shipping. Anthropic and xAI connect options aren't offered on this hub right now.
-      </Typography>
+      {/* PORCH-328: the intro copy of record — one plain sentence per idea
+          (the sign-in rides the provider's page; the tokens stay hidden;
+          anything the provider's docs cannot verify flags for review), and
+          the hidden-provider notice as its own family-language line — never
+          a multi-clause engineering sentence. */}
+      <Stack spacing={0.25} sx={{ mb: 1 }}>
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
+          Connect rides the provider's own sign-in in your browser.
+        </Typography>
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
+          Your tokens stay hidden inside the hub — they never render here.
+        </Typography>
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
+          Anything the provider's published docs can't verify shows up as a flagged term for your review instead of being guessed.
+        </Typography>
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
+          Anthropic and xAI connect options aren't offered on this hub right now.
+        </Typography>
+      </Stack>
       {connectedError && <Alert severity="warning" sx={{ mb: 1.5 }}>{connectedError}</Alert>}
       {connectError && <Alert severity="warning" sx={{ mb: 1.5 }}>{connectError}</Alert>}
       {removeError && <Alert severity="warning" sx={{ mb: 1.5 }}>{removeError}</Alert>}
