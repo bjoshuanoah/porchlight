@@ -657,6 +657,18 @@ export class GovernanceController {
     });
   };
 
+  /** POST /connected-providers/:provider/rediscover — PORCH-326: the explicit re-run of the connected provider's model discovery (the retry affordance behind the endpoint row's named state). Thin transport: the service owns the listing call, the endpoint stamp, and the audit row; the refusals render verbatim. */
+  connectedProviderRediscover = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#actor(req);
+      return this.connectedProviders.rediscoverModels({
+        actorDid: did,
+        isAdmin: await this.assignments.resolvesAdmin(did),
+        provider: req.params?.provider,
+      });
+    });
+  };
+
   /** GET /connected-providers/:provider/callback — PORCH-311: the hosted-origin callback of record. The owner's browser lands the provider's redirect at the hub's own served origin; the state token matches the pending flow and complete() validates the presented origin against the one the flow minted. No session gate: the flow carries its own actor. The browser gets the hub's branded completion page (PORCH-325) in plain family language — never transport JSON, never a hub-internal detail. */
   connectedProviderCallback = async (req, res) => {
     const query = req.query ?? {};
