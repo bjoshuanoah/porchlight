@@ -144,7 +144,14 @@ export function TorchConsoleScreen({ data, actions, navigate = null, initial = n
   const [grants, setGrants] = useState(() => initial?.grants ?? { rows: [], error: "" });
   const [grantBusy, setGrantBusy] = useState(false);
   const [grantedNotice, setGrantedNotice] = useState("");
-  const [torchTopicRows, setTorchTopicRows] = useState([]);
+  // PORCH-321's settled-read shape { rows, error, loaded } — the topics read
+  // rides the same loadInto panel family. Only `rows` (the topic-projection
+  // array the hub returns) enters the member surface's `topics` prop: the
+  // consumed MessageList resolves group titles with topics.find(...) after a
+  // bare truthiness guard, so passing the settled wrapper here crashed the
+  // standing surface with "r.find is not a function" as soon as a rendered
+  // message group asked for its topic title.
+  const [torchTopics, setTorchTopics] = useState(() => initial?.torchTopics ?? { rows: [], error: "", loaded: false });
   // PORCH-222's reshape carries: projects is the default active panel on
   // entry (the promoted main tab — the member surface's own law).
   const [panel, setPanel] = useState("projects");
@@ -169,7 +176,7 @@ export function TorchConsoleScreen({ data, actions, navigate = null, initial = n
       }
     })();
     void loadInto(setGrants, actions?.loadTorchGrants, (r) => r?.grants);
-    void loadInto(setTorchTopicRows, actions?.loadTorchTopics, (r) => r?.topics);
+    void loadInto(setTorchTopics, actions?.loadTorchTopics, (r) => r?.topics);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -249,7 +256,7 @@ export function TorchConsoleScreen({ data, actions, navigate = null, initial = n
         agent={agentRow}
         conversation={torch.conversation}
         conversations={torch.conversationsList}
-        topics={torchTopicRows}
+        topics={torchTopics.rows}
         streamState={torch.streamState}
         paneError={torch.paneError}
         sendBusy={selectedBusy}
