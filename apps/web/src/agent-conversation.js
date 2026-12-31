@@ -38,6 +38,11 @@ export const CONVERSATION_EVENT_TYPES = [
   // a lifecycle fact — rows, projects panel, the open pane's entry law —
   // so the state machine composes nothing from it (no branch below).
   "conversation.delete",
+  // PORCH-330: the approval family's live re-render — a proposal's
+  // decision (or its consumed mark) fans the control's CURRENT state on
+  // the torch chat's own channel. The approval state is did-scoped, not
+  // session-scoped: every conversation model of the actor composes it.
+  "conversation.approval",
 ];
 
 /** The closed family of activity events the hub relays live (PORCH-181). */
@@ -186,7 +191,7 @@ export function emptyConversationState() {
   // cache (`contextSummary`) — the gauge's data of record: the settle's
   // additive `conversation.state` frame updates it, and the most recent
   // cached summary composes the donut. Counts, labels, shares only.
-  return { sessionId: null, label: null, hasMore: false, entries: [], topicIndex: [], pending: {}, pendingOrder: [], provenanceByTurn: {}, thinking: {}, retries: {}, contextSummary: null };
+  return { sessionId: null, label: null, hasMore: false, entries: [], topicIndex: [], pending: {}, pendingOrder: [], provenanceByTurn: {}, thinking: {}, retries: {}, contextSummary: null, approvals: {} };
 }
 
 /**
@@ -402,6 +407,17 @@ export function applyConversationEvent(state, envelope) {
     if (!entry?.id) return state;
     if (state.entries.some((row) => row.entry.id === entry.id)) return state; // replay: idempotent
     return { ...state, entries: [...state.entries, rowOf(entry, null, target)] };
+  }
+  // PORCH-330: the approval family's decision state (or consumed mark) —
+  // an approval is did-scoped, not session-scoped: the envelope carries no
+  // session, so the session routing passes it through and EVERY
+  // conversation model of the actor composes the same control state.
+  if (envelope.type === "conversation.approval") {
+    const approval = approvalStateOf(envelope.approval);
+    if (!approval) return state;
+    const current = state.approvals?.[approval.id];
+    if (current && JSON.stringify(current) === JSON.stringify(approval)) return state; // idempotent
+    return { ...state, approvals: { ...(state.approvals ?? {}), [approval.id]: approval } };
   }
   // PORCH-199 (pair 9): the brief in-conversation notice — the agent's
   // audited description write announces itself in the pane the turn it
@@ -642,5 +658,133 @@ export function toolRefusalCopy(entry) {
     const outcome = JSON.parse(entry.text);
     if (outcome?.ok === false && typeof outcome.error === "string" && outcome.error.length > 0) return outcome.error;
   } catch { /* unparseable — no copy invented */ }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// PORCH-330: the approval-control family. One normalized approval state
+// per proposal id — the ledger, the live fan-out, and the settle response
+// all compose into it (one approval state per id), and the chat's tool
+// rows resolve the interactive control from it. The DID fields of the
+// ledger rows (`proposedBy`, `decidedBy` raw refs) NEVER compose in: the
+// state carries the actor's resolved name only, nothing a row could leak.
+// ---------------------------------------------------------------------------
+
+const APPROVAL_STATUSES = Object.freeze(["pending", "approved", "refused", "consumed"]);
+
+/** The normalized approval-state row of record. Unknown shapes compose nothing. */
+export function approvalStateOf(raw) {
+  if (!raw || typeof raw.id !== "string" || !raw.id) return null;
+  if (!APPROVAL_STATUSES.includes(raw.status)) return null;
+  return {
+    id: raw.id,
+    status: raw.status,
+    action: typeof raw.action === "string" ? raw.action : null,
+    rendered: typeof raw.rendered === "string" ? raw.rendered : null,
+    agent: typeof raw.agent === "string" ? raw.agent : null,
+    proposedAt: raw.proposedAt ?? null,
+    decidedAt: raw.decidedAt ?? null,
+    appliedAt: raw.appliedAt ?? null,
+    decidedBy: typeof raw.decidedBy === "string" && !raw.decidedBy.includes(":") ? raw.decidedBy : null,
+  };
+}
+
+/** The approvals ledger read (GET /agent/me/torch/approvals) as the
+ *  control's status map, keyed by proposal id (the ledger's did fields
+ *  never compose in — `decidedBy` carries the resolved name only). */
+export function approvalStatesFromLedger(read) {
+  const rows = Array.isArray(read?.approvals) ? read.approvals : Array.isArray(read) ? read : [];
+  const states = {};
+  for (const row of rows) {
+    const state = approvalStateOf({
+      ...row,
+      id: row._id ?? row.id,
+      decidedBy: typeof row?.decidedBy === "string" && !row.decidedBy.includes(":") ? row.decidedBy : null,
+    });
+    if (state) states[state.id] = state;
+  }
+  return states;
+}
+
+/** The proposal a propose_admin_action tool row carried (the runtime's
+ *  settled JSON outcome: { ok, result: { approvalId, status, rendered, action } }). */
+export function approvalProposalOf(entry) {
+  if (entry?.role !== "tool" || entry?.tool !== "propose_admin_action" || typeof entry?.text !== "string") return null;
+  try {
+    const outcome = JSON.parse(entry.text);
+    const result = outcome?.ok === true ? outcome.result : null;
+    if (!result || typeof result.approvalId !== "string" || !result.approvalId) return null;
+    return approvalStateOf({
+      id: result.approvalId,
+      status: typeof result.status === "string" ? result.status : "pending",
+      action: result.action,
+      rendered: result.rendered,
+    });
+  } catch { return null; }
+}
+
+/**
+ * The interactive control's resolved approval for one tool row:
+ *  - propose_admin_action: the proposal the row carried, its status
+ *    composed with the family's current state (the fan-out after it);
+ *  - apply_admin_action on a refusal (the shipped plain-language copy):
+ *    the pending control renders inline beside the refusal — the state
+ *    map first, then the proposal the conversation itself carried (the
+ *    gate only refuses an apply whose proposal the conversation holds);
+ *    an unresolvable proposal composes nothing.
+ * @returns {object | null} { proposal, machine, status, decidedBy }
+ */
+export function approvalRowFor(entry, { state, entries = [] } = {}) {
+  if (entry?.role !== "tool") return null;
+  const approvalStates = state?.approvals && typeof state.approvals === "object" ? state.approvals : {};
+  const resolveFromState = (id, proposal, machineFields) => {
+    const current = approvalStates[id];
+    if (current && APPROVAL_STATUSES.includes(current.status) && current.id === id) {
+      return {
+        proposal: { id, rendered: current.rendered ?? proposal?.rendered ?? null, action: current.action ?? proposal?.action ?? null },
+        machine: machineFields,
+        status: current.status,
+        decidedBy: current.decidedBy ?? null,
+      };
+    }
+    return proposal
+      ? { proposal: { id, rendered: proposal.rendered ?? null, action: proposal.action ?? null }, machine: machineFields, status: proposal.status, decidedBy: null }
+      : null;
+  };
+  if (entry.tool === "propose_admin_action") {
+    const proposal = approvalProposalOf(entry);
+    if (!proposal) return null;
+    const machine = {
+      proposalId: proposal.id,
+      action: (entry.args && typeof entry.args === "object" && typeof entry.args.action === "string" ? entry.args.action : null) ?? proposal.action,
+      fields: entry.args && typeof entry.args === "object" && entry.args.detail && typeof entry.args.detail === "object" ? Object.keys(entry.args.detail) : [],
+    };
+    return resolveFromState(proposal.id, proposal, machine);
+  }
+  if (entry.tool === "apply_admin_action") {
+    if (!toolRefusalCopy(entry)) return null; // the refusal renders the pending control beside it
+    const id = entry.args && typeof entry.args === "object" && typeof entry.args.approvalId === "string" ? entry.args.approvalId : null;
+    if (!id) return null;
+    const machine = {
+      proposalId: id,
+      action: typeof entry.args.action === "string" ? entry.args.action : (approvalStates[id]?.action ?? null),
+      fields: entry.args && typeof entry.args === "object" && entry.args.detail && typeof entry.args.detail === "object" ? Object.keys(entry.args.detail) : [],
+    };
+    const current = approvalStates[id];
+    if (current && APPROVAL_STATUSES.includes(current.status) && current.id === id) {
+      return { proposal: { id, rendered: current.rendered ?? null, action: current.action ?? machine.action }, machine, status: current.status, decidedBy: current.decidedBy ?? null };
+    }
+    // The proposal the conversation itself carried (the gate refuses the
+    // apply of a proposal the conversation holds): the newest matching
+    // propose row that is still pending renders inline.
+    const carried = entries
+      .filter((row) => row.entry?.role === "tool" && row.entry.tool === "propose_admin_action")
+      .map((row) => approvalProposalOf(row.entry))
+      .filter((proposal) => proposal && proposal.id === id).at(-1);
+    if (carried && carried.status === "pending") {
+      return { proposal: { id, rendered: carried.rendered ?? null, action: carried.action ?? machine.action }, machine, status: "pending", decidedBy: null };
+    }
+    return null;
+  }
   return null;
 }

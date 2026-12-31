@@ -90,8 +90,17 @@ function TorchGrantRow({ row, onFlip, busy }) {
  *  surface is the conversation under the wizard's seat — a history re-read
  *  rides the standing home's open seam, the same hub reads every time the
  *  owner opens it). */
-export function TorchChatPane({ url, getAuth, onEventAppend = null, onRefusal = null, onExit = null, height = { xs: 420, sm: 480 } }) {
-  const torch = useTorchConversation({ actions: null, url, getAuth, onRefusal, onEventAppend });
+export function TorchChatPane({ url, getAuth, approvalActions = null, onEventAppend = null, onRefusal = null, onExit = null, height = { xs: 420, sm: 480 } }) {
+  // PORCH-330: the ONE approval-control family rides the same hook in BOTH
+  // lifecycle states — the embed's actions carry only the approval seam
+  // subset (the ledger read seeds the controls' statuses of record; the
+  // decision write rides the ONE audited route), and the embed's chat
+  // read law is unchanged (the surface reads live; the history re-read
+  // rides the standing home's open seam).
+  const actions = approvalActions
+    ? { decideTorchApproval: approvalActions?.decideTorchApproval, loadTorchApprovals: approvalActions?.loadTorchApprovals }
+    : null;
+  const torch = useTorchConversation({ actions, url, getAuth, onRefusal, onEventAppend });
   const mobile = useMediaQuery("(max-width:768px)");
   const [scrollToTopicId, setScrollToTopicId] = useState(null);
   const topicRows = topicRowsFor(torch.conversation?.entries ?? [], [], torch.conversation?.topicIndex ?? null);
@@ -117,6 +126,11 @@ export function TorchChatPane({ url, getAuth, onEventAppend = null, onRefusal = 
         topics={topicRows}
         onLoadEarlier={!torch.conversation?.hasMore ? null : undefined}
         scrollToTopicId={scrollToTopicId}
+        // PORCH-330: the proposal rows' Approve/Decline write rides the
+        // ONE decision route the gate's ledger evaluates (audited) in BOTH
+        // lifecycle states — the setup-mode pane and the standing surface
+        // are the same surface.
+        onApprovalDecision={(approvalId, approved) => torch.decideApproval(approvalId, approved)}
       />
       <ChatComposer
         agent={agentRow}
@@ -309,6 +323,9 @@ export function TorchConsoleScreen({ data, actions, navigate = null, initial = n
         onExit={onExit ?? undefined}
         topicFocus={torch.topicFocus}
         onTopicFocus={torch.setTopicFocus}
+        // PORCH-330: the proposal rows' Approve/Decline write — the ONE
+        // decision route the gate's ledger evaluates (audited).
+        onApprovalDecision={(approvalId, approved) => torch.decideApproval(approvalId, approved)}
       />
     </Box>
 

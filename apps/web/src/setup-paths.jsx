@@ -273,8 +273,8 @@ export function SetupAccessStep({ onDecision, busy, path }) {
  *  second chat). No turn composes until the hub's connect-and-test gate
  *  passes — the refusal's named code classes the alert severity beside the
  *  Continue affordance the connect step hangs. */
-export function AssistantSetupPanel({ url, getAuth, onEventAppend = null, onExit = null }) {
-  return <TorchChatPane url={url} getAuth={getAuth} onEventAppend={onEventAppend} onExit={onExit} />;
+export function AssistantSetupPanel({ url, getAuth, approvalActions = null, onEventAppend = null, onExit = null }) {
+  return <TorchChatPane url={url} getAuth={getAuth} approvalActions={approvalActions} onEventAppend={onEventAppend} onExit={onExit} />;
 }
 
 /** Setup & Diagnostics (owner settings): the shared progress list, the

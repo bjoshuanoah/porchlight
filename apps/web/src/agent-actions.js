@@ -614,5 +614,14 @@ export function createAgentActions({ active } = {}) {
       request(connection(), `agent/me/torch/grants/${enc(memberId)}`, {
         method: "PUT", body: JSON.stringify({ granted: Boolean(granted) }),
       }),
+    // PORCH-330: the approval-control family — the ledger read (the
+    // control's status of record on attach) and the decision write (the
+    // Approve/Decline row's PUT; the ONE approval write route the gate's
+    // ledger evaluates, audited `torch-approval-decision`).
+    loadTorchApprovals: () => request(connection(), "agent/me/torch/approvals"),
+    decideTorchApproval: (approvalId, approved) =>
+      request(connection(), `agent/me/torch/approvals/${enc(approvalId)}`, {
+        method: "PUT", body: JSON.stringify({ approved: Boolean(approved) }),
+      }),
   };
 }

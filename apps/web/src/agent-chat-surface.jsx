@@ -312,7 +312,7 @@ export function SurfaceHeader({ agent, topicRows, busy, contextProject = null, l
 // scrolls out of the surface's own box. The member surface's own law
 // (the real viewport dvh, the composer never scrolled out of view) rides
 // the default unchanged.
-export function AgentChatSurface({ agent, conversation, conversations, topics = [], streamState, degraded = null, paneError = "", profilesCount = null, sendBusy = false, pendingSteers = [], unreadIds = null, respondingIds = null, curateBusy = false, contextProject = null, projectByConversation = null, workspace = null, jobs = null, projects = null, panel = "projects", onPanelSelect = null, onDraftAction = null, onSelect, onStart, onRename, onDelete, onSend, onStop, onLoadEarlier, onManageTopic, onExit, topicFocus = null, onTopicFocus = null, height = null }) {
+export function AgentChatSurface({ agent, conversation, conversations, topics = [], streamState, degraded = null, paneError = "", profilesCount = null, sendBusy = false, pendingSteers = [], unreadIds = null, respondingIds = null, curateBusy = false, contextProject = null, projectByConversation = null, workspace = null, jobs = null, projects = null, panel = "projects", onPanelSelect = null, onDraftAction = null, onSelect, onStart, onRename, onDelete, onSend, onStop, onLoadEarlier, onManageTopic, onExit, topicFocus = null, onTopicFocus = null, onApprovalDecision = null, height = null }) {
   const mobile = useMediaQuery("(max-width:768px)");
   const [replyTo, setReplyTo] = useState(null);
   const [scrollToTopicId, setScrollToTopicId] = useState(null);
@@ -467,7 +467,8 @@ export function AgentChatSurface({ agent, conversation, conversations, topics = 
             label={conversation?.label ?? null} onOpenPanel={openPanel}
             onPickTopic={pickTopic} onCurate={(row, demote) => onManageTopic?.(row, demote)} onExit={onExit} mobile={mobile} />
           <MessageList agent={agent} conversation={conversation} topics={topics} showModelLine={showModelLine}
-            onLoadEarlier={onLoadEarlier} onReply={onReply} onFileAction={workspace?.onFileAction ?? null} onDraftAction={onDraftAction} scrollToTopicId={scrollToTopicId} />
+            onLoadEarlier={onLoadEarlier} onReply={onReply} onFileAction={workspace?.onFileAction ?? null} onDraftAction={onDraftAction}
+            onApprovalDecision={onApprovalDecision} scrollToTopicId={scrollToTopicId} />
           <ChatComposer
             agent={agent}
             // PORCH-280 (pair 15): the gauge's cached last-turn summary —
