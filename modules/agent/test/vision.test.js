@@ -1109,14 +1109,57 @@ test("the subject grammar: the ask class and the non-asks of record", () => {
   assert.deepEqual(subjectAskOf("What did Sarah upload earlier today?"), { subject: "sarah" });
   assert.deepEqual(subjectAskOf("What posts has Sarah shared?"), { subject: "sarah" });
   assert.deepEqual(subjectAskOf("What videos did Sarah upload?"), { subject: "sarah" });
+  // The 12/31 user-testing arm classes (the live failure of record): the
+  // member's natural ask resolved nothing under the shipped grammar — the
+  // production trail is exactly this message and a metadata-only reply.
+  assert.deepEqual(
+    subjectAskOf("OK. one more test. Bobby posted a photo recently. can you tell me what's in it?"),
+    { subject: "bobby" },
+    "the verb-first production ask fires (arm D)",
+  );
+  assert.deepEqual(subjectAskOf("what's in Bobby's photo?"), { subject: "bobby" }, "the possessive ask fires (arm E)");
+  assert.deepEqual(subjectAskOf("show me what Bobby posted"), { subject: "bobby" }, "the reportive what-clause fires (arm B)");
+  assert.deepEqual(subjectAskOf("did Bobby post anything today?"), { subject: "bobby" }, "the bare did-question fires (arm C)");
+  assert.deepEqual(subjectAskOf("Did Sarah share the video from the recital?"), { subject: "sarah" }, "the did-question with a media noun fires");
   assert.equal(subjectAskOf("tell me about Sarah"), null, "no ask frame, no grammar");
-  assert.equal(subjectAskOf("did Sarah post anything today?"), null, "not a what-did question");
   assert.equal(subjectAskOf("who posted photos of Sarah?"), null, "the who-class never fires");
   assert.equal(subjectAskOf("what did Sarah like?"), null, "no post/share verb, no grammar");
   assert.equal(subjectAskOf("what did you post yesterday?"), null, "the pronoun class never resolves");
   assert.equal(subjectAskOf("what did they post?"), null, "the pronoun class never resolves");
+  assert.equal(
+    subjectAskOf("Bobby posted a photo of the dog."),
+    null,
+    "a statement about a post with no question carries no grant",
+  );
+  assert.equal(subjectAskOf("Sarah's photos are great!"), null, "a possessive praise with no question mark is a mention");
+  assert.equal(subjectAskOf("can you tell me what's in it?"), null, "no name in the message resolves nothing (the follow-up ask rides the prior turn's notes)");
+  assert.equal(
+    subjectAskOf("OK. one more test. Bobby posted a photo recently."),
+    null,
+    "the sentence-scatter case without a question mark never fires",
+  );
+  assert.equal(subjectAskOf("just pull up the thread from one of those conversations."), null, "no ask frame");
   assert.equal(subjectAskOf(`look at ${POST_ID} and what did Sarah post?`), null, "a referencing message never fires the subject arm");
   assert.equal(subjectAskOf(""), null);
   assert.equal(subjectAskOf(null), null);
   assert.equal(subjectAskOf("what did Sarah post? — also look at post_12345678-1234-1234-1234-123456789abc"), null, "reference precedence");
+});
+
+test("ac-1 (user-testing amendment): the production member ask resolves the subject through the SAME seam as the grammar-of-record ask", async () => {
+  // The exact message from the Dec 31, 2026 user-testing failure of
+  // record ("metadata only" reply, zero agent_vision_read rows on the
+  // live trail): the arm must fire, resolve 'bobby', and ride media.
+  const surface = visionSurface();
+  const stub = streamingStub();
+  const { mod } = await hubWith({ providers: stub.provider, surface, visionInput: true });
+  await mod.conversationService.send({ did: MEMBER, text: "OK. one more test. Bobby posted a photo recently. can you tell me what's in it?", session: "default" });
+  assert.deepEqual(surface.subjectCalls, [{ did: MEMBER, subject: "bobby" }], "the member's natural ask is the grant");
+  assert.deepEqual(surface.reads, [], "no reference read on the subject arm");
+  const call = turnCalls(stub.calls)[0];
+  assert.deepEqual(
+    (call.media ?? []).map((m) => m.imageBase64),
+    ["cGhvdG8=", "ZnJhbWUx", "ZnJhbWUy"],
+    "matched posts ride the same base64 pipeline",
+  );
+  assert.match(call.messages[0].content, /The member asked what bobby posted/);
 });
