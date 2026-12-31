@@ -299,6 +299,6 @@ test("wire ac: the discovery re-run rides the same agent connection, once, POST 
 test("picker ac: the discovered candidates carry the named degradation state inside the picker flow", () => {
   // Dialog contents render nothing on SSR — the two-step candidate law pins
   // at source, exactly like the repo's other dialogs.
-  assert.match(agentSource, /candidate\.modelDiscovery\?\.state === "unreachable"/, "the candidate card renders the unreachable listing's named state");
+  assert.match(agentSource, /pick\.modelDiscovery\?\.state === "unreachable"/, "the picked provider's model step renders the unreachable listing's named state");
   assert.match(agentSource, /run discovery in the LLM endpoints section/, "the degraded candidate names where the re-run lives");
 });

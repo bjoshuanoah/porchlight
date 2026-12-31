@@ -675,21 +675,40 @@ test("screen ac: the create-profile dialog is discovery-led — pick service, pi
     candidates: [
       { providerClass: "local-server", serviceAddress: "http://127.0.0.1:11434", serviceIdentity: "Ollama on the deployment host", models: ["glm-5.3", "gemma4:e2b"], status: "alive", endpointRef: null },
       { providerClass: "native-mlx", serviceAddress: null, serviceIdentity: "This hub's own runtime", models: [], status: "alive", endpointRef: null },
+      { providerClass: "openai-spec", serviceAddress: "http://192.168.1.18:1234/v1", serviceIdentity: "LM Studio on the network", models: ["qwen3.8"], status: "alive", endpointRef: null },
     ],
     unreachable: [
       { providerClass: "local-server", serviceAddress: "http://127.0.0.1:8080", serviceIdentity: null, models: [], status: "unreachable", reason: "http://127.0.0.1:8080 did not answer the local-server enumeration call.", endpointRef: "endpoint_dead" },
     ],
     at: "2026-11-28T00:00:00.000Z",
   };
+  // Provider step: the first list is providers ONLY — compact pickable rows,
+  // and no card anywhere carries that provider's models (PORCH-327: the
+  // every-provider-as-a-card-with-all-models presentation retires of record).
   const html = renderToString(React.createElement(DiscoveryCandidateList, { discovery: discovered, pick: null, pickModel: "", onPick: () => {} }));
   assert.match(html, /Ollama on the deployment host/, "the discovered service renders with its identity for picking");
   assert.match(html, /Ollama-class server \(local or Ollama Cloud\)/);
-  assert.match(html, /glm-5\.3/, "the service's enumerated models render as buttons to pick, not fields to type");
-  assert.match(html, /gemma4:e2b/);
   assert.match(html, /Native on-device \(MLX\)/, "the platform's own runtime rides the discovered list");
+  assert.match(html, /LM Studio on the network/, "the discovery-led full family renders as provider rows");
   assert.match(html, /Degraded — a known inference service is not answering/, "a stopped-answering service renders its degraded state, never silent");
   assert.match(html, /did not answer the local-server enumeration call/, "the hub's own never-silent reason renders verbatim");
   assert.match(html, /Pick the service from what the hub found/, "the flow's front door is picking, not typing");
+  assert.ok(!html.includes("glm-5.3"), "the provider list carries no model rows — a provider's models live on its step");
+  assert.ok(!html.includes("gemma4:e2b"));
+  assert.ok(!html.includes("qwen3.8"));
+  assert.equal([...html.matchAll(/data-provider-row=/g)].length, 3, "one compact pickable row per discovered provider");
+  // Model step: picking a provider reveals ONLY that provider's models; the
+  // back affordance names the return; the unpicked providers' model rows and
+  // provider rows never appear in DOM (only the active list renders).
+  const picked = { ...discovered.candidates[0] };
+  const models = renderToString(React.createElement(DiscoveryCandidateList, { discovery: discovered, pick: picked, pickModel: "", onPick: () => {} }));
+  assert.match(models, /glm-5\.3/, "the picked provider's enumerated models render as buttons to pick, not fields to type");
+  assert.match(models, /gemma4:e2b/);
+  assert.match(models, /Back to the provider list/, "the model step carries the back affordance");
+  assert.match(models, /Ollama on the deployment host/, "the model step names the picked provider for context");
+  assert.ok(!models.includes("qwen3.8"), "an unpicked provider's model rows never render on the model step");
+  assert.ok(!models.includes("LM Studio"), "the provider list does not render beside the model list");
+  assert.ok(!models.includes("data-provider-row"), "only the active list renders at any time");
   // Nothing discovered: the flow says so plainly and offers the advanced path.
   const none = renderToString(React.createElement(DiscoveryCandidateList, {
     discovery: { candidates: [], unreachable: [], at: "2026-11-28T00:00:00.000Z" }, pick: null, pickModel: "", onPick: () => {},

@@ -207,10 +207,30 @@ export function ProfileRow({ profile, busy, onAvailability, onVision, onDelete, 
 }
 
 /** The discovery scan's candidate presentation (extracted so screens can
- * render exactly what the dialog renders): unreachable rows speak their
- * degraded state first (never silent), then the picked service list with the
- * enumerated model buttons, then the plain nothing-found statement. */
+ * render exactly what the dialog renders). PORCH-327: the two-step
+ * presentation of record — the first list is providers only, as compact
+ * pickable rows (name + class, the discovery-led full family; a card
+ * carrying that provider's models renders nowhere), and picking a provider
+ * reveals ONLY that provider's available models as the second step. The
+ * back affordance returns to the provider list with the pick retained as
+ * prior context; a re-picked provider re-renders its list; only the active
+ * list renders at any time. Unreachable rows speak their degraded state
+ * first (never silent), and the plain nothing-found statement closes an
+ * empty scan. Every picker family consumer (define, backup add, endpoint
+ * add) composes this one component — no per-surface fork. */
 export function DiscoveryCandidateList({ discovery, pick, pickModel, onPick }) {
+  // The active step of record. A provider pick is the transition into the
+  // model step; a cleared pick (re-scan, the advanced toggle, an endpoint
+  // save) returns to the provider list. A mount that already carries a pick —
+  // only reachable through render harnesses/tests — opens on the model step.
+  const [modelStep, setModelStep] = useState(() => Boolean(pick));
+  useEffect(() => {
+    if (!pick) setModelStep(false);
+  }, [pick]);
+  const pickProvider = (candidate) => {
+    onPick(candidate);
+    setModelStep(true);
+  };
   return (
     <>
       {discovery.unreachable.length > 0 && (
@@ -221,42 +241,64 @@ export function DiscoveryCandidateList({ discovery, pick, pickModel, onPick }) {
           ))}
         </Alert>
       )}
-      <Typography variant="body2" sx={{ color: "text.secondary" }}>
-        Pick the service from what the hub found, then the model from its list — nothing to type unless you open Advanced.
-      </Typography>
-      {discovery.candidates.map((candidate) => (
-        <Paper key={`${candidate.providerClass}-${candidate.serviceAddress ?? "native"}`} elevation={0}
-          variant="outlined" sx={{ p: 1.5, borderRadius: 2, ...(pick?.serviceAddress === candidate.serviceAddress && pick?.providerClass === candidate.providerClass ? { borderColor: "primary.main" } : {}) }}>
-          <Stack direction="row" spacing={1.5} alignItems="center" sx={{ mb: 0.75 }}>
-            <Typography variant="body2" sx={{ fontWeight: 600, flex: 1 }}>
-              {providerClassLabel(candidate.providerClass)}
-              {candidate.serviceIdentity ? ` · ${candidate.serviceIdentity}` : ""}
-            </Typography>
-            <Button size="small" variant={pick?.serviceAddress === candidate.serviceAddress && pick?.providerClass === candidate.providerClass ? "contained" : "outlined"}
-              onClick={() => onPick(candidate)}>
-              {pick?.serviceAddress === candidate.serviceAddress && pick?.providerClass === candidate.providerClass ? "Picked" : "Pick"}
+      {modelStep ? (
+        <>
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>
+            <b>{providerClassLabel(pick.providerClass)}</b>
+            {pick.serviceIdentity ? ` · ${pick.serviceIdentity}` : ""}
+            {` — pick the model, or go back to the provider list.`}
+          </Typography>
+          <Stack spacing={1} data-testid="picker-model-step">
+            <Button size="small" variant="outlined" sx={{ alignSelf: "flex-start" }}
+              data-testid="picker-back-to-providers"
+              onClick={() => setModelStep(false)}>
+              ← Back to the provider list
             </Button>
+            <Box sx={{ maxHeight: 280, overflowY: "auto", border: "1px solid", borderColor: "var(--porch-border)", borderRadius: 2, p: 1 }}>
+              <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+                {(pick.models ?? []).map((modelId) => (
+                  <Button key={modelId} size="small"
+                    variant={pickModel === modelId ? "contained" : "outlined"}
+                    onClick={() => onPick(pick, modelId)}>
+                    {modelId}
+                  </Button>
+                ))}
+              </Stack>
+            </Box>
+            {pick.modelDiscovery?.state === "unreachable" && (
+              // PORCH-326: the connected provider's listing never came back —
+              // the named state renders on the model step itself (never
+              // silent), and its stored model ids ride unchanged beside it.
+              <Alert severity="warning">
+                <Typography variant="body2">{pick.modelDiscovery.reason ?? "The provider's model listing never came back — run discovery in the LLM endpoints section (the connected row's Run discovery affordance)."}</Typography>
+              </Alert>
+            )}
           </Stack>
-          <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
-            {(candidate.models ?? []).map((modelId) => (
-              <Button key={modelId} size="small"
-                disabled={pick?.serviceAddress !== candidate.serviceAddress || pick?.providerClass !== candidate.providerClass}
-                variant={pickModel === modelId ? "contained" : "outlined"}
-                onClick={() => onPick(candidate, modelId)}>
-                {modelId}
-              </Button>
+        </>
+      ) : (
+        <>
+          <Typography variant="body2" sx={{ color: "text.secondary" }}>
+            Pick the service from what the hub found — its models follow on the next step. Nothing to type unless you open Advanced.
+          </Typography>
+          <Stack spacing={1} data-testid="picker-provider-step">
+            {discovery.candidates.map((candidate) => (
+              <Paper key={`${candidate.providerClass}-${candidate.serviceAddress ?? "native"}`} elevation={0} variant="outlined" sx={{ p: 1, borderRadius: 2 }}>
+                <Button size="small" fullWidth
+                  sx={{ justifyContent: "space-between", textTransform: "none" }}
+                  variant={(pick?.serviceAddress === candidate.serviceAddress && pick?.providerClass === candidate.providerClass) ? "contained" : "outlined"}
+                  data-provider-row={`${candidate.providerClass}-${candidate.serviceAddress ?? "native"}`}
+                  onClick={() => pickProvider(candidate)}>
+                  <span>
+                    <b>{providerClassLabel(candidate.providerClass)}</b>
+                    {candidate.serviceIdentity ? ` · ${candidate.serviceIdentity}` : ""}
+                  </span>
+                  <span aria-hidden="true">›</span>
+                </Button>
+              </Paper>
             ))}
           </Stack>
-          {candidate.modelDiscovery?.state === "unreachable" && (
-            // PORCH-326: the connected provider's listing never came back —
-            // the named state renders on the candidate itself (never silent),
-            // and its stored model ids ride unchanged beside it.
-            <Alert severity="warning" sx={{ mt: 0.75 }}>
-              <Typography variant="body2">{candidate.modelDiscovery.reason ?? "The provider's model listing never came back — run discovery in the LLM endpoints section (the connected row's Run discovery affordance)."}</Typography>
-            </Alert>
-          )}
-        </Paper>
-      ))}
+        </>
+      )}
       {discovery.candidates.length === 0 && (
         <Alert severity="info">
           <Typography variant="body2" sx={{ fontWeight: 600 }}>Nothing was discovered on this deployment.</Typography>
