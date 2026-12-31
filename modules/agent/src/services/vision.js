@@ -152,23 +152,117 @@ export function visionNotesOf({ resolved = [], unread = [], unresolvable = [], t
 }
 
 /**
- * PORCH-309 (pair-13 subject arm): the subject-ask grammar of record. A
- * member's own question about family posts — "what did Sarah post?",
- * "what has Sarah shared?" class — is the granted entry point beside the
- * direct reference. The grammar is deliberately narrow: a `what did|has`
- * question naming a subject and carrying a post/share/upload verb is the
- * only shape that fires; anything else (a bare mention of a name, a
- * question without the verb, a reference-carrying message) resolves
- * nothing. The subject needle captures at most four name tokens. The
- * pronoun class never rides: "what did you post?" resolves no member by
- * design — the arm answers about OTHERS in the family the member can
- * see, never an autonomous probe.
+ * PORCH-309 (pair-13 subject arm, amended at user testing Dec 31, 2026):
+ * the subject-ask grammar of record. A member's own question about family
+ * posts is the granted entry point beside the direct reference; the
+ * contract is the member-asked resolution, never one sentence shape. The
+ * shipped 12/23 grammar ("what did Sarah post?" only) never once fired
+ * in live deployment use — the member's natural ask ("Bobby posted a
+ * photo recently. can you tell me what's in it?") resolved zero, the
+ * turn answered from the feed-read tool's metadata instead, and the
+ * member heard "I can't see the image" against a working pipeline (the
+ * production trail: zero agent_vision_read rows ever, one
+ * agent_feed_read row for exactly that ask). The ask classes of record
+ * now cover the natural shapes, all still member-asked in that turn's
+ * own text:
+ *   A. "what did|has <name> posted?" (the shipped shape, unchanged);
+ *   B. "what <name> posted" — the reportive clause ("show me what Bobby
+ *      posted", "tell me what Sarah shared");
+ *   C. "did|has <name> post…?" — the bare did-question with an in-message
+ *      question mark ("did Bobby post anything today?");
+ *   D. "<name> posted|shared|uploaded … photo|picture|image|video …" — the
+ *      verb-first ask, gated on an in-message question mark ("Bobby
+ *      posted a photo recently. can you tell me what's in it?");
+ *   E. "<name>'s photo|picture|image|video …" — the possessive ask, gated
+ *      on an in-message question mark ("what's in Bobby's photo?").
+ * Anything without an ask frame still never fires: a statement about a
+ * post with no question carries no grant ("Bobby posted a photo of the
+ * dog."), a bare name mention resolves nothing, a reference-carrying
+ * message keeps the reference arm's precedence. The pronoun and
+ * who/interrogative classes never resolve a member by design — the arm
+ * answers about OTHERS in the family the member can see, never an
+ * autonomous probe.
  */
-export const SUBJECT_ASK_PATTERN =
-	/\bwhat\s+(?:(?:posts|photos|videos)\s+(?:did|has)|did|has)\s+([\p{L}][\p{L}'’.-]*(?:\s+[\p{L}][\p{L}'’.-]*){0,3})\s+(?:post(?:ed|s)?|share[sd]?|upload(?:ed)?s?)\b/iu;
+const NAME_SPAN = "[\\p{L}][\\p{L}'’-]*(?:\\s+[\\p{L}][\\p{L}'’-]*?){0,3}";
+const NAME_SPAN_LAZY = `[\\p{L}][\\p{L}'’-]*(?:\\s+[\\p{L}][\\p{L}'’-]*){0,3}?`;
+const POST_VERB = "(?:posts?|posted|posting|shares?|shared|sharing|uploads?|uploaded|uploading)";
 
-/** The subjects that never resolve by grammar: the ask is about a named other. */
-const NON_SUBJECTS = new Set(["you", "i", "me", "we", "us", "he", "she", "it", "they", "them", "everyone", "anyone", "someone", "anybody", "everybody"]);
+/** Arm A of record: the shipped "what did|has <name> post…?" shape. */
+export const SUBJECT_ASK_PATTERN =
+	new RegExp(`\\bwhat\\s+(?:(?:posts|photos|videos)\\s+(?:did|has)|did|has)\\s+(${NAME_SPAN})\\s+${POST_VERB}\\b`, "iu");
+/** Arm B: the reportive "what <name> posted" clause. */
+const ASK_PATTERN_B = new RegExp(`\\bwhat\\s+(${NAME_SPAN_LAZY})\\s+${POST_VERB}\\b`, "iu");
+/** Arm C: bare did/has question, gated on an in-message question mark. */
+const ASK_PATTERN_C = new RegExp(`\\b(?:did|has)\\s+(${NAME_SPAN_LAZY})\\s+${POST_VERB}\\b`, "iu");
+/** Arm D: verb-first media ask, gated on an in-message question mark. */
+const ASK_PATTERN_D = new RegExp(`\\b(${NAME_SPAN_LAZY})\\s+${POST_VERB}\\b[^?\\n]{0,120}?\\b(?:photos?|pics?|pictures?|images?|videos?|clips?)\\b`, "iu");
+/** Arm E: possessive media ask, gated on an in-message question mark. */
+const ASK_PATTERN_E = new RegExp(`\\b(${NAME_SPAN_LAZY})\\s?(?:'s|'’|')\\s?(?:photos?|pics?|pictures?|images?|videos?|clips?)\\b`, "iu");
+
+/**
+ * The subjects that never resolve by grammar: the ask is about a named
+ * other, never a pronoun, never the question word, never a filler token
+ * caught by a lazy name span.
+ */
+const NON_SUBJECTS = new Set([
+	"you", "i", "me", "my", "we", "us", "our", "he", "she", "it", "its", "they", "them", "their",
+	"everyone", "anyone", "someone", "anybody", "everybody", "nobody",
+	"who", "whom", "whose", "when", "where", "why", "how", "which", "what",
+	"that", "this", "these", "those", "there", "than", "then", "if", "as",
+	"the", "a", "an", "in", "on", "at", "by", "for", "from", "with", "of",
+	"to", "up", "out", "off", "over", "under", "about", "around", "and",
+	"or", "but", "just", "only", "once", "now", "today", "yesterday",
+	"tomorrow", "recently", "last", "next", "first", "new", "old",
+]);
+
+/**
+ * The needle one ask candidate carries, or null: trimmed, lowercased,
+ * possessive-stripped, and rejected when any token is a never-resolve
+ * word (the capture is lazy and leftmost, so a candidate whose span
+ * swallowed a filler token is refused and the scan continues to the next
+ * candidate). A possessive ending on a captured token is not part of the
+ * name ("bobby's photo" answers to "bobby"): the strip runs before the
+ * rejection so a contraction like "what's" resolves to its never-resolve
+ * word and refuses the candidate instead of leaking it as a subject.
+ */
+const POSSESSIVE_TAIL = /['’](?:s)?$/;
+function needleOf(capture) {
+  const subject = String(capture ?? "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .replace(/[.,!?;:]+$/g, "")
+    .toLowerCase();
+  if (subject.length === 0) return null;
+  const tokens = [];
+  for (const raw of subject.split(" ")) {
+    const token = raw.replace(POSSESSIVE_TAIL, "");
+    if (NON_SUBJECTS.has(token)) return null;
+    tokens.push(token);
+  }
+  return tokens.join(" ");
+}
+
+/**
+ * The ask candidates one pattern carries, in scan order: every global
+ * match is a candidate; the needle gate runs per candidate.
+ */
+function* candidatesOf(pattern, text) {
+  const scan = new RegExp(pattern.source, pattern.flags.replace(/[dy]/g, "") + "g");
+  let match;
+  while ((match = scan.exec(text)) !== null) {
+    const needle = needleOf(match[1]);
+    if (needle !== null) {
+      yield needle;
+    } else {
+      // A swallowed filler token refused this candidate: rescan from the
+      // next position so the overlapping shorter candidate (the name the
+      // lazy span wrapped) still gets its turn.
+      scan.lastIndex = match.index + 1;
+      continue;
+    }
+    if (match.index === scan.lastIndex) scan.lastIndex += 1;
+  }
+}
 
 /**
  * The subject ask one turn message carries, or null. Deliberately fires
@@ -181,11 +275,17 @@ const NON_SUBJECTS = new Set(["you", "i", "me", "we", "us", "he", "she", "it", "
 export function subjectAskOf(text) {
   if (typeof text !== "string" || text.length === 0) return null;
   if (postReferencesOf(text).length > 0) return null;
-  const match = SUBJECT_ASK_PATTERN.exec(text);
-  if (!match) return null;
-  const subject = match[1].trim().replace(/\s+/g, " ").replace(/[.,!?]+$/g, "").toLowerCase();
-  if (subject.length === 0 || NON_SUBJECTS.has(subject)) return null;
-  return { subject };
+  // Arms A and B carry the "what" frame; no extra gate beyond the verb.
+  for (const pattern of [SUBJECT_ASK_PATTERN, ASK_PATTERN_B]) {
+    for (const subject of candidatesOf(pattern, text)) return { subject };
+  }
+  // Arms C, D, and E require an in-message question mark: a statement
+  // about a post is a mention, never an ask.
+  if (!text.includes("?")) return null;
+  for (const pattern of [ASK_PATTERN_C, ASK_PATTERN_D, ASK_PATTERN_E]) {
+    for (const subject of candidatesOf(pattern, text)) return { subject };
+  }
+  return null;
 }
 
 /**
