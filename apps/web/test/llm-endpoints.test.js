@@ -302,3 +302,27 @@ test("picker ac: the discovered candidates carry the named degradation state ins
   assert.match(agentSource, /pick\.modelDiscovery\?\.state === "unreachable"/, "the picked provider's model step renders the unreachable listing's named state");
   assert.match(agentSource, /run discovery in the LLM endpoints section/, "the degraded candidate names where the re-run lives");
 });
+
+/* ---- PORCH-329: the connect surface learns on its own ---- */
+
+test("ac-1 (PORCH-329): the open connect surface re-renders live off the completion event — the roster stream's connected-provider.completed envelope triggers the honest re-read, and the surface invents no poll cadence anywhere", () => {
+  // The SAME app-scope roster stream the Lux seam rides carries the connect
+  // completion fan-out; the subscriber re-reads the list of record (the
+  // live hub state), never a guessed row, and nothing polls.
+  assert.match(agentSource, /else if \(envelope\?\.type === "connected-provider\.completed"\) \{ void reloadConnected\(\); void reloadEndpoints\(\); \}/,
+    "the completion envelope triggers the live re-read of record — the connection row AND the provider's model candidacy");
+  assert.match(agentSource, /onEvent: \(envelope\) => \{\s*if \(envelope\?\.type === "lux\.changed"\) void reloadRoster\(\);\s*\/\/ The completion's re-read covers BOTH surfaces: the connection row\s*\/\/ \(the connected list\) and the provider's model candidacy \(the\s*\/\/ endpoint read that fills the Edit dialog and the profile picker\)\.\s*else if \(envelope\?\.type === "connected-provider\.completed"\) \{ void reloadConnected\(\); void reloadEndpoints\(\); \}/,
+    "the single subscription carries both event families — one stream, no second transport");
+  assert.doesNotMatch(agentSource, /setInterval/, "no poll cadence exists anywhere on the surface");
+  // The reload reads the hub's list of record — the same admin read the Re-check affordance rides; a refresh instruction never exists.
+  assert.match(agentSource, /const reloadConnected = async \(\) => \{\s*if \(typeof actions\?\.loadConnectedProviders !== "function"\) return;\s*setAdminBusy\(true\);\s*try \{\s*const listed = await actions\.loadConnectedProviders\(\);/);
+  assert.doesNotMatch(agentSource, /window\.location\.reload|location\.refresh/, "no page reload rides the completion (no refresh, no navigation)");
+});
+
+test("ac-3 (PORCH-329): the restored-from-cache surface re-composes from live state before presenting any row as truth — the bfcache pageshow restore triggers the live re-read", () => {
+  assert.match(agentSource, /window\.addEventListener\("pageshow", onShow\);/);
+  assert.match(agentSource, /if \(!event\?\.persisted\) return;\s*void reloadConnected\(\);\s*void reloadEndpoints\(\);/,
+    "a persisted restore re-reads the connect rows AND the endpoint candidacy from the live hub state — a browser-restore stale row fails the build");
+  assert.match(agentSource, /return \(\) => window\.removeEventListener\("pageshow", onShow\);/,
+    "the restore listener cleans up (no leaked listener)");
+});

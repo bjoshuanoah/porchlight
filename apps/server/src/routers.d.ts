@@ -1044,6 +1044,8 @@ declare module "@porchlight/agent" {
       workspaceEmit?: (memberId: string, event: object) => void;
       /** PORCH-264: the migration's own stage-report seam (the hub's roster channel registry); the routing key is the ACTOR's did — the owner wizard's channel — and the subject member rides the envelope's memberId. */
       migrationEmit?: (actorDid: string, event: object) => void;
+      /** PORCH-329: the connect completion's fan-out seam (the hub's roster channel registry) — the connected-provider exchange's ONE member-safe `connected-provider.completed` envelope (the connection, the provider, and the row fields the surface renders; never a token or secret), fanned so every open connect surface re-renders live (no polling, no refresh). */
+      onConnectedChange?: (envelope: object) => void;
       /** PORCH-305: the Big-3 connected providers' transport seam — the OAuth fetch and the loopback callback listener ride the hub's own transport layer (boundary law PORCH-189). PORCH-311: the seam also carries the hub's own SERVED origin of record (the front-tunnel address, re-read fresh per call) for the hosted-redirect resolution. Absent → the connect write refuses plainly (fail closed). */
       connectedProvidersSeam?: {
         fetchImpl?: typeof fetch;
