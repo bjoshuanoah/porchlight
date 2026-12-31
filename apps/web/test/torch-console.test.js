@@ -35,6 +35,7 @@ let surfaces;
     stdin: {
       contents: `
 export { TorchConsoleScreen, TorchChatPane, loadInto } from "./src/torch-console.jsx";
+export { MessageList } from "./src/agent-chat-list.jsx";
 export { AssistantSetupPanel, SetupDiagnosticsScreen } from "./src/setup-paths.jsx";
 export { landedConversationId, TORCH_ENTITY_KEY, useTorchConversation } from "./src/torch-chat.js";
 `,
@@ -294,6 +295,27 @@ test("ac-1: the settled projects tab renders real content — a genuine zero ren
 // (The section-body render is one wiring for both placements: the
 // per-project CTA renders when its section opens — the shipped
 // minimize-by-default law keeps it absent from this entry render.)
+// PORCH-319 user-testing failure (Dec 31): the standing Torch page crashed
+// with "r.find is not a function" inside the consumed member stream — the
+// torch topics read rode the panel family's settled { rows, error, loaded }
+// wrapper straight into MessageList's `topics` prop, whose group-header
+// title resolver called topics.find(...) behind a bare truthiness guard.
+// This renders the exact consumed component at the exact crash shape; the
+// array keyset of record resolves the hub-side title.
+test("the standing interface's topic store reaches the member stream as the topic-row array — a non-array keyset never crashes the render", () => {
+  const entries = [{ entry: { id: "e1", role: "user", text: "How is the hub?", at: "2026-12-23T00:00:00.000Z", topic: "Setup notes" } }];
+  const conversation = { id: "s1", entries, hasMore: false };
+  const props = { agent: { name: "Torch" }, conversation };
+  const settled = { rows: [{ id: "t1", topic: "Setup notes", title: "Setup notes" }], error: "", loaded: true };
+  // The pre-fix leak shape: the panel wrapper where the row array belongs.
+  const wrapperHtml = render(surfaces.MessageList, { ...props, topics: settled });
+  assert.match(wrapperHtml, /message-list-content/, "the stream renders — a non-array keyset resolves to nothing, never a crash");
+  assert.doesNotMatch(wrapperHtml, /r\.find/, "no machinery text leaks into the DOM");
+  // The keyset of record: the array resolves the group's hub-side title.
+  const html = render(surfaces.MessageList, { ...props, topics: settled.rows });
+  assert.match(html, /Setup notes/, "the group header resolves its topic title from the topics store");
+});
+
 test("ac-2: the + conversation affordance of record renders on the torch projects panel", () => {
   const seated = { ...initial, projects: { rows: [{ id: "proj_torch", name: "Setup notes", conversationIds: [], conversations: [] }], error: "", loaded: true } };
   const html = render(surfaces.TorchConsoleScreen, { data: {}, actions, navigate: () => {}, initial: seated });

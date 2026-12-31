@@ -576,8 +576,11 @@ export function MessageList({ agent, conversation, topics = null, showModelLine 
   });
 
   const topicTitleFor = (topicName) => {
-    if (!topics) return null;
-    return topics.find((row) => row.topic === topicName)?.title ?? null;
+    // The scope's topic store resolves as the topic-row array of record
+    // (the same Array.isArray discipline topicRowsFor applies at this
+    // file's entry): a keyset that is not the array (e.g. a settled
+    // wrapper object) resolves to nothing — never a crash on the render.
+    return (Array.isArray(topics) ? topics : []).find((row) => row.topic === topicName)?.title ?? null;
   };
 
   return (
