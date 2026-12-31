@@ -630,7 +630,7 @@ export function Setup({ data, actions, navigate }) {
       />
       {wantsAssistantPanel(path, ledger) && assistantUnlocked(ledger) && (
         <Box sx={{ mt: 3 }}>
-          <AssistantSetupPanel url={actions?.setupOrigin?.() ?? window.location.origin} getAuth={() => actions?.setupAuth?.() ?? null} onExit={() => navigate?.('/')} />
+          <AssistantSetupPanel url={actions?.setupOrigin?.() ?? window.location.origin} getAuth={() => actions?.setupAuth?.() ?? null} approvalActions={actions} onExit={() => navigate?.('/')} />
         </Box>
       )}
       <SetupProgressList view={progress} dense />

@@ -11,6 +11,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   CONVERSATION_DEFAULT_ID,
+  approvalStateOf,
+  approvalStatesFromLedger,
   applyConversationEvent,
   conversationFallbackAfterDelete,
   conversationFromEntriesPage,
@@ -66,6 +68,37 @@ export function useTorchConversation({ actions, url, getAuth, onRefusal = null, 
   // One conversation model per session id (copy-on-write updates only).
   const modelsRef = useRef(new Map());
   const [modelsVersion, setModelsVersion] = useState(0);
+  // PORCH-330: the approval family's settled states of record (keyed by
+  // proposal id) — the ledger read seeds it, the live fan-out and the
+  // decision write compose into it, and every conversation model folds
+  // it (did-scoped, never session-scoped).
+  const approvalsRef = useRef({});
+  const foldApprovalEnvelope = useCallback((envelope) => {
+    const approval = approvalStateOf(envelope?.approval);
+    if (!approval) return;
+    approvalsRef.current = { ...approvalsRef.current, [approval.id]: approval };
+    let changed = false;
+    for (const [conversationId, model] of modelsRef.current) {
+      const applied = applyConversationEvent(model, envelope);
+      if (applied !== model) {
+        modelsRef.current.set(conversationId, applied);
+        changed = true;
+      }
+    }
+    if (changed) setModelsVersion((version) => version + 1);
+  }, []);
+  const foldLedgerApprovals = useCallback((read) => {
+    const states = approvalStatesFromLedger(read);
+    const ids = Object.keys(states);
+    if (ids.length === 0) return;
+    approvalsRef.current = { ...approvalsRef.current, ...states };
+    let changed = false;
+    for (const [conversationId, model] of modelsRef.current) {
+      modelsRef.current.set(conversationId, { ...model, approvals: { ...(model.approvals ?? {}), ...states } });
+      changed = true;
+    }
+    if (changed) setModelsVersion((version) => version + 1);
+  }, []);
   // PORCH-236's law carries: the busy fact is PER CONVERSATION.
   const [sendBusyFor, setSendBusyFor] = useState(() => new Set());
   const [unreadIds, setUnreadIds] = useState(() => new Set());
@@ -119,9 +152,24 @@ export function useTorchConversation({ actions, url, getAuth, onRefusal = null, 
         if (type === "conversation.label") {
           setConversations((rows) => conversationRowsAfterLabel(rows ?? [], envelope?.session ?? null, envelope?.label ?? ""));
         }
+        // PORCH-330: the approval family's decision state arrives
+        // did-scoped, not session-scoped — every conversation model
+        // composes it (the fold helper, copy-on-write), and the settled
+        // state joins the seed for models not built yet.
+        if (type === "conversation.approval") {
+          foldApprovalEnvelope(envelope);
+          return;
+        }
         const sid = envelope?.session ?? CONVERSATION_DEFAULT_ID;
         const current = modelsRef.current.get(sid);
-        const applied = applyConversationEvent(current ?? emptyConversationState(), envelope);
+        let incoming = current ?? emptyConversationState();
+        if (!current && Object.keys(approvalsRef.current).length > 0) {
+          // A fresh model folds the settled approval states (a first
+          // event on an empty ledger never invents states — the fold is
+          // empty and identical).
+          incoming = { ...incoming, approvals: { ...approvalsRef.current } };
+        }
+        const applied = applyConversationEvent(incoming, envelope);
         if (applied !== current) {
           modelsRef.current.set(sid, applied);
           setModelsVersion((version) => version + 1);
@@ -163,7 +211,10 @@ export function useTorchConversation({ actions, url, getAuth, onRefusal = null, 
     if (!conversationId || typeof actions?.loadTorchEntries !== "function") return;
     try {
       const page = await actions.loadTorchEntries(conversationId, { topic });
-      updateModel(conversationId, () => conversationFromEntriesPage(page, conversationId));
+      updateModel(conversationId, () => {
+        const fresh = conversationFromEntriesPage(page, conversationId);
+        return { ...fresh, approvals: { ...(fresh.approvals ?? {}), ...approvalsRef.current } };
+      });
     } catch (cause) {
       setPaneError(cause?.message || "The hub refused that read.");
     }
@@ -192,6 +243,23 @@ export function useTorchConversation({ actions, url, getAuth, onRefusal = null, 
       }
     })();
   }, [actions?.loadTorchConversations, openConversation]);
+
+  // PORCH-330: the approval ledger's settled states seed the attach —
+  // the controls' statuses compose from the gate's ledger of record (the
+  // one ledger the conversation and the console converge on); a refused
+  // read renders the hub's plain language (never silent). The read rides
+  // its own effect: the approval family is did-scoped and never depends
+  // on the conversation list's presence.
+  useEffect(() => {
+    if (typeof actions?.loadTorchApprovals !== "function") return;
+    void (async () => {
+      try {
+        foldLedgerApprovals(await actions.loadTorchApprovals());
+      } catch (cause) {
+        setPaneError(cause?.message || "The hub refused that read.");
+      }
+    })();
+  }, [actions?.loadTorchApprovals]);
 
   const send = useCallback(async (text) => {
     const message = typeof text === "string" ? text.trim() : "";
@@ -301,6 +369,37 @@ export function useTorchConversation({ actions, url, getAuth, onRefusal = null, 
   // The activity seam of record: another conversation's live turn marks the
   // row responding; its landed turns mark it unread (never a store, never a
   // parallel read — the member-surface law carries verbatim).
+  // PORCH-330: the approval decision of record — the Approve/Decline
+  // write rides the ONE decision route the gate's ledger evaluates
+  // (audited `torch-approval-decision`); the write's own state composes
+  // the same fold the fan-out rides (idempotent: the hub's live envelope
+  // composes nothing new over it). A refusal renders the hub's plain
+  // language (never silent; the buttons stay pending until it resolves).
+  const decideApproval = useCallback(async (approvalId, approved) => {
+    if (typeof approvalId !== "string" || !approvalId) {
+      return { ok: false, error: "The decision names the proposal row it decides." };
+    }
+    if (typeof actions?.decideTorchApproval !== "function") {
+      // The never-silent law: an unwired write family refuses honestly
+      // (the surface never pretends a decision it could not write).
+      const error = "Torch's approval write is not reachable from this surface yet.";
+      setPaneError(error);
+      return { ok: false, error };
+    }
+    try {
+      const read = await actions?.decideTorchApproval?.(approvalId, approved === true);
+      const approval = read?.approval ?? null;
+      if (approval) {
+        foldApprovalEnvelope({ type: "conversation.approval", approval: { ...approval, id: approval._id ?? approvalId } });
+      }
+      return { ok: true };
+    } catch (cause) {
+      const error = cause?.message || "The hub refused that decision.";
+      setPaneError(error);
+      return { ok: false, error };
+    }
+  }, [actions?.decideTorchApproval, foldApprovalEnvelope]);
+
   const respondingIds = (() => {
     const rows = new Set(sendBusyFor ?? []);
     if (selectedIdRef.current) rows.delete(selectedIdRef.current);
@@ -323,6 +422,7 @@ export function useTorchConversation({ actions, url, getAuth, onRefusal = null, 
     startConversation,
     renameConversation,
     deleteConversation,
+    decideApproval,
     send,
     stop,
     loadEarlier,

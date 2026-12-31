@@ -63,6 +63,11 @@ export const PANE_TOOL_PHRASES = Object.freeze({
 	get_session_messages: "Reread a conversation's messages",
 	// PORCH-315: the cross-conversation recall search
 	search_conversations: "Searched all your conversations",
+	// PORCH-330: the approval gate's affordance family — the plain-language
+	// copy rides the entry itself (the proposal's own rendered line); the
+	// row's family phrase names the call family only.
+	propose_admin_action: "Proposed a change for your approval",
+	apply_admin_action: "Applied an approved change",
 	manage_topic_memory: "Updated what your agent remembers",
 	notes: "Jotted a note",
 	important_info: "Saved something important",

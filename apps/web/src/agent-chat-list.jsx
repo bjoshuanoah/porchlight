@@ -11,7 +11,7 @@
 // tool activity renders as compact activity rows. "Load earlier" pages the
 // bounded history window back through the one store.
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Box, Button, Chip, Stack, Typography } from "@mui/material";
+import { Box, Button, Chip, Collapse, Stack, Typography } from "@mui/material";
 import BuildOutlined from "@mui/icons-material/BuildOutlined";
 import DescriptionOutlined from "@mui/icons-material/DescriptionOutlined";
 import PsychologyOutlined from "@mui/icons-material/PsychologyOutlined";
@@ -36,7 +36,7 @@ import { toolRowCopy, toolPhrase } from "./agent-chat-tools.js";
 import { parseMarkdownBlocks } from "@porchlight/shared/markdown";
 import { formatMessageTimestamp, todayStart } from "./agent-chat-time.js";
 import { hasRealTitle } from "./agent-chat-topics.jsx";
-import { stripPersonalityDrafts, toolRefusalCopy } from "./agent-conversation.js";
+import { approvalRowFor, stripPersonalityDrafts, toolRefusalCopy } from "./agent-conversation.js";
 
 const FOLLOW_THRESHOLD = 48; // px from the bottom edge that still counts as following
 
@@ -243,6 +243,85 @@ function TurnTimeline({ events }) {
   );
 }
 
+/** PORCH-330: one interactive approval control row (the tool-activity row
+ * presentation family). The plain-language change copy renders the row;
+ * Approve and Decline write the decision on the gate's own ledger (the
+ * ONE approval the apply seam evaluates); the machine detail (proposal
+ * id, action id, field paths) renders ONLY behind the details affordance
+ * (the connected-provider details family: collapsed by default,
+ * `unmountOnExit` — nothing machine-facing rides the default render).
+ * The status composes from the approval state of record: pending renders
+ * the affordances; approved/refused/consumed render the honest state
+ * (never an invented default) and offer no second decision. */
+function ApprovalControlRow({ approval, onApprovalDecision = null }) {
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  if (!approval?.proposal?.id) return null;
+  const pending = approval.status === "pending";
+  const decide = async (approved) => {
+    if (!pending || busy) return;
+    setBusy(true);
+    setError("");
+    const landed = await onApprovalDecision?.(approval.proposal.id, approved);
+    if (landed && landed.ok === false) setError(landed.error || "The hub refused that decision.");
+    setBusy(false);
+  };
+  const statusLabel = pending
+    ? null
+    : approval.status === "consumed" ? "Applied" : approval.status === "approved" ? "Approved" : "Declined";
+  return (
+    <Box data-testid="approval-control-row" sx={{ maxWidth: "90%", alignSelf: "flex-start", display: "flex", gap: "6px", alignItems: "flex-start" }}>
+      <BuildOutlined sx={{ fontSize: "1rem", color: "text.secondary", mt: "3px", flexShrink: 0 }} />
+      <Box sx={{ border: "1px solid", borderColor: approval.status === "refused" ? "divider" : "primary.main", borderRadius: "8px", bgcolor: "var(--porch-surface)", px: "10px", py: "6px", minWidth: 0 }}>
+        <Typography variant="body2">{approval.proposal.rendered ?? "Approval requested"}</Typography>
+        {statusLabel && (
+          <Typography variant="caption" sx={{ display: "block", color: "text.secondary", mt: "2px" }} data-testid="approval-control-status">
+            {statusLabel}
+          </Typography>
+        )}
+        {error && <Typography variant="caption" sx={{ display: "block", color: "error.main", mt: "2px", whiteSpace: "pre-wrap" }}>{error}</Typography>}
+        <Stack direction="row" spacing={1} sx={{ mt: "2px" }}>
+          {pending && (
+            <>
+              <Button size="small" variant="contained" data-testid="approval-approve" disabled={!onApprovalDecision || busy}
+                onClick={() => void decide(true)} sx={{ textTransform: "none" }}>Approve</Button>
+              <Button size="small" variant="outlined" data-testid="approval-decline" disabled={!onApprovalDecision || busy}
+                onClick={() => void decide(false)} sx={{ textTransform: "none" }}>Decline</Button>
+            </>
+          )}
+          <Button size="small" aria-expanded={detailsOpen} data-testid="approval-details"
+            aria-label="Proposal details"
+            onClick={() => setDetailsOpen((current) => !current)} sx={{ textTransform: "none" }}>
+            {detailsOpen ? "Hide details" : "Details"}
+          </Button>
+        </Stack>
+        {/* PORCH-328's details affordance law carries: the machine detail
+            (the proposal id, the action id, the change's field paths)
+            mounts only after the owner opens it — nothing
+            machine-facing rides the default render. */}
+        <Collapse in={detailsOpen} unmountOnExit>
+          <Box sx={{ mt: "4px" }}>
+            <Typography variant="caption" sx={{ display: "block", color: "text.secondary" }} data-testid="approval-details-proposal">
+              {`Proposal: ${approval.proposal.id}`}
+            </Typography>
+            {approval.machine?.action && (
+              <Typography variant="caption" sx={{ display: "block", color: "text.secondary" }} data-testid="approval-details-action">
+                {`Action: ${approval.machine.action}`}
+              </Typography>
+            )}
+            {Array.isArray(approval.machine?.fields) && approval.machine.fields.length > 0 && (
+              <Typography variant="caption" sx={{ display: "block", color: "text.secondary" }} data-testid="approval-details-fields">
+                {`Fields: ${approval.machine.fields.join(", ")}`}
+              </Typography>
+            )}
+          </Box>
+        </Collapse>
+      </Box>
+    </Box>
+  );
+}
+
 /** One tool row: a REFUSED call renders the hub's plain-language refusal
  * inline (never a silent drop, never a fabricated success); a successful
  * call stays the compact muted line (tool activity is named, never
@@ -253,7 +332,7 @@ function TurnTimeline({ events }) {
  * social_draft_post call is the share-card handoff of record — it renders
  * as a HANDOFF ROW (the drafted text's preview and the compose-surface
  * affordance riding the row; the member's finger does the posting). */
-function ToolRow({ entry, onFileAction = null, onDraftAction = null }) {
+function ToolRow({ entry, onFileAction = null, onDraftAction = null, approval = null, onApprovalDecision = null }) {
   // PORCH-233 (pair 14) SPACING EXCLUSION PIN (the ruled scope, Brian's
   // walk-back: "no extra margins needed for the tool calls"): the message
   // spacing pass of record (10px 0 on agent and user message blocks) never
@@ -297,6 +376,15 @@ function ToolRow({ entry, onFileAction = null, onDraftAction = null }) {
       </Box>
     );
   }
+  // PORCH-330: the approval-control row of record — a proposed admin
+  // action renders as the interactive Approve/Decline row (the plain
+  // copy rides the row; the decision writes the gate's own ledger), and
+  // a REFUSED apply renders the pending control inline beside the plain
+  // refusal (the shipped refusal copy keeps its place; the refused apply
+  // consumed nothing and the proposal stays pending until decided).
+  if (entry.tool === "propose_admin_action" && approval) {
+    return <ApprovalControlRow approval={approval} onApprovalDecision={onApprovalDecision} />;
+  }
   const refusal = toolRefusalCopy(entry);
   if (refusal) {
     return (
@@ -308,6 +396,11 @@ function ToolRow({ entry, onFileAction = null, onDraftAction = null }) {
               honest. (Dec 15: every tool row carries its outcome.) */}
           <Typography variant="caption" sx={{ display: "block", color: "text.secondary" }}>{`${toolPhrase(entry.tool)} — failed`}</Typography>
           <Typography variant="body2" sx={{ whiteSpace: "pre-wrap", color: "text.secondary" }}>{refusal}</Typography>
+          {entry.tool === "apply_admin_action" && approval && (
+            <Box sx={{ mt: "4px" }}>
+              <ApprovalControlRow approval={approval} onApprovalDecision={onApprovalDecision} />
+            </Box>
+          )}
         </Box>
       </Box>
     );
@@ -399,11 +492,11 @@ function TopicHeader({ title, active }) {
  * square-corner "tail" toward its own edge), agent left in the card
  * bubble; the timestamp line on both; the reply quote in the bubble; the
  * model chip under the answer riding the multiple-options gate. */
-function MessageRow({ row, agent, showModelLine, onReply, onFileAction = null, onDraftAction = null }) {
+function MessageRow({ row, agent, showModelLine, onReply, onFileAction = null, onDraftAction = null, approval = null, onApprovalDecision = null }) {
   const entry = row.entry;
   // Tool rows and steered context rows carry their own anatomy (the
   // compact muted line / the dashed added-context treatment).
-  if (entry.role === "tool") return <ToolRow entry={entry} onFileAction={onFileAction} onDraftAction={onDraftAction} />;
+  if (entry.role === "tool") return <ToolRow entry={entry} onFileAction={onFileAction} onDraftAction={onDraftAction} approval={approval} onApprovalDecision={onApprovalDecision} />;
   if (entry.role === "user" && entry.steered) return <SteerRow text={entry.text} at={entry.at ?? null} />;
   // PORCH-211 (pair 9): the brief in-conversation notice — the agent's
   // audited profile write announces itself in the pane the turn it
@@ -514,11 +607,16 @@ function PendingBubble({ turn, conversation, agent }) {
  * and steer rows, pending streaming bubbles, timestamps and the gated
  * model line.
  */
-export function MessageList({ agent, conversation, topics = null, showModelLine = false, onLoadEarlier = null, onReply = null, onFileAction = null, onDraftAction = null, scrollToTopicId = null }) {
+export function MessageList({ agent, conversation, topics = null, showModelLine = false, onLoadEarlier = null, onReply = null, onFileAction = null, onDraftAction = null, onApprovalDecision = null, scrollToTopicId = null }) {
   const rows = Array.isArray(conversation?.entries) ? conversation.entries : [];
   const scrollRef = useRef(null);
   const followingRef = useRef(true);
   const [pendingNew, setPendingNew] = useState(false);
+  // PORCH-330: the approval-control family — the interactive Approve/
+  // Decline row resolves per tool entry from the approval state of
+  // record (the ledger seed + the live fan-out), keyed by proposal id;
+  // every other entry composes nothing.
+  const approvalFor = (entry) => (entry?.role === "tool" ? approvalRowFor(entry, { state: conversation, entries: rows }) : null);
 
   const pendings = (conversation?.pendingOrder ?? [])
     .filter((turnId) => typeof conversation?.pending?.[turnId] === "string" && conversation.pending[turnId] !== "")
@@ -609,7 +707,8 @@ export function MessageList({ agent, conversation, topics = null, showModelLine 
                 sx={{ mb: groupGap, display: "flex", flexDirection: "column" }}>
                 <TopicHeader title={title} active={groupIndex === groups.length - 1} />
                 {group.rows.map((row) => (
-                  <MessageRow key={row.entry.id} row={row} agent={agent} showModelLine={showModelLine} onReply={onReply} onFileAction={onFileAction} onDraftAction={onDraftAction} />
+                  <MessageRow key={row.entry.id} row={row} agent={agent} showModelLine={showModelLine} onReply={onReply} onFileAction={onFileAction} onDraftAction={onDraftAction}
+                    approval={approvalFor(row.entry)} onApprovalDecision={onApprovalDecision} />
                 ))}
               </Box>
             );

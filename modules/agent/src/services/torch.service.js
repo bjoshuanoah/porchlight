@@ -441,6 +441,64 @@ export class TorchService {
 	}
 
 	/**
+	 * PORCH-330: the chat-access principals an approval re-render reaches
+	 * — the owner plus every granted delegate, deduped (the ONE access
+	 * model the chat surface already composes; an ungranted principal
+	 * never receives anything).
+	 */
+	async #chatAccessDids() {
+		const owner = await this.owner();
+		const dids = typeof owner === "string" && owner ? [owner] : [];
+		const grants = await this.chatGrants.find({});
+		for (const grant of grants) {
+			const memberId = grant?.memberId;
+			if (grant?.granted === true && typeof memberId === "string" && memberId && !dids.includes(memberId)) dids.push(memberId);
+		}
+		return dids;
+	}
+
+	/**
+	 * PORCH-330: the approval family's live re-render of record — a
+	 * decision (or the consumed mark) fans the approval's CURRENT state to
+	 * every chat-access principal on the hub's existing event channel (the
+	 * conversation fan-out family, did-keyed, no polling). The envelope's
+	 * approval payload carries the plain copy, the status, and the actor's
+	 * RESOLVED name (never a DID, key, token, or URL) — nothing the
+	 * control renders outside its details affordance.
+	 */
+	async #fanApproval(row) {
+		if (!row || typeof row._id !== "string" || !this.emit) return;
+		let decidedBy = null;
+		if (row.decidedBy && this.memberNames) {
+			const named = await this.memberNames([row.decidedBy]).catch(() => []);
+			decidedBy = named.find((n) => n.did === row.decidedBy)?.displayName ?? null;
+			if (typeof decidedBy !== "string" || !decidedBy) decidedBy = null;
+		}
+		const dids = await this.#chatAccessDids();
+		for (const did of dids) {
+			try {
+				this.emit(did, {
+					type: "conversation.approval",
+					did,
+					approval: {
+						id: row._id,
+						action: row.action,
+						rendered: row.rendered,
+						status: row.status,
+						agent: row.agent ?? TORCH_ATTRIBUTION,
+						proposedAt: row.proposedAt ?? null,
+						decidedAt: row.decidedAt ?? null,
+						appliedAt: row.appliedAt ?? null,
+						...(decidedBy ? { decidedBy } : {}),
+					},
+				});
+			} catch {
+				// An unreachable fan-out never errors the ledger write.
+			}
+		}
+	}
+
+	/**
 	 * Proposal: the conversation renders the intended action in plain
 	 * language; nothing mutates here (a proposal alone never changes hub
 	 * state) — the row is the approval gate's pending envelope.
@@ -507,6 +565,27 @@ export class TorchService {
 			detail: { approvalId, action: row.action, agent: TORCH_ATTRIBUTION },
 			outcome: "recorded",
 		});
+		// PORCH-330: the decision's own audited row of record (the
+		// approval-control write family) — actor-attributed, the actor's
+		// resolved name riding beside the attribution (never a DID).
+		const actorNames = this.memberNames ? await this.memberNames([actorDid]).catch(() => []) : [];
+		const actorName = actorNames.find((n) => n.did === actorDid)?.displayName ?? null;
+		await this.audit.record({
+			type: "torch-approval-decision",
+			actorIdentityRef: actorDid,
+			detail: {
+				approvalId,
+				approved,
+				action: row.action,
+				...(actorName ? { actor: actorName } : {}),
+				agent: TORCH_ATTRIBUTION,
+			},
+			outcome: "recorded",
+		});
+		// PORCH-330: the decision re-renders live on the event channel —
+		// every chat-access principal's control row composes the new
+		// state, no polling.
+		await this.#fanApproval(row);
 		return row;
 	}
 
@@ -547,7 +626,11 @@ export class TorchService {
 		if (row.fingerprint !== actionFingerprint({ action, detail })) await refusal("the change no longer matches the approved action");
 		const at = this.now();
 		await this.approvals.updateOne({ _id: approvalId }, { $set: { status: "consumed", appliedAt: at } });
-		return row;
+		// PORCH-330: the consumed mark fans live (the control's honest
+		// post-apply state — the approval rides the ledger the
+		// conversation and the console converge on).
+		await this.#fanApproval({ ...row, status: "consumed", appliedAt: at });
+		return { ...row, status: "consumed", appliedAt: at };
 	}
 
 	/**
