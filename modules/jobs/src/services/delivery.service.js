@@ -41,6 +41,11 @@ function defaultNow() {
  *       (the conversation service's scheduled-fire/trigger-envelope
  *       machinery keyed to the recipient's own agent). The instruction
  *       composes the delivery request; the agent's reply IS the delivery.
+ *       PORCH-335: the resolver verifies the turn's reply truth before any
+ *       delivered stamp — the verdict family's `reported` or the raw
+ *       settled entry's visible `answer.text`; a turn that settles
+ *       without its visible reply is an undelivered agent path (the
+ *       fallback carries it, the failure is logged).
  *   - notify?: ({ networkId, targetDids, excerpt }) => Promise<{sent, skipped, failed?}>
  *       The plain-notification seam (the social module's push send
  *       pipeline — master switch, per-event toggle, mutes and live
@@ -279,11 +284,28 @@ export class JobDeliveryService {
 		// THE AGENT PATH: the recipient's own agent phrased through its turn
 		// machinery (per-recipient resolution — the delivering agent is the
 		// recipient's, the running agent was the fire's, they differ).
+		// PORCH-335 (ac-3): DELIVERED MEANS DELIVERED. The stamp rides the
+		// turn's own artifact of record — the settled agent reply the turn
+		// machinery reports: the verdict family's `reported` (the delivery
+		// turn's settled reply), or the raw settled entry's visible text
+		// (`answer.text`, scheduledTurn's settled result). A turn that
+		// settles without a visible reply (the hollow compose the live probe
+		// proved in the Dec 20 exhibit: the row stamped delivered, route
+		// agent, while no agent message and no push ever landed) delivered
+		// NOTHING — the agent path fails and takes the delivery-law
+		// fallback; a claim of delivered without its artifact fails this
+		// criterion.
 		let agentError = null;
 		if (this.deliverTurn != null) {
 			try {
-				await this.deliverTurn({ did: recipientId, job, run, instruction: deliveryInstruction(job, run) });
-				return { ...base, kind: "notify", recipientId, route: "agent", status: "delivered", at };
+				const turn = await this.deliverTurn({ did: recipientId, job, run, instruction: deliveryInstruction(job, run) });
+				if (turn?.reported === true || (typeof turn?.answer?.text === "string" && turn.answer.text.trim())) {
+					return { ...base, kind: "notify", recipientId, route: "agent", status: "delivered", at };
+				}
+				agentError = new Error(turn == null
+					? "the delivery turn settled without a verifiable verdict of record"
+					: "the delivery turn settled without a visible agent reply — nothing was delivered");
+				agentError.code = "E_DELIVERY_TURN_HOLLOW";
 			} catch (error) {
 				agentError = error;
 			}
