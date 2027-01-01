@@ -104,6 +104,28 @@ test("rows of record: the founding set renders with live states and checker attr
   assert.match(availabilityRow.detail ?? "", /each member enables their own/);
 });
 
+// PORCH-343 (ac-5): the ONE GET record drives every derived presentation
+// client-side — the view carries the decided rows and the access
+// projection, and it deliberately carries NO steps map (the Remaining
+// derivation and every gate line compute from rows + access over this same
+// read, never a parallel read or a second calc source).
+test("PORCH-343: the progress view carries the derivation's full input — decided rows, the access projection, no steps map", async () => {
+  const { bootstrap, progress } = fixtures({
+    modelEndpoints: async () => [{ name: "Hub Ollama", providerClass: "local-server", models: ["qwen3"], verdict: "alive", reason: null }],
+  });
+  await bootstrap.record("account", { by: "wizard", detail: "owner account created" });
+  await bootstrap.record("network", { by: "wizard", detail: "network created" });
+  await bootstrap.declareAccess("not-configured", { by: "wizard", detail: "LAN-only household" });
+  const view: SetupProgressView = await progress.rows();
+  const stateOf = (key: string) => must(view.rows.find((row) => row.key === key)).state;
+  assert.equal(stateOf("hub-network"), "complete");
+  assert.equal(stateOf("owner-account"), "complete");
+  assert.equal(stateOf("connected-model"), "connected", "the live tested endpoint reads as the row's state");
+  assert.equal(stateOf("remote-access"), "not-configured", "the decided optional step reads as its recorded family");
+  assert.equal(must(view.access).decision, "not-configured", "the access projection rides the same view");
+  assert.ok(!("steps" in view), "no steps map rides the client view — the derivation over the rows is the one source");
+});
+
 test("the remote-access row renders the declared family: tunnel with substates, alternative with reachability, and the earned not-configured state", async () => {
   {
     const { progress } = fixtures({

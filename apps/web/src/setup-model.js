@@ -142,6 +142,54 @@ export function accessStateOf(status) {
   return status?.access?.decision ?? "not-configured";
 }
 
+/** The declared remote-access label of record (the readout renders it). */
+export function accessDecisionLabel(decision) {
+  return ACCESS_DECISIONS.find((option) => option.decision === decision)?.label ?? null;
+}
+
+/**
+ * PORCH-343 (PRD 3 / TS 3): the Remaining derivation of record — a derived
+ * view over the ONE progress read the rows render (never a parallel calc,
+ * never a second read). Genuinely undecided or incomplete steps only; a
+ * decided optional step is decided, never remaining (the recorded
+ * remote-access declaration and the recorded live model row both sit out),
+ * and a fully decided record derives ZERO rows. An unread view (no rows of
+ * record yet) derives zero too — nothing renders from a state the page
+ * cannot read. Returns [{ key, label, kind }] with kind "incomplete"
+ * (gating bootstrap steps) or "undecided" (optional steps still open).
+ */
+export function remainingStepsOf(view) {
+  const rows = Array.isArray(view?.rows) ? view.rows : [];
+  if (rows.length === 0) return [];
+  const rowState = (key) => rows.find((row) => row?.key === key)?.state ?? null;
+  const rowLabel = (key, fallback) => rows.find((row) => row?.key === key)?.label ?? fallback;
+  const remaining = [];
+  for (const gatingKey of ["hub-network", "owner-account"]) {
+    if (rowState(gatingKey) && rowState(gatingKey) !== "complete") {
+      remaining.push({ key: gatingKey, label: rowLabel(gatingKey, gatingKey === "hub-network" ? "Hub name & network" : "Owner account"), kind: "incomplete" });
+    }
+  }
+  if (rowState("connected-model") === "not-connected") {
+    remaining.push({ key: "connected-model", label: rowLabel("connected-model", "Connected model"), kind: "undecided" });
+  }
+  const decidedAccess = view?.access != null || rowState("remote-access") === "tunnel-enabled";
+  if (!decidedAccess) {
+    remaining.push({ key: "remote-access", label: rowLabel("remote-access", "Remote access"), kind: "undecided" });
+  }
+  return remaining;
+}
+
+/**
+ * PORCH-343 ac-3: the connected-model row's LIVE state from the same view
+ * the rows render — never a static derivation. Returns the row's own
+ * state string ("connected" | "connected-unreachable" | "not-connected")
+ * or null when the view carries no readable row (unknown, never guessed).
+ */
+export function connectedModelState(view) {
+  return (Array.isArray(view?.rows) ? view.rows : [])
+    .find((row) => row?.key === "connected-model")?.state ?? null;
+}
+
 /** The assisted path's own note action — only when the assistant path is on record or chosen. */
 export function wantsAssistantPanel(path, status) {
   if (path === "assisted") return true;

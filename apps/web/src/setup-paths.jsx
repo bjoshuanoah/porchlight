@@ -4,17 +4,17 @@
 // member-facing word; the pure model lives in setup-model.js.
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Alert, Box, Button, Card, CardContent, Chip, Divider, FormControlLabel,
-  InputAdornment, MenuItem, Paper, Radio, RadioGroup, Stack, TextField, ToggleButton,
-  ToggleButtonGroup, Typography,
+  Alert, Box, Button, Chip, FormControlLabel, InputAdornment, MenuItem, Paper,
+  Radio, RadioGroup, Stack, TextField, ToggleButton, ToggleButtonGroup, Typography,
 } from '@mui/material';
 import { cssVars } from './theme.js';
 // PORCH-323: the profile rows render their model/provider labels with the
 // SAME pure label family every other assignment control reads.
 import { providerClassLabel } from './agent-model.js';
 import {
-  ACCESS_DECISIONS, SETUP_PATHS, checkerLabel, currentSetupStep, providerRefused,
-  rowIsFailure, rowMarkFamilyOf, rowTunnelHeld, wantsAssistantPanel,
+  ACCESS_DECISIONS, checkerLabel, providerRefused, rowIsFailure, rowMarkFamilyOf,
+  rowTunnelHeld, wantsAssistantPanel, remainingStepsOf, connectedModelState,
+  accessDecisionLabel,
 } from './setup-model.js';
 import { openSetupStream } from './setup-stream.js';
 // PORCH-312: the torch chat pane is ONE surface at two lifecycle states —
@@ -107,8 +107,13 @@ export function SetupProgressList({ view, dense = false }) {
 }
 
 /** The path front doors: two cards, one shared set of steps. Switching at
- *  any point resumes at the current step — never a re-run. */
-export function SetupPathChooser({ path, onChoose }) {
+ *  any point resumes at the current step — never a re-run. The assisted
+ *  caption is a GATE LINE over the live record (PORCH-343 ac-3): it
+ *  derives from the connected-model row's own state — the "needs a
+ *  connected model" line is the pinned regression and can never render
+ *  under a connected row. An unknown state renders no line at all. */
+export function SetupPathChooser({ path, onChoose, modelState = "unknown" }) {
+  const needsModel = modelState === "not-connected" || modelState === "awaiting-model";
   return <Box>
     <Typography variant="body2" color="text.secondary" gutterBottom>
       Standard, or assisted by {ASSISTANT_NAME}.
@@ -124,11 +129,15 @@ export function SetupPathChooser({ path, onChoose }) {
       <ToggleButton value="wizard">Standard setup</ToggleButton>
       <ToggleButton value="assisted">Set up with {ASSISTANT_NAME}</ToggleButton>
     </ToggleButtonGroup>
-    <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
-      {path === 'assisted'
-        ? `${ASSISTANT_NAME} needs a connected model first.`
-        : 'Connecting a model is optional.'}
-    </Typography>
+    {modelState === "unknown" ? null : (
+      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
+        {needsModel
+          ? `${ASSISTANT_NAME} needs a connected model first.`
+          : modelState === "connected-unreachable"
+            ? 'The connected model\'s endpoint is not answering right now — the row above carries its verdict.'
+            : 'Connecting a model is optional.'}
+      </Typography>
+    )}
   </Box>;
 }
 
@@ -459,14 +468,27 @@ export function AssistantSetupPanel({ url, getAuth, approvalActions = null, onEv
   return <TorchChatPane url={url} getAuth={getAuth} approvalActions={approvalActions} onEventAppend={onEventAppend} onExit={onExit} />;
 }
 
-/** Setup & Diagnostics (owner settings): the shared progress list, the
- *  remaining steps with a resume affordance, the model hand-off, the
- *  assistant reopen, and the access decision re-entry. Available any time
- *  after landing; carries no setup state of its own. */
+/** Setup & Diagnostics (owner settings): the status list IS the page
+ *  (PORCH-343, the post-decision amendment of record). The rows of record
+ *  render first from the one progress read; decided and completed items
+ *  collapse to their recorded state — the recorded readout renders and the
+ *  option picker with its record affordance renders only behind the
+ *  explicit change affordance (re-entry any time, opt-in; the always-open
+ *  decision form of the earlier round is the pinned regression). The
+ *  wizard framing — the Remaining card and the setup-path front doors —
+ *  dissolves over the SAME record: Remaining is a derived view over the
+ *  one read (only genuinely undecided or incomplete steps; a decided
+ *  optional step is never Remaining), and every gate line derives from the
+ *  live rows, never static copy. Carries no setup state of its own. */
 export function SetupDiagnosticsScreen({ actions, navigate, busy, seeds = null }) {
-  const [view, setView] = useState(null);
+  // `seeds.view` is the render-seam's initial read (renderToString fires no
+  // effects); live reads and the standing channel re-seat it at runtime.
+  const [view, setView] = useState(seeds?.view ?? null);
   const [path, setPath] = useState(null);
   const [notice, setNotice] = useState('');
+  // PORCH-343 ac-1: the decided remote-access change affordance — the
+  // option picker renders only while the owner opts in through it.
+  const [accessChangeOpen, setAccessChangeOpen] = useState(false);
   const getAuth = () => actions?.setupAuth?.() ?? null;
 
   const refresh = async () => {
@@ -497,47 +519,108 @@ export function SetupDiagnosticsScreen({ actions, navigate, busy, seeds = null }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [origin]);
 
-  const step = currentSetupStep(view);
-  const remaining = step !== 'landed';
+  // The Remaining derivation of record rides the SAME view the rows render
+  // (one read, no parallel calc): only genuinely undecided or incomplete
+  // steps; a decided optional step is decided, never remaining.
+  /** The Remaining derivation of record — the same view the rows render. */
+  const remainingList = remainingStepsOf(view);
+  const undecided = (key) => remainingList.some((row) => row.key === key);
+  const undecidedModel = undecided('connected-model');
+  const undecidedAccess = undecided('remote-access');
+  const recordedAccess = undecidedAccess ? null : view?.access ?? null;
+  const modelState = connectedModelState(view);
 
   async function decideAccess(input) {
     await actions.declareSetupAccess(input);
     await refresh();
+    setAccessChangeOpen(false);
     setNotice('The remote-access decision is recorded — re-enter it any time.');
   }
+
+  const recordedAccessLabel = accessDecisionLabel(recordedAccess?.decision);
 
   return <Stack spacing={3}>
     <Box>
       <Typography variant="h6" gutterBottom>Setup & Diagnostics</Typography>
       <Typography variant="body2" color="text.secondary">
-        Remaining steps resume where they paused.
+        The status list is the page; anything already decided re-opens only when you ask.
       </Typography>
     </Box>
     <Paper elevation={0} sx={{ border: `1px solid ${cssVars.border}`, borderRadius: '14px', p: 2 }}>
       <SetupProgressList view={view} />
     </Paper>
     {notice && <Alert severity="success" onClose={() => setNotice('')}>{notice}</Alert>}
-    <Box>
-      <Stack direction="row" spacing={2} alignItems="center" sx={{ flexWrap: 'wrap' }}>
-        <Typography variant="subtitle2">{remaining ? `Remaining: ${stepLabel(step)}` : 'Setup is complete'}</Typography>
-        <Button size="small" variant="outlined" onClick={() => navigate?.('/setup')}>{remaining ? 'Resume setup' : 'Review the wizard'}</Button>
-      </Stack>
-      {step === 'model' && (
-        <Box sx={{ mt: 2, maxWidth: 560 }}>
-          <SetupModelStep path={path ?? 'wizard'} actions={actions} seeds={seeds} busy={busy} onRecorded={refresh} onContinueStandard={refresh} />
-        </Box>
-      )}
-      {/* PORCH-324: the access decision re-entry renders ANY time (the
-          screen's own contract: available any time after landing) — the
-          step renders the recorded decision from the same progress read
-          that renders the rows, and a re-record replaces the row of
-          record. The pre-fix dead `currentSetupStep(view)` gate never
-          rendered this box: the rows-shaped progress view carries no
-          `steps` map, so the step derivation never resolved here. */}
-      <Box sx={{ mt: 2, maxWidth: 560 }}>
-        <SetupAccessStep busy={busy} path={path ?? 'wizard'} recorded={view?.access ?? null} onDecision={decideAccess} />
+    {/* The genuinely undecided steps render as the undecided rows' own
+        affordances — never as a wizard promise. Nothing already decided or
+        completed renders as pending work. */}
+    {(undecidedModel || undecidedAccess) && (
+      <Box sx={{ maxWidth: 560 }}>
+        {undecidedModel && (
+          <Box sx={{ mb: undecidedAccess ? 3 : 0 }}>
+            <SetupModelStep path={path ?? 'wizard'} actions={actions} seeds={seeds} busy={busy} onRecorded={refresh} onContinueStandard={refresh} />
+          </Box>
+        )}
+        {undecidedAccess && (
+          <SetupAccessStep
+            busy={busy}
+            path={path ?? 'wizard'}
+            recorded={view?.access ?? null}
+            onDecision={decideAccess}
+          />
+        )}
       </Box>
-    </Box>
+    )}
+    {/* PORCH-343 ac-1: a decided remote-access step renders its readout and
+        collapses — the option picker mounts only behind the explicit change
+        affordance (opt-in re-entry, any time). The readout rides the same
+        progress read that renders the rows; the pre-fix always-open form
+        never renders on this surface again. */}
+    {recordedAccess && (
+      <Box sx={{ maxWidth: 560 }} data-testid="setup-access-collapsed">
+        <Stack direction="row" spacing={2} alignItems="center" sx={{ flexWrap: 'wrap' }}>
+          <Typography variant="body2" data-testid="setup-access-recorded-readout">
+            Recorded: {recordedAccessLabel ?? recordedAccess.decision}
+          </Typography>
+          <Button size="small" variant="outlined" data-testid="setup-access-change"
+            aria-expanded={accessChangeOpen} onClick={() => setAccessChangeOpen((open) => !open)}>
+            Change
+          </Button>
+        </Stack>
+        <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+          Changeable any time. Nothing runs from this step.
+        </Typography>
+        {accessChangeOpen && (
+          <Box sx={{ mt: 2 }} data-testid="setup-access-reentry">
+            <SetupAccessStep busy={busy} path={path ?? 'wizard'} recorded={view?.access ?? null} onDecision={decideAccess} />
+          </Box>
+        )}
+      </Box>
+    )}
+    {/* The wizard framing reads the SAME record the rows render: the
+        Remaining card lists only the genuinely undecided or incomplete
+        steps, and it dissolves with the setup-path front doors when
+        nothing is left undecided (a fully decided record renders neither). */}
+    {remainingList.length > 0 && (
+      <Box>
+        <Stack direction="row" spacing={2} alignItems="center" sx={{ flexWrap: 'wrap' }}>
+          <Typography variant="subtitle2" data-testid="setup-remaining">
+            Remaining: {remainingList.map((row) => row.label).join(' · ')}
+          </Typography>
+          <Button size="small" variant="outlined" data-testid="setup-resume" onClick={() => navigate?.('/setup')}>Resume setup</Button>
+        </Stack>
+        <Box sx={{ mt: 2, maxWidth: 560 }}>
+          <SetupPathChooser path={path ?? 'wizard'} modelState={modelState} onChoose={async (next) => {
+            try {
+              await actions.setSetupPath(next === 'assisted' ? 'assisted' : 'wizard');
+              setPath(next);
+            } catch { /* the path note is cosmetic pre-auth — the shared record still decides the step */ }
+          }} />
+        </Box>
+      </Box>
+    )}
+    {remainingList.length === 0 && (Array.isArray(view?.rows) ? view.rows.length > 0 : false) && (
+      <Typography variant="body2" color="text.secondary" data-testid="setup-complete-line">Setup is complete.</Typography>
+    )}
     <Box sx={section}>
       <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1, flexWrap: 'wrap' }}>
         <Typography variant="subtitle2">{ASSISTANT_NAME} (hub assistant)</Typography>
@@ -555,29 +638,16 @@ export function SetupDiagnosticsScreen({ actions, navigate, busy, seeds = null }
           standing interface's profile-assignment row renders (one profile
           store, one assignment write; the existing profiles are the
           first-class options; the explicit unassigned copy renders verbatim
-          and the hub's named degraded state renders when it exists). */}
+          and the hub's named degraded state renders when it exists).
+          PORCH-343 (TS 5 amendment of record): this placement carries the
+          compact law too — the profile-store option list mounts only with
+          the picker open, never an always-visible dump. */}
       <Box sx={{ mt: 1, maxWidth: 560 }}>
         <Typography variant="body2" sx={{ fontWeight: 600, mb: 0.5 }} data-testid="setup-assignment-heading">
           {ASSISTANT_NAME}'s model profile assignment
         </Typography>
-        <HubAdminAssignRow actions={actions} testId="setup-assignment-row" seeds={seeds} />
+        <HubAdminAssignRow actions={actions} testId="setup-assignment-row" seeds={seeds} presentation="picker" />
       </Box>
     </Box>
-    <Divider />
-    <Box>
-      <Typography variant="subtitle2" gutterBottom>Setup paths</Typography>
-      <SetupPathChooser path={path ?? 'wizard'} onChoose={async (next) => {
-        try {
-          await actions.setSetupPath(next === 'assisted' ? 'assisted' : 'wizard');
-          setPath(next);
-        } catch { /* the path note is cosmetic pre-auth — the shared record still decides the step */ }
-      }} />
-    </Box>
   </Stack>;
-}
-
-function stepLabel(step) {
-  if (step === 'model') return 'Connect a model (optional)';
-  if (step === 'remote-access') return 'Remote access (optional)';
-  return 'The setup wizard';
 }

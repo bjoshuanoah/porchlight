@@ -212,10 +212,14 @@ test("porch-342 ac-3: the compact assignment row renders the current assignment 
   assert.match(assignBody, /await actions\.assignProfile\(\{ agentType: "hub-admin" \}, selectedProfileId\)/, "the selection writes the assignment through the one profile-assignments write");
   assert.match(assignBody, /if \(picker\) setPickerOpen\(false\)/, "the settled selection closes the picker");
   assert.ok(rowSource.includes('presentation === "picker"'), "the picker presentation is explicit");
-  // The rows presentation (Setup & Diagnostics) rides the shipped form.
+  // PORCH-343 (TS 5 amendment of record): Setup & Diagnostics carries the
+  // compact law too — the option list mounts only with the picker open,
+  // never an always-visible dump.
   const setup = render(surfaces.SetupDiagnosticsScreen, { actions, navigate: () => {}, busy: false, seeds: { profiles: PROFILES, typeState: { state: "unassigned", agentType: "hub-admin", detail: "No profile is assigned to this agent type. The admin must assign one — member agents of this type refuse to resolve a silent default." } } });
-  assert.match(setup, /setup-assignment-row-control/, "Setup & Diagnostics keeps its shipped rendering of the same control");
-  assert.match(setup, /Hub GLM/, "the same profile store rows are the options");
+  assert.match(setup, /data-testid="setup-assignment-row-compact"/, "Setup & Diagnostics renders the compact assignment row");
+  assert.match(setup, /data-testid="setup-assignment-row-picker-toggle"/, "the picker toggle renders on the compact row");
+  assert.doesNotMatch(setup, /setup-assignment-row-option-/, "no profile-store option rows render with the picker closed");
+  assert.match(setup, /No profile is assigned to this agent type\. The admin must assign one/, "the explicit unassigned copy renders verbatim on this rendering too");
 });
 
 test("porch-342 ac-4: the settings view carries only the admin rows of record — the fence and privacy sweeps", () => {
@@ -355,11 +359,9 @@ test("ac-1/ac-3: conversation deletion rides the SHARED confirm dialog component
     "the confirm composes the audited delete with its confirm law");
 });
 
-// ---------------------------------------------------------------------------
 // PORCH-318 — the assign affordance on the profile-assignment row
-// (superseded PORCH-342: the standing interface's rendering is the compact
-// picker presentation covered in the ac-3 tests above; Setup & Diagnostics
-// keeps the shipped "rows" rendering)
+// (superseded PORCH-342; PORCH-343 TS 5: BOTH placements — the standing
+// interface and Setup & Diagnostics — ride the compact picker presentation)
 // ---------------------------------------------------------------------------
 
 test("the assign affordance renders the profile store's rows as the only options — no provider, endpoint, or credential re-entry", () => {
@@ -379,9 +381,10 @@ test("the assign affordance renders the profile store's rows as the only options
 
 test("Setup & Diagnostics renders the SAME shared assign control on its model-assignment row (two renderings, one write)", () => {
   const html = render(surfaces.SetupDiagnosticsScreen, { actions, navigate: () => {}, busy: false, seeds: { profiles: PROFILES, typeState: { state: "unassigned", agentType: "hub-admin", detail: "No profile is assigned to this agent type. The admin must assign one — member agents of this type refuse to resolve a silent default." } } });
-  assert.match(html, /setup-assignment-row/, "the model-assignment row renders");
-  assert.match(html, /Hub GLM/, "the same profile store rows are the options");
+  assert.match(html, /data-testid="setup-assignment-row"/, "the model-assignment row renders");
+  assert.match(html, /data-testid="setup-assignment-row-unassigned"/, "the compact row carries the assignment state");
   assert.match(html, /No profile is assigned to this agent type\. The admin must assign one/, "the explicit unassigned copy renders verbatim on this rendering too");
+  assert.doesNotMatch(html, /setup-assignment-row-option-/, "the profile-store option list mounts only with the picker open (PORCH-343 TS 5)");
 });
 
 test("source audit: both renderings ride the ONE shared control; the wire carries the ONE assignments write", () => {
