@@ -103,6 +103,27 @@ export class GovernanceController {
     });
   };
 
+  /** PUT /profiles/:profileId — the edit law's update verb (same family). */
+  updateProfile = async (req, res) => {
+    return delegate(res, async () => {
+      const did = await this.#actor(req);
+      const body = this.#body(req);
+      return this.profiles.updateProfile({
+        actorDid: did,
+        isAdmin: await this.assignments.resolvesAdmin(did),
+        profileId: req.params.profileId,
+        name: body.name,
+        providerClass: body.providerClass,
+        modelId: body.modelId,
+        endpointRef: body.endpointRef,
+        memberSelectable: body.memberSelectable,
+        visionInput: body.visionInput,
+        capabilitySource: body.capabilitySource,
+        fallbackEntries: body.fallbackEntries,
+      });
+    });
+  };
+
   /** GET /profiles — the admin list (including withheld profiles). */
   listProfiles = async (_req, res) => {
     return delegate(res, async () => {

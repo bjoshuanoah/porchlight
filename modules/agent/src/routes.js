@@ -50,6 +50,9 @@ export function createAgentRouter({ governance, member, torch = null }) {
   // removal (PORCH-169 — refuses while referenced, fail closed).
   router.post("/profiles", governance.createProfile);
   router.get("/profiles", governance.listProfiles);
+  // The edit law's update verb (TS 2) — the define/edit write family's
+  // stored-fields change, audited from→to, live apply, no cascade.
+  router.put("/profiles/:profileId", governance.updateProfile);
   router.put("/profiles/:profileId/availability", governance.setAvailability);
   router.put("/profiles/:profileId/vision-input", governance.setVisionInput);
   router.put("/profiles/:profileId/fallback-set", governance.updateFallbackSet);

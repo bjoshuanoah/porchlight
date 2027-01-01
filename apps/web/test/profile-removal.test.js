@@ -40,7 +40,7 @@ async function bundle(name, contents) {
 }
 
 async function profilesSurface() {
-  return await bundle("profiles", 'export { ProfilesAdmin, ProfileRow } from "./src/agent.jsx";');
+  return await bundle("profiles", 'export { ProfilesAdmin, InferenceProfileRow } from "./src/agent.jsx";');
 }
 
 const PROFILE = {
@@ -55,21 +55,25 @@ const WITHHELD = {
 test("screen ac-1: the profile list renders a removal control per profile — selectable and withheld alike", async () => {
   const { ProfilesAdmin } = await profilesSurface();
   const html = htmlOf(React.createElement(ProfilesAdmin, {
-    profiles: [PROFILE, WITHHELD], error: "", busy: false, deleteError: "",
-    onAvailability: () => {}, onOpenCreate: () => {}, onDelete: () => {},
+    profiles: [PROFILE, WITHHELD], endpoints: [], error: "", busy: false, deleteError: "",
+    onOpenCreate: () => {}, onDelete: () => {}, onEdit: () => {}, onFallback: () => {},
   }));
   assert.match(html, /Kids GLM/);
   assert.match(html, /Premium GLM/, "withheld profiles render on the admin list — availability is the admin's ruling to make, not hide");
-  assert.match(html, /Remove/);
-  assert.match(html, /Define a profile/);
+  // The menu affordance of record: the guarded Remove rides the row's
+  // actions menu (SSR renders the affordance; the menu items pin at source).
+  assert.match(html, /data-testid="profile-row-menu"/);
+  assert.match(agentSource, /<Typography variant="body2" sx=\{\{ color: "error\.main" \}\}>Remove<\/Typography>/,
+    "the menu carries the guarded Remove");
+  assert.match(html, /New profile/);
 });
 
 test("screen ac-1: the hub's delete-guardrail refusal renders verbatim in place, naming every reference", async () => {
   const { ProfilesAdmin } = await profilesSurface();
   const refusal = "“Kids GLM” can't be removed yet — these assignments or family settings still use it: Personal agents (per member), Ada Pemberton (their agent “Nova”), the family settings for Ada Pemberton. Unassign those targets or update the family settings first.";
   const html = htmlOf(React.createElement(ProfilesAdmin, {
-    profiles: [PROFILE], error: "", busy: false, deleteError: refusal,
-    onAvailability: () => {}, onOpenCreate: () => {}, onDelete: () => {},
+    profiles: [PROFILE], endpoints: [], error: "", busy: false, deleteError: refusal,
+    onOpenCreate: () => {}, onDelete: () => {}, onEdit: () => {}, onFallback: () => {},
   }));
   assert.match(html, /can't be removed yet/);
   assert.match(html, /Personal agents \(per member\)/, "the type reference renders in the hub's own words");
@@ -81,20 +85,21 @@ test("screen ac-1: the hub's delete-guardrail refusal renders verbatim in place,
 test("screen ac-3: a clean removal leaves no stale row — the removed profile renders nowhere on the list", async () => {
   const { ProfilesAdmin } = await profilesSurface();
   const html = htmlOf(React.createElement(ProfilesAdmin, {
-    profiles: [PROFILE], error: "", busy: false, deleteError: "",
-    onAvailability: () => {}, onOpenCreate: () => {}, onDelete: () => {},
+    profiles: [PROFILE], endpoints: [], error: "", busy: false, deleteError: "",
+    onOpenCreate: () => {}, onDelete: () => {}, onEdit: () => {}, onFallback: () => {},
   }));
   assert.ok(!html.includes("Doomed profile"), "only live profiles render — the list is the store's own read");
   const empty = htmlOf(React.createElement(ProfilesAdmin, {
-    profiles: [], error: "", busy: false, deleteError: "",
-    onAvailability: () => {}, onOpenCreate: () => {}, onDelete: () => {},
+    profiles: [], endpoints: [], error: "", busy: false, deleteError: "",
+    onOpenCreate: () => {}, onDelete: () => {}, onEdit: () => {}, onFallback: () => {},
   }));
   assert.match(empty, /No profiles defined yet/);
 });
 
 test("wire ac-1: the removal rides the same agent wire — one DELETE per removal, refusals render the hub's message", () => {
   assert.match(actionsSource, /deleteProfile: \(profileId\) =>\s*request\(connection\(\), `agent\/profiles\/\$\{enc\(profileId\)\}`, \{ method: "DELETE" \}\)/);
-  assert.match(agentSource, /onDelete=\{deleteProfileRow\}/);
+  assert.match(agentSource, /onDeleteProfile=\{deleteProfileRow\}/);
+  assert.match(agentSource, /onDelete=\{onDeleteProfile\}/, "the shell passes the profile removal into the profiles tab");
   assert.match(agentSource, /deleteProfileRow = async \(profile\) => \{/);
   assert.match(agentSource, /setDeleteProfileError\(messageOf\(failure\)\)/, "the refusal renders the hub's plain-language message verbatim");
   assert.match(agentSource, /\{deleteError && <Alert severity="warning" sx=\{\{ mb: 1\.5 \}\}>\{deleteError\}<\/Alert>\}/, "the refusal slot renders in place on the list");

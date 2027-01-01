@@ -99,7 +99,7 @@ test("the side-nav renders the four ruled groups with their items and the active
   // standalone Watchlists and People items.
   assert.match(html, /People &amp; Things/);
   assert.doesNotMatch(html, />Watchlists</, "the standalone Watchlists item retires from the side-nav");
-  assert.match(html, /LLM Settings/, "the ruled LLM Settings item renders");
+  assert.match(html, /Inference/, "the composed Inference item renders (PORCH-332's renamed surface of record)");
   // The deep-linked item is the active one.
   assert.match(html, /aria-current="true"/);
 });
@@ -127,9 +127,12 @@ test("the AI items mount the ruled scopes", () => {
   assert.match(agents, /Assign a profile/);
   assert.match(agents, /Personal agents \(per member\)/);
   assert.doesNotMatch(agents, /Model profiles</, "the profiles admin belongs to LLM Settings only");
+  assert.doesNotMatch(agents, /Add provider/, "the providers tab belongs to the llm item only");
   const llm = render(surfaces.SettingsShell, { group: "ai", item: "llm-settings", data, actions, navigate });
-  assert.match(llm, /Model profiles/);
-  assert.match(llm, /Define a profile/);
+  assert.match(llm, /Model profiles/, "the default Model profiles tab renders");
+  assert.match(llm, /Providers/, "the Providers tab renders");
+  assert.match(llm, /inference-tab-profiles/, "the tab shell of record mounts");
+  assert.match(llm, /New profile/, "the tab's create affordance renders (the wizard opens from it)");
   assert.doesNotMatch(llm, /Assign a profile/, "the assignment editor belongs to Agents");
 });
 

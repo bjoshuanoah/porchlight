@@ -23,14 +23,16 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert, Box, Button, Collapse, Dialog, DialogActions, DialogContent, DialogTitle,
-  FormControl, FormControlLabel, IconButton, InputLabel, MenuItem, Paper,
-  Select, Stack, Switch, TextField, Typography,
+  FormControl, FormControlLabel, IconButton, InputLabel, Menu, MenuItem, Paper,
+  Radio, Select, Stack, Switch, Tab, Tabs, TextField, Typography,
 } from "@mui/material";
 import AddOutlined from "@mui/icons-material/AddOutlined";
 import RefreshOutlined from "@mui/icons-material/RefreshOutlined";
 // PORCH-281: the fallback-set control's explicit per-row order affordances.
 import ArrowDownwardOutlined from "@mui/icons-material/ArrowDownwardOutlined";
 import ArrowUpwardOutlined from "@mui/icons-material/ArrowUpwardOutlined";
+// PORCH-332: the composed rows' action menus.
+import MoreVertOutlined from "@mui/icons-material/MoreVertOutlined";
 // PORCH-159: the standard add-user picker and the assignment target it
 // rides; no agent surface collects a Porchlight DID.
 import { AddUserPicker } from "./picker.jsx";
@@ -90,6 +92,7 @@ import {
   fallbackEntriesPayload, fallbackEntryReady, learnedCapabilities,
   memberModelChoiceVisible, memberStateCopy, modelsFromText,
   moveFallbackRow, narrowingPayload, profileFormReady, providerClassLabel,
+  connectionGroup, connectionSubLabel, providerDisplayName, profileMatches, providerDisplayLabel, runtimeLabel,
 } from "./agent-model.js";
 
 const messageOf = (error) => error?.message || "That did not work. Please try again.";
@@ -161,432 +164,609 @@ export function MyAgentCard({ agentName, memberLabel = null, model, profiles, bu
   );
 }
 
-/** One admin profile row: name, model, class, endpointRef reference (admin
- * projection only — the member-facing surfaces never receive this field),
- * the availability flip whose withholding is the hub's audited ceiling, the
- * PORCH-209 vision declaration flip (a profile whose model receives image
- * input must declare it, or referenced media never rides the turn) with the
- * PORCH-251 declaration provenance beside it (discovered vs. hand — the
- * flip affordance is the review surface for both sources), the PORCH-169
- * removal control (the hub's guarded delete — refusals render in place on
- * the list, naming every reference in plain language), and the PORCH-281
- * fallback-set affordance (opens the per-profile ordered backup editor). */
-export function ProfileRow({ profile, busy, onAvailability, onVision, onDelete, onFallback }) {
+/**
+ * PORCH-332's composed profile row of record (the design brief's row
+ * anatomy, riding the standing profile/assignment/read projection): the
+ * profile name opening its editor, the exact model id beneath it, the
+ * provider connection's DISPLAY name (never a provider URL and never an
+ * internal credential reference — the row-level privacy law), Members or
+ * Owner only (the availability ceiling rendered), Text or Text + images
+ * (the declared capability), and the backup count. The row's menu carries
+ * edit, manage backups, and remove — each riding its existing write
+ * (the update verb, the fallback-set write, the guarded delete).
+ */
+export function InferenceProfileRow({ profile, endpoints, busy, onEdit, onFallback, onDelete }) {
+  const [menuAnchor, setMenuAnchor] = useState(null);
+  const provider = providerDisplayName(profile.providerClass, profile.endpointRef, endpoints)
+    ?? "The provider connection could not be resolved";
+  const menus = [
+    { label: "Edit", action: () => onEdit(profile) },
+    { label: "Manage backups", action: () => onFallback(profile) },
+  ];
   return (
-    <Stack direction={{ xs: "column", sm: "row" }} spacing={{ xs: 0.5, sm: 1.5 }} sx={{ py: 0.75, borderBottom: "1px solid", borderColor: "var(--porch-border)" }} alignItems={{ sm: "center" }}>
-      <Typography variant="body2" sx={{ fontWeight: 600, minWidth: { sm: 160 } }}>{profile.name}</Typography>
-      <Typography variant="body2" sx={{ color: "text.secondary", flex: 1 }}>
-        {profile.modelId} · {providerClassLabel(profile.providerClass)}
-        {profile.endpointRef ? ` · secrets ref ${profile.endpointRef}` : ""}
-        {Array.isArray(profile.fallbackEntries) && profile.fallbackEntries.length > 0
-          ? ` · ${profile.fallbackEntries.length} backup${profile.fallbackEntries.length === 1 ? "" : "s"}`
-          : ""}
+    <Stack direction="row" spacing={1.5} alignItems="center" sx={{ py: 1, borderBottom: "1px solid", borderColor: "var(--porch-border)", minWidth: 0 }}
+      data-profile-row={profile.name}>
+      <Box sx={{ flex: 2, minWidth: 0 }}>
+        <Button variant="text" sx={{ textTransform: "none", p: 0, minWidth: 0, typography: "body1", fontWeight: 600, color: "text.primary" }}
+          data-testid="profile-name-button"
+          onClick={() => onEdit(profile)}>
+          {profile.name}
+        </Button>
+        <Typography variant="caption" sx={{ color: "text.secondary", display: "block" }} noWrap>{profile.modelId}</Typography>
+      </Box>
+      <Typography variant="body2" sx={{ flex: 1.2, minWidth: 0, color: "text.secondary" }} noWrap>{provider}</Typography>
+      <Typography variant="body2" sx={{ flex: 0.7, minWidth: 0 }} data-test-profile-access={profile.memberSelectable ? "Members" : "Owner only"}>
+        {profile.memberSelectable ? "Members" : "Owner only"}
       </Typography>
-      <FormControlLabel
-        control={<Switch size="small" checked={Boolean(profile.memberSelectable)} disabled={busy}
-          onChange={(event) => onAvailability(profile, event.target.checked)} />}
-        label={<Typography variant="body2" sx={{ color: "text.secondary" }}>
-          {profile.memberSelectable ? "Members can use" : "Withheld from members"}
-        </Typography>}
-      />
-      <FormControlLabel
-        control={<Switch size="small" checked={Boolean(profile.visionInput)} disabled={busy}
-          onChange={(event) => onVision?.(profile, event.target.checked)} />}
-        label={<Typography variant="body2" sx={{ color: "text.secondary" }}>
-          {profile.visionInput ? "Takes images (vision)" : "Text only"}
-          {profile.capabilitySource === "discovered" ? " · discovered" : " · hand"}
-        </Typography>}
-      />
-      <Button size="small" variant="outlined" disabled={busy}
-        onClick={() => onFallback?.(profile)}>
-        Fallback set
-      </Button>
-      <Button size="small" color="error" disabled={busy} onClick={() => onDelete(profile)}>Remove</Button>
+      <Typography variant="body2" sx={{ flex: 0.8, minWidth: 0 }} data-test-profile-input={profile.visionInput ? "Text + images" : "Text"}>
+        {profile.visionInput ? "Text + images" : "Text"}
+      </Typography>
+      <Typography variant="body2" sx={{ width: 56, minWidth: 56 }} data-test-profile-backups={Array.isArray(profile.fallbackEntries) ? profile.fallbackEntries.length : 0}>
+        {Array.isArray(profile.fallbackEntries) ? profile.fallbackEntries.length : 0}
+      </Typography>
+      <IconButton size="small" aria-label={`Actions for ${profile.name}`}
+        onClick={(event) => setMenuAnchor(event.currentTarget)} data-testid="profile-row-menu">
+        <MoreVertOutlined fontSize="small" />
+      </IconButton>
+      <Menu anchorEl={menuAnchor} open={menuAnchor !== null}
+        onClose={() => setMenuAnchor(null)} data-testid="profile-row-menu-list">
+        {menus.map((item) => (
+          <MenuItem key={item.label} disabled={busy}
+            onClick={() => { setMenuAnchor(null); item.action(); }}>
+            <Typography variant="body2">{item.label}</Typography>
+          </MenuItem>
+        ))}
+        <MenuItem disabled={busy}
+          onClick={() => { setMenuAnchor(null); onDelete(profile); }}>
+          <Typography variant="body2" sx={{ color: "error.main" }}>Remove</Typography>
+        </MenuItem>
+      </Menu>
     </Stack>
   );
 }
 
-/** The discovery scan's candidate presentation (extracted so screens can
+/**
+ * PORCH-332's composed Model profiles tab (the design of record): "New
+ * profile" leading, a search field over the profile name, model id, and
+ * provider connection display name (client-side over the already-read
+ * projection — no new read seam), the profile-count line, and the row
+ * anatomy above. The conversion-review banner and affordance carry while a
+ * stored profile-reference backup set stands. Every refusal renders
+ * verbatim in place (the guarded removal names every reference).
+ */
+export function ProfilesAdmin({ profiles, endpoints = [], error, busy, deleteError, onOpenCreate, onDelete, onEdit, onFallback, onAvailability = null, onVision = null, conversionsPending = false, onOpenConversions = null }) {
+  // The tab's local search: plain text over the rendered list.
+  const [search, setSearch] = useState("");
+  const listed = (Array.isArray(profiles) ? profiles : []).filter((profile) => profileMatches(profile, endpoints, search));
+  return (
+    <Paper elevation={0} sx={surface}>
+      <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1 }}>
+        <TextField size="small" placeholder="Search profiles" value={search}
+          data-testid="profile-search"
+          onChange={(event) => setSearch(event.target.value)}
+          sx={{ flex: 1, maxWidth: 320 }} />
+        <Typography variant="body2" sx={{ color: "text.secondary", ml: "auto" }} data-test-profile-count={listed.length}>
+          {`${listed.length} profile${listed.length === 1 ? "" : "s"}`}
+        </Typography>
+        {conversionsPending && (
+          <Button size="small" color="warning" onClick={onOpenConversions}>Fallback conversion review</Button>
+        )}
+        <Button variant="contained" startIcon={<AddOutlined />} onClick={onOpenCreate}
+          sx={{ bgcolor: "var(--porch-amber)", color: "var(--porch-amber-ink)", "&:hover": { bgcolor: "var(--porch-amber-hover)" } }}
+          data-testid="new-profile-button">
+          New profile
+        </Button>
+      </Stack>
+      {conversionsPending && (
+        <Alert severity="warning" sx={{ mb: 1.5 }}>
+          <Typography variant="body2">
+            Some profiles still carry the retired backup shape (profile references). Open the fallback conversion review to turn each stored reference into the concrete provider/model/endpoint entry it names — profiles cannot save the retired shape.
+          </Typography>
+        </Alert>
+      )}
+      {error && <Alert severity="warning" sx={{ mb: 1.5 }}>{error}</Alert>}
+      {deleteError && <Alert severity="warning" sx={{ mb: 1.5 }}>{deleteError}</Alert>}
+      {!error && listed.length === 0 && (
+        <EmptyLine>No profiles defined yet — New profile opens the guided flow.</EmptyLine>
+      )}
+      {listed.length > 0 && (
+        <Stack direction="row" spacing={1.5} sx={{ py: 0.5, borderBottom: "1px solid", borderColor: "var(--porch-border)" }}>
+          <Typography variant="caption" sx={{ flex: 2, color: "text.secondary", fontWeight: 600 }}>Profile</Typography>
+          <Typography variant="caption" sx={{ flex: 1.2, color: "text.secondary", fontWeight: 600 }}>Provider</Typography>
+          <Typography variant="caption" sx={{ flex: 0.7, color: "text.secondary", fontWeight: 600 }}>Access</Typography>
+          <Typography variant="caption" sx={{ flex: 0.8, color: "text.secondary", fontWeight: 600 }}>Input</Typography>
+          <Typography variant="caption" sx={{ width: 56, color: "text.secondary", fontWeight: 600 }}>Backups</Typography>
+          <Box sx={{ width: 36 }} />
+        </Stack>
+      )}
+      {listed.map((profile) => (
+        <InferenceProfileRow key={profile._id} profile={profile} endpoints={endpoints} busy={busy}
+          onEdit={onEdit} onFallback={onFallback} onDelete={onDelete} />
+      ))}
+    </Paper>
+  );
+}
+/**
+ * The discovery scan's candidate presentation (extracted so screens can
  * render exactly what the dialog renders). PORCH-327: the two-step
- * presentation of record — the first list is providers only, as compact
- * pickable rows (name + class, the discovery-led full family; a card
- * carrying that provider's models renders nowhere), and picking a provider
- * reveals ONLY that provider's available models as the second step. The
- * back affordance returns to the provider list with the pick retained as
- * prior context; a re-picked provider re-renders its list; only the active
- * list renders at any time. Unreachable rows speak their degraded state
- * first (never silent), and the plain nothing-found statement closes an
- * empty scan. Every picker family consumer (define, backup add, endpoint
- * add) composes this one component — no per-surface fork. */
-export function DiscoveryCandidateList({ discovery, pick, pickModel, onPick }) {
+ * presentation of record — the first list is providers only, and picking a
+ * provider reveals ONLY that provider's available models as the second
+ * step, with back preserving the pick. PORCH-332's design of record
+ * composes the same two steps as the composed Inference surface: the
+ * provider list groups Local and Cloud as compact pickable rows (connection
+ * display name leading, its runtime as a badge, never a URL), and the
+ * model step renders a search field over the selected provider's
+ * discovered models, radio rows, and the labeled "Enter model ID manually"
+ * hand-entry fallback. Unreachable rows speak their degraded state first
+ * (never silent), and the plain nothing-found statement closes an empty
+ * scan. Every picker family consumer (define, edit re-entry, backup add)
+ * composes this one component — no per-surface fork.
+ */
+export function DiscoveryCandidateList({ discovery, pick, pickModel, onPick, endpoints = [], manualModel = "", onManualModel = null, search = "", onSearch = null, showBack = true }) {
   // The active step of record. A provider pick is the transition into the
-  // model step; a cleared pick (re-scan, the advanced toggle, an endpoint
-  // save) returns to the provider list. A mount that already carries a pick —
-  // only reachable through render harnesses/tests — opens on the model step.
+  // model step; a cleared pick (re-scan, an endpoint save) returns to the
+  // provider list. A mount that already carries a pick — through render
+  // harnesses/tests or the edit re-entry — opens on the model step.
   const [modelStep, setModelStep] = useState(() => Boolean(pick));
+  const [localSearch, setLocalSearch] = useState("");
+  const [localManual, setLocalManual] = useState("");
+  const modelText = search ?? localSearch;
+  const manualText = manualModel ?? localManual;
   useEffect(() => {
-    if (!pick) setModelStep(false);
+    if (!pick) {
+      setModelStep(false);
+      setLocalSearch("");
+      setLocalManual("");
+    }
   }, [pick]);
   const pickProvider = (candidate) => {
     onPick(candidate);
     setModelStep(true);
   };
+  const connectionName = (candidate) =>
+    providerDisplayName(candidate.providerClass, candidate.endpointRef, endpoints)
+    ?? candidate.serviceIdentity
+    ?? providerClassLabel(candidate.providerClass);
+  // Local/Cloud presentation grouping over the candidate rows: a candidate
+  // whose endpoint record carries an API-key credential renders Cloud, as
+  // does every connected account; the hub's own runtime and the
+  // household-network servers render Local. Presentation only — the class
+  // and endpoint of the WRITE still resolve from the picked row.
+  const candidateGroup = (candidate) => connectionGroup({
+    providerClass: candidate.providerClass,
+    credentialRef: candidate.endpointRef
+      ? ((endpoints ?? []).find((endpoint) => endpoint?._id === candidate.endpointRef)?.credentialRef ?? null)
+      : null,
+  });
+  const unreachable = Array.isArray(discovery.unreachable) ? discovery.unreachable : [];
+  const candidates = Array.isArray(discovery.candidates) ? discovery.candidates : [];
+  const groups = [
+    { key: "Local", rows: candidates.filter((candidate) => candidateGroup(candidate) === "Local") },
+    { key: "Cloud", rows: candidates.filter((candidate) => candidateGroup(candidate) !== "Local") },
+  ];
   return (
     <>
-      {discovery.unreachable.length > 0 && (
+      {unreachable.length > 0 && (
         <Alert severity="warning">
           <Typography variant="body2" sx={{ fontWeight: 600 }}>Degraded — a known inference service is not answering</Typography>
-          {discovery.unreachable.map((row) => (
+          {unreachable.map((row) => (
             <Typography key={`${row.providerClass}-${row.serviceAddress}`} variant="body2">{row.reason ?? row.serviceAddress}</Typography>
           ))}
         </Alert>
       )}
       {modelStep ? (
-        <>
-          <Typography variant="body2" sx={{ color: "text.secondary" }}>
-            <b>{providerClassLabel(pick.providerClass)}</b>
-            {pick.serviceIdentity ? ` · ${pick.serviceIdentity}` : ""}
-            {` — pick the model, or go back to the provider list.`}
+        <Stack spacing={1} data-testid="picker-model-step">
+          <Typography variant="h6" sx={{ fontWeight: 600 }}>Choose a model</Typography>
+          <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid="picker-model-context">
+            {connectionName(pick)} · {runtimeLabel(pick.providerClass, pick.serviceIdentity ?? "")}
           </Typography>
-          <Stack spacing={1} data-testid="picker-model-step">
+          {showBack && (
             <Button size="small" variant="outlined" sx={{ alignSelf: "flex-start" }}
               data-testid="picker-back-to-providers"
               onClick={() => setModelStep(false)}>
               ← Back to the provider list
             </Button>
-            <Box sx={{ maxHeight: 280, overflowY: "auto", border: "1px solid", borderColor: "var(--porch-border)", borderRadius: 2, p: 1 }}>
-              <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
-                {(pick.models ?? []).map((modelId) => (
-                  <Button key={modelId} size="small"
-                    variant={pickModel === modelId ? "contained" : "outlined"}
-                    onClick={() => onPick(pick, modelId)}>
-                    {modelId}
-                  </Button>
+          )}
+          <Box sx={{ maxHeight: 300, overflowY: "auto", border: "1px solid", borderColor: "var(--porch-border)", borderRadius: 2, p: 1 }}>
+            <TextField size="small" fullWidth placeholder="Search models" value={modelText}
+              data-testid="picker-model-search"
+              onChange={(event) => { if (onSearch) onSearch(event.target.value); else setLocalSearch(event.target.value); }} />
+            <Stack spacing={0.25} sx={{ mt: 1 }}>
+              {(pick.models ?? []).filter((modelId) => !modelText || String(modelId).toLowerCase().includes(modelText.trim().toLowerCase()))
+                .map((modelId) => (
+                  <Stack key={modelId} direction="row" spacing={1} alignItems="center" sx={{ py: 0.5, px: 0.5, borderRadius: 1 }}
+                    data-model-row={modelId}>
+                    <Radio size="small" checked={pickModel === modelId} sx={{ color: "var(--porch-amber)", "&.Mui-checked": { color: "var(--porch-amber)" } }}
+                      inputProps={{ "aria-label": modelId }}
+                      onChange={() => onPick(pick, modelId)} />
+                    <Typography variant="body2" sx={pickModel === modelId ? { fontWeight: 600, color: "var(--porch-amber)" } : null}>{modelId}</Typography>
+                  </Stack>
+                ))}
+            </Stack>
+          </Box>
+          {(pick.models ?? []).length === 0 && (
+            // The honest empty catalog: the service lists nothing discovered —
+            // the named state renders with its next actions (its Edit dialog's
+            // manual ids or the manual entry here), never a silent dead end.
+            <Alert severity="info">
+              <Typography variant="body2">This service lists no models yet. Add the model ids it serves in its Edit dialog (the Providers tab), or type one manually below.</Typography>
+            </Alert>
+          )}
+          <TextField size="small" label="Enter model ID manually" value={manualText}
+            data-testid="picker-manual-model"
+            helperText="For models outside the discovered catalog — the labeled hand-entry path."
+            onChange={(event) => {
+              const value = event.target.value;
+              if (onManualModel) onManualModel(value);
+              else setLocalManual(value);
+              const trimmed = value.trim();
+              if (trimmed) onPick(pick, trimmed);
+            }} />
+          {pick.modelDiscovery?.state === "unreachable" && (
+            // PORCH-326: the connected provider's listing never came back —
+            // the named state renders on the model step itself (never
+            // silent), and its stored model ids ride unchanged beside it.
+            <Alert severity="warning">
+              <Typography variant="body2">{pick.modelDiscovery.reason ?? "The provider's model listing never came back — run discovery from the provider's connection row (its Run discovery affordance)."}</Typography>
+            </Alert>
+          )}
+        </Stack>
+      ) : (
+        <Stack spacing={1.5} data-testid="picker-provider-step">
+          <Box>
+            <Typography variant="h6" sx={{ fontWeight: 600 }}>Choose a provider</Typography>
+            <Typography variant="body2" sx={{ color: "text.secondary" }}>
+              Where should Porchlight run this model?
+            </Typography>
+          </Box>
+          {groups.filter((group) => group.rows.length > 0).map((group) => (
+            <Box key={group.key} data-picker-group={group.key}>
+              <Typography variant="caption" sx={{ color: "text.secondary", fontWeight: 600 }}>{group.key}</Typography>
+              <Stack spacing={0.5} sx={{ mt: 0.5 }}>
+                {group.rows.map((candidate) => (
+                  <Paper key={`${candidate.providerClass}-${candidate.serviceAddress ?? "native"}`} elevation={0}
+                    variant="outlined" sx={{ borderRadius: 2 }}>
+                    <Button size="small" fullWidth
+                      sx={{ justifyContent: "space-between", textTransform: "none", px: 1.5, py: 1 }}
+                      variant="text"
+                      data-provider-row={`${candidate.providerClass}-${candidate.serviceAddress ?? "native"}`}
+                      onClick={() => pickProvider(candidate)}>
+                      <span>
+                        <b>{connectionName(candidate)}</b>
+                      </span>
+                      <Box component="span" sx={{ display: "inline-flex", alignItems: "center", gap: 0.5 }}>
+                        <Typography component="span" variant="caption" sx={{
+                          border: "1px solid", borderColor: "var(--porch-border)", borderRadius: 4, px: 1, color: "text.secondary",
+                        }}>{runtimeLabel(candidate.providerClass, candidate.serviceIdentity ?? "")}</Typography>
+                        <span aria-hidden="true">›</span>
+                      </Box>
+                    </Button>
+                  </Paper>
                 ))}
               </Stack>
             </Box>
-            {pick.modelDiscovery?.state === "unreachable" && (
-              // PORCH-326: the connected provider's listing never came back —
-              // the named state renders on the model step itself (never
-              // silent), and its stored model ids ride unchanged beside it.
-              <Alert severity="warning">
-                <Typography variant="body2">{pick.modelDiscovery.reason ?? "The provider's model listing never came back — run discovery in the LLM endpoints section (the connected row's Run discovery affordance)."}</Typography>
-              </Alert>
-            )}
-          </Stack>
-        </>
-      ) : (
-        <>
-          <Typography variant="body2" sx={{ color: "text.secondary" }}>
-            Pick the service from what the hub found — its models follow on the next step. Nothing to type unless you open Advanced.
-          </Typography>
-          <Stack spacing={1} data-testid="picker-provider-step">
-            {discovery.candidates.map((candidate) => (
-              <Paper key={`${candidate.providerClass}-${candidate.serviceAddress ?? "native"}`} elevation={0} variant="outlined" sx={{ p: 1, borderRadius: 2 }}>
-                <Button size="small" fullWidth
-                  sx={{ justifyContent: "space-between", textTransform: "none" }}
-                  variant={(pick?.serviceAddress === candidate.serviceAddress && pick?.providerClass === candidate.providerClass) ? "contained" : "outlined"}
-                  data-provider-row={`${candidate.providerClass}-${candidate.serviceAddress ?? "native"}`}
-                  onClick={() => pickProvider(candidate)}>
-                  <span>
-                    <b>{providerClassLabel(candidate.providerClass)}</b>
-                    {candidate.serviceIdentity ? ` · ${candidate.serviceIdentity}` : ""}
-                  </span>
-                  <span aria-hidden="true">›</span>
-                </Button>
-              </Paper>
-            ))}
-          </Stack>
-        </>
+          ))}
+        </Stack>
       )}
-      {discovery.candidates.length === 0 && (
+      {candidates.length === 0 && (
         <Alert severity="info">
           <Typography variant="body2" sx={{ fontWeight: 600 }}>Nothing was discovered on this deployment.</Typography>
-          <Typography variant="body2">No reachable inference service answered the scan. Use the advanced hand-entry path below.</Typography>
+          <Typography variant="body2">No reachable inference service answered the scan. Add one by hand from the Providers tab — its models follow here after the re-check.</Typography>
         </Alert>
       )}
     </>
   );
 }
-
-/** The discovery-led create flow (PORCH-162, the profile-creation UX law):
- * opening it scans the deployment for inference services; the admin picks
- * the provider from the discovered list, then the model from the service's
- * enumerated list — a URL or a model id is never typed. Hand-entry remains
- * the explicit, labeled "Advanced" fallback capturing the same fields, and
- * with nothing discoverable the scan says so plainly before offering it.
- * Discovery-degraded candidates render their unreachable state (never
- * silent) but are not selectable. The confirm write turns the picked
- * candidate into the endpoint of record; the profile carries its REFERENCE,
- * never the address. */
-export function CreateProfileDialog({ open, busy, error, onClose, onSubmit, loadDiscovery, confirmDiscoveryEndpoint, endpoints = [] }) {
-  const emptyAdvanced = { name: "", providerClass: "local-server", modelId: "", endpointRef: "", memberSelectable: true, visionInput: false, capabilitySource: "hand" };
-  const [draft, setDraft] = useState(emptyAdvanced);
+export function CreateProfileDialog({ open, busy, error, onClose, onSubmit, onUpdate = null, editingProfile = null, loadDiscovery, confirmDiscoveryEndpoint, endpoints = [] }) {
+  const [step, setStep] = useState("provider");
   const [pick, setPick] = useState(null);
   const [pickModel, setPickModel] = useState("");
+  const [manualModel, setManualModel] = useState("");
+  const [form, setForm] = useState({ name: "", memberSelectable: true, visionInput: false, capabilitySource: "hand" });
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [modelSearch, setModelSearch] = useState("");
+  const [fallbackRows, setFallbackRows] = useState([]);
   const [confirmError, setConfirmError] = useState("");
   const [scanError, setScanError] = useState("");
   const [discovery, setDiscovery] = useState(null);
-  const [advancedOpen, setAdvancedOpen] = useState(false);
-  // PORCH-281 → PORCH-305: the ordered "Backup models (fallback set)"
-  // ENTRIES — one shared ordered state across both define flows (pick and
-  // advanced); the entry rows ride the define payload, and the endpoint
-  // records they resolve against come from the admin endpoint store of
-  // record (the SAME rows the LLM Settings section serves).
-  const [fallbackRows, setFallbackRows] = useState([]);
+  const [reopenNote, setReopenNote] = useState("");
 
-  const scan = async () => {
+  const runScan = async () => {
     setDiscovery(null);
-    setPick(null);
-    setPickModel("");
-    setAdvancedOpen(false);
     setScanError("");
     try {
-      setDiscovery(discoveryShape(await loadDiscovery()));
+      const shape = discoveryShape(await loadDiscovery());
+      setDiscovery(shape);
+      return shape;
     } catch (failure) {
       setScanError(messageOf(failure));
-      setDiscovery({ candidates: [], unreachable: [], at: null });
+      const empty = { candidates: [], unreachable: [], at: null };
+      setDiscovery(empty);
+      return empty;
     }
   };
 
   useEffect(() => {
-    if (open) {
-      setDraft(emptyAdvanced); // eslint-disable-line react-hooks/exhaustive-deps
-      setFallbackRows([]);
-      void scan();
-    } // eslint-disable-line react-hooks/exhaustive-deps
-  }, [open]);
-
-  const native = pick?.providerClass === "native-mlx" || draft.providerClass === "native-mlx";
-  const connectedClass = draft.providerClass === "connected-oauth";
-  const submit = (event, payload) => {
-    event.preventDefault();
-    onSubmit(payload ?? draft).then((ok) => { if (ok) onClose(); });
-  };
-  // PORCH-313: adding a backup no longer appends a typed fresh row — the
-  // control's chooser (the primary selection interface) hands back a complete
-  // entry and it appends here; patch, drop, and the one-place reorder are
-  // the same mechanics as before.
-  const addFallbackRow = (entry) => setFallbackRows((current) => [...current, entry]);
-  const updateFallbackRow = (index, entry) =>
-    setFallbackRows((current) => current.map((row, i) => (i === index ? entry : row)));
-  const removeFallbackRow = (index) =>
-    setFallbackRows((current) => current.filter((_, i) => i !== index));
-  const moveFallbackRowAt = (index, delta) =>
-    setFallbackRows((current) => moveFallbackRow(current, index, delta));
-
-  const defineFromPick = async (event) => {
-    event.preventDefault();
+    if (!open) return;
+    setStep("provider");
+    setPick(null);
+    setPickModel("");
+    setManualModel("");
+    setModelSearch("");
+    setForm({ name: "", memberSelectable: true, visionInput: false, capabilitySource: "hand" });
+    setSettingsOpen(false);
+    setFallbackRows([]);
     setConfirmError("");
-    try {
-      const endpoint = pick.endpointRef
-        ? { _id: pick.endpointRef }
-        : await confirmDiscoveryEndpoint({ ...pick, source: "discovery" });
-      if (!endpoint?._id) {
-        setConfirmError("The picked service could not be confirmed as the endpoint of record.");
-        return;
+    setReopenNote("");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    void (async () => {
+      if (editingProfile) {
+        // The edit law: the define flow re-entered. The stored settings
+        // populate before any pick (never overwritten by learning), and the
+        // flow re-enters on the model step when the stored endpoint resolves
+        // among the discovered candidates; otherwise the provider step
+        // re-picks with the honest note (never silent).
+        setForm({
+          name: editingProfile.name ?? "",
+          memberSelectable: editingProfile.memberSelectable !== false,
+          visionInput: Boolean(editingProfile.visionInput),
+          capabilitySource: editingProfile.capabilitySource === "discovered" ? "discovered" : "hand",
+        });
+        setFallbackRows(Array.isArray(editingProfile.fallbackEntries) ? [...editingProfile.fallbackEntries] : []);
       }
-      submit(event, candidatePayload({ name: pick.name.trim(), candidate: pick, modelId: pickModel, endpointRef: endpoint._id, memberSelectable: pick.memberSelectable, visionInput: pick.visionInput, capabilitySource: pick.capabilitySource, fallbackEntries: fallbackRows }));
-    } catch (failure) {
-      setConfirmError(messageOf(failure));
+      const shape = await runScan();
+      if (!editingProfile) return;
+      const stored = editingProfile.endpointRef
+        ? shape.candidates.find((candidate) => candidate.endpointRef === editingProfile.endpointRef)
+        : shape.candidates.find((candidate) => candidate.providerClass === "native-mlx");
+      if (stored) {
+        setPick(stored);
+        setPickModel(editingProfile.modelId ?? "");
+        setStep("model");
+      } else {
+        setReopenNote(`The profile's own provider is not answering discovery right now${editingProfile.providerClass === "native-mlx" ? " (the hub's own runtime row should always resolve)" : ""} — re-pick the provider below to save through the flow.`);
+      }
+    })();
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // A provider pick resets the model context (the model list belongs to the
+  // provider); the create-flow defaults apply only to a fresh define — an
+  // edit re-entry's stored settings populate above and stay populated until
+  // the admin saves.
+  const chooseProvider = (candidate) => {
+    setPick(candidate);
+    setModelStep(true);
+    setStep("model");
+    setModelSearch("");
+    setManualModel("");
+    if (!editingProfile) {
+      setForm({ name: "", memberSelectable: true, visionInput: false, capabilitySource: "hand" });
     }
   };
+  const setModelStep = (next) => setStep(next ? "model" : "provider");
 
-  const pickCandidate = (candidate) => {
-    setPick({ ...candidate, name: "", memberSelectable: true, visionInput: false, capabilitySource: "hand" });
-    setPickModel("");
-    setAdvancedOpen(false);
-  };
-
-  // PORCH-251: picking a model pre-fills the declarations default-on from
-  // what the probe learned over the provider's own protocol — the admin
-  // reviews and keeps or flips down at define time; a model whose protocol
-  // revealed nothing learns nothing (fields stay at the schema defaults).
-  const pickModelWithLearning = (candidate, modelId) => {
-    pickCandidate(candidate);
-    setPickModel(modelId);
+  // PORCH-251: a model choice pre-fills the declarations from what the
+  // probe learned over the provider's own protocol — the admin reviews and
+  // keeps or flips down; a model whose protocol revealed nothing learns
+  // nothing (the provenance falls to "hand", never guessed).
+  const chooseModel = (candidate, modelId) => {
+    setPickModel(modelId ?? "");
     if (!modelId) return;
     const learned = learnedCapabilities(candidate, modelId);
-    setPick((value) => ({
+    setForm((value) => ({
       ...value,
       visionInput: learned.includes("vision"),
       capabilitySource: learned.length > 0 ? "discovered" : "hand",
     }));
   };
 
+  const addFallbackRow = (entry) => setFallbackRows((current) => [...current, entry]);
+  const updateFallbackRow = (index, entry) =>
+    setFallbackRows((current) => current.map((row, i) => (i === index ? entry : row)));
+  const removeFallbackRow = (index) =>
+    setFallbackRows((current) => current.filter((_, i) => (i !== index)));
+  const moveFallbackRowAt = (index, delta) =>
+    setFallbackRows((current) => moveFallbackRow(current, index, delta));
+
+  // The name the create flow fills in from the picked model (the design
+  // law: selecting a model fills in the profile name); a hand-set name
+  // never overwrites.
+  const nameValue = form.name || (pickModel ? pickModel.split("/").pop() : "");
+  const ready = Boolean(pick) && Boolean(pickModel.trim()) && Boolean(nameValue.trim());
+
+  const submit = async (event) => {
+    event.preventDefault();
+    setConfirmError("");
+    if (editingProfile) {
+      if (typeof onUpdate !== "function" || !pick) {
+        setConfirmError("The profile's provider no longer resolves in the flow — re-pick the provider before saving.");
+        return;
+      }
+      const ok = await onUpdate({
+        profileId: editingProfile._id,
+        name: nameValue.trim(),
+        providerClass: pick.providerClass,
+        modelId: pickModel.trim(),
+        endpointRef: pick.providerClass === "native-mlx" ? null : pick.endpointRef ?? null,
+        memberSelectable: form.memberSelectable,
+        visionInput: form.visionInput,
+        capabilitySource: form.capabilitySource,
+        fallbackEntries: fallbackRows,
+      });
+      if (ok) onClose();
+      return;
+    }
+    try {
+      let endpointRef = pick?.endpointRef ?? null;
+      if (pick && pick.providerClass !== "native-mlx" && !endpointRef) {
+        const endpoint = await confirmDiscoveryEndpoint({ ...pick, source: "discovery" });
+        if (!endpoint?._id) {
+          setConfirmError("The picked service could not be confirmed as the endpoint of record.");
+          return;
+        }
+        endpointRef = endpoint._id;
+      }
+      const payload = candidatePayload({
+        name: nameValue.trim(),
+        candidate: pick ?? {},
+        modelId: pickModel,
+        endpointRef,
+        memberSelectable: form.memberSelectable,
+        visionInput: form.visionInput,
+        capabilitySource: form.capabilitySource,
+        fallbackEntries: fallbackRows,
+      });
+      const ok = await onSubmit(payload);
+      if (ok) onClose();
+    } catch (failure) {
+      setConfirmError(messageOf(failure));
+    }
+  };
+
   return (
     <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm">
-      <DialogTitle>Define a model profile</DialogTitle>
+      <DialogTitle sx={{ display: "flex", alignItems: "center" }}>
+        <Typography variant="h6" sx={{ flex: 1, fontWeight: 600 }}>
+          {editingProfile ? "Edit model profile" : "New model profile"}
+        </Typography>
+        <IconButton size="small" aria-label="Close the profile flow" onClick={onClose}>✕</IconButton>
+      </DialogTitle>
       <DialogContent>
+        <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1.5 }}>
+          <Typography variant="body2" sx={step === "provider" ? { fontWeight: 600 } : { color: "text.secondary" }}>
+            {step === "model" ? "✓ " : "1 "}Provider
+          </Typography>
+          <Typography variant="body2" sx={step === "model" ? { fontWeight: 600 } : { color: "text.secondary" }}>
+            2 Model
+          </Typography>
+        </Stack>
         {discovery === null && (
           <Typography variant="body2" sx={{ color: "text.secondary" }}>
             Scanning the deployment for inference services — local model servers, OpenAI-spec endpoints, and this hub's own runtime…
           </Typography>
         )}
         {discovery !== null && !scanError && (
-          <Stack spacing={1.5} sx={{ mt: 0.5 }}>
-            <DiscoveryCandidateList discovery={discovery} pick={pick} pickModel={pickModel}
-              onPick={(candidate, modelId) => pickModelWithLearning(candidate, modelId)} />
-            {!!pick && !!pickModel && (
-              learnedCapabilities(pick, pickModel).length > 0 ? (
-                <Alert severity="info">
-                  <Typography variant="body2">
-                    Discovery learned from {pickModel}'s own protocol: {learnedCapabilities(pick, pickModel).join(", ")} —
-                    the matching declaration pre-filled on the form below; review it and keep or flip it down.
-                  </Typography>
-                </Alert>
-              ) : (
-                <Alert severity="info">
-                  <Typography variant="body2">
-                    Discovery reports no known capabilities for {pickModel} — nothing was pre-filled; declare by hand if you know the model can.
-                  </Typography>
-                </Alert>
-              )
+          <>
+            {reopenNote && <Alert severity="warning" sx={{ mb: 1.5 }}>{reopenNote}</Alert>}
+            {!pick && step === "model" && (
+              // Model step without a candidate — only reachable through the
+              // edit re-entry's unmatched-provider path; the provider step
+              // renders instead (never a bare model list without its
+              // provider).
+              <Typography variant="body2" sx={{ color: "text.secondary" }}>Re-pick the provider below.</Typography>
             )}
-            {!!pick && (
-              <Box component="form" onSubmit={defineFromPick}>
-                <Stack spacing={1.5}>
-                  <TextField size="small" label="Profile name" value={pick.name}
-                    onChange={(event) => setPick((value) => ({ ...value, name: event.target.value }))} />
-                  <FormControlLabel
-                    control={<Switch checked={Boolean(pick.memberSelectable)}
-                      onChange={(event) => setPick((value) => ({ ...value, memberSelectable: event.target.checked }))} />}
-                    label={<Typography variant="body2">Available to members — members can select this profile for their own agents (the flip is audited).</Typography>}
-                  />
-                  <FormControlLabel
-                    control={<Switch checked={Boolean(pick.visionInput)}
-                      onChange={(event) => setPick((value) => ({ ...value, visionInput: event.target.checked }))} />}
-                    label={<Typography variant="body2">Takes images (vision) — declare this when the model can receive image input; a member referencing a post lets their agent see its media.</Typography>}
-                  />
-                  <FallbackSetControl
-                    endpoints={endpoints}
-                    rows={fallbackRows}
-                    busy={busy}
-                    loadDiscovery={loadDiscovery}
-                    confirmDiscoveryEndpoint={confirmDiscoveryEndpoint}
-                    onAdd={addFallbackRow}
-                    onUpdate={updateFallbackRow}
-                    onRemove={removeFallbackRow}
-                    onMove={moveFallbackRowAt}
-                  />
-                  {(pick.models ?? []).length === 0 && (
-                    <Alert severity="info">
-                      <Typography variant="body2">This service lists no models. Open its Edit dialog in the LLM endpoints section and add the model ids it serves — or use the advanced path below.</Typography>
+            <DiscoveryCandidateList
+              discovery={discovery}
+              pick={pick}
+              pickModel={pickModel}
+              onPick={(candidate, modelId) => {
+                if (!candidate) { setModelStep(false); setStep("provider"); return; }
+                if (step === "provider" && !modelId) { chooseProvider(candidate); return; }
+                chooseModel(candidate, modelId);
+              }}
+              endpoints={endpoints}
+              manualModel={manualModel}
+              onManualModel={setManualModel}
+              search={modelSearch}
+              onSearch={setModelSearch}
+              showBack={false}
+            />
+            {(step === "model" || pick) && (
+              <>
+                {Boolean(pick) && Boolean(pickModel) && typeof learnedCapabilities(pick, pickModel) !== "undefined" && (
+                  (learnedCapabilities(pick, pickModel) ?? []).length > 0 ? (
+                    <Alert severity="info" sx={{ mt: 1.5 }}>
+                      <Typography variant="body2">
+                        Discovery learned from {pickModel}'s own protocol: {learnedCapabilities(pick, pickModel).join(", ")} —
+                        the matching declaration pre-filled in Profile settings; review it and keep or flip it down.
+                      </Typography>
                     </Alert>
-                  )}
-                  <Button type="submit" variant="contained" disabled={busy || !pick.name.trim() || !pickModel}>
-                    Define profile{pickModel ? ` · ${pickModel}` : ""}
+                  ) : (
+                    <Alert severity="info" sx={{ mt: 1.5 }}>
+                      <Typography variant="body2">
+                        Discovery reports no known capabilities for {pickModel} — nothing was pre-filled; declare by hand if you know the model can.
+                      </Typography>
+                    </Alert>
+                  )
+                )}
+                <Box sx={{ mt: 1.5 }}>
+                  <Button size="small" aria-expanded={settingsOpen} onClick={() => setSettingsOpen((value) => !value)}>
+                    {settingsOpen ? "Hide profile settings" : "Profile settings"}
                   </Button>
-                  {confirmError && <Alert severity="warning">{confirmError}</Alert>}
-                </Stack>
-              </Box>
+                  <Collapse in={settingsOpen} unmountOnExit>
+                    <Stack spacing={1.5} sx={{ mt: 1 }}>
+                      <TextField size="small" label="Profile name" value={nameValue}
+                        onChange={(event) => setForm((value) => ({ ...value, name: event.target.value }))} />
+                      <FormControlLabel
+                        control={<Switch checked={Boolean(form.visionInput)}
+                          onChange={(event) => setForm((value) => ({ ...value, visionInput: event.target.checked }))} />}
+                        label={<Typography variant="body2">Takes images (vision) — declare this when the model can receive image input{form.capabilitySource === "discovered" ? " · discovered from the provider's own protocol" : ""}.</Typography>}
+                      />
+                      <FallbackSetControl
+                        endpoints={endpoints}
+                        rows={fallbackRows}
+                        busy={busy}
+                        loadDiscovery={loadDiscovery}
+                        confirmDiscoveryEndpoint={confirmDiscoveryEndpoint}
+                        onAdd={addFallbackRow}
+                        onUpdate={updateFallbackRow}
+                        onRemove={removeFallbackRow}
+                        onMove={moveFallbackRowAt}
+                      />
+                    </Stack>
+                  </Collapse>
+                </Box>
+              </>
             )}
-            <Button size="small" variant={advancedOpen ? "text" : "outlined"} color="secondary"
-              onClick={() => { setAdvancedOpen((value) => !value); setPick(null); }}>
-              Advanced — hand-entry fallback
-            </Button>
-            <Typography variant="body2" sx={{ color: "text.muted" }}>
-              The advanced path is for services discovery cannot see — the service address is typed by hand as an endpoint reference, plainly labeled advanced.
-            </Typography>
-            {advancedOpen && (
-              <Box component="form" onSubmit={submit}>
-                <Stack spacing={2}>
-                  <TextField size="small" label="Profile name" value={draft.name}
-                    onChange={(event) => setDraft((value) => ({ ...value, name: event.target.value }))} />
-                  <FormControl size="small" fullWidth>
-                    <InputLabel id="agent-profile-class-label">Provider class</InputLabel>
-                    <Select labelId="agent-profile-class-label" label="Provider class" value={draft.providerClass}
-                      onChange={(event) => setDraft((value) => ({ ...value, providerClass: event.target.value }))}>
-                      {PROVIDER_CLASSES.map((cls) => (
-                        <MenuItem key={cls} value={cls}>{providerClassLabel(cls)}</MenuItem>
-                      ))}
-                    </Select>
-                  </FormControl>
-                  <TextField size="small" label="Model" placeholder="e.g. glm-5.3 or gemma4:e2b-mlx" value={draft.modelId}
-                    onChange={(event) => setDraft((value) => ({ ...value, modelId: event.target.value }))} />
-                  {!native && !connectedClass && (
-                    <TextField size="small" label="Endpoint reference (secrets)" value={draft.endpointRef}
-                      helperText="A reference into the hub's existing secrets handling — never an address. Native classes use this hub's own runtime and carry none."
-                      onChange={(event) => setDraft((value) => ({ ...value, endpointRef: event.target.value }))} />
-                  )}
-                  {connectedClass && (
-                    <FormControl size="small" fullWidth>
-                      <InputLabel id="agent-profile-connected-endpoint-label">Connected endpoint record</InputLabel>
-                      <Select labelId="agent-profile-connected-endpoint-label" label="Connected endpoint record" value={draft.endpointRef}
-                        onChange={(event) => setDraft((value) => ({ ...value, endpointRef: event.target.value }))}>
-                        <MenuItem value=""><Typography variant="body2">Pick the connected endpoint record…</Typography></MenuItem>
-                        {(endpoints ?? []).filter((endpoint) => endpoint.providerClass === "connected-oauth").map((endpoint) => (
-                          <MenuItem key={endpoint._id} value={endpoint._id}>
-                            {endpoint.name} · {providerClassLabel(endpoint.providerClass)}
-                          </MenuItem>
-                        ))}
-                      </Select>
-                    </FormControl>
-                  )}
-                  <FormControlLabel
-                    control={<Switch checked={Boolean(draft.memberSelectable)}
-                      onChange={(event) => setDraft((value) => ({ ...value, memberSelectable: event.target.checked }))} />}
-                    label={<Typography variant="body2">Available to members — members can select this profile for their own agents (the flip is audited).</Typography>}
-                  />
-                  <FormControlLabel
-                    control={<Switch checked={Boolean(draft.visionInput)}
-                      onChange={(event) => setDraft((value) => ({ ...value, visionInput: event.target.checked }))} />}
-                    label={<Typography variant="body2">Takes images (vision) — declare this when the model can receive image input; a member referencing a post lets their agent see its media.</Typography>}
-                  />
-                  <FallbackSetControl
-                    endpoints={endpoints}
-                    rows={fallbackRows}
-                    busy={busy}
-                    loadDiscovery={loadDiscovery}
-                    confirmDiscoveryEndpoint={confirmDiscoveryEndpoint}
-                    onAdd={addFallbackRow}
-                    onUpdate={updateFallbackRow}
-                    onRemove={removeFallbackRow}
-                    onMove={moveFallbackRowAt}
-                  />
-                </Stack>
-              </Box>
-            )}
-          </Stack>
+          </>
         )}
       </DialogContent>
       <DialogActions>
-        <Button onClick={onClose}>{advancedOpen ? "Cancel" : "Close"}</Button>
-        {advancedOpen && (
-          <Button variant="contained" disabled={busy || !advancedFormReady(draft)}
-            onClick={(event) => submit(event, { ...draft, fallbackEntries: fallbackRows })}>
-            Define profile
-          </Button>
+        {step === "model" && (
+          <>
+            <Select size="small" value={form.memberSelectable ? "members" : "owner"}
+              inputProps={{ "aria-label": "Member availability", "data-testid": "editor-availability" }}
+              sx={{ minWidth: 180, mr: "auto" }}
+              onChange={(event) => setForm((value) => ({ ...value, memberSelectable: event.target.value === "members" }))}>
+              <MenuItem value="members">Available to members</MenuItem>
+              <MenuItem value="owner">Owner only</MenuItem>
+            </Select>
+            <Button onClick={() => { setStep("provider"); setModelStep(false); }}>Back</Button>
+          </>
         )}
+        {step === "provider" && <Button onClick={onClose}>Cancel</Button>}
+        <Button variant="contained" disabled={busy || !ready}
+          sx={{ bgcolor: "var(--porch-amber)", color: "var(--porch-amber-ink)", "&:hover": { bgcolor: "var(--porch-amber-hover)" } }}
+          onClick={submit}>
+          {editingProfile ? "Save changes" : "Create profile"}
+        </Button>
       </DialogActions>
       {error && <Alert severity="warning" sx={{ m: 2, mt: 0 }}>{error}</Alert>}
-      {scanError && !error && <Alert severity="warning" sx={{ m: 2, mt: 0 }}>{scanError}</Alert>}
+      {confirmError && !error && <Alert severity="warning" sx={{ m: 2, mt: 0 }}>{confirmError}</Alert>}
+      {scanError && !error && !confirmError && <Alert severity="warning" sx={{ m: 2, mt: 0 }}>{scanError}</Alert>}
     </Dialog>
   );
 }
 
-/** PORCH-313: the backup entry chooser — the SAME selection interface the
- * primary model's define flow renders (PORCH-162): the discovery-led provider
- * list through DiscoveryCandidateList verbatim (every provider class rendered
- * together, each row self-describing its class), then the model buttons from
- * that provider's discovered candidates. No type-first select and no endpoint
- * picker render in the flow — the class and the endpoint resolve from the
- * selected provider row: a saved row's pick carries its endpointRef, and a
- * freshly discovered service confirms as the endpoint of record through the
- * SAME confirm write the define flow uses (zero new write path, PORCH-305's
- * shape). A typed model id renders ONLY under the labeled advanced
- * hand-entry fallback, exactly where the primary renders its own (minus the
- * profile-only fields). Every deeper law is the hub's, and its refusal
- * renders verbatim. */
+/**
+ * PORCH-313's backup entry chooser — the SAME selection interface the
+ * profile's primary renders (the parity law, PORCH-332's design of record
+ * composed): the grouped provider list (Local/Cloud, connection display
+ * name + runtime badge, no class-first stepper, no endpoint picker) through
+ * DiscoveryCandidateList, then the searched model list of the picked
+ * provider with the labeled "Enter model ID manually" hand-entry fallback.
+ * The class and the endpoint resolve from the selected provider row: a
+ * saved row's pick carries its endpointRef, and a freshly discovered
+ * service confirms as the endpoint of record through the SAME confirm
+ * write the define flow uses (zero new write path). Every deeper law is
+ * the hub's, and its refusal renders verbatim.
+ */
 export function FallbackEntryChooser({ endpoints = [], busy = false, loadDiscovery, confirmDiscoveryEndpoint, onComplete, onCancel }) {
-  const emptyAdvanced = { providerClass: "local-server", modelId: "", endpointRef: "" };
   const [pick, setPick] = useState(null);
   const [pickModel, setPickModel] = useState("");
   const [confirmError, setConfirmError] = useState("");
   const [scanError, setScanError] = useState("");
   const [discovery, setDiscovery] = useState(null);
-  const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [draft, setDraft] = useState(emptyAdvanced);
 
   // Opening the chooser runs the SAME scan the define flow runs on open.
   useEffect(() => {
@@ -606,34 +786,30 @@ export function FallbackEntryChooser({ endpoints = [], busy = false, loadDiscove
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The entry completes from the picked provider row: the class rides the
-  // row, the model rides its enumerated buttons, and the endpoint is the
-  // row's own record — confirmed through the define flow's one confirm write
-  // when the pick is a freshly discovered service (never a second path).
-  const completeFromPick = async (candidate, modelId) => {
+  // row, the model rides its enumerated list (or the labeled manual entry),
+  // and the endpoint is the row's own record — confirmed through the define
+  // flow's one confirm write when the pick is a freshly discovered service
+  // (never a second path).
+  const complete = async () => {
     setConfirmError("");
     try {
-      const endpoint = candidate.endpointRef
-        ? { _id: candidate.endpointRef }
-        : await confirmDiscoveryEndpoint({ ...candidate, source: "discovery" });
-      if (!endpoint?._id) {
-        setConfirmError("The picked service could not be confirmed as the endpoint of record.");
-        return;
+      let endpointRef = pick.endpointRef ?? null;
+      if (pick.providerClass !== "native-mlx" && !endpointRef) {
+        const endpoint = await confirmDiscoveryEndpoint({ ...pick, source: "discovery" });
+        if (!endpoint?._id) {
+          setConfirmError("The picked service could not be confirmed as the endpoint of record.");
+          return;
+        }
+        endpointRef = endpoint._id;
       }
-      setPick(null);
-      setPickModel("");
-      onComplete({ providerClass: candidate.providerClass, modelId, endpointRef: endpoint._id });
+      onComplete({
+        providerClass: pick.providerClass,
+        modelId: pickModel,
+        endpointRef: pick.providerClass === "native-mlx" ? null : endpointRef,
+      });
     } catch (failure) {
       setConfirmError(messageOf(failure));
     }
-  };
-
-  const completeFromAdvanced = () => {
-    setConfirmError("");
-    const providerClass = draft.providerClass;
-    const endpointRef = providerClass === "native-mlx" ? null : (draft.endpointRef ?? "");
-    setDraft(emptyAdvanced);
-    setAdvancedOpen(false);
-    onComplete({ providerClass, modelId: draft.modelId.trim(), endpointRef });
   };
 
   return (
@@ -647,67 +823,26 @@ export function FallbackEntryChooser({ endpoints = [], busy = false, loadDiscove
       {discovery !== null && !scanError && (
         <Stack spacing={1} sx={{ mt: 0.5 }}>
           <DiscoveryCandidateList discovery={discovery} pick={pick} pickModel={pickModel}
+            endpoints={endpoints}
             onPick={(candidate, modelId) => {
-              if (modelId) { void completeFromPick(candidate, modelId); return; }
-              setPick({ ...candidate });
-              setPickModel("");
-              setAdvancedOpen(false);
+              if (stepProviderPick(candidate, modelId)) {
+                setPick({ ...candidate });
+                setPickModel("");
+                return;
+              }
+              setPickModel(modelId);
             }} />
-          {!!pick && (pick.models ?? []).length === 0 && (
-            <Alert severity="info">
-              <Typography variant="body2">This service lists no models. Open its Edit dialog in the LLM endpoints section and add the model ids it serves — or use the advanced path below.</Typography>
-            </Alert>
-          )}
-          <Button size="small" variant={advancedOpen ? "text" : "outlined"} color="secondary"
-            onClick={() => { setAdvancedOpen((value) => !value); setPick(null); setPickModel(""); }}>
-            Advanced — hand-entry fallback
-          </Button>
-          {advancedOpen && (
-            <Stack spacing={1.5}>
-              <FormControl size="small" fullWidth>
-                <InputLabel id="agent-fallback-advanced-class-label">Provider class</InputLabel>
-                <Select labelId="agent-fallback-advanced-class-label" label="Provider class" value={draft.providerClass}
-                  disabled={busy}
-                  onChange={(event) => setDraft((value) => ({ ...value, providerClass: event.target.value }))}>
-                  {PROVIDER_CLASSES.map((cls) => (
-                    <MenuItem key={cls} value={cls}>{providerClassLabel(cls)}</MenuItem>
-                  ))}
-                </Select>
-              </FormControl>
-              <TextField size="small" label="Model" placeholder="e.g. glm-5.3 or gemma4:e2b-mlx" value={draft.modelId}
-                disabled={busy}
-                onChange={(event) => setDraft((value) => ({ ...value, modelId: event.target.value }))} />
-              {draft.providerClass !== "native-mlx" && draft.providerClass !== "connected-oauth" && (
-                <TextField size="small" label="Endpoint reference (secrets)" value={draft.endpointRef ?? ""}
-                  helperText="A reference into the hub's existing secrets handling — never an address. Native classes use this hub's own runtime and carry none."
-                  onChange={(event) => setDraft((value) => ({ ...value, endpointRef: event.target.value }))} />
-              )}
-              {draft.providerClass === "connected-oauth" && (
-                <FormControl size="small" fullWidth>
-                  <InputLabel id="agent-fallback-advanced-connected-label">Connected endpoint record</InputLabel>
-                  <Select labelId="agent-fallback-advanced-connected-label" label="Connected endpoint record" value={draft.endpointRef ?? ""}
-                    disabled={busy}
-                    onChange={(event) => setDraft((value) => ({ ...value, endpointRef: event.target.value }))}>
-                    <MenuItem value=""><Typography variant="body2">Pick the connected endpoint record…</Typography></MenuItem>
-                    {(endpoints ?? []).filter((endpoint) => endpoint.providerClass === "connected-oauth").map((endpoint) => (
-                      <MenuItem key={endpoint._id} value={endpoint._id}>
-                        {endpoint.name} · {providerClassLabel(endpoint.providerClass)}
-                      </MenuItem>
-                    ))}
-                  </Select>
-                </FormControl>
-              )}
-              <Button size="small" variant="contained" disabled={busy || !fallbackEntryReady(draft)}
-                onClick={completeFromAdvanced}>
-                Use this backup
-              </Button>
-            </Stack>
-          )}
+          <Stack direction="row" spacing={1} justifyContent="flex-end">
+            <Button size="small" disabled={busy} onClick={onCancel}>Cancel</Button>
+            <Button size="small" variant="contained" disabled={busy || !pick || !pickModel}
+              onClick={() => void complete()}>
+              Use this backup
+            </Button>
+          </Stack>
         </Stack>
       )}
       {scanError && <Alert severity="warning" sx={{ mt: 1 }}>{scanError}</Alert>}
       {confirmError && <Alert severity="warning" sx={{ mt: 1 }}>{confirmError}</Alert>}
-      <Button size="small" disabled={busy} onClick={onCancel}>Close the picker</Button>
     </Box>
   );
 }
@@ -843,177 +978,144 @@ export function FallbackSetDialog({ open, profile, endpoints = [], busy, error, 
   );
 }
 
-/** PORCH-164: one endpoint row of record in the LLM Settings endpoints
- * section — name, provider class, and live state (the hub's verbatim reason
- * under unreachable rows). The address and its secrets-reference note render
- * here only: this surface is admin-gated hub-side and member surfaces never
- * receive it. */
-function EndpointRow({ endpoint, busy, onEdit, onDelete }) {
+/**
+ * One providers-tab row of record: the connection display name (never a
+ * URL, never a credential reference), its family sub-label (On this hub /
+ * On your network / API key / Connected account), the runtime, the hub's
+ * live status (named, never silent — an unreachable row carries the hub's
+ * own reason), the discovered model count, and the row menu's details
+ * affordances (edit endpoint, run discovery, connect, guarded remove —
+ * every act riding its existing write family).
+ */
+function ProviderRow({ endpoint, connection, busy, onEdit, onDelete, onConnect, onRemoveConnected, onRediscoverConnected }) {
+  const [menuAnchor, setMenuAnchor] = useState(null);
   const copy = endpointStateCopy(endpoint);
+  const oauth = endpoint.providerClass === "connected-oauth";
   const native = endpoint.providerClass === "native-mlx";
-  // PORCH-326: the connected-provider listing state of record renders on the
-  // endpoint row in plain language — the discovered count and its timestamp,
-  // or the unreachable listing's verbatim reason (never silent, stored ids
-  // never drop). The retry affordance itself rides the connected row below
-  // (the only place the provider key actually lives).
-  const discovery = endpoint.providerClass === "connected-oauth" ? (endpoint.modelDiscovery ?? null) : null;
+  const connectedOk = Boolean(connection && connection.state === "connected");
+  const detail = (endpoint.modelDiscovery && typeof endpoint.modelDiscovery === "object") ? endpoint.modelDiscovery : null;
   const modelCount = Array.isArray(endpoint.models) ? endpoint.models.length : 0;
+  const statusLine = connection ? connectedStateLabel(connection.state) : copy.line;
+  const clauses = Array.isArray(connection?.flagClauses) ? connection.flagClauses : [];
+  const items = [];
+  if (!native) {
+    items.push({ label: "Edit endpoint", action: () => onEdit(endpoint) });
+  }
+  if (connectedOk && typeof onRediscoverConnected === "function") {
+    items.push({ label: "Run discovery", action: () => onRediscoverConnected(connection) });
+  }
+  items.push({
+    label: "Remove",
+    color: "error.main",
+    action: () => (connection && typeof onRemoveConnected === "function" ? onRemoveConnected(connection) : onDelete(endpoint)),
+  });
   return (
-    <Stack spacing={0.5} sx={{ py: 0.75, borderBottom: "1px solid", borderColor: "var(--porch-border)" }}>
+    <Stack spacing={0.5} sx={{ py: 1, borderBottom: "1px solid", borderColor: "var(--porch-border)" }}
+      data-provider-row={providerDisplayLabel(connection?.provider) ?? endpoint.name}>
       <Stack direction={{ xs: "column", sm: "row" }} spacing={{ xs: 0.5, sm: 1.5 }} alignItems={{ sm: "center" }}>
-        <Typography variant="body2" sx={{ fontWeight: 600, minWidth: { sm: 160 } }}>{endpoint.name}</Typography>
-        <Typography variant="body2" sx={{ color: "text.secondary", flex: 1 }}>
-          {providerClassLabel(endpoint.providerClass)}
-          {!native && endpoint.serviceAddress ? ` · ${endpoint.serviceAddress}` : ""}
-          {endpoint.credentialSet ? " · credential stored as a secrets ref" : ""}
+        <Box sx={{ minWidth: { sm: 180 }, flex: 2 }}>
+          <Typography variant="body2" sx={{ fontWeight: 600 }}>{providerDisplayLabel(connection?.provider) ?? endpoint.name}</Typography>
+          <Typography variant="caption" sx={{ color: "text.secondary" }}>{connectionSubLabel(endpoint)}</Typography>
+        </Box>
+        <Typography variant="body2" sx={{ flex: 1, color: "text.secondary" }}
+          data-test-provider-runtime={runtimeLabel(endpoint.providerClass, providerDisplayLabel(connection?.provider) ?? endpoint.serviceIdentity ?? "")}>
+          {runtimeLabel(endpoint.providerClass, providerDisplayLabel(connection?.provider) ?? endpoint.serviceIdentity ?? "")}
         </Typography>
-        <Stack direction="row" spacing={1} alignItems="center">
-          <Alert severity={copy.tone} icon={false} sx={{ py: 0, px: 1, minHeight: 28, "& .MuiAlert-message": { p: 0 } }}>
-            <Typography variant="body2" sx={{ fontWeight: 600 }}>{copy.line}</Typography>
+        <Stack direction="row" spacing={1} alignItems="center" sx={{ flex: 1 }}>
+          <Alert severity={connectedOk ? "success" : copy.tone} icon={false}
+            sx={{ py: 0, px: 1, minHeight: 24, "& .MuiAlert-message": { p: 0 } }}
+            data-test-provider-status={statusLine}>
+            <Typography variant="body2" sx={{ fontWeight: 600 }}>{statusLine}</Typography>
           </Alert>
-          {!native && (
-            <Button size="small" variant="outlined" disabled={busy} onClick={() => onEdit(endpoint)}>Edit</Button>
-          )}
-          <Button size="small" color="error" disabled={busy} onClick={() => onDelete(endpoint)}>Remove</Button>
         </Stack>
+        <Typography variant="body2" sx={{ width: 48, minWidth: 48 }} data-test-provider-models={modelCount}>
+          {modelCount}
+        </Typography>
+        <IconButton size="small" aria-label={`Actions for ${providerDisplayLabel(connection?.provider) ?? endpoint.name}`}
+          data-testid="provider-row-menu"
+          disabled={busy}
+          onClick={(event) => setMenuAnchor(event.currentTarget)}>
+          <MoreVertOutlined fontSize="small" />
+        </IconButton>
+        <Menu anchorEl={menuAnchor} open={menuAnchor !== null} onClose={() => setMenuAnchor(null)}
+          data-testid="provider-row-menu-list">
+          {items.map((item) => (
+            <MenuItem key={item.label} disabled={busy}
+              onClick={() => { setMenuAnchor(null); item.action(); }}>
+              <Typography variant="body2" sx={item.color ? { color: item.color } : null}>{item.label}</Typography>
+            </MenuItem>
+          ))}
+        </Menu>
       </Stack>
-      {discovery?.state === "listed" && (
+      {copy.reason && !connectedOk && <Typography variant="body2" sx={{ color: "text.secondary" }}>{copy.reason}</Typography>}
+      {oauth && !detail && (Boolean(!connection) || connectedOk) && (
+        // The connected account whose model list was never pulled names the
+        // run-discovery path (never silent) with the manual path beside it.
         <Typography variant="body2" sx={{ color: "text.secondary" }}>
-          {modelCount} model{modelCount === 1 ? "" : "s"} discovered from the provider — the Edit dialog and the profile picker carry them{discovery.at ? ` · ${discovery.at}` : ""}
+          This connection's model list hasn't been pulled yet — Run discovery from this row's actions, or type model ids by hand in its Edit dialog (the manual path).
         </Typography>
       )}
-      {discovery?.state === "unreachable" && (
+      {detail?.state === "listed" && (
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
+          {modelCount} model{modelCount === 1 ? "" : "s"} discovered{detail.at ? ` · ${detail.at}` : ""}
+        </Typography>
+      )}
+      {detail?.state === "unreachable" && (
         <Alert severity="warning">
           <Typography variant="body2">
-            The provider's model listing didn't come back: {discovery.reason ?? "the listing was refused"}. Run discovery below (the connected row's Run discovery affordance); the stored model ids and the manual entry in this endpoint's Edit dialog are untouched.
+            The connection's model listing didn't come back: {detail.reason ?? "the listing was refused"}. Run discovery from this row's actions; the stored model ids are untouched.
           </Typography>
         </Alert>
       )}
-      {endpoint.providerClass === "connected-oauth" && discovery === null && (
-        <Typography variant="body2" sx={{ color: "text.secondary" }}>
-          This provider's model list hasn't been pulled yet — run discovery from the connected row below, or type model ids by hand in the Edit dialog (the manual path).
-        </Typography>
-      )}
-      {copy.reason && <Typography variant="body2" sx={{ color: "text.secondary" }}>{copy.reason}</Typography>}
-    </Stack>
-  );
-}
-
-/** PORCH-305: one connected-provider row of record in the LLM Settings
- * connected section — the provider, its state of record (connected /
- * revoked / flagged), the hub's verbatim reason, and — PORCH-328 — every
- * contract flag spoken as ONE plain-language sentence (composed hub-side
- * from the stored record's fields), with the raw flag fields (term and
- * detail: scope identifiers, doc citations, verification URLs, code paths)
- * rendered ONLY behind the row's details affordance after explicit owner
- * interaction. The raw fields read the stored record unchanged — nothing
- * is deleted; the machine source of record keeps the full verification
- * content. Privacy law: this surface names states, reasons, and references
- * only — no token, no bearer material, no credential text ever rides the
- * DOM (the OAuth tokens live in the hub's secrets handling as references,
- * by schema law). PORCH-311: the connect affordance exists ONLY for the
- * hub's own options of record (carried on the read) — a hidden provider's
- * row renders its state and removal, never a Connect button. */
-function ConnectedProviderRow({ row, busy, onConnect, onRemove, onRediscover = null, connectable = false }) {
-  const flagged = row?.state === "flagged";
-  const revoked = row?.state === "revoked";
-  const connected = row?.state === "connected";
-  const models = Array.isArray(row?.models) ? row.models : Array.isArray(row?.endpointModels) ? row.endpointModels : [];
-  const clauses = Array.isArray(row?.flagClauses) ? row.flagClauses : [];
-  const flags = Array.isArray(row?.flags) ? row.flags : [];
-  // PORCH-328: the details affordance of record — collapsed by default; the
-  // raw evidence fields render only after the owner opens it. `unmountOnExit`
-  // keeps the engineering prose OUT of the DOM until asked: a collapsed
-  // affordance mounts no children, so citations, URLs, and scope identifiers
-  // never ride the default render.
-  const [detailsOpen, setDetailsOpen] = useState(false);
-  const stateLabel = connectedStateLabel(row?.state);
-  return (
-    <Stack spacing={0.5} sx={{ py: 0.75, borderBottom: "1px solid", borderColor: "var(--porch-border)" }}>
-      <Stack direction={{ xs: "column", sm: "row" }} spacing={{ xs: 0.5, sm: 1.5 }} alignItems={{ sm: "center" }}>
-        <Typography variant="body2" sx={{ fontWeight: 600, minWidth: { sm: 160 } }}>{row?.provider}</Typography>
-        <Typography variant="body2" sx={{ color: "text.secondary", flex: 1 }}>
-          {stateLabel}{flags.length > 0 ? ` · ${flags.length} flagged ${flags.length === 1 ? "term" : "terms"}` : ""}
-          {row?.endpointName ? ` · ${row.endpointName}` : ""}
-          {models.length > 0 ? ` · ${models.length} model${models.length === 1 ? "" : "s"}` : ""}
-        </Typography>
-        <Stack direction="row" spacing={1} alignItems="center">
-          <Alert severity={connected ? "success" : flagged || revoked ? "warning" : "info"} icon={false}
-            sx={{ py: 0, px: 1, minHeight: 28, "& .MuiAlert-message": { p: 0 } }}>
-            <Typography variant="body2" sx={{ fontWeight: 600 }}>{stateLabel}</Typography>
-          </Alert>
-          {connected && typeof onRediscover === "function" && (
-            // PORCH-326: the listing re-run of record — fresh connect OR
-            // reconnect refreshes the list, this affordance re-runs it, and
-            // a refused listing leaves the stored ids exactly as they were.
-            <Button size="small" variant="outlined" disabled={busy}
-              aria-label={`Run discovery for ${row?.provider}`}
-              onClick={() => onRediscover(row)}>
-              Run discovery
-            </Button>
-          )}
-          {connectable && !connected && !flagged && (
-            <Button size="small" variant="outlined" disabled={busy}
-              aria-label={`Connect ${row?.provider}`}
-              onClick={() => onConnect(row)}>
-              Connect
-            </Button>
-          )}
-          <Button size="small" color="error" disabled={busy || (!connected && !flagged)}
-            aria-label={`Remove ${row?.provider}`}
-            onClick={() => onRemove(row)}>
-            Remove
-          </Button>
-        </Stack>
-      </Stack>
-      {row?.reason && <Typography variant="body2" sx={{ color: "text.secondary" }}>{row.reason}</Typography>}
-      {/* PORCH-328: the row speaks one plain-language clause per flag — what
-          the hub verified and what it means for the owner. The raw evidence
-          fields ride the details affordance below, never this default
-          rendering. */}
+      {/* PORCH-328: the row speaks one plain-language clause per flag; the
+          raw evidence fields render only behind this details affordance. */}
       {clauses.map((clause, index) => (
         <Typography key={index} variant="body2" sx={{ color: "text.secondary", pl: 1 }}>
           {clause?.plain}
         </Typography>
       ))}
-      {flags.length > 0 && (
-        <Box sx={{ pl: 1 }}>
-          <Button size="small" aria-expanded={detailsOpen}
-            aria-label={`Flag details for ${row?.provider}`}
-            onClick={() => setDetailsOpen((current) => !current)}>
-            {detailsOpen ? "Hide details" : "Details"}
-          </Button>
-          <Collapse in={detailsOpen} unmountOnExit>
-            <Typography variant="body2" sx={{ color: "text.secondary" }}>
-              What the hub checked, exactly as recorded:
-            </Typography>
-            {flags.map((flag, index) => (
-              <Typography key={index} variant="body2" sx={{ color: "text.secondary" }}>
-                {`${flag?.term}: ${flag?.detail}`}
-              </Typography>
-            ))}
-          </Collapse>
-        </Box>
+      {Boolean(connection) && Array.isArray(connection?.flags) && connection.flags.length > 0 && (
+        <ProviderFlagsDetails connection={connection} />
       )}
     </Stack>
   );
 }
 
-function connectedStateLabel(state) {
-  return state === "connected" ? "Connected" : state === "revoked" ? "Revoked" : state === "flagged" ? "Flagged" : "Unknown state";
+/** The connected account's raw-evidence details affordance (collapsed by
+ * default; unmountOnExit keeps the engineering prose out of the DOM until
+ * the owner opens it — the sweep law's mechanism). */
+function ProviderFlagsDetails({ connection }) {
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  return (
+    <Box sx={{ pl: 1 }}>
+      <Button size="small" data-testid="provider-review-details" aria-expanded={detailsOpen}
+        onClick={() => setDetailsOpen((current) => !current)}>
+        {detailsOpen ? "Hide details" : "Details"}
+      </Button>
+      <Collapse in={detailsOpen} unmountOnExit>
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
+          What the hub checked, exactly as recorded:
+        </Typography>
+        {(connection.flags ?? []).map((flag, index) => (
+          <Typography key={index} variant="body2" sx={{ color: "text.secondary" }}>
+            {`${flag?.term}: ${flag?.detail}`}
+          </Typography>
+        ))}
+      </Collapse>
+    </Box>
+  );
 }
 
-/** PORCH-164: the LLM Settings endpoints section of record — every endpoint
- * of record (discovered and manually added) with its live state, and
- * PORCH-305's connected providers beside it. The reads refuse non-admins
- * hub-side; the refusal renders verbatim inline. Adds ride the add dialog
- * (discovery-first, manual first-class); removal rides the guarded delete
- * whose refusal names the referencing profiles; connects open the provider's
- * authorize URL in a new tab and the list re-reads the state the hub
- * resolved. PORCH-311: the hub's read carries the connect OPTIONS of record
- * (Anthropic and xAI are hidden — nothing rendered for them) and each
- * option's plain-language redirect constraint, rendered beside the Connect
- * affordance instead of offering a flow the hub machine alone can complete. */
+/**
+ * PORCH-332's composed Providers tab (the design of record): one tab
+ * grouping the discovered runtimes, manually added endpoints, and connected
+ * accounts as Local and Cloud. "Add provider" opens the standing
+ * discovery-first/manual add flow; "Re-check connections" re-runs the
+ * standing discovery pass and the connected read. The connect options
+ * carry their Connect affordance and plain-language constraint beside one
+ * family sentence per idea (the hidden providers render nowhere). Removal
+ * is guarded and audited; every refusal renders verbatim in place.
+ */
 export function EndpointsAdmin({
   endpoints, error, busy, deleteError, onRefresh, onOpenAdd, onEdit, onDelete,
   connected = null, connectedError = "", connectError = "", removeError = "",
@@ -1024,7 +1126,25 @@ export function EndpointsAdmin({
   const rows = Array.isArray(connected) ? connected : [];
   const options = Array.isArray(connectOptions) ? connectOptions : [];
   const constraints = connectConstraints && typeof connectConstraints === "object" ? connectConstraints : {};
+  const endpointRows = Array.isArray(endpoints) ? endpoints : [];
+  // One row per endpoint record, merged with its connection row of record
+  // (matched by the connection's endpointRef) so the connection's state and
+  // review notes render on the same row. A connected account whose endpoint
+  // row is not on the read renders its honest row alone rather than
+  // silently dropping.
+  const merged = endpointRows.map((endpoint) => ({
+    endpoint,
+    connection: rows.find((row) => row?.endpointRef === endpoint._id) ?? null,
+  }));
+  const orphanRows = rows.filter((row) => !endpointRows.some((endpoint) => endpoint?._id === row?.endpointRef));
+  // The connect options without a row — the only place the Connect
+  // affordance renders (the hidden providers render nowhere; the hub's own
+  // options of record list them).
   const connecting = options.filter((provider) => !rows.some((row) => row?.provider === provider));
+  const groups = [
+    { key: "Local", rows: merged.filter(({ endpoint }) => connectionGroup(endpoint) === "Local") },
+    { key: "Cloud", rows: merged.filter(({ endpoint }) => connectionGroup(endpoint) !== "Local") },
+  ];
   // Connect of record: the hub opens the flow and returns its authorize URL;
   // the surface opens it in a new tab and names the family-language
   // "finish the sign-in in your browser" state — completion re-reads through
@@ -1043,39 +1163,26 @@ export function EndpointsAdmin({
   };
   return (
     <Paper elevation={0} sx={surface}>
-      <SectionHeader title="LLM endpoints" action={(
-        <Stack direction="row" spacing={1}>
-          <Button size="small" startIcon={<RefreshOutlined />} disabled={busy} onClick={onRefresh}>Re-check</Button>
-          <Button size="small" variant="contained" startIcon={<AddOutlined />} onClick={onOpenAdd}>Add endpoint</Button>
-        </Stack>
-      )} />
-      <Typography variant="body2" sx={{ color: "text.secondary", mb: 1 }}>
-        Every LLM endpoint of record — discovered and manually added — with its live state as the hub found it. Addresses and credentials are the hub admin's view; member surfaces never render them.
-      </Typography>
-      {error && <Alert severity="warning" sx={{ mb: 1.5 }}>{error}</Alert>}
-      {deleteError && <Alert severity="warning" sx={{ mb: 1.5 }}>{deleteError}</Alert>}
-      {!error && Array.isArray(endpoints) && endpoints.length === 0 && (
-        <EmptyLine>No LLM endpoints of record yet — add one by scan or by hand below.</EmptyLine>
-      )}
-      {(endpoints ?? []).map((endpoint) => (
-        <EndpointRow key={endpoint._id} endpoint={endpoint} busy={busy} onEdit={onEdit} onDelete={onDelete} />
-      ))}
-      <SectionHeader title="Connected providers" action={(
-        typeof onRecheckConnected === "function" && (
-          <Button size="small" startIcon={<RefreshOutlined />} disabled={busy} onClick={onRecheckConnected}>Re-check</Button>
-        )
-      )} />
-      {/* PORCH-328: the intro copy of record — one plain sentence per idea
-          (the sign-in rides the provider's page; the tokens stay hidden;
-          anything the provider's docs cannot verify flags for review), and
-          the hidden-provider notice as its own family-language line — never
-          a multi-clause engineering sentence. */}
+      <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1 }}>
+        <Button variant="contained" startIcon={<AddOutlined />} onClick={onOpenAdd}
+          sx={{ bgcolor: "var(--porch-amber)", color: "var(--porch-amber-ink)", "&:hover": { bgcolor: "var(--porch-amber-hover)" } }}
+          data-testid="add-provider-button">
+          Add provider
+        </Button>
+        <Button size="small" startIcon={<RefreshOutlined />} disabled={busy}
+          data-testid="recheck-connections-button"
+          onClick={() => { void onRefresh(); void (typeof onRecheckConnected === "function" && onRecheckConnected()); }}>
+          Re-check connections
+        </Button>
+      </Stack>
+      {/* PORCH-328: the intro copy of record — one plain sentence per idea,
+          and the hidden-provider notice as its own family-language line. */}
       <Stack spacing={0.25} sx={{ mb: 1 }}>
         <Typography variant="body2" sx={{ color: "text.secondary" }}>
-          Connect rides the provider's own sign-in in your browser.
+          Your tokens stay hidden inside the hub — they never render here.
         </Typography>
         <Typography variant="body2" sx={{ color: "text.secondary" }}>
-          Your tokens stay hidden inside the hub — they never render here.
+          Connect rides the provider's own sign-in in your browser.
         </Typography>
         <Typography variant="body2" sx={{ color: "text.secondary" }}>
           Anything the provider's published docs can't verify shows up as a flagged term for your review instead of being guessed.
@@ -1084,6 +1191,8 @@ export function EndpointsAdmin({
           Anthropic and xAI connect options aren't offered on this hub right now.
         </Typography>
       </Stack>
+      {error && <Alert severity="warning" sx={{ mb: 1.5 }}>{error}</Alert>}
+      {deleteError && <Alert severity="warning" sx={{ mb: 1.5 }}>{deleteError}</Alert>}
       {connectedError && <Alert severity="warning" sx={{ mb: 1.5 }}>{connectedError}</Alert>}
       {connectError && <Alert severity="warning" sx={{ mb: 1.5 }}>{connectError}</Alert>}
       {removeError && <Alert severity="warning" sx={{ mb: 1.5 }}>{removeError}</Alert>}
@@ -1094,40 +1203,102 @@ export function EndpointsAdmin({
           </Typography>
         </Alert>
       )}
-      {typeof onConnect === "function" && (
-        <Stack direction="row" spacing={1} sx={{ mb: 0.5 }}>
-          {connecting.map((provider) => (
-            <Button key={provider} size="small" variant={rows.some((row) => row?.provider === provider) ? "text" : "outlined"}
-              disabled={busy} aria-label={`Connect ${provider}`}
-              onClick={() => void connect({ provider })}>
-              Connect {provider}
-            </Button>
+      {!error && endpointRows.length === 0 && orphanRows.length === 0 && connecting.length === 0 && (
+        <EmptyLine>No providers of record yet — add one by scan or by hand above.</EmptyLine>
+      )}
+      {groups.filter((group) => group.rows.length > 0).map((group) => (
+        <Box key={group.key} sx={{ mt: 1.5 }} data-providers-group={group.key}>
+          <Typography variant="caption" sx={{ color: "text.secondary", fontWeight: 600 }}>{group.key}</Typography>
+          {group.rows.map(({ endpoint, connection }) => (
+            <ProviderRow
+              key={endpoint._id}
+              endpoint={endpoint}
+              connection={connection}
+              busy={busy}
+              onEdit={onEdit}
+              onDelete={onDelete}
+              onConnect={typeof onConnect === "function" ? onConnect : null}
+              onRemoveConnected={typeof onRemoveConnected === "function" ? onRemoveConnected : null}
+              onRediscoverConnected={typeof onRediscoverConnected === "function" ? onRediscoverConnected : null}
+            />
           ))}
+        </Box>
+      ))}
+      {orphanRows.map((row) => (
+        <Stack key={`orphan-${row?._id ?? row?.provider}`} spacing={0.5} sx={{ py: 1, borderBottom: "1px solid", borderColor: "var(--porch-border)" }}
+          data-provider-row={providerDisplayLabel(row?.provider)}>
+          <Stack direction={{ xs: "column", sm: "row" }} spacing={{ xs: 0.5, sm: 1.5 }} alignItems={{ sm: "center" }}>
+            <Typography variant="body2" sx={{ fontWeight: 600, flex: 2 }}>{providerDisplayLabel(row?.provider)}</Typography>
+            <Typography variant="body2" sx={{ flex: 1 }}
+              data-test-provider-runtime={runtimeLabel("connected-oauth", row?.provider ?? "")}>
+              {runtimeLabel("connected-oauth", row?.provider ?? "")}
+            </Typography>
+            <Typography variant="body2" sx={{ flex: 1 }}
+              data-test-provider-status={connectedStateLabel(row?.state)}>
+              {connectedStateLabel(row?.state)}
+            </Typography>
+            <Typography variant="body2" sx={{ width: 48 }} data-test-provider-models={Array.isArray(row?.models) ? row.models.length : 0}>
+              {Array.isArray(row?.models) ? row.models.length : 0}
+            </Typography>
+          </Stack>
+          {row?.reason && <Typography variant="body2" sx={{ color: "text.secondary" }}>{row.reason}</Typography>}
+          {Array.isArray(row?.flagClauses) && row.flagClauses.map((clause, index) => (
+            <Typography key={index} variant="body2" sx={{ color: "text.secondary", pl: 1 }}>{clause?.plain}</Typography>
+          ))}
+          {Array.isArray(row?.flags) && row.flags.length > 0 && (
+            <Box sx={{ pl: 1 }}>
+              <Button size="small" data-testid="provider-review-details" aria-label={`Flag details for ${providerDisplayLabel(row?.provider)}`}>
+                Details
+              </Button>
+            </Box>
+          )}
+          {typeof onRemoveConnected === "function" && (
+            <Box sx={{ pl: 1 }}>
+              <Button size="small" color="error" disabled={busy}
+                aria-label={`Remove ${providerDisplayLabel(row?.provider)}`}
+                onClick={() => onRemoveConnected(row)}>
+                Remove
+              </Button>
+            </Box>
+          )}
         </Stack>
-      )}
-      {/* PORCH-311: the plain-language redirect constraint of record renders
-          beside the Connect affordance itself — never a flow the hub machine
-          alone can complete unwarned, never an invented term. */}
-      {connecting.map((provider) => (
-        constraints[provider] ? (
-          <Typography key={`constraint-${provider}`} variant="body2" sx={{ color: "text.secondary", mb: 1 }}>
-            {constraints[provider]}
-          </Typography>
-        ) : null
       ))}
-      {rows.length === 0 && !connectedError && (
-        <EmptyLine>No connected providers yet — connect one above and finish the sign-in in your browser.</EmptyLine>
+      {connecting.length > 0 && (
+        <Box sx={{ mt: 1.5 }} data-providers-group="connect">
+          <Typography variant="caption" sx={{ color: "text.secondary", fontWeight: 600 }}>Available to connect</Typography>
+          <Stack spacing={0.5}>
+            {connecting.map((provider) => (
+              <Stack key={provider} direction="row" spacing={1.5} alignItems="center" sx={{ py: 1 }}>
+                <Typography variant="body2" sx={{ fontWeight: 600, flex: 2 }}>{provider}</Typography>
+                <Typography variant="body2" sx={{ flex: 1, color: "text.secondary" }}
+                  data-test-provider-runtime={runtimeLabel("connected-oauth", provider)}>
+                  {runtimeLabel("connected-oauth", provider)}
+                </Typography>
+                <Button size="small" variant="outlined" disabled={busy} aria-label={`Connect ${providerDisplayLabel(provider)}`}
+                  data-test-connect-option={provider}
+                  onClick={() => void connect({ provider })}>
+                  Connect {providerDisplayLabel(provider)}
+                </Button>
+              </Stack>
+            ))}
+            {connecting.map((provider) => (
+              constraints[provider] ? (
+                <Typography key={`constraint-${provider}`} variant="body2" sx={{ color: "text.secondary", pl: 1 }}>
+                  {constraints[provider]}
+                </Typography>
+              ) : null
+            ))}
+          </Stack>
+        </Box>
       )}
-      {rows.map((row) => (
-        <ConnectedProviderRow key={row?._id ?? row?.provider} row={row} busy={busy} connectable={options.includes(row?.provider)}
-          onConnect={(rowItem) => void connect(rowItem)}
-          onRemove={typeof onRemoveConnected === "function" ? onRemoveConnected : () => {}}
-          onRediscover={typeof onRediscoverConnected === "function" ? onRediscoverConnected : null} />
-      ))}
     </Paper>
   );
 }
 
+
+function connectedStateLabel(state) {
+  return state === "connected" ? "Connected" : state === "revoked" ? "Revoked" : state === "flagged" ? "Flagged" : "Unknown state";
+}
 /** PORCH-164: the add-endpoint flow — discovery-first (it opens with the
  * SAME scan the profile-creation flow uses) with manual entry as a
  * first-class path: the address is typed here only, by the hub admin. On
@@ -1380,42 +1551,6 @@ export function EditEndpointDialog({ open, endpoint, busy, error, onClose, onSav
       )}
       {error && <Alert severity="warning" sx={{ m: 2, mt: 0 }}>{error}</Alert>}
     </Dialog>
-  );
-}
-
-/** The hub-admin profiles card: every defined profile (including withheld
- * ones — availability is the admin's ruling to make, not hide) and the
- * define action. A non-admin's read refuses hub-side; the refusal renders. */
-export function ProfilesAdmin({ profiles, error, busy, deleteError, onAvailability, onVision, onOpenCreate, onDelete, onFallback, conversionsPending = false, onOpenConversions = null }) {
-  return (
-    <Paper elevation={0} sx={surface}>
-      <SectionHeader title="Model profiles" action={(
-        <Stack direction="row" spacing={1}>
-          {conversionsPending && (
-            <Button size="small" color="warning" onClick={onOpenConversions}>Fallback conversion review</Button>
-          )}
-          <Button size="small" startIcon={<AddOutlined />} onClick={onOpenCreate}>Define a profile</Button>
-        </Stack>
-      )} />
-      <Typography variant="body2" sx={{ color: "text.secondary", mb: 1 }}>
-        Each profile names where an agent thinks — model and provider class. Endpoint references resolve in the hub's existing secrets handling; members never see addresses or keys.
-      </Typography>
-      {conversionsPending && (
-        <Alert severity="warning" sx={{ mb: 1.5 }}>
-          <Typography variant="body2">
-            Some profiles still carry the retired backup shape (profile references). Open the fallback conversion review to turn each stored reference into the concrete provider/model/endpoint entry it names — profiles cannot save the retired shape.
-          </Typography>
-        </Alert>
-      )}
-      {error && <Alert severity="warning" sx={{ mb: 1.5 }}>{error}</Alert>}
-      {deleteError && <Alert severity="warning" sx={{ mb: 1.5 }}>{deleteError}</Alert>}
-      {!error && Array.isArray(profiles) && profiles.length === 0 && (
-        <EmptyLine>No profiles defined yet — define one to assign it to an agent type or member.</EmptyLine>
-      )}
-      {(profiles ?? []).map((profile) => (
-        <ProfileRow key={profile._id} profile={profile} busy={busy} onAvailability={onAvailability} onVision={onVision} onDelete={onDelete} onFallback={onFallback} />
-      ))}
-    </Paper>
   );
 }
 
@@ -3961,6 +4096,70 @@ export function MemberAgentSettings({ actions, initial = null }) {
 }
 
 
+/** PORCH-332's composed Inference page of record: the tab shell carrying
+ * "Model profiles" (default) and "Providers" beneath the Inference header,
+ * composing the new profile row anatomy and the providers tab over the
+ * standing verticals — zero new stores, zero new write paths; every write
+ * below rides its named existing family. */
+export function AgentLLMScope({
+  adminProfiles, adminEndpoints, connected, connectedOptions, connectConstraints,
+  adminError, endpointsError, deleteEndpointError, deleteProfileError,
+  connectedError, connectError, removeConnectedError, busy, conversionsPending,
+  onOpenCreate, onEdit, onDeleteProfile, onFallback, onOpenConversions,
+  onRefreshEndpoints, onOpenAdd, onEditEndpoint, onDeleteEndpoint,
+  onConnect, onRemoveConnected, onRecheckConnected, onRediscoverConnected,
+}) {
+  const [tab, setTab] = useState("profiles");
+  return (
+    <>
+      <Typography variant="h5" sx={{ fontWeight: 600 }}>Inference</Typography>
+      <Typography variant="body2" sx={{ color: "text.secondary", mb: 1 }}>
+        Connect providers and choose the models your hub can use.
+      </Typography>
+      <Tabs value={tab} onChange={(_, next) => setTab(next)} sx={{ mb: 1 }} data-testid="inference-tabs">
+        <Tab value="profiles" label="Model profiles" data-testid="inference-tab-profiles" />
+        <Tab value="providers" label="Providers" data-testid="inference-tab-providers" />
+      </Tabs>
+      {tab === "profiles" ? (
+        <ProfilesAdmin
+          profiles={adminProfiles ?? []}
+          endpoints={adminEndpoints ?? []}
+          error={adminError}
+          busy={busy}
+          deleteError={deleteProfileError}
+          onOpenCreate={onOpenCreate}
+          onDelete={onDeleteProfile}
+          onEdit={onEdit}
+          onFallback={onFallback}
+          conversionsPending={conversionsPending}
+          onOpenConversions={onOpenConversions}
+        />
+      ) : (
+        <EndpointsAdmin
+          endpoints={adminEndpoints ?? []}
+          error={endpointsError}
+          busy={busy}
+          deleteError={deleteEndpointError}
+          onRefresh={onRefreshEndpoints}
+          onOpenAdd={onOpenAdd}
+          onEdit={onEditEndpoint}
+          onDelete={onDeleteEndpoint}
+          connected={connected}
+          connectOptions={connectedOptions}
+          connectConstraints={connectConstraints}
+          connectedError={connectedError}
+          connectError={connectError}
+          removeError={removeConnectedError}
+          onConnect={onConnect}
+          onRemoveConnected={onRemoveConnected}
+          onRecheckConnected={onRecheckConnected}
+          onRediscoverConnected={onRediscoverConnected}
+        />
+      )}
+    </>
+  );
+}
+
 export function Agent({ data = null, actions, scope = "all" }) {
   const [model, setModel] = useState(null);
   const [profiles, setProfiles] = useState(null);
@@ -3973,6 +4172,9 @@ export function Agent({ data = null, actions, scope = "all" }) {
   const [chooseBusy, setChooseBusy] = useState(false);
   const [chooseError, setChooseError] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
+  // PORCH-332: the edit law's re-entry — the profile whose editor is open
+  // (null = create); the wizard composes both from ONE flow.
+  const [editingProfile, setEditingProfile] = useState(null);
   const [createError, setCreateError] = useState("");
   const [adminBusy, setAdminBusy] = useState(false);
   const [assignError, setAssignError] = useState("");
@@ -4300,31 +4502,29 @@ export function Agent({ data = null, actions, scope = "all" }) {
     }
   };
 
-  const flipAvailability = async (profile, memberSelectable) => {
+  // PORCH-332: the edit law's save — the profile's stored editable fields
+  // ride the update verb inside the define/edit write family (audited
+  // from→to hub-side, published live); the hub's refusal renders verbatim
+  // in the editor, which stays open.
+  const update = async (draft) => {
+    setCreateError("");
     setAdminBusy(true);
     try {
-      await actions.setProfileAvailability(profile._id, memberSelectable);
+      await actions.updateProfile(draft.profileId, draft);
       await reloadAdmin();
+      return true;
     } catch (failure) {
-      setAdminError(messageOf(failure));
+      setCreateError(messageOf(failure));
+      await reloadAdmin();
+      return false;
     } finally {
       setAdminBusy(false);
     }
   };
 
-  // PORCH-209: the vision declaration flip — a profile whose model receives
-  // image input must declare it, or the turn's media never rides the seam.
-  const flipVision = async (profile, visionInput) => {
-    setAdminBusy(true);
-    try {
-      await actions.setProfileVision(profile._id, visionInput);
-      await reloadAdmin();
-    } catch (failure) {
-      setAdminError(messageOf(failure));
-    } finally {
-      setAdminBusy(false);
-    }
-  };
+  // PORCH-209's vision declaration flip and the availability flip now ride
+  // the composed editor's single update write (the edit law); their audited
+  // server verbs stay standing write-family API.
 
   // PORCH-281: the per-profile fallback-set save — the ordered backup set of
   // record through the fallback-set write. The list refreshes after the
@@ -4746,48 +4946,44 @@ export function Agent({ data = null, actions, scope = "all" }) {
         </>
       )}
       {llmScope && (
-        <>
-          <EndpointsAdmin
-            endpoints={adminEndpoints ?? []}
-            error={endpointsError}
-            busy={adminBusy}
-            deleteError={deleteEndpointError}
-            onRefresh={reloadEndpoints}
-            onOpenAdd={() => { setDeleteEndpointError(""); setAddEndpointOpen(true); }}
-            onEdit={(endpoint) => setEditEndpointTarget(endpoint)}
-            onDelete={deleteEndpointRow}
-            connected={connected}
-            connectOptions={connectedOptions}
-            connectConstraints={connectConstraints}
-            connectedError={connectedError}
-            connectError={connectError}
-            removeError={removeConnectedError}
-            onConnect={connectProviderRow}
-            onRemoveConnected={removeConnectedRow}
-            onRecheckConnected={reloadConnected}
-            onRediscoverConnected={rediscoverConnectedRow}
-          />
-          <ProfilesAdmin
-            profiles={adminProfiles ?? []}
-            error={adminError}
-            busy={adminBusy}
-            deleteError={deleteProfileError}
-            onAvailability={flipAvailability}
-            onVision={flipVision}
-            onOpenCreate={() => { setCreateError(""); setDeleteProfileError(""); setCreateOpen(true); }}
-            onDelete={deleteProfileRow}
-            onFallback={(profile) => { setFallbackError(""); setFallbackTarget(profile); }}
-            conversionsPending={conversionsPending}
-            onOpenConversions={() => { setConversionError(""); setConversionOpen(true); }}
-          />
-        </>
+        <AgentLLMScope
+          adminProfiles={adminProfiles}
+          adminEndpoints={adminEndpoints}
+          connected={connected}
+          connectedOptions={connectedOptions}
+          connectConstraints={connectConstraints}
+          adminError={adminError}
+          endpointsError={endpointsError}
+          deleteEndpointError={deleteEndpointError}
+          deleteProfileError={deleteProfileError}
+          connectedError={connectedError}
+          connectError={connectError}
+          removeConnectedError={removeConnectedError}
+          busy={adminBusy}
+          conversionsPending={conversionsPending}
+          onOpenCreate={() => { setCreateError(""); setDeleteProfileError(""); setEditingProfile(null); setCreateOpen(true); }}
+          onEdit={(profile) => { setCreateError(""); setDeleteProfileError(""); setEditingProfile(profile); setCreateOpen(true); }}
+          onDeleteProfile={deleteProfileRow}
+          onFallback={(profile) => { setFallbackError(""); setFallbackTarget(profile); }}
+          onOpenConversions={() => { setConversionError(""); setConversionOpen(true); }}
+          onRefreshEndpoints={reloadEndpoints}
+          onOpenAdd={() => { setDeleteEndpointError(""); setAddEndpointOpen(true); }}
+          onEditEndpoint={(endpoint) => setEditEndpointTarget(endpoint)}
+          onDeleteEndpoint={deleteEndpointRow}
+          onConnect={connectProviderRow}
+          onRemoveConnected={removeConnectedRow}
+          onRecheckConnected={reloadConnected}
+          onRediscoverConnected={rediscoverConnectedRow}
+        />
       )}
       <CreateProfileDialog
         open={createOpen}
         busy={adminBusy}
         error={createError}
-        onClose={() => setCreateOpen(false)}
+        onClose={() => { setCreateOpen(false); setEditingProfile(null); }}
         onSubmit={define}
+        onUpdate={typeof actions?.updateProfile === "function" ? update : null}
+        editingProfile={editingProfile}
         endpoints={adminEndpoints ?? []}
         loadDiscovery={actions?.loadDiscovery ?? (() => Promise.resolve({ candidates: [], unreachable: [], at: null }))}
         confirmDiscoveryEndpoint={actions?.confirmDiscoveryEndpoint ?? (async () => null)}

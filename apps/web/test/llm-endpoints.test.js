@@ -66,7 +66,7 @@ const ALIVE = {
 const DEAD = {
   _id: "endpoint_dead", name: "Sleepy gateway", providerClass: "openai-spec",
   serviceAddress: "http://127.0.0.1:9999", models: [], source: "discovery",
-  credentialSet: true, state: "unreachable", reason: "http://127.0.0.1:9999 did not answer the openai-spec enumeration call.",
+  credentialSet: true, credentialRef: "secref_dead", state: "unreachable", reason: "The openai-spec enumeration call did not answer.",
 };
 
 /* ---- the model ------------------------------------------------------------ */
@@ -101,7 +101,7 @@ test("model ac: live-state and save-verdict copy name the hub's own verdict with
   assert.equal(dead.line, "Unreachable");
   assert.equal(
     dead.reason,
-    "http://127.0.0.1:9999 did not answer the openai-spec enumeration call.",
+    "The openai-spec enumeration call did not answer.",
     "the hub's verbatim reason renders — never a stand-in",
   );
 
@@ -123,30 +123,37 @@ test("model ac: provider-class labels stay the honest three", () => {
 
 /* ---- the screens ----------------------------------------------------------- */
 
-test("screen ac: the endpoints section renders every endpoint of record with name, class, live state, and the hub's reason", async () => {
+test("screen ac: the Providers tab renders every connection of record with name, runtime, live state, and the hub's reason — and never a URL", async () => {
   const { EndpointsAdmin } = await endpointsSurface();
+  const HUB = { _id: "endpoint_hub", name: "This hub", providerClass: "native-mlx", serviceAddress: null, models: ["gemma4:e2b-mlx"], source: "discovery", state: "alive", reason: null };
   const html = htmlOf(React.createElement(EndpointsAdmin, {
-    endpoints: [ALIVE, DEAD], error: "", busy: false, deleteError: "",
+    endpoints: [HUB, ALIVE, DEAD], error: "", busy: false, deleteError: "",
     onRefresh: () => {}, onOpenAdd: () => {}, onEdit: () => {}, onDelete: () => {},
   }));
   assert.match(html, /Studio Ollama/);
+  assert.match(html, /On your network/, "the local connection's family sub-label renders");
   assert.match(html, /Sleepy gateway/);
-  assert.match(html, /Ollama-class server \(local or Ollama Cloud\)/);
-  assert.match(html, /http:\/\/127\.0\.0\.1:11434/, "the admin view carries the address of record");
+  assert.match(html, /API key/, "the credentialed cloud connection's sub-label names the credential form, never its text");
+  assert.match(html, /On this hub/, "the hub's own runtime rows under Local");
+  assert.match(html, /Ollama/, "the runtime badge renders");
   assert.match(html, /Reachable/);
   assert.match(html, /Unreachable/);
-  assert.match(html, /did not answer the openai-spec enumeration call/, "the hub's verbatim unreachable reason renders");
-  assert.match(html, /credential stored as a secrets ref/, "the credential-set note names the reference, never the text");
-  assert.match(html, /Remove/);
-  assert.match(html, /Edit/);
-  assert.match(html, /Re-check/);
-  assert.match(html, /Add endpoint/);
+  assert.match(html, /The openai-spec enumeration call did not answer/, "the hub's verbatim unreachable reason renders");
+  assert.match(html, /data-testid="provider-row-menu"/, "each row carries its actions menu (Edit endpoint, guarded Remove)");
+  assert.match(html, /Re-check connections/);
+  assert.match(html, /Add provider/);
+  // The row-level privacy law: provider URLs and internal credential
+  // references render NOWHERE on the composed surface — the column names the
+  // connection, never the address, never the secret.
+  for (const needle of ["http://", "credential", "secrets ref"]) {
+    assert.ok(!html.includes(needle), `${needle} renders nowhere on the Providers tab`);
+  }
   // The empty section speaks before it hides.
   const empty = htmlOf(React.createElement(EndpointsAdmin, {
     endpoints: [], error: "", busy: false, deleteError: "",
     onRefresh: () => {}, onOpenAdd: () => {}, onEdit: () => {}, onDelete: () => {},
   }));
-  assert.match(empty, /No LLM endpoints of record yet/);
+  assert.match(empty, /No providers of record yet/);
 });
 
 test("screen ac: the hub's delete-guardrail refusal renders verbatim, naming the referencing profiles", async () => {
@@ -189,7 +196,7 @@ test("screen ac: the add flow is discovery-first with manual entry first-class; 
   // An endpoint of record that lists no models never dead-ends the pick
   // flow silently — the pick form says so and names the edit dialog.
   assert.match(agentSource, /This service lists no models/);
-  assert.match(agentSource, /modelId: pickModel, endpointRef: endpoint\._id/);
+  assert.match(agentSource, /candidatePayload\(\{/, "the define payload of record shapes the pick");
 });
 
 test("wire ac: the endpoint wire rides the same agent connection — every call is exactly one request()", () => {
@@ -202,8 +209,9 @@ test("wire ac: the endpoint wire rides the same agent connection — every call 
   assert.doesNotMatch(actionsSource, /modelsFromText/, "the wire takes prepared payloads — shaping rides the model file");
 });
 
-test("wire ac: the endpoints section mounts exactly in the LLM Settings scope, beside the profiles panel", () => {
-  assert.match(agentSource, /\{llmScope && \(\s*<>\s*<EndpointsAdmin/s);
+test("wire ac: the composed Inference page mounts the endpoints and profiles surfaces in the LLM Settings scope", () => {
+  assert.match(agentSource, /\{llmScope && \(\s*<AgentLLMScope/s);
+  assert.match(agentSource, /export function AgentLLMScope\(/, "the tab shell composes both tabs over the standing surfaces");
   assert.match(agentSource, /loadDiscovery=\{actions\?\.loadDiscovery \?\? \(\(\) => Promise\.resolve\(\{ candidates: \[\], unreachable: \[\], at: null \}\)\)\}/);
   // Non-admin reads refuse hub-side and the refusal renders verbatim inline.
   assert.match(agentSource, /\{error && <Alert severity="warning" sx=\{\{ mb: 1\.5 \}\}>\{error\}<\/Alert>\}/);
@@ -228,7 +236,7 @@ const DEGRADED_CONNECTED = {
   source: "connected-oauth", credentialSet: false, state: "alive", reason: null,
   modelDiscovery: { state: "unreachable", reason: "OpenAI (Codex) did not answer the model listing call (HTTP 500) — the endpoint keeps its stored model list", at: "2026-12-31T00:00:00.000Z" },
 };
-const CONNECTED_ROW = { provider: "openai", state: "connected", reason: null, flags: [], clientId: null, endpointName: "OpenAI (Codex)", endpointModels: ["gpt-5-codex"] };
+const CONNECTED_ROW = { provider: "openai", state: "connected", reason: null, flags: [], clientId: null, endpointName: "OpenAI (Codex)", endpointModels: ["gpt-5-codex"], endpointRef: "endpoint_openai" };
 
 test("screen ac: the connected endpoint row renders the discovered ids of record — the Edit dialog's list fills itself", () => {
   assert.match(
@@ -241,10 +249,10 @@ test("screen ac: the connected endpoint row renders the discovered ids of record
       connected: [CONNECTED_ROW], connectOptions: ["openai"],
       onRefresh: () => {}, onOpenAdd: () => {}, onEdit: () => {}, onDelete: () => {}, onRecheckConnected: () => {}, onRediscoverConnected: () => {},
     }));
-    // The listed outcome renders the discovered count as an Edit-dialog-fillable fact.
-    assert.match(html, /2 models discovered from the provider/, "the discovered listing renders on the endpoint row");
-    assert.match(html, /the Edit dialog and the profile picker carry them/, "the discovered list renders as the fill source, not a hand-typed one");
-    assert.match(html, /Run discovery/, "the retry affordance renders (the connected row's Run discovery)");
+    // The listed outcome renders the discovered count with its stamp — the
+    // fact that fills the Edit dialog and the profile picker.
+    assert.match(html, /2 models discovered/, "the discovered listing renders on the connection row");
+    assert.match(agentSource, /"Run discovery"/, "the retry affordance renders (the connection row's Run discovery)");
   })();
 });
 
@@ -256,10 +264,10 @@ test("screen ac: the unreachable listing renders its named state, never silent �
       connected: [CONNECTED_ROW], connectOptions: ["openai"],
       onRefresh: () => {}, onOpenAdd: () => {}, onEdit: () => {}, onDelete: () => {}, onRecheckConnected: () => {}, onRediscoverConnected: () => {},
     }));
-    assert.match(html, /The provider's model listing didn't come back/, "the named degradation renders on the endpoint row");
+    assert.match(html, /The connection's model listing didn't come back/, "the named degradation renders on the connection row");
     assert.match(html, /did not answer the model listing call \(HTTP 500\)/, "the hub's verbatim reason renders");
-    assert.match(html, /Run discovery/, "the retry affordance names itself");
-    assert.match(html, /manual/, "the manual path is named, not lost");
+    assert.match(html, /stored model ids are untouched/, "the stored ids stay beside the named state");
+    assert.match(agentSource, /"Run discovery"/, "the retry affordance names itself");
   })();
 });
 
@@ -268,16 +276,16 @@ test("screen ac: a connected row whose list was never pulled names the run-disco
     const { EndpointsAdmin } = await endpointsSurface();
     const neverListed = { ...DISCOVERED_CONNECTED, models: [], modelDiscovery: undefined };
     const html = textOf(React.createElement(EndpointsAdmin, {
-      endpoints: [neverListed], error: "", busy: false,
-      connected: [{ ...CONNECTED_ROW, endpointModels: [] }, { provider: "openai", state: "revoked", reason: "seeded", flags: [], endpointName: null, endpointModels: [] }],
+      endpoints: [neverListed, { ...neverListed, _id: "endpoint_openai_x" }], error: "", busy: false,
+      connected: [{ ...CONNECTED_ROW, endpointModels: [] }, { provider: "openai", state: "revoked", reason: "seeded", flags: [], endpointName: null, endpointModels: [], endpointRef: "endpoint_openai_x" }],
       connectOptions: ["openai"],
       onRefresh: () => {}, onOpenAdd: () => {}, onEdit: () => {}, onDelete: () => {}, onRecheckConnected: () => {}, onRediscoverConnected: () => {},
     }));
     assert.match(html, /model list hasn't been pulled yet/, "the never-listed state names itself (never silent)");
-    assert.match(html, /type model ids by hand in the Edit dialog/, "the manual path renders beside the named state");
+    assert.match(html, /type model ids by hand in its Edit dialog/, "the manual path renders beside the named state");
     const revokedOnly = textOf(React.createElement(EndpointsAdmin, {
-      endpoints: [neverListed], error: "", busy: false,
-      connected: [{ provider: "openai", state: "revoked", reason: "seeded", flags: [], endpointName: null, endpointModels: [] }],
+      endpoints: [{ ...neverListed, _id: "endpoint_openai_r" }], error: "", busy: false,
+      connected: [{ provider: "openai", state: "revoked", reason: "seeded", flags: [], endpointName: null, endpointModels: [], endpointRef: "endpoint_openai_r" }],
       connectOptions: ["openai"],
       onRefresh: () => {}, onOpenAdd: () => {}, onEdit: () => {}, onDelete: () => {}, onRecheckConnected: () => {}, onRediscoverConnected: () => {},
     }));
@@ -293,14 +301,15 @@ test("wire ac: the discovery re-run rides the same agent connection, once, POST 
   );
   // The thread: the handler rides the connected row into EndpointsAdmin.
   assert.match(agentSource, /onRediscoverConnected=\{rediscoverConnectedRow\}/);
-  assert.match(agentSource, /function ConnectedProviderRow\(\{ row, busy, onConnect, onRemove, onRediscover = null, connectable = false \}\)/);
+  assert.match(agentSource, /function ProviderRow\(\{ endpoint, connection, busy, onEdit, onDelete, onConnect, onRemoveConnected, onRediscoverConnected \}\)/,
+    "the providers-tab connection row of record carries the retry affordance");
 });
 
 test("picker ac: the discovered candidates carry the named degradation state inside the picker flow", () => {
   // Dialog contents render nothing on SSR — the two-step candidate law pins
   // at source, exactly like the repo's other dialogs.
   assert.match(agentSource, /pick\.modelDiscovery\?\.state === "unreachable"/, "the picked provider's model step renders the unreachable listing's named state");
-  assert.match(agentSource, /run discovery in the LLM endpoints section/, "the degraded candidate names where the re-run lives");
+  assert.match(agentSource, /run discovery from the provider's connection row/, "the degraded candidate names where the re-run lives");
 });
 
 /* ---- PORCH-329: the connect surface learns on its own ---- */

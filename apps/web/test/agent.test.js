@@ -253,28 +253,37 @@ test("screen ac: withheld profiles render nowhere member-side; no endpoint/token
   }
 });
 
-test("screen ac: the admin surface captures name, provider class, endpoint ref, and model (ac-1)", async () => {
+const endpointsFixture = [
+  { _id: "engine:ollama-endpoint", name: "Mac Studio", providerClass: "local-server", serviceAddress: "http://127.0.0.1:9998", models: ["glm-5.3"], source: "manual", credentialRef: null, probe: { status: "alive", reason: null, at: "2026-12-31T00:00:00.000Z" } },
+  { _id: "engine:premium-endpoint", name: "Premium engine", providerClass: "local-server", serviceAddress: "http://192.168.1.9:9999", models: ["premium-model"], source: "manual", credentialRef: "secref_x", probe: { status: "alive", reason: null, at: "2026-12-31T00:00:00.000Z" } },
+];
+
+test("screen ac: the composed profile row renders the design row anatomy — name, model id, provider display name, access, input, backups (ac-1)", async () => {
   const { ProfilesAdmin } = await (await screenSurface());
   const adminHtml = renderToString(React.createElement(ProfilesAdmin, {
-    profiles: adminProfiles, error: "", busy: false, onAvailability: () => {}, onOpenCreate: () => {},
+    profiles: adminProfiles, endpoints: endpointsFixture, error: "", busy: false,
+    onOpenCreate: () => {}, onEdit: () => {}, onDelete: () => {}, onFallback: () => {},
   }));
   // Every defined profile rides the admin list — withholding is the admin's
-  // own ruling to SEE and flip, audited hub-side on the flip.
+  // own ruling to SEE, audited hub-side.
   assert.match(adminHtml, /Ollama GLM/);
   assert.match(adminHtml, /Premium/);
-  assert.match(adminHtml, /secrets ref engine:premium-endpoint/, "the admin projection carries the reference, not an address");
-  assert.match(adminHtml, /Withheld from members/);
-  assert.match(adminHtml, /Members can use/);
-  // The create form's fields of record (MUI Dialog contents do not render
-  // server-side, so the form pins at source the same way the repo's other
-  // dialogs do): name, provider class, model, the secrets-reference field,
-  // its not-an-address copy, and the memberSelectable switch.
+  // The row anatomy of record: access and input columns.
+  assert.match(adminHtml, /Owner only/, "a withheld profile renders its ceiling state");
+  assert.match(adminHtml, /Members/, "a selectable profile renders its access");
+  // PORCH-322 row-level privacy law: the internal credential reference and
+  // any address render NOWHERE on the list — the provider column names the
+  // connection's DISPLAY name, never engine:some-endpoint, never a URL.
+  for (const needle of ["engine:", "secref", "http", "serviceAddress"]) {
+    assert.ok(!adminHtml.includes(needle), `${needle} renders nowhere on the profile list`);
+  }
+  // The create/edit wizard's fields of record (MUI Dialog contents do not
+  // render server-side, so the form pins at source): the profile name, the
+  // labeled manual model entry, the availability select of record.
   assert.match(agentSource, /label="Profile name"/);
-  assert.match(agentSource, /labelId="agent-profile-class-label"/);
-  assert.match(agentSource, /label="Model"/);
-  assert.match(agentSource, /label="Endpoint reference \(secrets\)"/);
-  assert.match(agentSource, /never an address/);
+  assert.match(agentSource, /"Enter model ID manually"/);
   assert.match(agentSource, /Available to members/);
+  assert.match(agentSource, /Owner only<\/MenuItem>/);
 });
 
 test("screen ac: the explicit unassigned state renders the hub's own detail (ac-3)", async () => {
@@ -682,17 +691,19 @@ test("screen ac: the create-profile dialog is discovery-led — pick service, pi
     ],
     at: "2026-11-28T00:00:00.000Z",
   };
-  // Provider step: the first list is providers ONLY — compact pickable rows,
-  // and no card anywhere carries that provider's models (PORCH-327: the
+  // Provider step: the first list is providers ONLY — compact pickable rows
+  // grouped Local/Cloud (PORCH-332's design), and no card anywhere carries
+  // that provider's models (PORCH-327: the
   // every-provider-as-a-card-with-all-models presentation retires of record).
   const html = renderToString(React.createElement(DiscoveryCandidateList, { discovery: discovered, pick: null, pickModel: "", onPick: () => {} }));
-  assert.match(html, /Ollama on the deployment host/, "the discovered service renders with its identity for picking");
-  assert.match(html, /Ollama-class server \(local or Ollama Cloud\)/);
-  assert.match(html, /Native on-device \(MLX\)/, "the platform's own runtime rides the discovered list");
-  assert.match(html, /LM Studio on the network/, "the discovery-led full family renders as provider rows");
+  assert.match(html, /Ollama on the deployment host/, "the discovered service renders with its connection name for picking");
+  assert.match(html, /Where should Porchlight run this model\?/, "the step one prompt of record");
+  assert.match(html, /data-picker-group="Local"/, "the local runtimes group render");
+  assert.match(html, /data-picker-group="Cloud"/, "the cloud connections group render");
+  assert.match(html, /This hub/, "the platform's own runtime renders as its connection row");
+  assert.match(html, /MLX/, "the runtime badge renders beside the connection name");
   assert.match(html, /Degraded — a known inference service is not answering/, "a stopped-answering service renders its degraded state, never silent");
   assert.match(html, /did not answer the local-server enumeration call/, "the hub's own never-silent reason renders verbatim");
-  assert.match(html, /Pick the service from what the hub found/, "the flow's front door is picking, not typing");
   assert.ok(!html.includes("glm-5.3"), "the provider list carries no model rows — a provider's models live on its step");
   assert.ok(!html.includes("gemma4:e2b"));
   assert.ok(!html.includes("qwen3.8"));
@@ -702,33 +713,45 @@ test("screen ac: the create-profile dialog is discovery-led — pick service, pi
   // provider rows never appear in DOM (only the active list renders).
   const picked = { ...discovered.candidates[0] };
   const models = renderToString(React.createElement(DiscoveryCandidateList, { discovery: discovered, pick: picked, pickModel: "", onPick: () => {} }));
-  assert.match(models, /glm-5\.3/, "the picked provider's enumerated models render as buttons to pick, not fields to type");
+  assert.match(models, /glm-5\.3/, "the picked provider's enumerated models render as rows to pick, not fields to type");
   assert.match(models, /gemma4:e2b/);
   assert.match(models, /Back to the provider list/, "the model step carries the back affordance");
   assert.match(models, /Ollama on the deployment host/, "the model step names the picked provider for context");
   assert.ok(!models.includes("qwen3.8"), "an unpicked provider's model rows never render on the model step");
   assert.ok(!models.includes("LM Studio"), "the provider list does not render beside the model list");
   assert.ok(!models.includes("data-provider-row"), "only the active list renders at any time");
-  // Nothing discovered: the flow says so plainly and offers the advanced path.
+  assert.ok(!models.includes("data-picker-group"), "the provider groups never render beside the model list");
+  // The labeled hand-entry fallback renders on the model step — for models
+  // outside the discovered catalog, exactly where the design places it.
+  assert.match(models, /Enter model ID manually/, "the labeled hand-entry fallback renders");
+  // Nothing discovered: the flow says so plainly and names the hand-add path.
   const none = renderToString(React.createElement(DiscoveryCandidateList, {
     discovery: { candidates: [], unreachable: [], at: "2026-11-28T00:00:00.000Z" }, pick: null, pickModel: "", onPick: () => {},
   }));
   assert.match(none, /Nothing was discovered on this deployment\./);
-  assert.match(none, /Use the advanced hand-entry path below\./);
+  assert.match(none, /Add one by hand from the Providers tab/);
   assert.ok(!none.includes("glm-5.3"), "an empty scan never fabricates candidates");
 });
 
 test("screen ac: the create-dialog source pins the discovery-led contract (ac-1, ac-2)", () => {
-  // The scan runs on open and rides the hub's own discovery service.
-  assert.match(agentSource, /void scan\(\)/, "opening the dialog runs the discovery scan");
+  // The scan runs on open and rides the hub's own discovery service; the
+  // edit law's re-entry reads the same scan.
+  assert.match(agentSource, /await runScan\(\)/, "opening the flow runs the discovery scan");
   assert.match(agentSource, /confirmDiscoveryEndpoint\(\{ \.\.\.pick, source: "discovery" \}\)/, "the confirm write carries the picked candidate as the discovery-sourced endpoint of record");
-  assert.match(agentSource, /candidatePayload\(\{ name: pick\.name\.trim\(\), candidate: pick, modelId: pickModel, endpointRef:/, "the define payload carries the picked model and the endpoint REFERENCE, never the address");
+  assert.match(agentSource, /candidatePayload\(\{\s*name: nameValue\.trim\(\),\s*candidate:/, "the define payload carries the picked model and the endpoint REFERENCE, never the address");
   // Secrets law: the profile carries endpointRef; the address never does.
   assert.match(agentSource, /providerClassLabel\(candidate\.providerClass\)/);
   // The degraded scan state renders, never silently drops.
   assert.match(agentSource, /Degraded — a known inference service is not answering/);
-  // Advanced is labeled advanced and lives behind the discovery list.
-  assert.match(agentSource, /Advanced — hand-entry fallback/);
+  // The hand-entry of record: the labeled manual model entry on the model
+  // step — never a typed provider address in the define flow.
+  assert.match(agentSource, /Enter model ID manually/);
+  assert.match(agentSource, /the labeled hand-entry path/);
+  // The edit law's re-entry: an existing profile opens on the model step
+  // with the stored settings populated, saving through the update verb.
+  assert.match(agentSource, /editingProfile \? "Edit model profile" : "New model profile"/);
+  assert.match(agentSource, /await onUpdate\(\{\s*profileId: editingProfile\._id,/);
+  assert.match(agentSource, /updateProfile\(draft\.profileId, draft\)/, "the editor's save rides the edit verb");
 });
 
 test("screen ac: the admin surfaces carry no schema jargon anywhere they render (ac-3 sweep)", async () => {
@@ -975,7 +998,7 @@ test("PORCH-313 screen ac: the backup control renders the primary selection inte
   assert.match(empty, /No backups configured — with none, an outage lands the honest degraded state\./);
 });
 
-test("PORCH-313 screen ac: the entry chooser IS the primary selection interface — the define flow's candidate list, the same confirm write, hand-entry only under advanced", async () => {
+test("PORCH-313 screen ac: the entry chooser IS the primary selection interface — the define flow's candidate list, the same confirm write, the labeled manual entry", async () => {
   const { FallbackEntryChooser } = await (await screenSurface());
   // Opening the chooser runs the same scan the define flow runs on open; the
   // providers and models come from discovery, never typed. (Server render
@@ -988,55 +1011,56 @@ test("PORCH-313 screen ac: the entry chooser IS the primary selection interface 
     onComplete: () => {}, onCancel: () => {},
   }));
   assert.match(chooser, /Scanning the deployment for inference services/);
-  assert.doesNotMatch(chooser, /Type the model|Choose the endpoint of record|Enter the endpoint/);
-  // Source law: the chooser renders the define flow's OWN candidate list
-  // (one provider list — the full family together, each row self-describing
-  // its class — then that provider's models) and confirms a freshly
-  // discovered pick through the SAME confirm write the define flow uses.
-  const chooserSource = agentSource.slice(agentSource.indexOf("export function FallbackEntryChooser"), agentSource.indexOf("export function FallbackSetControl"));
+  assert.doesNotMatch(chooser, /Type the model|Choose the endpoint of record|Enter the endpoint|Provider class</);
+  // Source law: the chooser renders the primary's OWN candidate list — the
+  // grouped provider list (no class-first stepper), then the searched model
+  // list with the labeled manual entry — and confirms a freshly discovered
+  // pick through the SAME confirm write the define flow uses.
+  const chooserSource = agentSource.slice(agentSource.indexOf("export function FallbackEntryChooser"), agentSource.indexOf("/** PORCH-281 \u2192 PORCH-305 \u2192 PORCH-313"));
   assert.match(chooserSource, /<DiscoveryCandidateList discovery=\{discovery\} pick=\{pick\} pickModel=\{pickModel\}/,
     "the entry chooser renders the EXACT primary candidate list — picking a provider row presents that provider's models");
-  assert.match(chooserSource, /confirmDiscoveryEndpoint\(\{ \.\.\.candidate, source: "discovery" \}\)/,
+  assert.match(chooserSource, /confirmDiscoveryEndpoint\(\{ \.\.\.pick, source: "discovery" \}\)/,
     "a freshly discovered pick confirms through the define flow's one confirm write — no second path");
-  // The typed provider-class select renders under the labeled advanced
-  // hand-entry fallback ONLY — where the primary renders its own.
-  const discoveryBranch = chooserSource.slice(chooserSource.indexOf("{discovery !== null && !scanError && ("));
-  assert.match(discoveryBranch, /Advanced — hand-entry fallback/);
-  const advancedBranch = discoveryBranch.slice(discoveryBranch.indexOf("{advancedOpen && ("));
-  assert.match(advancedBranch, /Provider class/, "the advanced hand-entry carries the class select, where the primary renders it");
-  assert.match(advancedBranch, /Connected endpoint record/, "the advanced hand-entry resolves the connected class the same way the primary does");
-  const preAdvanced = discoveryBranch.slice(0, discoveryBranch.indexOf("{advancedOpen && ("));
-  assert.doesNotMatch(preAdvanced, /Provider class|Endpoint of record/, "no type-first select and no endpoint picker render in the discovery-led flow");
+  assert.doesNotMatch(chooserSource, /Provider class|"Provider class"/,
+    "no type-first select renders in the backup flow (the class resolves from the picked provider row)");
+  assert.doesNotMatch(chooserSource, /Endpoint reference|Connected endpoint record/,
+    "no endpoint picker renders in the backup flow (the endpoint resolves from the picked row)");
+  // The class and the endpoint ride the picked row into the completed entry.
+  assert.match(chooserSource, /providerClass: pick\.providerClass,/);
+  assert.match(chooserSource, /modelId: pickModel,/);
+  assert.match(chooserSource, /endpointRef: pick\.providerClass === "native-mlx" \? null : endpointRef,/);
+  // SSR runs no effects — the scan is still "reading", so the confirm
+  // affordance pins at source (the primary's picker, the same interface).
+  assert.match(chooserSource, /Use this backup/, "the picked-model confirm of record renders");
 });
 
-test("PORCH-305 screen ac: the define flow and the per-profile editor carry the entry control; the refusal renders verbatim, fail closed", () => {
-  // The define dialog carries the control on BOTH definition flows (pick and
-  // advanced) beside the capability declarations — one shared ordered state
-  // of ENTRIES, fed by the admin endpoint store of record.
-  assert.match(agentSource, /export function CreateProfileDialog\(\{ open, busy, error, onClose, onSubmit, loadDiscovery, confirmDiscoveryEndpoint, endpoints = \[\] \}\)/,
-    "the define dialog takes the admin endpoint store of record as its entry source");
-  assert.equal((agentSource.match(/<FallbackSetControl/g) || []).length, 3,
-    "the control renders on the pick flow, the advanced flow, and the per-profile editor");
+test("PORCH-305 screen ac: the wizard and the per-profile editor carry the entry control; the refusal renders verbatim, fail closed", () => {
+  // The wizard carries the control inside its collapsed Profile settings —
+  // one shared ordered state of ENTRIES, fed by the admin endpoint store of
+  // record.
+  assert.match(agentSource, /export function CreateProfileDialog\(\{ open, busy, error, onClose, onSubmit, onUpdate = null, editingProfile = null, loadDiscovery, confirmDiscoveryEndpoint, endpoints = \[\] \}\)/,
+    "the define/edit flow takes the admin endpoint store of record as its entry source and the edit verb");
+  assert.equal((agentSource.match(/<FallbackSetControl/g) || []).length, 2,
+    "the control renders inside the wizard's Profile settings and the per-profile editor");
   assert.match(agentSource, /const addFallbackRow = \(entry\) => setFallbackRows\(\(current\) => \[\.\.\.current, entry\]\)/,
-    "a completed chooser entry (the primary selection interface's output) appends to the define flow's ordered rows");
+    "a completed chooser entry (the primary selection interface's output) appends to the flow's ordered rows");
   // PORCH-313: the chooser rides the same discovery sources as the primary —
-  // the define dialog forwards the scan and the confirm write into the
-  // control, and the per-profile editor takes them from the Agent surface's
-  // actions.
+  // the wizard forwards the scan and the confirm write into the control, and
+  // the per-profile editor takes them from the Agent surface's actions.
   assert.match(agentSource, /loadDiscovery=\{loadDiscovery\}\s*confirmDiscoveryEndpoint=\{confirmDiscoveryEndpoint\}/,
-    "both define-flow control instances ride the define dialog's discovery props");
+    "the wizard's control instance rides the flow's discovery props");
   assert.match(agentSource, /export function FallbackSetDialog\(\{ open, profile, endpoints = \[\], busy, error, onClose, onSave, loadDiscovery, confirmDiscoveryEndpoint \}\)/,
     "the per-profile editor takes the scan and the confirm write");
   assert.ok((agentSource.match(/loadDiscovery=\{actions\?\.loadDiscovery \?\? \(\(\) => Promise\.resolve\(\{ candidates: \[\], unreachable: \[\], at: null \}\)\)\}/g) || []).length >= 2,
     "the define dialog and the per-profile editor ride the same actions-backed discovery default");
-  // The ordered entries ride both define payloads unchanged.
-  assert.match(agentSource, /capabilitySource: pick\.capabilitySource, fallbackEntries: fallbackRows \}\)\)/,
-    "the picked-candidate define payload carries the ordered entries");
-  assert.match(agentSource, /submit\(event, \{ \.\.\.draft, fallbackEntries: fallbackRows \}\)/,
-    "the advanced define payload carries the ordered entries");
-  // The per-profile editor: opened from the row's "Fallback set" affordance,
-  // pre-filled from the profile's stored entries, saved through the wire.
-  assert.match(agentSource, /Fallback set\s*<\/Button>/, "every profile row renders the edit affordance");
+  // The ordered entries ride both write payloads unchanged (the store's
+  // stored shapes, zero new write path).
+  assert.match(agentSource, /fallbackEntries: fallbackRows,/,
+    "the define/edit payloads carry the ordered entries");
+  // The per-profile editor: opened from the row's "Manage backups" menu
+  // affordance, pre-filled from the profile's stored entries, saved through
+  // the wire.
+  assert.match(agentSource, /"Manage backups"/, "every profile row's menu carries the backups affordance");
   assert.match(agentSource, /onFallback=\{onFallback\}/, "the profiles card passes the affordance to its rows");
   assert.match(agentSource, /if \(open\) setRows\(Array\.isArray\(profile\?\.fallbackEntries\) \? profile\.fallbackEntries : \[\]\)/,
     "the editor pre-fills from the profile's stored ordered entries");
@@ -1047,7 +1071,7 @@ test("PORCH-305 screen ac: the define flow and the per-profile editor carry the 
     "a clean save refreshes the list so the stored counts stay current");
   // The refusal renders verbatim in place and a refused save keeps the
   // editor open — fail closed, nothing invented client-side.
-  const dialogSource = agentSource.slice(agentSource.indexOf("export function FallbackSetDialog"), agentSource.indexOf("/** PORCH-164: one endpoint row"));
+  const dialogSource = agentSource.slice(agentSource.indexOf("export function FallbackSetDialog"), agentSource.indexOf("/**\n * PORCH-332's composed Providers tab"));
   assert.match(dialogSource, /\{error && <Alert severity="warning" sx=\{\{ m: 2, mt: 0 \}\}>\{error\}<\/Alert>\}/,
     "the hub's refusal renders verbatim inside the editor");
   assert.match(dialogSource, /const ok = await onSave\(fallbackEntriesPayload\(rows\)\);\s*if \(ok\) onClose\(\);/,
@@ -1128,9 +1152,8 @@ test("PORCH-305 screen ac / PORCH-328: the connected providers render honest row
     onRemoveConnected: async () => false,
     onRecheckConnected: async () => null,
   })).replace(/&#x27;/g, "'").replace(/&quot;/g, '"');
-  assert.match(html, /Connected providers/);
-  assert.match(html, /OpenAI \(Codex\)/, "the connected endpoint's name of record renders");
-  assert.match(html, /2 models/, "the endpoint's model count renders");
+  assert.match(html, /data-provider-row="OpenAI"/, "the connected account renders its Cloud row (the display name of record)");
+  assert.match(html, /2/, "the row's model count renders");
   assert.match(html, /Connected/, "the connected row names its state");
   assert.match(html, /Flagged/, "the flagged row names the state the hub resolved");
   assert.match(html, /The provider's published terms cannot verify the training opt-out\./,
@@ -1141,8 +1164,7 @@ test("PORCH-305 screen ac / PORCH-328: the connected providers render honest row
   assert.match(html, /doesn't publish how long a sign-in lasts, so the hub follows the provider's own expiry signal/, "the token-lifetime clause names the expiry-trust posture");
   assert.match(html, /shows up here as ended, never failing quietly/, "the token-lifetime clause names the degraded state's posture");
   assert.match(html, /The model list rides what the connection actually serves/, "the model-entitlements clause composes from the record's served list");
-  assert.match(html, /3 flagged terms/, "the flag count still renders on the summary line");
-  assert.match(html, /aria-label="Flag details for openai"/, "the row carries its details affordance");
+  assert.match(html, /aria-label="Flag details for OpenAI"/, "the row carries its details affordance");
   // PORCH-328 ac-2: the raw evidence fields render NOWHERE by default — the
   // collapsed details affordance mounts no children, so citations, scope
   // identifiers, verification URLs, and code paths enter the DOM only after
@@ -1154,7 +1176,7 @@ test("PORCH-305 screen ac / PORCH-328: the connected providers render honest row
   // render from row.flagClauses (the hub-composed plain sentences) and the
   // raw fields render ONLY inside the details Collapse; nothing renders a
   // flag detail outside it.
-  const rowSource = agentSource.slice(agentSource.indexOf("function ConnectedProviderRow"), agentSource.indexOf("function connectedStateLabel"));
+  const rowSource = agentSource.slice(agentSource.indexOf("function ProviderRow"), agentSource.indexOf("export function EndpointsAdmin"));
   assert.match(rowSource, /clauses\.map\(\(clause, index\) =>/, "the default render rides the composed clauses");
   assert.match(rowSource, /<Collapse in=\{detailsOpen\} unmountOnExit/, "the collapsed details affordance mounts nothing (unmountOnExit)");
   assert.ok(rowSource.indexOf("<Collapse") < rowSource.indexOf("flag?.detail"),
@@ -1167,10 +1189,11 @@ test("PORCH-305 screen ac / PORCH-328: the connected providers render honest row
   // NOTHING invites connecting them anywhere on this surface.
   assert.ok(!html.includes("Connect openai"), "a provider already carrying its row renders its state, not a connect");
   for (const provider of ["anthropic", "xai"]) {
-    assert.ok(!html.includes(`Connect ${provider}`), `${provider}'s connect affordance renders nowhere (hidden per ruling)`);
+    assert.ok(!html.includes(`Connect ${provider}`) && !html.includes(`Connect ${{ anthropic: "Anthropic", xai: "xAI" }[provider]}`),
+      `${provider}'s connect affordance renders nowhere (hidden per ruling)`);
   }
-  assert.match(html, /aria-label="Remove openai"/);
-  assert.match(html, /aria-label="Remove xai"/, "a stored row keeps its guarded removal even while hidden");
+  assert.match(html, /aria-label="Remove OpenAI"/);
+  assert.match(html, /aria-label="Remove xAI"/, "a stored row keeps its guarded removal even while hidden");
   // The offered provider's affordance + constraint render once no row carries it yet.
   const htmlOffering = renderToString(React.createElement(EndpointsAdmin, {
     endpoints: [], error: "", busy: false, deleteError: "",
@@ -1182,9 +1205,9 @@ test("PORCH-305 screen ac / PORCH-328: the connected providers render honest row
     onRemoveConnected: async () => null,
     onRecheckConnected: async () => null,
   })).replace(/&#x27;/g, "'").replace(/&quot;/g, '"');
-  assert.match(htmlOffering, /aria-label="Connect openai"/, "the offered provider renders its connect");
+  assert.match(htmlOffering, /aria-label="Connect OpenAI"/, "the offered provider renders its connect");
   assert.match(htmlOffering, /land on the hub machine/, "the plain-language redirect constraint renders beside the Connect affordance");
-  assert.ok(!htmlOffering.includes("Connect anthropic") && !htmlOffering.includes("Connect xai"),
+  assert.ok(!htmlOffering.includes("Connect anthropic") && !htmlOffering.includes("Connect xai") && !htmlOffering.includes("Connect Anthropic") && !htmlOffering.includes("Connect xAI"),
     "no hidden provider renders a connect affordance anywhere on the surface");
   // PORCH-328 ac-3: the intro copy reads one plain sentence per idea, each
   // its own line, with the hidden-provider notice in family language.
