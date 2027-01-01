@@ -640,6 +640,10 @@ export function Setup({ data, actions, navigate }) {
       <SetupAccessStep
         path={path}
         busy={operation.busy}
+        // PORCH-324: the recorded decision renders on re-entry — the step
+        // shows what the record already carries and frames a re-record as
+        // re-choosing.
+        recorded={progress?.access ?? null}
         onDecision={async (input) => {
           if (!input?.decision) return;
           await actionDeclare(input);
