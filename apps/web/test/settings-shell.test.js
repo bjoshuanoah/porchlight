@@ -142,12 +142,15 @@ test("the AI items mount the ruled scopes", () => {
   assert.doesNotMatch(llm, /Assign a profile/, "the assignment editor belongs to Agents");
 });
 
-test("PORCH-312: the owner-settings Torch item hosts the standing interface (chat, combined panel, admin rows)", () => {
+test("PORCH-312 (as amended PORCH-342): the owner-settings Torch item hosts the standing interface — conversation-only by default, the admin rows behind the wheel", () => {
   const torch = render(surfaces.SettingsShell, { group: "ai", item: "torch", data, actions, navigate });
   assert.match(torch, /torch-console-title/, "the standing interface hosts at the settings item");
   assert.match(torch, /panel-tabs/, "the combined panel's member-experience tab row renders beside the chat");
   assert.match(torch, /torch-standing-chat/, "the standing chat renders at the item");
-  assert.match(torch, /torch-admin-rows/, "the governing admin rows render at the item");
+  // PORCH-342: the default render opens on the conversation only — the
+  // governing admin rows render behind the item's settings wheel.
+  assert.doesNotMatch(torch, /torch-admin-rows/, "no admin-family row renders under the default render");
+  assert.match(torch, /torch-settings-wheel/, "the settings wheel rides the chat sidebar's icon row");
   // Owner-class: the item itself is role-owner (grants table), verified in
   // console-tabs tests; here the side-nav renders the item for the owner.
   const sideNav = render(surfaces.SettingsShell, { group: "platform", item: "server", data, actions, navigate });
