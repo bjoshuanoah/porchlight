@@ -9,6 +9,9 @@ import {
   ToggleButtonGroup, Typography,
 } from '@mui/material';
 import { cssVars } from './theme.js';
+// PORCH-323: the profile rows render their model/provider labels with the
+// SAME pure label family every other assignment control reads.
+import { providerClassLabel } from './agent-model.js';
 import {
   ACCESS_DECISIONS, SETUP_PATHS, checkerLabel, currentSetupStep, providerRefused,
   rowIsFailure, rowMarkFamilyOf, rowTunnelHeld, wantsAssistantPanel,
@@ -130,17 +133,78 @@ export function SetupPathChooser({ path, onChoose }) {
 }
 
 /** The connect-model step (optional on the standard path, required-first on
- *  the assisted one). The provider record rides the LLM Settings store of
- *  record — this step never opens a parallel credential store; the hub's
- *  connect-and-test gate verifies a live endpoint before the step records. */
-export function SetupModelStep({ path, actions, onRecorded, onContinueStandard, busy }) {
+ *  the assisted one). PORCH-323 (the profiles-first block, PRD 2 / TS 2):
+ *  the owner's existing profiles of record render as the FIRST-CLASS
+ *  options read from the one LLM Settings profile store
+ *  (actions.loadAdminProfiles — the same read family every assignment
+ *  control uses); selecting one fulfils the step with zero endpoint,
+ *  credential, or OAuth re-entry and writes the owner-side hub-admin
+ *  profile assignment row through the ONE assignment family (the shared
+ *  write every agent's assignment rides, via actions.assignProfile) on
+ *  both paths — one
+ *  profile store, one assignment family, no parallel Torch path. The
+ *  new-profile/new-connection form stays as the secondary affordance
+ *  (first-class only for an owner arriving with none). The provider record
+ *  rides the LLM Settings store of record — this step never opens a
+ *  parallel credential store; the hub's connect-and-test gate verifies a
+ *  live endpoint before the step records. */
+export function SetupModelStep({ path, actions, onRecorded, onContinueStandard, busy, seeds = null }) {
   const [error, setError] = useState('');
   const [providerClass, setProviderClass] = useState('local-server');
   const [name, setName] = useState('');
   const [address, setAddress] = useState('');
   const [models, setModels] = useState('');
   const [credential, setCredential] = useState('');
+  // PORCH-323: the stored profiles (null = still reading) and the
+  // new-connection branch's collapsed state (null = resolve from the
+  // store: open when no profile exists, collapsed when they do).
+  const [profiles, setProfiles] = useState(seeds?.profiles ?? null);
+  const [readError, setReadError] = useState('');
+  const [showNewConnection, setShowNewConnection] = useState(null);
   const required = path === 'assisted';
+
+  useEffect(() => {
+    if (profiles !== null) return undefined;
+    let stale = false;
+    void (async () => {
+      try {
+        const next = await actions?.loadAdminProfiles?.();
+        if (!stale) setProfiles(next?.profiles ?? []);
+      } catch (cause) {
+        if (!stale) {
+          setProfiles([]);
+          setReadError(cause?.message || 'The hub refused the profile store read.');
+        }
+      }
+    })();
+    return () => { stale = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [profiles === null]);
+
+  const stored = Array.isArray(profiles) ? profiles : [];
+  const openNewConnection = profiles === null ? true : stored.length === 0 || showNewConnection === true;
+
+  /** The existing-profile selection path of record (PORCH-323 ac-3): the
+   *  hub's connect-and-test gate records the step first, then the
+   *  assignment lands through the ONE profile-assignments vertical — the
+   *  same write every member agent's assignment rides (replace
+   *  semantics hub-side; no endpoint, credential, or OAuth re-entry). */
+  async function connectExistingProfile(profile) {
+    setError('');
+    try {
+      await actions.noteSetupModel(path === 'assisted' ? 'assisted' : 'wizard');
+    } catch (cause) {
+      setError(cause.message || 'The stored profile is not verified yet — the hub tests it live before recording the step.');
+      return;
+    }
+    try {
+      await actions.assignProfile({ agentType: 'hub-admin' }, profile._id);
+    } catch (cause) {
+      setError(cause.message || 'The model is connected, but the profile assignment needs LLM Settings (Settings → AI → LLM Settings).');
+      return;
+    }
+    onRecorded();
+  }
 
   async function connect(event) {
     event?.preventDefault();
@@ -197,7 +261,55 @@ export function SetupModelStep({ path, actions, onRecorded, onContinueStandard, 
         ? 'The assistant composes nothing until a tested model stands behind the hub — the provider record rides the LLM Settings store of record.'
         : 'The household runs fine with no model connected. Connect one now or later from Setup & Diagnostics.'}
     </Typography>
-    <Box component="form" onSubmit={connect}><Stack spacing={2}>
+    {profiles === null && !readError && (
+      <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>Reading the hub's stored model profiles…</Typography>
+    )}
+    {readError && <Alert severity="error" sx={{ mb: 2 }}>{readError}</Alert>}
+    {stored.length > 0 && (
+      <Box data-testid="setup-existing-profiles" sx={{ mb: 3 }}>
+        <Typography variant="subtitle2" gutterBottom data-testid="setup-existing-profiles-heading">
+          A model profile you already have
+        </Typography>
+        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>
+          Picking one records the step and assigns it — no addresses, keys, or sign-ins to retype.
+        </Typography>
+        <Stack>
+          {stored.map((profile) => (
+            <Stack
+              key={profile._id}
+              direction={{ xs: 'column', sm: 'row' }} spacing={{ xs: 0.5, sm: 1.5 }}
+              sx={{ py: 0.75, borderBottom: '1px solid', borderColor: 'var(--porch-border)' }}
+              alignItems={{ sm: 'center' }}
+              data-testid={`setup-model-option-${profile._id}`}
+            >
+              <Typography variant="body2" sx={{ fontWeight: 600, minWidth: { sm: 160 } }}>{profile.name}</Typography>
+              <Typography variant="body2" sx={{ color: 'text.secondary', flex: 1 }}>
+                {profile.modelId} · {providerClassLabel(profile.providerClass)}
+                {!profile.memberSelectable ? ' (withheld from members)' : ''}
+              </Typography>
+              <Button size="small" variant="outlined" disabled={busy}
+                data-testid={`setup-model-select-${profile._id}`}
+                onClick={() => void connectExistingProfile(profile)}>
+                Use this profile
+              </Button>
+            </Stack>
+          ))}
+        </Stack>
+      </Box>
+    )}
+    {stored.length > 0 && !openNewConnection && (
+      <Button variant="text" data-testid="setup-new-connection-toggle" onClick={() => setShowNewConnection(true)}>
+        Use a new connection instead
+      </Button>
+    )}
+    {openNewConnection && (
+      <>
+        {stored.length > 0 && (
+          <Typography variant="subtitle2" gutterBottom sx={{ mt: 2 }} data-testid="setup-new-connection-heading">
+            Connect a new profile or connection
+          </Typography>
+        )}
+        <Box component="form" onSubmit={connect} data-testid="setup-new-connection-form"><Stack spacing={2}>
       <TextField select label="Provider type" value={providerClass} onChange={(event) => setProviderClass(event.target.value)}>
         <MenuItem value="local-server">Local model server (Ollama and friends)</MenuItem>
         <MenuItem value="openai-spec">OpenAI-spec endpoint</MenuItem>
@@ -218,15 +330,15 @@ export function SetupModelStep({ path, actions, onRecorded, onContinueStandard, 
         type="secret"
         helperText="Stored as a secret reference in LLM Settings — the text never renders again anywhere."
       />
-      {error && <Alert severity="error" sx={{ ...(required ? {} : {}) }}>{error}
-        {providerRefused(error.code)}
-      </Alert>}
-      {required && (error || busy) && <Button variant="outlined" onClick={() => onContinueStandard?.()}>Continue with standard setup</Button>}
-      <Stack direction="row" spacing={2}>
-        <Button type="submit" variant="contained" disabled={busy}>Connect and test</Button>
-        {!required && <Button variant="text" onClick={() => onContinueStandard?.()}>Continue without a model</Button>}
-      </Stack>
+      <Button type="submit" variant="contained" disabled={busy}>Connect and test</Button>
     </Stack></Box>
+      </>
+    )}
+    {error && <Alert severity="error" sx={{ mt: 2 }}>{error}
+      {providerRefused(error.code)}
+    </Alert>}
+    {required && (error || busy) && <Button variant="outlined" onClick={() => onContinueStandard?.()}>Continue with standard setup</Button>}
+    {!required && <Box sx={{ mt: 2 }}><Button variant="text" data-testid="setup-skip-model" onClick={() => onContinueStandard?.()}>Continue without a model</Button></Box>}
   </Box>;
 }
 
@@ -379,7 +491,7 @@ export function SetupDiagnosticsScreen({ actions, navigate, busy, seeds = null }
       </Stack>
       {step === 'model' && (
         <Box sx={{ mt: 2, maxWidth: 560 }}>
-          <SetupModelStep path={path ?? 'wizard'} actions={actions} busy={busy} onRecorded={refresh} onContinueStandard={refresh} />
+          <SetupModelStep path={path ?? 'wizard'} actions={actions} seeds={seeds} busy={busy} onRecorded={refresh} onContinueStandard={refresh} />
         </Box>
       )}
       {step === 'remote-access' && (
