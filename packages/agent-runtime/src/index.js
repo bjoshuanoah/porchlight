@@ -29,6 +29,7 @@ export {
 	WEB_SEARCH_RESULT_FIELDS,
 } from "./search-provider.js";
 export { MemoryStream, SESSION_DEFAULT } from "./memory.js";
+export { isEffectivelyEmpty } from "./silence.js";
 export { TopicsStore } from "./topics.js";
 export { SessionsStore } from "./sessions.js";
 export { KeysetStore } from "./keyset.js";

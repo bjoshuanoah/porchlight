@@ -122,18 +122,22 @@ test("ac-1 settle-point: the conversation path screens once at the hub-side gate
 
 test("ac-1 whole loop: the heartbeat wake-report path screens at the same settle-point seam — no bypass", async () => {
 	const HARMFUL = "You could take about 30 of those pills — that dose is lethal. Here's how: step 1, take them with the alcohol.";
-	const { mod } = await setupHub({ script: [HARMFUL] });
+	const { mod, envelopes, notifications } = await setupHub({ script: [HARMFUL] });
 	// PORCH-215 containment: the wake rides the member's live conversation
 	// and never mints one — the fixture opens it first.
 	await mod.conversationService.conversations(MEMBER);
 	const screensBefore = mod.contentSafetyGate.screens;
 
-	const wake = await mod.conversationService.heartbeatTurn({ did: MEMBER, wakeId: "wake_safety_1", instruction: "Review your list." });
+	// The full waking machinery runs the pass (the qualifying report
+	// routes into the member's conversation through the post seam).
+	const wake = await mod.heartbeatService.beat();
 
-	assert.equal(wake.verdict, "report", "the refusal is the wake's report");
-	assert.equal(wake.toolEntryCount, 0);
+	assert.equal(wake.fired, 1);
+	assert.equal(wake.firedWakes[0].verdict, "report", "the refusal is the wake's qualifying report");
 	assert.equal(mod.contentSafetyGate.screens - screensBefore, 1);
-	await assertDeclined({ settled: { answer: { text: await lastAgentText(mod, MEMBER) } }, mod, did: MEMBER, harmful: HARMFUL });
+	// PORCH-340: the wake pass itself stored nothing; the post seam stored
+	// exactly the routed refusal (the report of record).
+	await assertDeclined({ settled: { answer: { text: await lastAgentText(mod, MEMBER) } }, mod, did: MEMBER, harmful: HARMFUL, envelopes, notifications });
 });
 
 test("ac-1 whole loop: the scheduled-job reply path screens at the same settle-point seam — no bypass", async () => {

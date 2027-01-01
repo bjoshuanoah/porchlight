@@ -394,7 +394,7 @@ test("runTurn reports every agent entry through onAgentEntry — narration per r
 				phase++;
 				return phase === 1
 					? { text: "checking the porch for you", toolCalls: [{ name: "reach_home" }] }
-					: { text: "all set" };
+					: { text: "the porch reads two devices, both reachable." };
 			},
 		},
 		tools: registry,
@@ -768,4 +768,83 @@ test("the quiet close declares on the wire and ends a turn silently — the roun
 	assert.equal(result.silentClose, true, "the settle names the deterministic close");
 	const entries = await entity.memory.all();
 	assert.deepEqual(entries.map((entry) => entry.role), ["user"], "no user-facing message stored — the filler narration of a sole quiet close never records");
+});
+
+// ——— PORCH-340 (pair 11): the wake pass is not a conversation + effective
+// emptiness is silence ———
+
+test("a heartbeat wake pass journal stores nothing — multi-round continuity rides the in-turn journal, the stream stays clean", async () => {
+	const registry = new ToolRegistry();
+	registry.register({ name: "todo_list", run: async () => ({ todos: [] }) });
+	let round = 0;
+	let sawWindow = null;
+	const runtime = new AgentRuntime({
+		inference: {
+			name: "test",
+			providerClass: "openai-spec",
+			complete: async ({ messages }) => {
+				round += 1;
+				if (round === 1) {
+					// Round 2 must re-enter the journal's tool record — the
+					// wire carries the outcome exactly as it executed.
+					sawWindow = null;
+					return { text: "running your review now", toolCalls: [{ name: "todo_list", args: {} }] };
+				}
+				sawWindow = messages;
+				return { text: "" };
+			},
+		},
+		tools: registry,
+		authority: async (memberId) => ({ memberId, scopes: [] }),
+	});
+	const entity = runtime.agentFor("alice");
+	const result = await entity.runTurn({
+		trigger: { source: "agent-heartbeat", wakeId: "wake_journal_1", kind: "todo_review", conversationId: "cv_j", instruction: "Review your posture.", },
+		session: "cv_j",
+	});
+	// Nothing stored — the narration and the tool record journal in-turn.
+	const entries = await entity.memory.bySession("cv_j");
+	assert.deepEqual(entries.map((e) => e.role), [], "the pass wrote no conversation rows");
+	assert.equal(result.text, "", "the deterministic quiet close settled silently");
+	assert.ok(result.journal.length === 2, "the journal carries the pass's narration and tool record");
+	// Multi-round continuity: the second round's wire re-entered the
+	// journaled rows (assistant + tool shapes) after the stored window.
+	const wire = JSON.stringify(sawWindow ?? []);
+	assert.ok(wire.includes("running your review now"), "the journal's narration re-entered the next round's context");
+	assert.ok(wire.includes("todos"), "the journal's tool outcome re-entered the next round's context");
+	assert.ok(sawWindow.at(-1).content.includes("Turn anchor"), "the wire anchor stays the final message");
+});
+
+test("a member-initiated reply that is effectively empty stores no row and renders nothing — the emoji and filler classes", async () => {
+	const cases = [
+		{ reply: "   ", note: "whitespace-only" },
+		{ reply: "💕✨", note: "emoji-only" },
+		{ reply: "Ready when you are 💕", note: "the placeholder class of the report" },
+		{ reply: "Sorry — no more pings, promise!", note: "the apology/promise class" },
+	];
+	for (const { reply } of cases) {
+		const runtime = new AgentRuntime({
+			inference: { name: "test", providerClass: "openai-spec", complete: async () => ({ text: reply }) },
+		});
+		{
+			const entity = runtime.agentFor("silence");
+			const reports = [];
+			const result = await entity.runTurn({ text: "hello", onAgentEntry: (entry) => reports.push(entry) });
+			const entries = await entity.memory.all();
+			assert.deepEqual(entries.map((e) => e.role), ["user"], `${reply}: no row stored for the effectively-empty composition`);
+			assert.deepEqual(reports, [], `${reply}: nothing rendered live`);
+			assert.equal(result.text, "", `${reply}: the settle is silence`);
+		}
+	}
+	// A genuine short reply is NOT effectively empty.
+	{
+		const runtime = new AgentRuntime({
+			inference: { name: "test", providerClass: "openai-spec", complete: async () => ({ text: "I moved the porch camera to the garage today." }) },
+		});
+		const entity = runtime.agentFor("content");
+		const result = await entity.runTurn({ text: "hello" });
+		const entries = await entity.memory.all();
+		assert.deepEqual(entries.map((e) => e.role), ["user", "agent"], "content stores as always");
+		assert.equal(result.text, "I moved the porch camera to the garage today.");
+	}
 });

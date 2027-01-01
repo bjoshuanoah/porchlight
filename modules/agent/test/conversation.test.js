@@ -1498,3 +1498,47 @@ test("PORCH-300: a failed compose renders the named degradation in the scroll wi
   assert.equal(streamDegradation.code, "E_TURN_COMPOSE_FAILED", "a code-less compose failure carries the compose class");
   assert.match(streamDegradation.message, /Your agent could not compose this turn/);
 });
+
+// ─── PORCH-340: effective emptiness is silence — the chat face ───
+
+test("PORCH-340 ac-2: a member-initiated reply that is effectively empty stores no row, renders nothing live or on replay, and notifies nothing", async () => {
+  const reported = [];
+  const filler = "Ready when you are 💕";
+  const fillerStub = {
+    name: "stub-local",
+    providerClass: "local-server",
+    complete: async () => ({ text: filler, modelId: "glm-5.3" }),
+  };
+  const emitted = multiSessionEmit();
+  const hub = makeAgentHub({
+    admins: [ADMIN],
+    memberBackend: new MapBackend(),
+    conversationEmit: emitted,
+    notifyAgentEntry: (report) => reported.push(report),
+    inferenceProviders: { "local-server": fillerStub },
+  });
+  const { mod } = hub;
+  await assignProfile(mod);
+  await mod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
+  const before = await mod.conversationService.surface(MEMBER);
+  const beforeCount = before.entries.length;
+
+  const settled = await mod.conversationService.send({ did: MEMBER, text: "hello" });
+  assert.equal(settled.answer, null, "the effectively-empty composition is the no-row silence");
+  assert.equal(settled.provenance.modelId, "glm-5.3", "the inference seam really ran — the silence is the gate, not a skipped turn");
+
+  // Replay: the store carries no agent message row from the turn.
+  const after = await mod.conversationService.surface(MEMBER);
+  assert.equal(after.entries.length, beforeCount + 1, "the member's own row is the only entry the turn appended");
+  assert.ok(after.entries.every((entry) => entry.role !== "agent"), "the replay renders no message for the effectively-empty turn");
+
+  // Live: no agent entry fanned out.
+  const agentEntryEvents = sessions[0].filter((row) => row.event?.type === "conversation.entry" && row.event?.entry?.role === "agent");
+  assert.equal(agentEntryEvents.length, 0, "nothing of the filler class rendered live");
+  assert.ok(sessions[0].some((row) => row.event?.type === "conversation.turn_end" && row.event?.empty === true), "the turn settled in the empty shape");
+
+  // Nothing notifies.
+  assert.equal(reported.length, 0, "a silence fires no notification");
+  // The filler text itself never landed anywhere member-visible.
+  assert.ok(!JSON.stringify([after.entries, sessions[0]]).includes(filler), "the filler composition recurs nowhere");
+});

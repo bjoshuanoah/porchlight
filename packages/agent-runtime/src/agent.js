@@ -18,6 +18,7 @@ import { createMemberStores } from "./store.js";
 import { AgentCurationError } from "./errors.js";
 import { renderSoulInjection, DEFAULT_SOUL, normalizeSoul } from "./soul.js";
 import { MemoryEngine } from "./engine.js";
+import { isEffectivelyEmpty } from "./silence.js";
 import { memoryToolDescriptors, MEMORY_TOOL_NAMES } from "./memory-tools.js";
 
 /** @typedef {import("./runtime.js").AgentRuntime} AgentRuntime */
@@ -733,6 +734,27 @@ export class AgentEntity {
 			const userEntry = await this.memory.append({ role: "user", text, topic: activeTopic, session: sid });
 			if (userEntry && typeof onUserEntry === "function") onUserEntry(userEntry);
 		}
+		// PORCH-340 (pair 11, "heartbeat is not a conversation"): on a
+		// heartbeat wake pass the loop's rows journal IN-TURN only —
+		// narration, tool records, and the final composition never append to
+		// the member's conversation stream (no store record reads like
+		// heartbeat narration in a conversation; nothing renders live or in
+		// replay). The journal re-enters the next round's context through
+		// engine.assemble (the same wire shape the stream rows take), so
+		// multi-round wake reviews keep their continuity — the storage
+		// suppression is exactly that, never a context loss. The pass's
+		// output exits only through the hub's settle machinery (the
+		// qualifying-post seam of record).
+		const wakePass = trigger != null && trigger.kind === WAKE_TRIGGER_KIND;
+		/** @type {object[] | null} the pass's in-turn journal (wake passes only) */
+		const inTurn = wakePass ? [] : null;
+		/** @returns {object[]} the journal rows for context re-entry */
+		const journalRows = () => (inTurn ?? []).map((row) => ({
+			role: row.role === "tool" ? "tool" : "assistant",
+			content: row.content,
+			...(row.tool ? { tool: row.tool } : {}),
+			...(row.args !== undefined ? { args: row.args } : {}),
+		}));
 		const toolsUsed = [];
 		// PORCH-165 reopen (Dec 15, 2026): every agent entry reports as the
 		// loop appends it (observational only) — the caller renders the
@@ -757,11 +779,17 @@ export class AgentEntity {
 			const carried = typeof partial === "string" && partial.trim().length > 0 ? partial : "";
 			emit({ type: "turn_end", reason: "member" });
 			if (carried) {
-				const entry = await this.memory.append({ role: "agent", text: carried, topic: activeTopic, session: sid, events: [...events] });
-				reportAgentEntry(entry);
+				if (wakePass) {
+					// PORCH-340: the pass journals its carried partial — the
+					// stream stays clean.
+					inTurn.push({ role: "assistant", content: carried });
+				} else {
+					const entry = await this.memory.append({ role: "agent", text: carried, topic: activeTopic, session: sid, events: [...events] });
+					reportAgentEntry(entry);
+				}
 			}
 			this.#postTurn(sid);
-			return { text: carried, provenance: this.lastProvenance, toolsUsed, stopped: true, stopReason: "member" };
+			return { text: carried, provenance: this.lastProvenance, toolsUsed, ...(wakePass ? { journal: journalRows() } : {}), stopped: true, stopReason: "member" };
 		};
 
 		for (let turn = 0; ; turn++) {
@@ -787,7 +815,7 @@ export class AgentEntity {
 				// that cannot answer, the deterministic line stands. Never
 				// a throw, never a silent truncation.
 				emit({ type: "thinking", round: turn + 1, capped: true });
-				const assembly = await this.engine.assemble({ session: sid, notes: triggerNote ? [...(notes ?? []), triggerNote] : notes });
+				const assembly = await this.engine.assemble({ session: sid, notes: triggerNote ? [...(notes ?? []), triggerNote] : notes, journal: journalRows() });
 				const messages = [
 					{ role: "system", content: `${assembly.system}\n\n${CAP_LAW(maxToolTurns)}` },
 					...assembly.window,
@@ -819,10 +847,16 @@ export class AgentEntity {
 					? answer
 					: `I reached my tool-call cap for this turn (${maxToolTurns}) and stopped using tools rather than guessing — everything above stands as recorded.`;
 				emit({ type: "turn_end", reason: "cap", capped: true, cap: maxToolTurns });
-				const cappedEntry = await this.memory.append({ role: "agent", text: carried, topic: activeTopic, session: sid, events: [...events] });
-				reportAgentEntry(cappedEntry);
+				if (wakePass) {
+					// PORCH-340: the pass journals its capped close — the stream
+					// stays clean; the machinery line exits through the settle.
+					inTurn.push({ role: "assistant", content: carried });
+				} else {
+					const cappedEntry = await this.memory.append({ role: "agent", text: carried, topic: activeTopic, session: sid, events: [...events] });
+					reportAgentEntry(cappedEntry);
+				}
 				this.#postTurn(sid);
-				return { text: carried, provenance: this.lastProvenance, toolsUsed: [...toolsUsed], capped: true };
+				return { text: carried, provenance: this.lastProvenance, toolsUsed: [...toolsUsed], ...(wakePass ? { journal: journalRows() } : {}), capped: true };
 			}
 			// The context of record (PORCH-178): SOUL + the caller's laws +
 			// the [Memory] section — carried topics (title + summary +
@@ -831,7 +865,7 @@ export class AgentEntity {
 			// active window in full. The prefix never carries raw full
 			// history; the one store keeps every word retrievable.
 			emit({ type: "thinking", round: turn + 1 });
-			const assembly = await this.engine.assemble({ session: sid, notes: triggerNote ? [...(notes ?? []), triggerNote] : notes });
+			const assembly = await this.engine.assemble({ session: sid, notes: triggerNote ? [...(notes ?? []), triggerNote] : notes, journal: journalRows() });
 			const messages = [{ role: "system", content: assembly.system }, ...assembly.window, ...(wireAnchor != null ? [wireAnchor] : [])];
 			const response = await this.#runtime.inference.complete({
 				memberId: this.member.id,
@@ -868,28 +902,51 @@ export class AgentEntity {
 				}
 				emit({ type: "turn_end", reason: "settled", empty: true, silentClose: true });
 				this.#postTurn(sid);
-				return { text: "", provenance: this.lastProvenance, toolsUsed: [...toolsUsed], silentClose: true };
+				return { text: "", provenance: this.lastProvenance, toolsUsed: [...toolsUsed], ...(wakePass ? { journal: journalRows() } : {}), silentClose: true };
 			}
 			if (calls.length === 0) {
 				const answerText = String(response?.text ?? "");
-				if (answerText.trim().length > 0) {
+				if (isEffectivelyEmpty(answerText)) {
+					// PORCH-340: effective emptiness is silence — the empty-final
+					// no-row law extends to the effectively-empty classes
+					// (whitespace-only, emoji-only, filler one-liners): nothing
+					// stores, nothing renders, nothing notifies.
+					emit({ type: "turn_end", reason: "settled", empty: true, silence: "effective-empty" });
+					this.#postTurn(sid);
+					return { text: "", provenance: this.lastProvenance, toolsUsed, ...(wakePass ? { journal: journalRows() } : {}), silence: "effective-empty" };
+				}
+				if (answerText.length > 0) {
 					emit({ type: "turn_end", reason: "settled" });
-					const finalEntry = await this.memory.append({ role: "agent", text: answerText, topic: activeTopic, session: sid, events: [...events] });
-					reportAgentEntry(finalEntry);
+					if (wakePass) {
+						// PORCH-340: the pass is not a conversation — the wake's
+						// compositions journal for in-turn context only; they never
+						// store as a conversation row. The pass's output exits
+						// through the hub's settle machinery (the qualifying-post
+						// seam), never through this stream.
+						inTurn.push({ role: "assistant", content: String(response.text) });
+					} else {
+						const finalEntry = await this.memory.append({ role: "agent", text: answerText, topic: activeTopic, session: sid, events: [...events] });
+						reportAgentEntry(finalEntry);
+					}
 				} else {
 					// An empty final composition stores no assistant row —
 					// the member's stream never carries an empty agent row.
 					emit({ type: "turn_end", reason: "settled", empty: true });
 				}
 				this.#postTurn(sid);
-				return { text: answerText, provenance: this.lastProvenance, toolsUsed };
+				return { text: answerText, provenance: this.lastProvenance, toolsUsed, ...(wakePass ? { journal: [...inTurn] } : {}) };
 			}
 			// A tool-call round's narration stores only when it says
 			// something — the empty agent rows the live defect stored are
 			// retired with the fixed round.
 			if (String(response?.text ?? "").trim().length > 0) {
-				const narration = await this.memory.append({ role: "agent", text: String(response.text), topic: activeTopic, session: sid });
-				reportAgentEntry(narration);
+				if (wakePass) {
+					// PORCH-340: the pass is not a conversation — narration journals.
+					inTurn.push({ role: "assistant", content: String(response.text) });
+				} else {
+					const narration = await this.memory.append({ role: "agent", text: String(response.text), topic: activeTopic, session: sid });
+					reportAgentEntry(narration);
+				}
 			}
 			for (const call of calls) {
 				if (signal?.aborted) {
@@ -964,17 +1021,26 @@ export class AgentEntity {
 				// ERR_OUT_OF_RANGE, bound 17825792, received 17825794) records
 				// its bounded excerpt honestly instead of wedging the turn.
 				const recordOutcome = capToolRecord(outcome) ?? outcome;
-				const entry = await this.memory.append({ role: "tool", text: JSON.stringify(recordOutcome), topic: activeTopic, session: sid, tool: call.name, args: call.args ?? {} });
+				let recordedEntry = null;
+				if (wakePass) {
+					// PORCH-340: the pass journals its tool records — they
+					// re-enter the next round's context through engine.assemble
+					// and never store as conversation rows; the audit row below
+					// (and every surface trace) is machinery-only.
+					inTurn.push({ role: "tool", content: JSON.stringify(recordOutcome), tool: call.name, args: call.args ?? {} });
+				} else {
+					recordedEntry = await this.memory.append({ role: "tool", text: JSON.stringify(recordOutcome), topic: activeTopic, session: sid, tool: call.name, args: call.args ?? {} });
+				}
 				emit({
 					type: "tool_call_end",
 					tool: call.name,
 					durationMs: Date.now() - startedAt,
 					ok: Boolean(outcome.ok),
 					error: outcome.ok ? null : outcome.error ?? null,
-					entryId: entry.id,
+					...(recordedEntry ? { entryId: recordedEntry.id } : {}),
 				});
-				if (typeof onTool === "function") {
-					onTool({ tool: entry.tool, ok: outcome.ok, error: outcome.ok ? null : outcome.error ?? null, entry });
+				if (recordedEntry && typeof onTool === "function") {
+					onTool({ tool: recordedEntry.tool, ok: outcome.ok, error: outcome.ok ? null : outcome.error ?? null, entry: recordedEntry });
 				}
 			}
 		}

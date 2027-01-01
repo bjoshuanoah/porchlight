@@ -351,7 +351,7 @@ test("ac-4 (wake reviews): a disabled agent's heartbeat wake skips with its reco
   let available = false;
   const hb = new HeartbeatService({
     memberAgents: agentStore,
-    conversations: { heartbeatTurn: wakeTurn, isMidTurn: () => false },
+    conversations: { heartbeatTurn: wakeTurn, isMidTurn: () => false, deliverWakePost: async () => ({ delivered: false }), lastMemberMessageAt: async () => null },
     audit,
     availability: async () => available,
     now: () => "2026-12-22T10:00:00.000Z",

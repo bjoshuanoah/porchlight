@@ -1056,16 +1056,162 @@ export class ConversationService {
     const pending = (this.#pending.get(wakeKey) ?? Promise.resolve()).catch(() => {});
     const settled = await pending.then(() => this.#runTurn({ did, session: sid, onEvent: null, trigger }));
     const toolsUsed = Array.isArray(settled.toolsUsed) ? settled.toolsUsed : [];
-    const verdict = toolsUsed.length > 0 ? "act" : settled.answer ? "report" : "quiet";
+    // PORCH-340: the pass facts return to the waking machinery (the class
+    // law lives THERE — heartbeat.service is the settle machinery of
+    // record). The pass itself stored no conversation rows; the composed
+    // final rides `passText` (empty when the runtime's effective-emptiness
+    // gate filtered it or the loop closed silently), the journal carries
+    // the pass's tool/narration records for provenance, and the loop-fact
+    // classification (act = grounded tool calls; report candidate = a
+    // composed final; quiet = neither) stays the raw input to the
+    // machinery's exit decision — never the exit itself.
+    const passText = typeof settled.passText === "string" ? settled.passText.trim() : "";
     return {
       turnId: settled.turnId,
       session: settled.session,
-      verdict,
-      reported: Boolean(settled.answer),
+      verdict: toolsUsed.length > 0 ? "act" : passText.length > 0 ? "report" : "quiet",
+      reported: false,
+      passText,
+      silenceReason: settled.silenceReason ?? null,
+      wakeJournal: Array.isArray(settled.wakeJournal) ? settled.wakeJournal : [],
       toolsUsed,
-      toolEntryCount: Array.isArray(settled.toolEntries) ? settled.toolEntries.length : 0,
+      toolEntryCount: 0,
       trigger,
     };
+  }
+
+  /**
+   * PORCH-340: the qualifying wake post's seam of record. The waking
+   * machinery (heartbeat.service) delivers ONLY a passed verdict here:
+   * the post is family copy spoken on the agent's own watch, stored as
+   * the agent's own entry in the RELEVANT conversation (resolved at
+   * settle from the conversation's own stored state: provenance linkage,
+   * subject match, recency — the most-recent-conversation resolution is
+   * the tie-breaker fallback, never the shape), fanned out live on the
+   * conversation.entry envelope, and carried to the agent-entry
+   * notification seam with its heartbeat provenance. A post that cannot
+   * find its conversation never mints one (the PORCH-215 containment:
+   * silence instead of an invented session). Not the per-conversation
+   * turn chain: the delivery resolves on its own wake machinery's clock.
+   * @returns {Promise<{ delivered: boolean, sessionId: string | null, signal: string | null, entry: object | null }>}
+   */
+  async deliverWakePost({ did, text, wakeId = null, sessionId = null } = {}) {
+    if (typeof did !== "string" || did.length === 0) {
+      return fail("E_VALIDATION", "Every wake post names its member.");
+    }
+    if (typeof text !== "string" || text.trim().length === 0) {
+      return fail("E_VALIDATION", "A wake post carries its text — nothing posts silently.");
+    }
+    const agent = await this.agents.forMember(did);
+    if (!agent) {
+      return fail("E_AGENT_REQUIRED", "The wake post lands in a conversation your agent holds — name your agent first.");
+    }
+    this.#requireStore();
+    const entity = this.#runtime.agentFor(did);
+    const routed = await this.#resolveWakeRoute(did, entity, text.trim(), sessionId);
+    if (!routed) {
+      return { delivered: false, sessionId: null, signal: null, entry: null };
+    }
+    const entry = await entity.memory.append({
+      role: "agent",
+      text: text.trim(),
+      session: routed.sessionId,
+      ...(wakeId ? { wakeAttribution: { source: "agent-heartbeat", ref: wakeId.trim() } } : {}),
+    });
+    this.#emit(did, routed.sessionId, { type: "conversation.entry", did, session: routed.sessionId, entry });
+    if (this.#notifyAgentEntry && !(await this.#luxClosedForNotify(did))) {
+      const report = {
+        did,
+        sessionId: routed.sessionId,
+        turnId: null,
+        entryId: typeof entry.id === "string" && entry.id ? entry.id : null,
+        source: "agent-heartbeat",
+        jobId: null,
+        text: text.trim(),
+      };
+      try {
+        const riding = this.#notifyAgentEntry(report);
+        if (riding && typeof riding.catch === "function") {
+          riding.catch((failure) => this.#runtime.logLine(did, `agent-entry notification skipped: ${failure?.message ?? "unknown failure"}`));
+        }
+      } catch (failure) {
+        this.#runtime.logLine(did, `agent-entry notification skipped: ${failure?.message ?? "unknown failure"}`);
+      }
+    }
+    return { delivered: true, sessionId: routed.sessionId, signal: routed.signal, entry };
+  }
+
+  /**
+   * PORCH-340: the wake post's relevance resolution of record — the
+   * target conversation composes from the conversation's own stored
+   * state: (1) provenance linkage (a pass's tool payload naming a
+   * conversation id outranks everything), (2) subject match (significant
+   * token overlap between the post and a conversation's label; two
+   * matches outrank one), (3) the most-recent-conversation resolution as
+   * the tie-breaker fallback of record — never a standing default, only
+   * the fall-through when no signal resolves. No conversation on the
+   * member's stream resolves null (the pass never mints one).
+   * @returns {Promise<{sessionId: string, signal: string} | null>}
+   */
+  async #resolveWakeRoute(did, entity, text, provenanceRider = null) {
+    const rows = await entity.sessions.list();
+    if (!Array.isArray(rows) || rows.length === 0) return null;
+    const STOP = new Set(["the", "and", "for", "with", "that", "this", "your", "you", "have", "from", "about", "what", "when", "where", "should", "their", "they", "want", "into", "would", "there"]);
+    const tokensOf = (value) =>
+      new Set(String(value ?? "").toLowerCase().match(/[a-z][a-z'’-]{2,}/g)?.filter((token) => !STOP.has(token)) ?? []);
+    const textTokens = tokensOf(text);
+    const candidates = rows.map((row, index) => {
+      let subject = 0;
+      const labelTokens = tokensOf(row.label);
+      for (const token of textTokens) {
+        if (labelTokens.has(token)) subject += 1;
+      }
+      return { sessionId: row.id, subject: Math.min(subject, 3), recencyRank: index };
+    });
+    // Provenance linkage: a conversation the wake's rider/provenance names
+    // outranks subject overlap — where the change happened is the relevant
+    // conversation.
+    const provenanceHit = candidates.find((candidate) => provenanceRider && candidate.sessionId === provenanceRider);
+    const best = (provenanceHit ?? [...candidates].sort((a, b) => (b.subject - a.subject) || (a.recencyRank - b.recencyRank))[0]);
+    if (!best) return null;
+    const fallback = candidates[0];
+    if (provenanceHit) return { sessionId: provenanceHit.sessionId, signal: "provenance" };
+    if (best.subject > 0) return { sessionId: best.sessionId, signal: "subject" };
+    return { sessionId: fallback.sessionId, signal: "recency" };
+  }
+
+  /**
+   * PORCH-340: the wake post's relevance resolution, exposed for the
+   * waking machinery (heartbeat.service) — a check-in candidate composes
+   * its target BEFORE the ladder gate (the held copy remembers where it
+   * belongs). Same resolution the delivery rides.
+   * @returns {Promise<{sessionId: string, signal: string} | null>}
+   */
+  async resolveWakeRoute({ did, text } = {}) {
+    if (typeof did !== "string" || did.length === 0) return null;
+    if (typeof text !== "string" || text.trim().length === 0) return null;
+    const entity = this.#runtime.agentFor(did);
+    if (!entity) return null;
+    return this.#resolveWakeRoute(did, entity, text.trim(), null);
+  }
+
+  /**
+   * PORCH-340: the member's most recent engagement in one
+   * conversation — the member's own last message on that conversation's
+   * record (deliveries awaiting a reply and agent rows never count as
+   * engagement). ISO timestamp or null when the member never spoke there.
+   * @returns {Promise<string | null>}
+   */
+  async lastMemberMessageAt(did, sessionId) {
+    if (typeof did !== "string" || did.length === 0) return null;
+    if (typeof sessionId !== "string" || sessionId.trim().length === 0) return null;
+    const entity = this.#runtime.agentFor(did);
+    if (!entity) return null;
+    const entries = await entity.memory.bySession(sessionId.trim());
+    for (let index = (entries ?? []).length - 1; index >= 0; index--) {
+      if (entries[index]?.role === "user") return entries[index].at ?? null;
+    }
+    return null;
   }
 
   /**
@@ -1451,7 +1597,17 @@ export class ConversationService {
     // so the response records the honest appended rows (ids and times are
     // the stream's, not ours).
     const before = (await entity.memory.bySession(session)).length;
-    const sink = (event) => this.#emit(did, session, event, onEvent);
+    // PORCH-340 (pair 11, "heartbeat is not a conversation"): a heartbeat
+    // wake pass renders nowhere — the rendered row class is dead on this
+    // pass as a pass-kind gate (never a per-tool filter): no streaming
+    // tokens, no inline activity rows, no pane activity, no settle frame,
+    // no degradation card. The rows land their ordinary audit records
+    // (registry machinery, owner-visible), and the pass's only exit that
+    // touches the family is a qualifying post through the waking
+    // machinery's post seam (heartbeat.service). The suppression is a
+    // rendering-seam gate only: the loop runs exactly as on any turn.
+    const wakePass = trigger != null && trigger.kind === WAKE_TRIGGER_KIND;
+    const sink = wakePass ? () => {} : (event) => this.#emit(did, session, event, onEvent);
     // PORCH-181 ac-7: the turn's abort seam — the stop control aborts the
     // controller; the loop preserves the partial and settles honestly.
     const turnKey = this.#turnKey(did, session);
@@ -1756,6 +1912,18 @@ export class ConversationService {
     const answer = [...fresh].reverse().find((entry) => entry.role === "agent") ?? null;
     const user = fresh.find((entry) => entry.role === "user") ?? null;
     const settled = { turnId, session, user, answer, provenance: { provider: result.provenance.provider, providerClass: result.provenance.providerClass, modelId: result.provenance.modelId, at: result.provenance.at }, toolsUsed: (Array.isArray(result.toolsUsed) ? result.toolsUsed : []).filter((name) => name !== SKILL_LOAD_TOOL), toolEntries: fresh.filter((entry) => entry.role === "tool" && entry.tool !== SKILL_LOAD_TOOL), ...(result.stopped ? { stopped: true, stopReason: result.stopReason ?? "member" } : {}), ...(result.capped ? { capped: true } : {}), ...(trigger != null ? { trigger } : {}) };
+    // PORCH-340: a heartbeat pass carries its output through the settle as
+    // pass facts — the composed final (the pass never stored agent rows),
+    // the silence reason when the runtime's effective-emptiness gate
+    // filtered it, and the in-turn journal (the pass's tool and narration
+    // records, for provenance and owner-visible machinery reads). None of
+    // it is conversation content.
+    if (wakePass) {
+      const silenceReason = result.silence === "effective-empty" ? "effective-empty" : (String(result.text ?? "").trim().length === 0 ? "empty" : null);
+      settled.passText = silenceReason ? "" : String(result.text ?? "");
+      settled.silenceReason = silenceReason;
+      settled.wakeJournal = Array.isArray(result.journal) ? result.journal : [];
+    }
     // The topic this turn actually rode: a member turn's own entry, or —
     // for a trigger turn (no user entry, PORCH-194) — the conversation's
     // own topic as the settled entries carried it. "general" only when
@@ -1809,7 +1977,7 @@ export class ConversationService {
     // of record — a repeated evaluation of the same settled entry never
     // re-fires. Fire-and-forget: the notification never gates a settled
     // turn, and a missing seam sits honestly silent.
-    if (answer && !(await this.#luxClosedForNotify(did)) && this.#notifyAgentEntry) {
+    if (answer && !(await this.#luxClosedForNotify(did)) && !wakePass && this.#notifyAgentEntry) {
       const report = {
         did,
         sessionId: session,
@@ -1830,30 +1998,34 @@ export class ConversationService {
     }
     // PORCH-176: the turn's topic arrived (created or counted on the member's
     // stream) — the topic event rides the fan-out beside the turn's session
-    // so the member's topics render live from the one store.
-    this.emitTopic(did, { topic: turnTopic, session });
-    // The conversation's own activity stamps the list position (the
-    // recent-first list is a projection over the session index).
-    const record = await entity.sessions.touch(session);
-    // PORCH-173: the agent curates on its own as it works — the topic this
-    // turn rode joins the remembered set unless the member's own choice of
-    // record protects it (the hook refuses, audits, and returns refused:
-    // true — never silent, never an error on a settled turn).
-    if (this.#curate) {
-      try {
-        await this.#curate({ did, topic: turnTopic });
-      } catch (failure) {
-        // The curation seam itself failing is an environment failure, never
-        // a reason to error a settled turn: the turn stands honestly. The
-        // member-protected refusal is NOT this case (the hook returns
-        // refused and audits); this catch keeps the turn whole and names
-        // the miss on the runtime's own trail so it is never silent.
-        this.#runtime.logRefusal({
-          kind: "curation",
-          memberId: did,
-          topic: turnTopic,
-          reason: `post-turn curation could not complete: ${failure?.message ?? "unknown failure"}`,
-        });
+    // so the member's topics render live from the one store. A heartbeat
+    // pass announces no topic churn (PORCH-340: the pass renders nowhere),
+    // reorders no surface, and curates nothing (its work is a review,
+    // never a curation act on the family's topics).
+    const record = wakePass ? null : await entity.sessions.touch(session);
+    if (!wakePass) {
+      this.emitTopic(did, { topic: turnTopic, session });
+      // PORCH-173: the agent curates on its own as it works — the topic
+      // this turn rode joins the remembered set unless the member's own
+      // choice of record protects it (the hook refuses, audits, and
+      // returns refused: true — never silent, never an error on a settled
+      // turn).
+      if (this.#curate) {
+        try {
+          await this.#curate({ did, topic: turnTopic });
+        } catch (failure) {
+          // The curation seam itself failing is an environment failure, never
+          // a reason to error a settled turn: the turn stands honestly. The
+          // member-protected refusal is NOT this case (the hook returns
+          // refused and audits); this catch keeps the turn whole and names
+          // the miss on the runtime's own trail so it is never silent.
+          this.#runtime.logRefusal({
+            kind: "curation",
+            memberId: did,
+            topic: turnTopic,
+            reason: `post-turn curation could not complete: ${failure?.message ?? "unknown failure"}`,
+          });
+        }
       }
     }
     // PORCH-172: the agent names the conversation from its first exchange —
