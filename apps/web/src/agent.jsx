@@ -547,6 +547,11 @@ export function CreateProfileDialog({ open, busy, error, onClose, onSubmit, onUp
       visionInput: learned.includes("vision"),
       capabilitySource: learned.length > 0 ? "discovered" : "hand",
     }));
+    // PORCH-338 reopened round: the advance is automatic — a model pick
+    // continues the wizard itself (Brian's live report: "let's make it so
+    // continue is more automatic"). The learned-capability review rides
+    // the Name step, where the controls already render.
+    setStep("backups");
   };
 
   const addFallbackRow = (entry) => setFallbackRows((current) => [...current, entry]);
@@ -734,11 +739,15 @@ export function CreateProfileDialog({ open, busy, error, onClose, onSubmit, onUp
           <Button disabled={busy || !pickModel.trim()} onClick={() => setStep("backups")}>Continue</Button>
         )}
         {step === "backups" && <Button onClick={() => setStep("name")}>Continue</Button>}
-        <Button variant="contained" disabled={busy || !ready}
-          sx={{ bgcolor: "var(--porch-amber)", color: "var(--porch-amber-ink)", "&:hover": { bgcolor: "var(--porch-amber-hover)" } }}
-          onClick={submit}>
-          {editingProfile ? "Save changes" : "Create profile"}
-        </Button>
+        {/* The submit renders once the name step opens (PORCH-338 reopened
+            round) — the mis-click of record never renders again. */}
+        {step === "name" && (
+          <Button variant="contained" disabled={busy || !ready}
+            sx={{ bgcolor: "var(--porch-amber)", color: "var(--porch-amber-ink)", "&:hover": { bgcolor: "var(--porch-amber-hover)" } }}
+            onClick={submit}>
+            {editingProfile ? "Save changes" : "Create profile"}
+          </Button>
+        )}
       </DialogActions>
       {error && <Alert severity="warning" sx={{ m: 2, mt: 0 }}>{error}</Alert>}
       {confirmError && !error && <Alert severity="warning" sx={{ m: 2, mt: 0 }}>{confirmError}</Alert>}

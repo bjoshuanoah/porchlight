@@ -1320,3 +1320,27 @@ test("PORCH-338 ac-2: the backup-flow round — the provider pick advances, the 
   }));
   assert.match(editor, />Add a backup</, "the per-profile editor's standing affordance carries its default");
 });
+
+test("PORCH-338 reopened round: the advance is automatic and the submit shows once the name is in (the mid-flow Create profile mis-click is the pinned regression)", () => {
+  const dialogSource = agentSource.slice(agentSource.indexOf("export function CreateProfileDialog"), agentSource.indexOf("/**\n * PORCH-313's backup entry chooser"));
+  // Automatic continue: a model pick advances the wizard itself — no
+  // Continue click stands between the pick and the backups step.
+  const chooseModel = dialogSource.slice(dialogSource.indexOf("const chooseModel"), dialogSource.indexOf("const addFallbackRow"));
+  assert.match(chooseModel, /setStep\("backups"\);/, "a model pick continues automatically");
+  // The submit of record renders only on the Name step — no mid-flow step
+  // shows Create profile / Save changes beside Continue, so the
+  // premature-submit mis-click never renders again.
+  const actions = dialogSource.slice(dialogSource.indexOf("<DialogActions>"), dialogSource.indexOf("</DialogActions>"));
+  const midFlow = actions.slice(0, actions.indexOf('step === "name"'));
+  assert.doesNotMatch(midFlow, /Create profile|Save changes/, "no mid-flow action button renders the submit");
+  assert.match(actions, /step === "name" && \(/, "the submit rides the Name step's gate");
+  const nameActions = actions.slice(actions.indexOf('step === "name"'));
+  assert.match(nameActions, /<Button variant="contained" disabled=\{busy \|\| !ready\}/, "the enabled-on-ready submit renders on the Name step");
+  assert.doesNotMatch(midFlow, /variant="contained"/, "the amber submit renders at no mid-flow step");
+  assert.equal((dialogSource.match(/bgcolor: "var\(--porch-amber\)"/g) ?? []).length, 1,
+    "exactly one amber submit exists in the dialog, and it rides the nameActions gate above");
+  // The auto-populating name law carries: the model-name fill stays and
+  // gates the Name step's submit (ready), unchanged of record.
+  assert.match(dialogSource, /const nameValue = form\.name \|\| \(pickModel \? pickModel\.split\("\/"\)\.pop\(\) : ""\);/);
+  assert.match(dialogSource, /disabled=\{busy \|\| !ready\}/);
+});
