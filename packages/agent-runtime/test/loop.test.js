@@ -848,3 +848,85 @@ test("a member-initiated reply that is effectively empty stores no row and rende
 		assert.equal(result.text, "I moved the porch camera to the garage today.");
 	}
 });
+
+// PORCH-341: the approval-decision wake — its own class of record in the
+// same trigger-envelope machinery: structured, invisible turn context
+// carrying the proposal reference, the decision, and the real outcome;
+// exactly one report turn lands in the originating conversation, and the
+// report is the agent's own (never a re-execution, never a member send).
+test("an approval-decision wake composes one invisible-context report turn (PORCH-341)", async () => {
+	let sawSystem = null;
+	let seenMessages = null;
+	const runtime = new AgentRuntime({
+		inference: {
+			name: "test",
+			providerClass: "openai-spec",
+			complete: async ({ messages }) => {
+				const isAnchor = messages.at(-1)?.content?.includes("Turn anchor");
+				if (isAnchor) seenMessages = messages;
+				sawSystem = String(messages[0]?.content ?? "");
+				return { text: "the decision report, landed" };
+			},
+		},
+	});
+	const entity = runtime.agentFor("torch");
+	const result = await entity.runTurn({
+		trigger: {
+			approvalId: "agapr_test-1",
+			decision: "approved",
+			outcome: { state: "applied", approvalId: "agapr_test-1", action: "set_lux_global", applied: true },
+			conversationId: "cv_torch",
+			instruction: "Report the real outcome of the decision.",
+		},
+		session: "cv_torch",
+	});
+	assert.equal(result.text, "the decision report, landed");
+	const entries = await entity.memory.bySession("cv_torch");
+	// Exactly one report turn: the agent's own reply, never a user entry.
+	assert.deepEqual(entries.map((e) => e.role), ["agent"]);
+	// The structured envelope rode the invisible system composition with
+	// its provenance of record — and nothing of it stores.
+	assert.match(sawSystem, /Approval-decision trigger envelope/);
+	assert.match(sawSystem, /agapr_test-1/);
+	assert.match(sawSystem, /"decision":"approved"/);
+	assert.match(sawSystem, /"state":"applied"/);
+	assert.match(sawSystem, /cv_torch/);
+	assert.match(sawSystem, /never the executor/);
+	assert.ok(entries.every((e) => !String(e.text).includes("Approval-decision trigger envelope")), "the trigger context renders nowhere in the transcript");
+	// The wire anchor names the approval wake as the live turn.
+	assert.match(seenMessages.at(-1).content, /the approval decision on proposal agapr_test-1 is asking you to report now/);
+	assert.deepEqual(seenMessages.at(-1).role, "user");
+	// The refused decision carries the honest declined-nothing-done outcome.
+	const refused = await entity.runTurn({
+		trigger: {
+			approvalId: "agapr_test-2",
+			decision: "refused",
+			outcome: { state: "declined", approvalId: "agapr_test-2", action: "set_lux_global", applied: false },
+			conversationId: "cv_torch",
+			instruction: "Report the declined nothing-done.",
+		},
+		session: "cv_torch",
+	});
+	assert.equal(refused.text, "the decision report, landed");
+	const afterEntries = await entity.memory.bySession("cv_torch");
+	assert.equal(afterEntries.length, 2, "exactly one report turn per wake, no further composition");
+});
+
+test("an approval wake's shape is pinned — one firing, a real decision, a structured outcome, no job machinery (PORCH-341)", async () => {
+	const runtime = new AgentRuntime({ inference: { name: "test", providerClass: "openai-spec", complete: async () => ({ text: "ok" }) } });
+	const entity = runtime.agentFor("torch");
+	// One firing of record: an approval wake never rides a jobId or wakeId.
+	await assert.rejects(() => entity.runTurn({ trigger: { approvalId: "a", jobId: "j", instruction: "x" } }), /never more than one/);
+	await assert.rejects(() => entity.runTurn({ trigger: { approvalId: "a", wakeId: "w", instruction: "x" } }), /never more than one/);
+	// The decision of record: approved | refused, nothing else.
+	await assert.rejects(() => entity.runTurn({ trigger: { approvalId: "a", instruction: "x" } }), /decision of record/);
+	await assert.rejects(() => entity.runTurn({ trigger: { approvalId: "a", decision: "maybe", instruction: "x" } }), /decision of record/);
+	// The outcome: a structured object or null — never a fake string blob.
+	await assert.rejects(() => entity.runTurn({ trigger: { approvalId: "a", decision: "approved", instruction: "x", outcome: "applied" } }), /outcome/);
+	// No job machinery: an approval wake is a report, never a job.
+	await assert.rejects(() => entity.runTurn({ trigger: { approvalId: "a", decision: "approved", instruction: "x", jobKind: "scheduled" } }), /never a job/);
+	await assert.rejects(() => entity.runTurn({ trigger: { approvalId: "a", decision: "approved", instruction: "x", schedule: {} } }), /never a job/);
+	await assert.rejects(() => entity.runTurn({ trigger: { approvalId: "a", decision: "approved", instruction: "x", action: {} } }), /never a job/);
+	// The report instruction and the approvalId are required shapes.
+	await assert.rejects(() => entity.runTurn({ trigger: { approvalId: "a", decision: "approved" } }), /instruction/);
+});

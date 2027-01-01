@@ -139,6 +139,10 @@ export function createTorchHubTools({ approvals, audit, verticals = {} }) {
 					actorDid: authority.actorDid ?? null,
 					action: name,
 					detail: toDetail(args),
+					// PORCH-341: the proposal's originating conversation of
+					// record — the wake rides the conversation the proposal
+					// was proposed from, never an invented one.
+					origin: { conversationId: authority.sessionId ?? null },
 				});
 				await audit.record({
 					type: "torch-tool-call",
@@ -210,6 +214,10 @@ export function createTorchHubTools({ approvals, audit, verticals = {} }) {
 				action: args?.action,
 				justification: args?.justification ?? null,
 				detail: args?.detail ?? {},
+				// PORCH-341: the proposal's originating conversation of
+				// record — the decision's report turn lands exactly where
+				// the proposal was proposed from.
+				origin: { conversationId: authority.sessionId ?? null },
 			});
 			await audit.record({
 				type: "torch-tool-call",

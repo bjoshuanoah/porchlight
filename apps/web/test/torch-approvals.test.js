@@ -198,3 +198,44 @@ test("ac-4: the approvals ledger read composes no DID into the control states an
   const unknown = surfaces.applyConversationEvent(stateFirst, { type: "conversation.approval", approval: null });
   assert.equal(unknown, stateFirst, "an unreadable envelope composes nothing");
 });
+
+// PORCH-341: the silent-decision posture's named fallback — the report
+// could not compose; the named uncomposed state rides the ledger and the
+// live fan-out, renders honestly on the control, and composes nothing
+// for a composed report (the shipped payload carries unchanged).
+test("an uncomposed report state renders the honest fallback on the control — the decision stands as recorded", () => {
+  const envelope = {
+    type: "conversation.approval",
+    approval: {
+      id: PROPOSAL_ID,
+      status: "consumed",
+      action: "tool_gate_flip",
+      rendered: 'Disable the owner tool gate family "web" — applied by Torch only on this approval.',
+      agent: "Torch (hub admin)",
+      report: { state: "uncomposed", reason: "No tested model provider stands behind the assistant yet." },
+    },
+  };
+  const applied = surfaces.applyConversationEvent(stateWith({
+    entries: [{ entry: proposeEntry() }],
+    approvals: {},
+  }), envelope);
+  assert.equal(applied.approvals?.[PROPOSAL_ID]?.report?.state, "uncomposed", "the named fallback state composes in");
+  // A composed (absent) report composes nothing — the shipped shape carries.
+  const plain = surfaces.approvalStateOf({ id: PROPOSAL_ID, status: "consumed" });
+  assert.equal(plain.report, null, "a composed report carries no fallback state");
+  assert.equal(surfaces.approvalStateOf({ id: PROPOSAL_ID, status: "consumed", report: { state: "composed" } }).report, null, "only the named uncomposed posture carries");
+  const ledgerRow = surfaces.approvalStatesFromLedger({ approvals: [{ _id: PROPOSAL_ID, status: "consumed", report: { state: "uncomposed", reason: "the model profile is not available" } }] });
+  assert.equal(ledgerRow[PROPOSAL_ID]?.report?.state, "uncomposed", "the ledger seed composes the named state");
+  const html = render(surfaces.MessageList, {
+    agent: { name: "Torch" },
+    conversation: applied,
+    topics: [],
+    onApprovalDecision: async () => ({ ok: true }),
+  });
+  assert.match(html, /approval-control-report/, "the fallback line renders");
+  assert.match(html, /could not compose just now/, "the honest copy renders");
+  assert.match(html, /The decision stands as recorded/, "the standing decision renders beside it");
+  assert.doesNotMatch(html, /approval-approve/, "a decided proposal offers no second decision");
+  // No DID, key, token, or URL string rides the fallback line (the sweep).
+  assert.doesNotMatch(html, /did:/, "a DID string never rides the fallback line");
+});

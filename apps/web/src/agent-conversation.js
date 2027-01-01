@@ -686,6 +686,11 @@ export function approvalStateOf(raw) {
     decidedAt: raw.decidedAt ?? null,
     appliedAt: raw.appliedAt ?? null,
     decidedBy: typeof raw.decidedBy === "string" && !raw.decidedBy.includes(":") ? raw.decidedBy : null,
+    // PORCH-341: the decision report's named fallback state — the
+    // silent-decision posture renders honestly on the control when the
+    // proposing agent's report could not compose (never a synthetic
+    // reply; the decision stands as recorded).
+    report: raw.report?.state === "uncomposed" ? { state: "uncomposed", reason: typeof raw.report.reason === "string" ? raw.report.reason : null } : null,
   };
 }
 
@@ -745,6 +750,9 @@ export function approvalRowFor(entry, { state, entries = [] } = {}) {
         machine: machineFields,
         status: current.status,
         decidedBy: current.decidedBy ?? null,
+        // PORCH-341: the silent-decision posture's named fallback state
+        // rides through to the control row.
+        ...(current.report ? { report: current.report } : {}),
       };
     }
     return proposal
@@ -772,7 +780,7 @@ export function approvalRowFor(entry, { state, entries = [] } = {}) {
     };
     const current = approvalStates[id];
     if (current && APPROVAL_STATUSES.includes(current.status) && current.id === id) {
-      return { proposal: { id, rendered: current.rendered ?? null, action: current.action ?? machine.action }, machine, status: current.status, decidedBy: current.decidedBy ?? null };
+      return { proposal: { id, rendered: current.rendered ?? null, action: current.action ?? machine.action }, machine, status: current.status, decidedBy: current.decidedBy ?? null, ...(current.report ? { report: current.report } : {}) };
     }
     // The proposal the conversation itself carried (the gate refuses the
     // apply of a proposal the conversation holds): the newest matching

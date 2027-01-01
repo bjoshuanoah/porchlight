@@ -197,9 +197,10 @@ test("the set_lux_global proposal renders through the approval control row contr
 test("an approved set_lux_global proposal flips the hub-global doc through LuxService — audited with the composed acting principal and Torch attribution", async () => {
   const { mod } = await setup();
   const proposal = await mod.torch.registry.execute("set_lux_global", { enabled: false }, torchAuthority);
-  await mod.torch.service.decide({ actorDid: OWNER, approvalId: proposal.approvalId, approved: true });
-  const verdict = await mod.torch.registry.execute("apply_admin_action", { action: "set_lux_global", approvalId: proposal.approvalId, detail: { enabled: false } }, torchAuthority);
-  assert.equal(verdict.applied, true, "the approved flip applied");
+  // PORCH-341: the decision itself executes the flip immediately through
+  // the gate's own seam — the same apply machinery the agent rides.
+  const decided = await mod.torch.service.decide({ actorDid: OWNER, approvalId: proposal.approvalId, approved: true });
+  assert.equal(decided.status, "consumed", "the decision's immediate flip consumed the approval exactly once");
 
   // The flip rode the LuxService write path of record: audited
   // lux-global-flip semantics, the acting principal composed on the row,
@@ -225,9 +226,8 @@ test("an approved set_lux_global proposal flips the hub-global doc through LuxSe
 test("an approved set_lux_member proposal closes exactly that member — the sibling continues, the row renders the resolved name", async () => {
   const { mod } = await setup();
   const proposal = await mod.torch.registry.execute("set_lux_member", { memberId: ALICE, enabled: false, memberName: "Alice Spring" }, torchAuthority);
+  // PORCH-341: the decision itself executes the flip immediately.
   await mod.torch.service.decide({ actorDid: OWNER, approvalId: proposal.approvalId, approved: true });
-  const verdict = await mod.torch.registry.execute("apply_admin_action", { action: "set_lux_member", approvalId: proposal.approvalId, detail: { memberId: ALICE, enabled: false, memberName: "Alice Spring" } }, torchAuthority);
-  assert.equal(verdict.applied, true);
 
   const flips = await auditRows(mod, "lux-member-flip");
   assert.equal(flips.length, 1, "one audited member flip");
@@ -260,20 +260,18 @@ test("a full on/off toggle cycle through the approved path is byte-identical —
   });
 
   const before = await snapshot();
+  // PORCH-341: the decision itself executes each approved flip immediately
+  // through the gate's own seam — the decision is the toggle's write.
   for (let i = 0; i < 2; i++) {
     const globalProposal = await mod.torch.registry.execute("set_lux_global", { enabled: false }, torchAuthority);
     await mod.torch.service.decide({ actorDid: OWNER, approvalId: globalProposal.approvalId, approved: true });
-    await mod.torch.registry.execute("apply_admin_action", { action: "set_lux_global", approvalId: globalProposal.approvalId, detail: { enabled: false } }, torchAuthority);
     const globalOn = await mod.torch.registry.execute("set_lux_global", { enabled: true }, torchAuthority);
     await mod.torch.service.decide({ actorDid: OWNER, approvalId: globalOn.approvalId, approved: true });
-    await mod.torch.registry.execute("apply_admin_action", { action: "set_lux_global", approvalId: globalOn.approvalId, detail: { enabled: true } }, torchAuthority);
 
     const memberOff = await mod.torch.registry.execute("set_lux_member", { memberId: ALICE, enabled: false, memberName: "Alice Spring" }, torchAuthority);
     await mod.torch.service.decide({ actorDid: OWNER, approvalId: memberOff.approvalId, approved: true });
-    await mod.torch.registry.execute("apply_admin_action", { action: "set_lux_member", approvalId: memberOff.approvalId, detail: { memberId: ALICE, enabled: false, memberName: "Alice Spring" } }, torchAuthority);
     const memberOn = await mod.torch.registry.execute("set_lux_member", { memberId: ALICE, enabled: true, memberName: "Alice Spring" }, torchAuthority);
     await mod.torch.service.decide({ actorDid: OWNER, approvalId: memberOn.approvalId, approved: true });
-    await mod.torch.registry.execute("apply_admin_action", { action: "set_lux_member", approvalId: memberOn.approvalId, detail: { memberId: ALICE, enabled: true, memberName: "Alice Spring" } }, torchAuthority);
   }
   const after = await snapshot();
   assert.equal(after, before, "the toggles wrote booleans, attribution, and audit rows — nothing else; zero deletion code on any path");

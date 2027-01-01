@@ -198,20 +198,21 @@ test("the approval gate: no approval, no execution — and proposal, approval, a
     (err) => err.code === "E_TORCH_APPROVAL_REQUIRED" && /has not approved it yet/.test(err.message),
   );
 
-  // 4. A mismatched payload cannot ride an unrelated approval.
+  // 4. A mismatched payload cannot ride an unrelated approval — the
+  // fingerprint law refuses before anything is judged (the decision's
+  // immediate apply has already consumed the matching approval).
   await service.decide({ actorDid: OWNER, approvalId: proposal._id, approved: true });
   await assert.rejects(
     () => mod.torch.registry.execute("apply_admin_action", { action: "tool_gate_flip", approvalId: proposal._id, detail: { toolKey: "reader", enabled: false } }, torchAuthority),
     (err) => err.code === "E_TORCH_APPROVAL_REQUIRED" && /no longer matches/.test(err.message),
   );
 
-  // 5. The approved, matching call applies THROUGH the vertical's own write path, with its approval reference.
-  const before0 = (await auditRows(mod, "torch-admin-action")).length;
-  assert.equal(before0, 0, "a proposal alone never mutates — nothing applied yet");
-  const verdict = await mod.torch.registry.execute("apply_admin_action", { action: "tool_gate_flip", approvalId: proposal._id, detail: { toolKey: "web", enabled: false } }, torchAuthority);
-  assert.deepStrictEqual(verdict, { applied: true, action: "tool_gate_flip", approvalReference: proposal._id, result: { action: "tool_gate_flip", detail: { toolKey: "web", enabled: false }, applied: true } }, "the action rode the injected vertical's own owner-side write path");
+  // 5. The decision itself applied the change THROUGH the vertical's own
+  // owner-side write path, with its approval reference (PORCH-341:
+  // immediate, at the gate's own seam — never routed through the agent).
+  // The full audit accounting rides step 7 below.
 
-  // 6. Single-use: the applied approval never re-applies.
+  // 6. Single-use: a replay of the applied approval never re-applies.
   await assert.rejects(
     () => mod.torch.registry.execute("apply_admin_action", { action: "tool_gate_flip", approvalId: proposal._id, detail: { toolKey: "web", enabled: false } }, torchAuthority),
     (err) => err.code === "E_TORCH_APPROVAL_REQUIRED" && /already applied once/.test(err.message),
@@ -384,15 +385,14 @@ test("PORCH-304: the remote-access decision rides the approval envelope — plai
   );
   assert.equal(writes.length, 0);
 
-  // A pending approval cannot apply; the owner's grant then applies ONCE,
-  // on the same write seam the wizard front door drives.
+  // A pending approval cannot apply; the owner's decision then executes
+  // the declaration ONCE, immediately through the gate's own seam, on the
+  // same write seam the wizard front door drives (PORCH-341).
   await assert.rejects(
     () => mod.torch.registry.execute("apply_admin_action", { action: "remote_access_decide", approvalId: proposal._id, detail: { decision: "alternative", origin: "http://private-origin-of-record.invalid:8530" } }, torchAuthority),
     (err) => err.code === "E_TORCH_APPROVAL_REQUIRED" && /has not approved it yet/.test(err.message),
   );
   await service.decide({ actorDid: OWNER, approvalId: proposal._id, approved: true });
-  const verdict = await mod.torch.registry.execute("apply_admin_action", { action: "remote_access_decide", approvalId: proposal._id, detail: { decision: "alternative", origin: "http://private-origin-of-record.invalid:8530" } }, torchAuthority);
-  assert.equal(verdict.applied, true);
   assert.equal(writes.length, 1);
   assert.equal(writes[0].action, "remote_access_decide");
   assert.equal(writes[0].detail.decision, "alternative");
