@@ -48,7 +48,7 @@ let FamilySurface = null;
 async function screenSurface() {
   if (Surface) return Surface;
   await build({
-    stdin: { contents: 'export { Agent, ProfilesAdmin, EndpointsAdmin, TypeAssignmentState, CreateProfileDialog, FallbackSetControl, FallbackEntryChooser, FallbackSetDialog, MemberAgentEntry, DiscoveryCandidateList } from "./src/agent.jsx";\nexport { HouseholdStrip, MemberRoster, YourAgentRow, ChangeModelDialog, MemberSidePanel } from "./src/agent-roster.jsx";', resolveDir: webRoot, loader: "jsx", sourcefile: "entry.jsx" },
+    stdin: { contents: 'export { Agent, ProfilesAdmin, EndpointsAdmin, TypeAssignmentState, CreateProfileDialog, FallbackSetControl, FallbackEntryChooser, FallbackSetDialog, MemberAgentEntry, DiscoveryCandidateList, ProfileWizardSteps } from "./src/agent.jsx";\nexport { HouseholdStrip, MemberRoster, YourAgentRow, ChangeModelDialog, MemberSidePanel } from "./src/agent-roster.jsx";', resolveDir: webRoot, loader: "jsx", sourcefile: "entry.jsx" },
     bundle: true, format: "esm", jsx: "automatic", platform: "neutral",
     external: EXTERNALS,
     outfile: join(tmpRoot, "screen.built.mjs"), logLevel: "silent",
@@ -1037,13 +1037,13 @@ test("PORCH-313 screen ac: the entry chooser IS the primary selection interface 
 });
 
 test("PORCH-305 screen ac: the wizard and the per-profile editor carry the entry control; the refusal renders verbatim, fail closed", () => {
-  // The wizard carries the control inside its collapsed Profile settings —
-  // one shared ordered state of ENTRIES, fed by the admin endpoint store of
-  // record.
+  // The wizard carries the control on its Choose backups step (PORCH-338's
+  // first-class step 3) — one shared ordered state of ENTRIES, fed by the
+  // admin endpoint store of record.
   assert.match(agentSource, /export function CreateProfileDialog\(\{ open, busy, error, onClose, onSubmit, onUpdate = null, editingProfile = null, loadDiscovery, confirmDiscoveryEndpoint, endpoints = \[\] \}\)/,
     "the define/edit flow takes the admin endpoint store of record as its entry source and the edit verb");
   assert.equal((agentSource.match(/<FallbackSetControl/g) || []).length, 2,
-    "the control renders inside the wizard's Profile settings and the per-profile editor");
+    "the control renders in the wizard's Choose backups step and the per-profile editor");
   assert.match(agentSource, /const addFallbackRow = \(entry\) => setFallbackRows\(\(current\) => \[\.\.\.current, entry\]\)/,
     "a completed chooser entry (the primary selection interface's output) appends to the flow's ordered rows");
   // PORCH-313: the chooser rides the same discovery sources as the primary —
@@ -1223,4 +1223,100 @@ test("PORCH-305 screen ac / PORCH-328: the connected providers render honest row
   for (const needle of ["Bearer", "eyJ", "sk-", "accessToken", "refresh_token", "did:"]) {
     assert.ok(!html.includes(needle), `${needle} never rides the connected surface`);
   }
+});
+
+/* ---- PORCH-338: the profile wizard reshape + the backup-flow round ------- */
+
+test("PORCH-338 ac-1: the numbered steps render the legible wizard of record — colon-plus-spacing with · separators; the dense count-like read is the pinned regression", async () => {
+  const { ProfileWizardSteps } = await (await screenSurface());
+  const first = renderToString(React.createElement(ProfileWizardSteps, { step: "provider" })).replace(/<style[\s\S]*?<\/style>/g, "").replace(/<[^>]*>/g, "");
+  // The colon-plus-spacing render of record, verbatim across the four steps.
+  assert.equal(first, "1: Set Provider ·2: Select Model ·3: Choose backups ·4: Name");
+  // Each step renders its own slot (active step bolds, earlier steps carry ✓).
+  const html = renderToString(React.createElement(ProfileWizardSteps, { step: "name" }));
+  for (const id of ["provider", "model", "backups", "name"]) {
+    assert.match(html, new RegExp(`data-wizard-step="${id}"`), `step ${id} renders its own slot`);
+  }
+  assert.ok(html.indexOf("✓ 1: Set Provider") < html.indexOf("4:"), "completed steps carry the quiet ✓ mark");
+  // The dense read ("1 Provider 2 Model") is the pinned regression — it
+  // renders nowhere in the source.
+  assert.doesNotMatch(agentSource, /1 Provider|2 Model/, "the dense count-like read renders nowhere");
+});
+
+test("PORCH-338 ac-2: the four-step wizard of record composes the create/edit flow — Set Provider, Select Model, Choose backups, Name", () => {
+  const stepsSource = agentSource.slice(agentSource.indexOf("export const PROFILE_WIZARD_STEPS"), agentSource.indexOf("export function CreateProfileDialog"));
+  assert.match(stepsSource, /\{ id: "provider", label: "Set Provider" \}/);
+  assert.match(stepsSource, /\{ id: "model", label: "Select Model" \}/);
+  assert.match(stepsSource, /\{ id: "backups", label: "Choose backups" \}/);
+  assert.match(stepsSource, /\{ id: "name", label: "Name" \}/, "backup creation, not Profile settings, holds the third step");
+  const dialogSource = agentSource.slice(agentSource.indexOf("export function CreateProfileDialog"), agentSource.indexOf("/**\n * PORCH-313's backup entry chooser"));
+  assert.match(dialogSource, /<ProfileWizardSteps step=\{step\} \/>/, "the dialog renders the legible wizard header");
+  // The four stages ride the dialog's own steps.
+  assert.match(dialogSource, /step === "provider" && \(/);
+  assert.match(dialogSource, /step === "model" && pick && \(/);
+  assert.match(dialogSource, /step === "backups" && \(/);
+  assert.match(dialogSource, /step === "name" && \(/);
+  // Navigable steps: from Select Model the owner returns to Set Provider
+  // with the wizard-owned back affordance (the Dec 31, 2026 back-affordance
+  // law rendered in the four-step shape).
+  assert.match(dialogSource, /onBack=\{\(\) => setStep\("provider"\)\}/,
+    "the model step's return to Set Provider is a wizard-owned affordance");
+  const listSource = agentSource.slice(agentSource.indexOf("export function DiscoveryCandidateList"), agentSource.indexOf("export const PROFILE_WIZARD_STEPS"));
+  assert.match(listSource, /showBack = true, onBack = null \}/, "the shared list honors an external back handler");
+  assert.match(listSource, /onClick=\{\(\) => \{ if \(onBack\) onBack\(\); else setModelStep\(false\); \}\}/,
+    "the return renders from the model step itself — the standing affordance, wizard-wired");
+  // Context preserved: a provider re-pick resets ONLY the model context.
+  const chooseProvider = dialogSource.slice(dialogSource.indexOf("const chooseProvider"), dialogSource.indexOf("// PORCH-251"));
+  assert.match(chooseProvider, /setPick\(candidate\);/);
+  assert.match(chooseProvider, /setStep\("model"\);/);
+  assert.match(chooseProvider, /setPickModel\(""\);/, "the model context resets with the provider (the list belongs to the provider)");
+  assert.doesNotMatch(chooseProvider, /setForm\(/, "the in-progress edits (name, availability, vision, backup entries) survive a provider re-pick");
+  // Backup creation is the first-class Step 3, riding the standing control.
+  assert.match(dialogSource, /step === "backups" && \(\s*<FallbackSetControl/,
+    "Step 3 renders the standing fallback-set control — no second backup surface");
+  assert.match(dialogSource, /addLabel="Create a backup"/, "the affordance reads Create a backup");
+  // The name, member access, and image support controls ride the Name step's stage.
+  const nameStage = dialogSource.slice(dialogSource.indexOf("{/* Step 4"), dialogSource.indexOf("</DialogContent>"));
+  assert.match(nameStage, /label="Profile name"/);
+  assert.match(nameStage, /"data-testid": "editor-availability"/, "member access rides the Name step");
+  assert.match(nameStage, /Takes images \(vision\)/, "image support rides the Name step");
+  // The name fill law carries unchanged; zero new stores — the same form
+  // and ordered entries ride the existing define/edit write family.
+  assert.match(dialogSource, /const nameValue = form\.name \|\| \(pickModel \? pickModel\.split\("\/"\)\.pop\(\) : ""\);/);
+  assert.match(dialogSource, /fallbackEntries: fallbackRows,/, "the payloads ride the existing write family");
+});
+
+test("PORCH-338 ac-2: the backup-flow round — the provider pick advances, the affordance is a first-class Create a backup with no dashed framing and no interface-narrating copy", async () => {
+  const { FallbackSetControl } = await (await screenSurface());
+  const chooserSource = agentSource.slice(agentSource.indexOf("export function FallbackEntryChooser"), agentSource.indexOf("/** PORCH-281 → PORCH-305 → PORCH-313"));
+  // The first-class framing of record: the action names itself; the dashed
+  // box and the "same interface" narration retired of record, verbatim.
+  assert.match(chooserSource, /Create a backup/);
+  assert.doesNotMatch(chooserSource, /Choose the backup|same interface/);
+  assert.doesNotMatch(chooserSource, /1px dashed/);
+  // The live-hub refusal of record ("user cannot select provider when
+  // setting a backup model"): the pick contract is now defined — a pick
+  // without a model id IS the provider pick and advances to that
+  // provider's models through the same chooser.
+  assert.doesNotMatch(agentSource, /stepProviderPick/, "the retired undefined reference renders nowhere");
+  assert.match(chooserSource, /if \(!modelId\) \{/, "the provider pick resolves from the chooser's own call shape");
+  assert.match(chooserSource, /setPick\(\{ \.\.\.candidate \}\);/);
+  // The wizard's Step 3 affordance reads Create a backup; the per-profile
+  // editor's standing control keeps its Add a backup default — one control,
+  // its label composed per surface, no fork.
+  const step3 = renderToString(React.createElement(FallbackSetControl, {
+    endpoints: [], rows: [], busy: false,
+    loadDiscovery: () => Promise.resolve({ candidates: [], unreachable: [], at: null }),
+    confirmDiscoveryEndpoint: async () => null,
+    addLabel: "Create a backup",
+    onAdd: () => {}, onUpdate: () => {}, onRemove: () => {}, onMove: () => {},
+  }));
+  assert.match(step3, />Create a backup</, "the wizard's Step 3 affordance reads Create a backup");
+  const editor = renderToString(React.createElement(FallbackSetControl, {
+    endpoints: [], rows: [], busy: false,
+    loadDiscovery: () => Promise.resolve({ candidates: [], unreachable: [], at: null }),
+    confirmDiscoveryEndpoint: async () => null,
+    onAdd: () => {}, onUpdate: () => {}, onRemove: () => {}, onMove: () => {},
+  }));
+  assert.match(editor, />Add a backup</, "the per-profile editor's standing affordance carries its default");
 });
