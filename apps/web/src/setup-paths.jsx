@@ -343,12 +343,18 @@ export function SetupModelStep({ path, actions, onRecorded, onContinueStandard, 
 }
 
 /** The remote-access decision step: three earned states, re-enterable any
- *  time from Setup & Diagnostics. The tunnel machinery runs by owner
- *  choice (the hub service fronts it); a declared alternative is
- *  owner-fronted and verified by the reachability machinery; not-configured
- *  is earned, never failure. */
-export function SetupAccessStep({ onDecision, busy, path }) {
-  const [choice, setChoice] = useState('');
+ *  time from Setup & Diagnostics. The mechanics of record (PORCH-324):
+ *  the record button writes the declared choice to the shared setup
+ *  progress record and NOTHING else — the tunnel machinery never runs
+ *  from this step (it runs by owner choice from the hub machine's CLI),
+ *  the reachability machinery verifies on later reads, and the step
+ *  renders the already-recorded decision on re-entry (`recorded`) so the
+ *  re-record path is visibly a re-choose. */
+export function SetupAccessStep({ onDecision, busy, path, recorded = null }) {
+  const recordedDecision = ACCESS_DECISIONS.some((option) => option.decision === recorded?.decision)
+    ? recorded.decision
+    : null;
+  const [choice, setChoice] = useState(recordedDecision ?? '');
   const [origin, setOrigin] = useState('');
   const [error, setError] = useState('');
 
@@ -377,11 +383,25 @@ export function SetupAccessStep({ onDecision, busy, path }) {
     setOrigin('');
   }
 
+  const recordedLabel = recordedDecision
+    ? ACCESS_DECISIONS.find((option) => option.decision === recordedDecision)?.label ?? recordedDecision
+    : null;
+
   return <Box sx={section} component="form" onSubmit={decide}>
     <Typography variant="body1" gutterBottom>Remote access (optional)</Typography>
     <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
       How does the household reach the hub from away? A LAN-only household is a complete, valid setup.
     </Typography>
+    {recordedDecision && (
+      <Box data-testid="setup-access-recorded" sx={{ mb: 1 }}>
+        <Typography variant="body2" sx={{ fontWeight: 600 }}>
+          Recorded: {recordedLabel}
+        </Typography>
+        <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+          Recorded here means the choice itself is stored on the hub's setup progress record — changed below and recorded again whenever you like. Nothing runs from this step either way.
+        </Typography>
+      </Box>
+    )}
     <RadioGroup value={choice} onChange={(event) => setChoice(event.target.value)}>
       {ACCESS_DECISIONS.map((option) => (
         <FormControlLabel
@@ -407,9 +427,22 @@ export function SetupAccessStep({ onDecision, busy, path }) {
     )}
     {choice === 'tunnel' && (
       <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
-        The tunnel connector runs from the hub service (`porchlight tunnel`) — the decision records here either way, and the row renders the tunnel's persistent re-bind state and public reachability once it is bound.
+        What recording does: stores this choice on the shared setup progress record and starts nothing — the tunnel machinery does not run from this step, and nothing here probes reachability. The tunnel runs by your choice, from the hub machine's own terminal: sign in once with cloudflared tunnel login, then bind a persistent address with porchlight tunnel mint --hostname {'<your-host>'} — the hub service re-binds that identity on every boot. Until then the Remote access row reads awaiting-tunnel; once bound, the progress list renders the tunnel's persistent re-bind state and public reachability.
       </Typography>
     )}
+    {choice === 'alternative' && (
+      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
+        What recording does: stores this choice (and the address, carried in the record and never rendered in the list) and starts nothing — the hub runs no machinery for your tool; you front it yourself. The reachability machinery verifies the address on later reads and the row renders the declared state with its verdict.
+      </Typography>
+    )}
+    {choice === 'not-configured' && (
+      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
+        What recording does: stores this choice as the earned not-configured state — a valid, completed setup. No machinery runs and nothing re-runs when you record it.
+      </Typography>
+    )}
+    <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
+      Recording writes your declared choice to the hub's setup progress record — the same list rendered below and in Setup &amp; Diagnostics, attributed to the path you work from — and executes nothing else. The row renders the recorded state, and you can record again to change it.
+    </Typography>
     {error && <Alert severity="error" sx={{ mt: 2 }}>{error}</Alert>}
     <Button type="submit" variant="contained" sx={{ mt: 2 }} disabled={busy}>Record the decision</Button>
   </Box>;
@@ -494,11 +527,16 @@ export function SetupDiagnosticsScreen({ actions, navigate, busy, seeds = null }
           <SetupModelStep path={path ?? 'wizard'} actions={actions} seeds={seeds} busy={busy} onRecorded={refresh} onContinueStandard={refresh} />
         </Box>
       )}
-      {step === 'remote-access' && (
-        <Box sx={{ mt: 2, maxWidth: 560 }}>
-          <SetupAccessStep busy={busy} path={path ?? 'wizard'} onDecision={decideAccess} />
-        </Box>
-      )}
+      {/* PORCH-324: the access decision re-entry renders ANY time (the
+          screen's own contract: available any time after landing) — the
+          step renders the recorded decision from the same progress read
+          that renders the rows, and a re-record replaces the row of
+          record. The pre-fix dead `currentSetupStep(view)` gate never
+          rendered this box: the rows-shaped progress view carries no
+          `steps` map, so the step derivation never resolved here. */}
+      <Box sx={{ mt: 2, maxWidth: 560 }}>
+        <SetupAccessStep busy={busy} path={path ?? 'wizard'} recorded={view?.access ?? null} onDecision={decideAccess} />
+      </Box>
     </Box>
     <Box sx={section}>
       <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1, flexWrap: 'wrap' }}>
