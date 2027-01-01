@@ -171,9 +171,6 @@ export function ToolSettingsScreen({ actions = null, error: externalError = "" }
 				<Typography variant="h6" sx={{ flex: 1 }}>Tools</Typography>
 				<Button size="small" data-testid="tools-refresh" startIcon={<RefreshOutlined />} onClick={() => void read()} disabled={busy}>Refresh</Button>
 			</Stack>
-			<Typography variant="body2" sx={{ color: "text.secondary", mb: 1.5 }}>
-				Every tool family the household's agents use — the switch decides existence, the dependency line names its machinery.
-			</Typography>
 			{(error || externalError) && <Alert severity="warning" sx={{ mb: 1.5 }} data-testid="tools-error">{error || externalError}</Alert>}
 			{statusLine && <Alert severity={provision?.running === true ? "info" : provision?.state === "ok" ? "success" : "error"} sx={{ mb: 1.5 }} data-testid="tools-provision-status">{statusLine}</Alert>}
 			{loading && <Typography color="text.secondary">Reading the tool families…</Typography>}
