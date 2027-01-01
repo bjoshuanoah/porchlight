@@ -44,9 +44,10 @@ test("the facts store reads stable and full-fidelity: the engine tool's rows rid
 	// (`at`) is never rewritten. The edit stamp rides the machine clock's
 	// future (never a hard-coded instant — 2027-01-01T10:00:00.000Z passed
 	// the clock today and time-bombed the pin).
-	const edited = await entity.setImportantInfo("sister's birthday", "Dec 24, evening", { addedBy: "member", at: new Date(Date.now() + 60_000).toISOString() });
+	const memberEditStamp = new Date(Date.now() + 60_000).toISOString();
+	const edited = await entity.setImportantInfo("sister's birthday", "Dec 24, evening", { addedBy: "member", at: memberEditStamp });
 	assert.ok(!Number.isNaN(Date.parse(edited.at)) && Date.parse(edited.at) < Date.parse(edited.updatedAt), "the creation stamp survives the member's edit");
-	assert.equal(edited.updatedAt, new Date(Date.now() + 60_000).toISOString());
+	assert.equal(edited.updatedAt, memberEditStamp);
 	assert.equal(edited.addedBy, "member");
 	const got = await entity.engine.executeMemoryTool("important_info", { mode: "get", key: "sister's birthday" }, { session: SESSION_DEFAULT });
 	assert.equal(got.fact.value, "Dec 24, evening", "the tool's own read sees the member's words — never a parallel copy");
