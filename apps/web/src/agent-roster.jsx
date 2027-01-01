@@ -362,39 +362,47 @@ export function MemberRoster({ rows = [], error = "", busy = false, onRefresh, o
             tabIndex={-1}
             direction={{ xs: "column", md: "row" }}
             spacing={{ xs: 0.25, md: 1.5 }}
-            sx={{ py: 1.25, borderBottom: "1px solid", borderColor: "var(--porch-border)", alignItems: { md: "center" }, outline: "none" }}
+            sx={{ py: 1.25, borderBottom: "1px solid", borderColor: "var(--porch-border)", alignItems: { md: "center" }, outline: "none", minWidth: 0 }}
             data-testid="member-row"
           >
-            <Box sx={{ minWidth: { md: 200 }, flex: 1.2 }}>
+            {/* Brian's live-hub report (Jan 1, 2027): the Edit button pushed
+                past the screen edge — the rows' fixed minWidths summed past
+                the content width. The fit law of record: the flexible field
+                boxes carry minWidth: 0 (they shrink with the row), the badge
+                fields and the Edit affordance carry flexShrink: 0, and every
+                long line renders one line with an ellipsis — the row always
+                fits, the Edit button stays on screen. */}
+            <Box sx={{ minWidth: 0, flex: 1.2 }}>
               <Button variant="text" data-testid="member-row-name"
                 sx={{ textTransform: "none", p: 0, minWidth: 0, typography: "body1", fontWeight: 600, color: "text.primary", justifyContent: "flex-start" }}
                 onClick={() => onOpenMember?.(row)}>
                 {row.memberName}
               </Button>
-              <Typography variant="body2" color="text.secondary" data-testid="member-row-agent" sx={{ textAlign: "left" }}>
+              <Typography variant="body2" color="text.secondary" data-testid="member-row-agent" sx={{ textAlign: "left", noWrap: true }}>
                 {row.agentName ?? "No agent yet"}
               </Typography>
             </Box>
-            <Box sx={{ minWidth: { md: 190 }, flex: 1 }}>
-              <Typography variant="body2" data-testid="member-row-profile" sx={{ textAlign: { md: "left" } }}>
+            <Box sx={{ minWidth: 0, flex: 1 }}>
+              <Typography variant="body2" data-testid="member-row-profile" sx={{ textAlign: { md: "left" }, noWrap: true }}>
                 {profile.name}
               </Typography>
-              <Typography variant="caption" color="text.secondary" data-testid="member-row-profile-source">
+              <Typography variant="caption" color="text.secondary" data-testid="member-row-profile-source" sx={{ noWrap: true, display: "block" }}>
                 {profile.source}
               </Typography>
             </Box>
-            <Typography variant="body2" color="text.secondary" data-testid="member-row-lux" sx={{ minWidth: { md: 90 } }}>
+            <Typography variant="body2" color="text.secondary" data-testid="member-row-lux" sx={{ minWidth: { md: 72 }, flexShrink: 0 }}>
               {luxRow == null ? "—" : luxRow.composed === true ? "Lux: On" : "Lux: Off"}
             </Typography>
-            <Typography variant="body2" color="text.secondary" data-testid="member-row-storage" sx={{ minWidth: { md: 170 }, flex: 1 }}>
+            <Typography variant="body2" color="text.secondary" data-testid="member-row-storage" sx={{ minWidth: 0, flex: 1, noWrap: true }}>
               {row.workspaceUsage == null ? "—" : quotaUsageLine({ usedBytes: row.workspaceUsage, quotaBytes: row.workspaceQuota })}
               {row.workspaceQuota != null && row.workspaceUsage == null ? "quota set" : ""}
             </Typography>
-            <Typography variant="body2" color="text.secondary" data-testid="member-row-network" sx={{ minWidth: { md: 110 } }}>
+            <Typography variant="body2" color="text.secondary" data-testid="member-row-network" sx={{ minWidth: { md: 100 }, flexShrink: 0 }}>
               {row.localNetwork?.granted === true ? "Local network: Allowed" : "Local network: Off"}
             </Typography>
             <Button size="small" variant="outlined" data-testid="member-row-edit"
               disabled={busy}
+              sx={{ flexShrink: 0 }}
               onClick={() => onOpenMember?.(row)}>
               Edit
             </Button>

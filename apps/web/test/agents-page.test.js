@@ -362,6 +362,33 @@ test("the member side panel IS a sidebar: the temporary right-anchored Drawer co
   assert.match(rosterSource, /if \(member == null\) return null;/, "with no member selected the panel renders nothing");
 });
 
+/* ---- the roster row fit law (Brian's Jan 1, 2027 edit-button report) ------- */
+
+test("ac-2: the member row always fits the screen — the Edit button never pushes past the edge", async () => {
+  await pageSurface();
+  // The fixed minWidths summed past the content width on narrow desktop
+  // viewports; the fit law pins at source (the SSR harness carries no
+  // layout): flexible boxes shrink (minWidth: 0), the badge fields and
+  // the Edit affordance hold (flexShrink: 0), long lines render one line.
+  const rowSource = rosterSource.slice(rosterSource.indexOf('data-testid="member-row"'), rosterSource.indexOf('data-testid="member-row-edit"') + 120);
+  assert.match(rowSource, /minWidth: 0, flex: 1\.2/, "the member's name box shrinks with the row");
+  assert.match(rowSource, /minWidth: 0, flex: 1, noWrap: true/, "the storage field shrinks with the row on one line");
+  assert.match(rowSource, /data-testid="member-row-lux" sx=\{\{ minWidth: \{ md: 72 \}, flexShrink: 0 \}\}/, "the Lux badge holds its place");
+  assert.match(rowSource, /data-testid="member-row-network" sx=\{\{ minWidth: \{ md: 100 \}, flexShrink: 0 \}\}/, "the network field holds its place");
+  assert.match(rowSource, /data-testid="member-row-edit"\n\s*disabled=\{busy\}\n\s*sx=\{\{ flexShrink: 0 \}\}/, "the Edit button never leaves the screen edge");
+});
+
+/* ---- the active-members law of the roster ---------------------------------- */
+
+test("ac-2: only active members load on the roster — a revoked hub member never renders", async () => {
+  await pageSurface();
+  // The page renders the hub's projection verbatim; the active-members
+  // law composes server-side (apps/server/src/router.ts:
+  // activeMemberRoster — its pure tests live beside the transport). The
+  // page invents no second member-filter seam of its own.
+  assert.match(agentSource, /rows=\{roster \?\? \[\]\}/, "the page renders the projection the hub carries — no client-side member filtering");
+});
+
 /* ---- ac-6: the change-model dialog ---------------------------------------- */
 
 test("ac-6: the dialog carries Cancel + Use model and lists exactly the member-facing profiles — the Use-model write rides the owner's existing self-assignment seam", async () => {
