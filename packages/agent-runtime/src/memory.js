@@ -114,7 +114,7 @@ export class MemoryStream {
 	 * turns share this stream, and the append is its atomic unit.
 	 * @returns {Promise<MemoryEntry>}
 	 */
-	async append({ role, text, topic = "general", at, tool, args, events, session, origin, automationAttribution, count = true }) {
+	async append({ role, text, topic = "general", at, tool, args, events, session, origin, automationAttribution, wakeAttribution, count = true }) {
 		if (!ALLOWED_ROLES.has(role)) {
 			throw new TypeError(`MemoryStream.append: role ${JSON.stringify(role)} not in ${[...ALLOWED_ROLES].join(", ")}`);
 		}
@@ -127,11 +127,17 @@ export class MemoryStream {
 			&& typeof automationAttribution.ref === "string" && automationAttribution.ref.trim().length > 0)) {
 			throw new TypeError("MemoryStream.append: automationAttribution carries its source and ref when present");
 		}
-		return this.#chained(() => this.#appendLocked({ role, text, topic, at, tool, args, events, session, origin, automationAttribution, count }));
+		if (wakeAttribution !== undefined && !(wakeAttribution
+			&& typeof wakeAttribution === "object"
+			&& typeof wakeAttribution.source === "string" && wakeAttribution.source.trim().length > 0
+			&& typeof wakeAttribution.ref === "string" && wakeAttribution.ref.trim().length > 0)) {
+			throw new TypeError("MemoryStream.append: wakeAttribution carries its source and ref when present");
+		}
+		return this.#chained(() => this.#appendLocked({ role, text, topic, at, tool, args, events, session, origin, automationAttribution, wakeAttribution, count }));
 	}
 
 	/** The append body under the chain's exclusive link. */
-	async #appendLocked({ role, text, topic = "general", at, tool, args, events, session, origin, automationAttribution, count = true }) {
+	async #appendLocked({ role, text, topic = "general", at, tool, args, events, session, origin, automationAttribution, wakeAttribution, count = true }) {
 		const sid = normalizeSession(session);
 		const seq = await this.#nextSeq();
 		const entry = {
@@ -161,6 +167,14 @@ export class MemoryStream {
 			// member's own voice. Present only when the writer carries it.
 			...(automationAttribution
 				? { automationAttribution: { source: String(automationAttribution.source), ref: String(automationAttribution.ref) } }
+				: {}),
+			// PORCH-340: the qualifying wake post's attribution of record — the
+			// heartbeat pass the delivery machinery composed this post from
+			// (source "agent-heartbeat", ref the wake id). Machinery provenance
+			// only; the entry's text is family copy spoken on the agent's own
+			// watch.
+			...(wakeAttribution
+				? { wakeAttribution: { source: String(wakeAttribution.source), ref: String(wakeAttribution.ref) } }
 				: {}),
 		};
 		await this.#store.set(`entry:${entry.id}`, entry);

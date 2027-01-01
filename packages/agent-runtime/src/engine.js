@@ -392,13 +392,19 @@ export class MemoryEngine {
 	 * kept for lookup), and the bounded active window in full. The prefix
 	 * never carries raw full history — the store keeps every word and the
 	 * retrieval tools pull it on demand.
+	 *
+	 * PORCH-340: `journal` carries the caller's in-turn rows (the heartbeat
+	 * wake pass's journaled narration and tool records — the pass is not a
+	 * conversation, its rows never store, but multi-round continuity rides
+	 * them). They compose after the stored window in the stream's own wire
+	 * shape and never touch any store.
 	 * @returns {Promise<{ system: string, window: object[], dropped: number }>}
 	 */
-	async assemble({ session, notes = [] }) {
+	async assemble({ session, notes = [], journal = [] }) {
 		const sid = session ?? "default";
 		const sessionRows = await this.#memory.bySession(sid);
-		const window = sessionRows.slice(-this.#config.windowSize);
-		const dropped = Math.max(0, sessionRows.length - window.length);
+		const stored = sessionRows.slice(-this.#config.windowSize);
+		const dropped = Math.max(0, sessionRows.length - stored.length);
 		const active = await this.activeTopicName(sid);
 
 		const soul = await this.#soul();
@@ -429,6 +435,18 @@ export class MemoryEngine {
 		if (notesRide.length > 0) blocks.push(notesRide.join("\n"));
 
 		const system = [soul, ...blocks].join("\n\n");
+		// PORCH-340: the in-turn journal rows (a heartbeat wake pass's
+		// journaled narration and tool records) compose after the stored
+		// window in the same wire shape — multi-round continuity without a
+		// conversation-row write; an invalid journal row never composes.
+		const journalRows = (Array.isArray(journal) ? journal : [])
+			.filter((row) => row && typeof row.content === "string" && (row.role === "assistant" || row.role === "agent" || row.role === "tool"))
+			.map((row) => ({
+				role: row.role === "agent" ? "assistant" : row.role,
+				content: row.content,
+				...(row.tool ? { tool: row.tool } : {}),
+				...(row.args !== undefined ? { args: row.args } : {}),
+			}));
 		return {
 			system,
 			// PORCH-181: a tool entry's name and argument payload ride the
@@ -436,12 +454,15 @@ export class MemoryEngine {
 			// re-enter tool results in the provider's exact call/result
 			// shape (assistant tool_calls + tool messages) — never a
 			// malformed bare string the provider refuses.
-			window: window.map((e) => ({
-				role: e.role === "agent" ? "assistant" : e.role,
-				content: e.text,
-				...(e.tool ? { tool: e.tool } : {}),
-				...(e.args !== undefined ? { args: e.args } : {}),
-			})),
+			window: [
+				...stored.map((e) => ({
+					role: e.role === "agent" ? "assistant" : e.role,
+					content: e.text,
+					...(e.tool ? { tool: e.tool } : {}),
+					...(e.args !== undefined ? { args: e.args } : {}),
+				})),
+				...journalRows,
+			],
 			dropped,
 		};
 	}
