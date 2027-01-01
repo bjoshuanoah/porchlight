@@ -252,7 +252,9 @@ test("ac-1: a member who is not the home's owner is refused the scan — the add
     ...owner.write({
       grantClass: "visit", granteeDid: other.did,
       scopes: [{ resourceType: "area", resourceRef: area._id, verbs: ["view"] }],
-      expiresAt: "2027-01-01T00:00:00Z",
+      // The checkout rides the live clock (a year-rollover-proof fixture:
+      // GrantService refuses any visit grant whose stay already ended).
+      expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
     }),
   });
   await assert.rejects(
