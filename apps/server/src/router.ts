@@ -1285,7 +1285,22 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       // single timezone source; identity consumed, never imported).
       memberTimezones: identityModule ? (dids: string[]) => identityModule.accountService.timezonesFor(dids) : undefined,
       // PORCH-187: owner roster identity projection through the identity service.
-      memberRoster: identityModule ? () => identityModule!.accountService.memberRoster() : undefined,
+      // PORCH-333 (Brian's Jan 1, 2027 live-hub report): the agent roster
+      // renders ACTIVE members only — a member whose household access this
+      // hub revoked (the social membership vertical's state) never loads
+      // on the page. The state rides the ONE membership read through the
+      // server's OWN composition of the wired modules (identity consumed,
+      // never imported; no second read path): a DID carrying a revoked
+      // membership and no active one drops; absence of the fabric keeps
+      // the identity rows standing (fail-open, nothing invented).
+      memberRoster: identityModule
+        ? async () => activeMemberRoster(
+            await identityModule!.accountService.memberRoster(),
+            socialModule?.membershipService
+              ? (await socialModule.membershipService.listMembers({})) as Array<{ did?: string | null; state?: string | null }>
+              : [],
+          )
+        : undefined,
       // PORCH-149: the MCP-for-the-home tool registry rides the home
       // module's OWN service verticals through its session-free actor seams
       // (toolSurface) — the same callables the UI routes resolve into, no
@@ -2119,6 +2134,29 @@ function escapeHtmlAttribute(value: string): string {
   return value.replace(/[&<>"']/g, (char) =>
     char === "&" ? "&amp;" : char === "<" ? "&lt;" : char === ">" ? "&gt;" : char === '"' ? "&quot;" : "&#39;",
   );
+}
+
+/**
+ * PORCH-333 (Brian's Jan 1, 2027 live-hub report): the agent roster's
+ * active-members law. Filters the identity projection's human rows through
+ * the social membership vertical's state: a DID carrying a revoked
+ * membership with no active one drops (the owner removed that access);
+ * members with an active membership ride; a DID with no membership row at
+ * all keeps standing when the fabric itself is unreachable (fail-open —
+ * the filter never invents a revocation the hub does not hold).
+ */
+export function activeMemberRoster<T extends { memberId?: string | null }>(
+  rows: T[],
+  memberships: Array<{ did?: string | null; state?: string | null }> = [],
+): T[] {
+  if (!Array.isArray(memberships) || memberships.length === 0) return rows;
+  const active = new Set(
+    memberships.filter((row) => row?.state === "active").map((row) => row.did),
+  );
+  const revokedOnly = new Set(
+    memberships.filter((row) => row?.state === "revoked" && !active.has(row.did)).map((row) => row.did),
+  );
+  return rows.filter((row) => !revokedOnly.has(row?.memberId ?? null));
 }
 
 /** The three required og: metas (PORCH-079 ac-4), injected at the top of <head>. */

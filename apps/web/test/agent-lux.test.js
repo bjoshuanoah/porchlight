@@ -37,7 +37,7 @@ async function luxSurface() {
   if (Built) return Built;
   await build({
     stdin: {
-      contents: 'export { HouseholdStrip, MemberRoster, MemberSidePanel } from "./src/agent-roster.jsx";\nexport { MemberAgentSettings } from "./src/agent.jsx";',
+      contents: 'export { HouseholdStrip, MemberRoster, MemberSidePanelBody } from "./src/agent-roster.jsx";\nexport { MemberAgentSettings } from "./src/agent.jsx";',
       resolveDir: webRoot, loader: "jsx", sourcefile: "entry306.jsx",
     },
     bundle: true, format: "esm", jsx: "automatic", platform: "neutral",
@@ -154,14 +154,14 @@ const PANEL_ROW = {
 };
 
 test("PORCH-306 ac-2 / PORCH-333: the roster badge reflects what the member can actually use, and the side panel carries the composed and self facts beside the owner's toggle", async () => {
-  const { MemberRoster, MemberSidePanel } = await luxSurface();
+  const { MemberRoster, MemberSidePanelBody } = await luxSurface();
   const on = unescaped(renderToString(React.createElement(MemberRoster, {
     rows: [{ ...PANEL_ROW, lux: { ...PANEL_ROW.lux, composed: true } }, { memberId: "m2", memberName: "Grace", agentName: null, migrationState: { state: "not-migrated" }, lux: { enabled: false, composed: false, self: true, updatedAt: null, updatedByName: "Sam" } }],
     error: "", busy: false, onOpenMember: () => {},
   })));
   assert.equal([...on.matchAll(/data-testid="member-row-lux"/g)].length, 2, "the Lux badge renders on every member row");
   assert.ok(on.includes("Lux: On") && on.includes("Lux: Off"), "the badge reflects the composed state the member can actually use — on and off");
-  const panel = unescaped(renderToString(React.createElement(MemberSidePanel, {
+  const panel = unescaped(renderToString(React.createElement(MemberSidePanelBody, {
     member: PANEL_ROW,
     profiles: [],
     ownAssignment: null,
