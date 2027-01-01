@@ -434,6 +434,11 @@ export class TorchService {
 					: d.decision === "alternative"
 						? "Declare the household's remote access as the owner's own alternative (a VPN-class tool you run) — applied by Torch only on this approval."
 						: "Declare the household as remote-access-free (LAN only) — applied by Torch only on this approval.",
+			// PORCH-331: the Lux enablement family — the owner global toggle
+			// and the owner per-member toggle (member agents only; admin
+			// surfaces and Torch unaffected).
+			set_lux_global: (d) => `${d.enabled ? "Enable" : "Disable"} Lux for everyone on the hub — the owner's global toggle for the household's member agents`,
+			set_lux_member: (d) => `${d.enabled ? "Enable" : "Disable"} Lux for ${d.memberName ?? "the member"} — the owner's per-member toggle`,
 		};
 		const line = shapes[action];
 		if (!line) return `${action}`;

@@ -1069,6 +1069,8 @@ declare module "@porchlight/agent" {
           llmEndpoints?: () => Promise<object>;
           /** PORCH-304: the connect-and-test gate of record (live endpoint verdict; no assistant turn composes while it fails). */
           providerGate?: () => Promise<{ ok: boolean; reason: string | null }>;
+          /** PORCH-331: the Lux enablement read of record — the merged governance roster projection's global state and per-member composed verdicts (names never DIDs). */
+          luxState?: () => Promise<object>;
           /** The administrative actions of record — each rides an existing vertical's owner-side write path, on an approved, consumed-once approval. */
           apply?: (input: { action: string; detail: Record<string, unknown>; actorDid: string | null }) => Promise<unknown>;
         };
@@ -1177,6 +1179,16 @@ declare module "@porchlight/agent" {
     luxService: {
       enabledFor(memberId: string): Promise<boolean>;
       requireEnabled(memberId: string, input?: { action?: string | null }): Promise<void>;
+      /** PORCH-331: the owner-side flip seams of record (Torch's approved apply rides them; attribution rides the flip row's actor detail). */
+      setGlobal(input: { actorDid: string; isAdmin?: boolean; enabled: boolean; attribution?: string | null }): Promise<{ enabled: boolean; updatedAt: string | null; updatedByName: string | null }>;
+      setForMember(input: { actorDid: string; isAdmin?: boolean; memberId: string; enabled: boolean; attribution?: string | null }): Promise<{ memberId: string; enabled: boolean; updatedAt: string | null }>;
+    };
+    /** PORCH-274: the merged governance roster projection — the one per-member list of record the Torch lux read rides (the lux projection rides the same rows). */
+    rosterService?: {
+      list(input: { actorDid: string; isAdmin: boolean }): Promise<{
+        rows: Array<{ memberId: string; memberName: string; lux: { enabled: boolean; self: boolean; composed: boolean; updatedAt: string | null; updatedByName: string | null } }>;
+        global: { enabled: boolean; updatedAt: string | null; updatedByName: string | null };
+      }>;
     };
     /** PORCH-162: the inference-service discovery service (the endpoint store of record; the Torch model read rides its live list). */
     discoveryService?: {
@@ -1204,6 +1216,8 @@ declare module "@porchlight/agent" {
   };
   /** PORCH-168: the honest-capability law of record (the standing turn context). */
   export const CAPABILITY_LAW: string;
+  /** PORCH-331: the Torch hub-admin attribution the Lux flip rows carry in their actor detail. */
+  export const TORCH_ATTRIBUTION: string;
   /** PORCH-165: the conversation service class itself (the hub composes it; tests may drive it directly). */
   export class ConversationService {
     readonly backend: KeyValueBackend | null;

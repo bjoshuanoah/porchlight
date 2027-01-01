@@ -27,6 +27,7 @@ async function setup({ verticals = true, inference = true, applyVerticals = null
               bootstrapStatus: async () => ({ resumable: false, steps: { account: { status: "complete" }, network: { status: "pending" } }, diagnostics: [] }),
               tunnelStatus: async () => ({ tunnelUrl: "https://hub.example.trycloudflare.com" }),
               llmEndpoints: async () => ({ endpoints: [{ name: "Ollama", providerClass: "local-server", probe: { status: "alive", reason: null } }] }),
+              luxState: async () => ({ global: { enabled: true, updatedAt: null, updatedByName: null }, members: [] }),
               apply: applyVerticals ?? (async ({ action, detail }) => ({ action, detail, applied: true })),
             },
           }
@@ -280,7 +281,7 @@ test("chat access: the owner opens, the owner-granted delegate opens, every othe
 test("every hub tool rides the injected module vertical seam and audits with the Torch acting identity; unwired families never declare", async () => {
   const { mod } = await setup();
   const declared = (await mod.torch.registry.list({ memberId: TORCH_MEMBER_ID })).map((t) => t.name).sort();
-  assert.deepEqual(declared, ["apply_admin_action", "hub_status", "model_connections", "propose_admin_action", "setup_progress", "tunnel_status"].sort());
+  assert.deepEqual(declared, ["apply_admin_action", "hub_status", "lux_state", "model_connections", "propose_admin_action", "set_lux_global", "set_lux_member", "setup_progress", "tunnel_status"].sort());
 
   const hub = await mod.torch.registry.execute("hub_status", {}, torchAuthority);
   assert.equal(hub.status.status, "ok", "the hub status read rode the health service's own shape");

@@ -20,6 +20,9 @@ import { assembleIdentityModule, treatAvatar } from "@porchlight/identity";
 import { assembleSocialModule } from "@porchlight/social";
 import { assembleAgentModule } from "@porchlight/agent";
 import type { AgentModuleServices } from "@porchlight/agent";
+// PORCH-331: the Lux flip rows' actor detail carries Torch's hub-admin
+// attribution beside the approving owner's (resolved names, never DIDs).
+import { TORCH_ATTRIBUTION } from "@porchlight/agent";
 import { assembleJobsModule, CONVERSATION_DESTINATION_PREFIX, destinationFamily } from "@porchlight/jobs";
 import type { JobsModuleSurface } from "@porchlight/jobs";
 import { assembleHomeModule, createHttpEngineAdapter, createMqttEngineConsumer, createEngineBrowse, ENGINE_DETECTIONS_PREFIX, DeviceDiscoveries, createMdnsDiscoverer, createSsdpDiscoverer, createCameraScanPipeline, MatterAdapter, createMatterController } from "@porchlight/home";
@@ -1442,6 +1445,32 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
             if (!agentModuleRef?.discoveryService) return { endpoints: [] };
             return agentModuleRef.discoveryService.listEndpointsLive({ actorDid: await torchOwnerDid(), isAdmin: true });
           },
+          // PORCH-331: the Lux enablement read — the ONE merged governance
+          // roster projection's global state and per-member composed
+          // verdicts, member names resolved (never DIDs). The toggle rows
+          // carry the member key so an approved per-member flip can target
+          // exactly its member.
+          luxState: async () => {
+            const agent = agentModuleRef;
+            if (!agent?.luxService || !agent.rosterService) {
+              return { global: { enabled: true, updatedAt: null, updatedByName: null }, members: [] };
+            }
+            const owner = await torchOwnerDid();
+            if (!owner) return { global: { enabled: true, updatedAt: null, updatedByName: null }, members: [] };
+            const projection = await agent.rosterService.list({ actorDid: owner, isAdmin: true });
+            return {
+              global: projection.global,
+              members: projection.rows.map((row: { memberId: string; memberName: string; lux: { enabled?: boolean; self?: boolean; composed?: boolean; updatedAt?: string | null; updatedByName?: string | null } }) => ({
+                memberId: row.memberId,
+                memberName: row.memberName,
+                enabled: row.lux?.enabled ?? true,
+                self: row.lux?.self ?? true,
+                composed: row.lux?.composed ?? true,
+                updatedAt: row.lux?.updatedAt ?? null,
+                updatedByName: row.lux?.updatedByName ?? null,
+              })),
+            };
+          },
           // PORCH-304: the assisted path's connect-and-test gate of record —
           // the assistant composes no turn while no tested model endpoint
           // stands behind the hub (the same store of record, read live).
@@ -1483,6 +1512,20 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
             }
             if (action === "torch_chat_grant_flip") {
               return agent.torch?.service?.setChatGrant({ actorDid: actor, memberId: String(detail.memberId ?? ""), granted: detail.granted === true });
+            }
+            // PORCH-331: the Lux enablement family's flips — the owner
+            // global toggle and the owner per-member toggle ride the
+            // LuxService owner-side write paths verbatim (the same writes
+            // the AI-settings and governance-roster surfaces drive), with
+            // Torch's attribution riding in the flip row's actor detail
+            // beside the approving owner's. Composition law: the toggles
+            // govern member agents only — Torch and admin surfaces are
+            // unaffected either way.
+            if (action === "set_lux_global") {
+              return agent.luxService.setGlobal({ actorDid: actor, enabled: detail.enabled === true, attribution: TORCH_ATTRIBUTION });
+            }
+            if (action === "set_lux_member") {
+              return agent.luxService.setForMember({ actorDid: actor, memberId: String(detail.memberId ?? ""), enabled: detail.enabled === true, attribution: TORCH_ATTRIBUTION });
             }
             // PORCH-304: the assisted path's remote-access decision rides the
             // SAME shared-record write seam the wizard front door drives —

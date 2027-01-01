@@ -220,9 +220,14 @@ export class LuxService {
 	 * admin-gated, the equal flip a no-op, one audited `lux-global-flip`
 	 * row, live from the next composed read. Toggles carry ZERO deletion
 	 * code — the booleans and the audit row are the whole write.
+	 * @param {string | null} [attribution]
+	 *   An attributed agent riding the owner's decision (Torch's hub-admin
+	 *   attribution rides in the flip row's actor detail beside the owner's,
+	 *   resolved names never DIDs). Never a write authority — the acting
+	 *   principal stays the owner the row composes.
 	 * @returns {Promise<{ enabled: boolean, updatedAt: string | null, updatedByName: string | null }>}
 	 */
-	async setGlobal({ actorDid, isAdmin = null, enabled } = {}) {
+	async setGlobal({ actorDid, isAdmin = null, enabled, attribution = null } = {}) {
 		if (isAdmin !== true && !((await this.isAdmin?.(actorDid)) === true)) {
 			throw error("E_NOT_PERMITTED", "Only the household owner turns Lux on or off for the whole household.");
 		}
@@ -240,7 +245,7 @@ export class LuxService {
 		await this.audit.record({
 			type: "lux-global-flip",
 			actorIdentityRef: actorDid,
-			detail: { from, to: enabled },
+			detail: { from, to: enabled, ...(typeof attribution === "string" && attribution ? { agent: attribution } : {}) },
 			outcome: "recorded",
 		});
 		this.#emitChanged();
@@ -251,10 +256,13 @@ export class LuxService {
 	 * The owner flips Lux for ONE member (the merged governance roster's
 	 * write seam): admin-gated, the equal flip a no-op, one audited
 	 * `lux-member-flip` row. Exactly that member's surfaces open or close
-	 * live — siblings continue.
+	 * live — siblings continue. `attribution` carries the attributed agent
+	 * riding the owner's decision in the flip row's actor detail (Torch's
+	 * hub-admin attribution, resolved names never DIDs), never a write
+	 * authority — the acting principal stays the owner the row composes.
 	 * @returns {Promise<{ memberId: string, enabled: boolean, updatedAt: string | null, updatedByName: string | null }>}
 	 */
-	async setForMember({ actorDid, isAdmin = null, memberId, enabled } = {}) {
+	async setForMember({ actorDid, isAdmin = null, memberId, enabled, attribution = null } = {}) {
 		if (isAdmin !== true && !((await this.isAdmin?.(actorDid)) === true)) {
 			throw error("E_NOT_PERMITTED", "Only the household owner turns Lux on or off for one member.");
 		}
@@ -276,7 +284,7 @@ export class LuxService {
 		await this.audit.record({
 			type: "lux-member-flip",
 			actorIdentityRef: actorDid,
-			detail: { memberId, from, to: enabled },
+			detail: { memberId, from, to: enabled, ...(typeof attribution === "string" && attribution ? { agent: attribution } : {}) },
 			outcome: "recorded",
 		});
 		this.#emitChanged();
