@@ -11,7 +11,7 @@ import {
 import { cssVars } from './theme.js';
 import {
   ACCESS_DECISIONS, SETUP_PATHS, checkerLabel, currentSetupStep, providerRefused,
-  rowIsFailure, wantsAssistantPanel,
+  rowIsFailure, rowMarkFamilyOf, rowTunnelHeld, wantsAssistantPanel,
 } from './setup-model.js';
 import { openSetupStream } from './setup-stream.js';
 // PORCH-312: the torch chat pane is ONE surface at two lifecycle states —
@@ -22,6 +22,37 @@ import { TorchChatPane } from './torch-console.jsx';
 // control the standing interface's profile-assignment row renders — two
 // renderings of one write (one profile store, one assignment family).
 import { HubAdminAssignRow } from './agent.jsx';
+
+// PORCH-322: the per-state mark map of record — the pure model resolves
+// every row state to its own mark family (ROW_MARK_FAMILIES); this map is
+// the family's readable mark. Each row carries a distinct mark: the
+// done-class check renders ONLY on the "done" family, and every waiting,
+// member-owned, and earned-neutral family renders its own glyph.
+import CheckCircleRounded from "@mui/icons-material/CheckCircleRounded";
+import RadioButtonCheckedRounded from "@mui/icons-material/RadioButtonCheckedRounded";
+import LinkRounded from "@mui/icons-material/LinkRounded";
+import CloudRounded from "@mui/icons-material/CloudRounded";
+import GroupsRounded from "@mui/icons-material/GroupsRounded";
+import LanRounded from "@mui/icons-material/LanRounded";
+import AltRouteRounded from "@mui/icons-material/AltRouteRounded";
+import RemoveRounded from "@mui/icons-material/RemoveRounded";
+import MoreHorizRounded from "@mui/icons-material/MoreHorizRounded";
+import ErrorRounded from "@mui/icons-material/ErrorRounded";
+import HelpOutlineRounded from "@mui/icons-material/HelpOutlineRounded";
+
+const ROW_MARKS = {
+  "done": { icon: CheckCircleRounded, color: "success.main" },
+  "ready": { icon: RadioButtonCheckedRounded, color: "info.main" },
+  "connected": { icon: LinkRounded, color: "primary.main" },
+  "tunnel": { icon: CloudRounded, color: "success.main" },
+  "member-choice": { icon: GroupsRounded, color: "text.secondary" },
+  "lan-serving": { icon: LanRounded, color: "primary.main" },
+  "declared": { icon: AltRouteRounded, color: "primary.main" },
+  "earned-neutral": { icon: RemoveRounded, color: "text.disabled" },
+  "underway": { icon: MoreHorizRounded, color: "text.disabled" },
+  "not-working": { icon: ErrorRounded, color: "error.main" },
+  "unread": { icon: HelpOutlineRounded, color: "text.disabled" },
+};
 
 const section = { mb: 3 };
 const ASSISTANT_NAME = 'Torch';
@@ -37,11 +68,17 @@ export function SetupProgressList({ view, dense = false }) {
   return <Stack spacing={dense ? 0.5 : 1} aria-live="polite">
     {rows.map((row) => {
       const failed = rowIsFailure(row);
-      return <Box key={row.key} sx={{ display: 'flex', alignItems: 'flex-start', gap: 1.5, py: dense ? 0.25 : 0.75 }}>
-        <Box sx={{
-          width: 10, height: 10, borderRadius: '50%', mt: 1, flexShrink: 0,
-          bgcolor: failed ? 'error.main' : row.state === 'complete' || row.state === 'ready' || row.state === 'connected' ? 'primary.main' : cssVars.subtle,
-        }} />
+      const family = rowMarkFamilyOf(row);
+      const mark = ROW_MARKS[family];
+      const MarkIcon = mark.icon;
+      // ac-4: the tunnel row's mark reflects its own state — the held
+      // re-bind renders the held tone, never the done-class presentation.
+      const tone = family === "tunnel" && rowTunnelHeld(row) ? "warning.main" : mark.color;
+      return <Box key={row.key} data-setup-row={row.key} sx={{ display: 'flex', alignItems: 'flex-start', gap: 1.5, py: dense ? 0.25 : 0.75 }}>
+        <MarkIcon
+          data-setup-mark={`${family}:${tone}`}
+          sx={{ fontSize: 18, mt: '2px', flexShrink: 0, color: tone }}
+        />
         <Box sx={{ minWidth: 0, flex: 1 }}>
           <Stack direction="row" spacing={1} alignItems="center" sx={{ flexWrap: 'wrap' }}>
             <Typography variant="body2" fontWeight={600}>{row.label}</Typography>

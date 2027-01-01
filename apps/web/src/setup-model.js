@@ -82,6 +82,47 @@ export function rowIsFailure(row) {
   return FAILED_ROW_STATES.includes(row?.state);
 }
 
+/**
+ * PORCH-322: the row-mark families of record. Every distinct row state the
+ * read seam can carry resolves to its own mark family — the renderer maps
+ * each family to its readable mark, and a state outside the map resolves to
+ * "unread" so no known-good mark ever renders for an unknown state. The
+ * done-class check mark renders HERE ONLY, for the literal "complete" —
+ * never for a merely-ready or awaiting-owner state.
+ */
+export const ROW_MARK_FAMILIES = {
+  complete: "done",
+  ready: "ready",
+  connected: "connected",
+  "tunnel-enabled": "tunnel",
+  "member-choice": "member-choice",
+  "lan-enabled": "lan-serving",
+  "declared-alternative": "declared",
+  "not-configured": "earned-neutral",
+  "in-progress": "underway",
+  "not-connected": "underway",
+  "not-created": "underway",
+  "awaiting-tunnel": "underway",
+  unverified: "underway",
+};
+
+/** The mark family for one rendered row: failure first (the earned-state
+ *  failure law), then the state's own family, then the honest unread state. */
+export function rowMarkFamilyOf(row) {
+  if (rowIsFailure(row)) return "not-working";
+  return ROW_MARK_FAMILIES[row?.state] ?? "unread";
+}
+
+/**
+ * The tunnel-mark refinement (ac-4): a tunnel-enabled row whose Persistent
+ * re-bind substate is "held" renders the held tone — the mark reflects the
+ * tunnel's own state and never renders as fully complete.
+ */
+export function rowTunnelHeld(row) {
+  const rebind = (row?.substates ?? []).find((sub) => sub?.key === "re-bind");
+  return rebind?.state === "held";
+}
+
 /** The checker of record beside every verdict — the row names what produced it. */
 export function checkerLabel(checker, assistantName = "the assistant") {
   if (checker === "assisted") return assistantName;

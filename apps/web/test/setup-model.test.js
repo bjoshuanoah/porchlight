@@ -14,6 +14,8 @@ import {
   currentSetupStep,
   providerRefused,
   rowIsFailure,
+  rowMarkFamilyOf,
+  rowTunnelHeld,
   stepCompleted,
 } from "../src/setup-model.js";
 
@@ -110,4 +112,73 @@ test("the remote-access families are the three declared states", () => {
   assert.equal(accessStateOf({}), "not-configured");
   assert.equal(accessStateOf({ access: { decision: "tunnel" } }), "tunnel");
   assert.equal(accessStateOf({ access: { decision: "not-configured" } }), "not-configured");
+});
+
+// ---------------------------------------------------------------------------
+// PORCH-322: the row-mark families of record — every distinct row state
+// carries its own mark family; the done-class family renders ONLY for
+// "complete", and an unknown state never resolves to a known-good mark.
+// ---------------------------------------------------------------------------
+
+test("PORCH-322: the states present in the reproduced record resolve to five distinct families", () => {
+  const rows = [
+    { key: "hub-network", state: "complete" },
+    { key: "owner-account", state: "complete" },
+    { key: "mongo", state: "ready" },
+    { key: "redis", state: "ready" },
+    { key: "assistant", state: "ready" },
+    { key: "remote-access", state: "tunnel-enabled", substates: [{ key: "re-bind", state: "held" }, { key: "reachability", state: "reachable" }] },
+    { key: "connected-model", state: "connected" },
+    { key: "member-agents", state: "member-choice" },
+  ];
+  const seen = new Map();
+  for (const row of rows) {
+    const family = rowMarkFamilyOf(row);
+    if (seen.has(row.state)) {
+      assert.equal(family, seen.get(row.state), `state ${row.state} carries one stable family`);
+    } else {
+      seen.set(row.state, family);
+    }
+  }
+  const distinct = new Set(seen.values());
+  assert.equal(distinct.size, 5, `complete/ready/tunnel-enabled/connected/member-choice render five families, got ${[...distinct].join(", ")}`);
+});
+
+test("PORCH-322: the done-class family renders only for the literal complete state", () => {
+  assert.equal(rowMarkFamilyOf({ state: "complete" }), "done");
+  for (const state of ["ready", "connected", "tunnel-enabled", "member-choice", "in-progress", "not-connected", "not-created", "awaiting-tunnel", "unverified", "declared-alternative", "lan-enabled", "not-configured"]) {
+    assert.notEqual(rowMarkFamilyOf({ state }), "done", `the ${state} state never renders the done-class mark`);
+  }
+});
+
+test("PORCH-322: failing states render the not-working family and unknown states render unread", () => {
+  for (const state of ["failed", "down", "reachable-no", "connected-unreachable", "unreachable"]) {
+    assert.equal(rowMarkFamilyOf({ state }), "not-working", `the ${state} state renders the failure mark`);
+  }
+  // An unknown state never invents a known-good mark — it renders unread,
+  // beside its literal state chip, so copy never collapses it.
+  assert.equal(rowMarkFamilyOf({ state: "mystery-state" }), "unread");
+  assert.equal(rowMarkFamilyOf(null), "unread");
+});
+
+test("PORCH-322: the tunnel refinement — a held re-bind marks the row held, a clean one does not", () => {
+  const held = rowMarkFamilyOf({
+    state: "tunnel-enabled",
+    substates: [{ key: "re-bind", state: "held" }, { key: "reachability", state: "reachable" }],
+  });
+  assert.equal(held, "tunnel");
+  assert.equal(rowTunnelHeld({ state: "tunnel-enabled", substates: [{ key: "re-bind", state: "held" }] }), true, "held re-bind");
+  assert.equal(
+    rowTunnelHeld({ state: "tunnel-enabled", substates: [{ key: "re-bind", state: "held" }, { key: "reachability", state: "reachable" }] }),
+    true,
+    "held re-bind beside a reachable state stays held",
+  );
+  // A tunnel row with no held re-bind reads clean — but the family stays
+  // the tunnel family, never the done-class check.
+  const clean = { state: "tunnel-enabled", substates: [{ key: "re-bind", state: "re-bound" }] };
+  assert.equal(rowTunnelHeld(clean), false);
+  assert.equal(rowMarkFamilyOf(clean), "tunnel");
+  // Absent and malformed substates never throw and never read held.
+  assert.equal(rowTunnelHeld({ state: "tunnel-enabled" }), false);
+  assert.equal(rowTunnelHeld(null), false);
 });
