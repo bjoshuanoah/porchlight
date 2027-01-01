@@ -405,12 +405,12 @@ export function MemberRoster({ rows = [], error = "", busy = false, onRefresh, o
 }
 
 /**
- * PORCH-333: the your-agent row of record — the acting owner's own member
- * agent (already on the roster projection; never duplicated as a Members
- * row). The current agent and running model render; Change model opens the
- * member-facing picker (the profiles the signed-in owner can use). After a
- * save, the surface names the model that applies on the next turn; the
- * model reports as running only once the hub's own view confirms it.
+ * PORCH-336: the your-agent row of record — the acting owner's own member
+ * agent (already on the roster projection). Jan 1, 2027 flip of record:
+ * the owner ALSO renders as one Members row like every other member
+ * (same projection, same side panel, same write family — no second
+ * owner-only seam); this row keeps its brief role (running model, Change
+ * model, next-turn line).
  */
 export function YourAgentRow({ agentName = null, model = null, pendingModelName = null, busy = false, onChangeModel }) {
   const stateLine = yourAgentLine(model, pendingModelName, memberStateCopy);
@@ -696,12 +696,21 @@ export function MemberSidePanel({
         { summary: member.contextBudget != null ? `${member.contextBudget.toLocaleString("en")} tokens` : `${DEFAULT_CONTEXT_BUDGET.toLocaleString("en")} tokens (default)`, expanded: expanded.context, onToggle: () => toggle("context") })}
       {section("Workspace migration", "migration",
         <Stack spacing={1} sx={{ pt: 1 }}>
+          {/* PORCH-336: the agentless front door of record — migration
+              requires an agent target, so the section renders the creation
+              path (the Agent section's name + save) and the migrate
+              affordance waits behind the created agent. */}
+          {!member.agentName && (
+            <Typography variant="body2" color="text.secondary" data-testid="panel-migration-front-door">
+              Their agent doesn&apos;t exist yet. Name it in the Agent section above and save — migration opens once the agent is created.
+            </Typography>
+          )}
           <Typography variant="body2" color="text.secondary" data-testid="panel-migration-state">
             {migrationStateCopy(member.migrationState)}
           </Typography>
           <Stack direction={{ xs: "column", md: "row" }} spacing={1}>
             {typeof onOpenWizard === "function" && (
-              <Button size="small" variant="outlined" data-testid="panel-migration-open" disabled={busy} onClick={() => onOpenWizard(member)}>
+              <Button size="small" variant="outlined" data-testid="panel-migration-open" disabled={busy || !member.agentName} onClick={() => onOpenWizard(member)}>
                 {member.migrationState?.state === "running" ? "View the running migration" : member.migrationState?.state === "failed" ? "Retry migration" : "Migrate workspace"}
               </Button>
             )}
