@@ -271,7 +271,7 @@ test("the socket round-trip (PORCH-181): agent gating, the turn's envelopes, the
   // The conversation refuses until the member names their agent — the ack
   // names it (the REST route carries no sends anymore).
   const preAgent = await sendTurn(channel, owner.token, "hi");
-  assert.deepEqual(preAgent, { ok: false, code: "E_AGENT_REQUIRED", message: "Name your agent first — the conversation opens once it exists." });
+  assert.deepEqual(preAgent, { ok: false, code: "E_AGENT_REQUIRED", message: "Name your agent first." });
 
   // The gate: an unwired storage seam acks named (the hub did not hand
   // over its member store) — never a fake in-memory history.

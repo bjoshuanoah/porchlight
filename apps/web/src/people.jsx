@@ -80,7 +80,7 @@ export function RecognitionSwitch({ settings, ownerHere, busy, error, onToggle }
             </Stack>
             <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
               {ownerHere
-                ? "Off means recognition stops upstream entirely — nothing computes, no annotations appear — while the registry and its history keep rendering. Turning it back on resumes without re-enrollment."
+                ? "Off keeps the registry below but stops recognition."
                 : SWITCH_VIEWER_COPY}
             </Typography>
           </Stack>
@@ -153,7 +153,7 @@ export function EntryRow({ entry, evidence, onRename, onDelete, onOpenEvidence, 
       {open && (
         <Stack sx={{ mt: 1, borderTop: "1px solid", borderColor: "divider", pt: 1 }}>
           {(Array.isArray(entry?.sightings) ? entry.sightings : []).length === 0 && (
-            <EmptyLine>No sightings recorded yet — recognition will annotate them here as they happen.</EmptyLine>
+            <EmptyLine>No sightings recorded yet.</EmptyLine>
           )}
           {(Array.isArray(entry?.sightings) ? entry.sightings : []).map((sighting, index) => (
             <SightingRow
@@ -231,7 +231,7 @@ export function EnrollDialog({ kind, open, busy, error, onClose, onSubmit }) {
           )}
           {kind === "vehicle" && (
             <>
-              <TextField size="small" label="Plate text" value={plateText} onChange={(event) => setPlateText(event.target.value)} helperText="Optional — leave the plate empty and add a photo instead." />
+              <TextField size="small" label="Plate text" value={plateText} onChange={(event) => setPlateText(event.target.value)} helperText="Optional." />
               <Button variant="outlined" component="label" startIcon={<AddOutlined />}>
                 {frames.length > 0 ? `${frames.length} photo frame${frames.length === 1 ? "" : "s"} attached` : "Add a JPEG photo"}
                 <input type="file" accept="image/jpeg" hidden multiple onChange={(event) => pickPhoto(event.target.files)} />
@@ -252,7 +252,7 @@ export function EnrollDialog({ kind, open, busy, error, onClose, onSubmit }) {
               label="Accountability note"
               value={accountabilityNote}
               onChange={(event) => setNote(event.target.value)}
-              helperText={`Required for a visit enrollment — you, the enrolling member, own the consent responsibility. ${ACCOUNTABILITY_PREFIX} records it with the entry.`}
+              helperText={`Required for a visit enrollment.`}
             />
           )}
         </Stack>
@@ -300,8 +300,7 @@ function DeleteDialog({ entry, open, busy, error, receipt, onClose, onSubmit }) 
           {error && <Alert severity="warning">{error}</Alert>}
           {receipt && <Alert severity="info" icon={false}>{receipt}</Alert>}
           <Typography variant="body2" sx={{ color: "text.secondary" }}>
-            Deleting purges this entry's descriptors, plate reads, and sighting history, and removes the identity
-            annotations from past events — the events keep their factual content. This cannot be undone.
+            Purges this entry's descriptors, plate reads, sighting history, and annotations on past events. This cannot be undone.
           </Typography>
         </Stack>
       </DialogContent>
@@ -565,8 +564,7 @@ export function People({ data, actions }) {
       )}
       {ownerHere && (
         <EmptyLine>
-          Export writes the whole registry — entries, descriptors, plate reads, sightings — to one file you download.
-          The registry never leaves the hub any other way.
+          Exports the whole registry to one file you download.
         </EmptyLine>
       )}
 

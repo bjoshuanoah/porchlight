@@ -128,7 +128,7 @@ export function ContextControls({ row, busy = false, onSetContextBudget, onSetCo
         continue;
       }
       if (!/^\d+$/.test(raw) || Number(raw) < 1) {
-        setAllotmentError((current) => ({ ...current, [part.id]: `The “${part.label}” allotment is a whole number of tokens, or empty to ride the platform default.` }));
+        setAllotmentError((current) => ({ ...current, [part.id]: `The “${part.label}” allotment is a whole number of tokens, or leave empty for the default.` }));
         return;
       }
       table[part.id] = Number(raw);
@@ -141,7 +141,7 @@ export function ContextControls({ row, busy = false, onSetContextBudget, onSetCo
     <Box data-testid="context-controls" sx={{ mt: 0.75 }}>
       <Stack direction={{ xs: "column", md: "row" }} spacing={1} alignItems={{ md: "center" }}>
         <Typography variant="body2" color="text.secondary" sx={{ minWidth: { md: 220 }, flex: 1 }}>
-          Context controls: set how much context this profile's agent composes per turn. Simple carries one budget; advanced sets an allotment per part.
+          How much context this agent composes per turn.
         </Typography>
         <Button size="small" data-testid="context-mode-toggle" disabled={busy}
           onClick={() => setMode((current) => (current === "simple" ? "advanced" : "simple"))}>
@@ -181,7 +181,7 @@ export function ContextControls({ row, busy = false, onSetContextBudget, onSetCo
             <Button variant="outlined" size="small" data-testid="context-allotments-save" disabled={busy || typeof onSetContextAllotments !== "function"}
               onClick={commitAllotments}>Save allotments</Button>
             <Typography variant="body2" color="text.secondary" sx={{ alignSelf: "center" }}>
-              An empty field rides the platform default; the allotments govern composition only — stored material is never cut to fit.
+              An empty field uses the platform default.
             </Typography>
           </Stack>
         </Box>
@@ -625,7 +625,7 @@ export function MemberSidePanel({
         <TextField size="small" label="Agent name" value={nameValue}
           placeholder={member.agentName ? member.agentName : "New agent name"}
           onChange={(event) => setNameDraft(event.target.value)}
-          helperText={member.agentName ? "The member's chosen name for their agent." : "Name the agent here; creating it writes the hub's existing create path."} />
+          helperText={member.agentName ? "The member's chosen name for their agent." : "Name the agent; saving creates it."} />
         <Box>
           <InputLabel id="panel-profile-label" size="small">Model profile</InputLabel>
           <Select size="small" fullWidth labelId="panel-profile-label" data-testid="panel-profile-select"
@@ -702,7 +702,7 @@ export function MemberSidePanel({
               affordance waits behind the created agent. */}
           {!member.agentName && (
             <Typography variant="body2" color="text.secondary" data-testid="panel-migration-front-door">
-              Their agent doesn&apos;t exist yet. Name it in the Agent section above and save — migration opens once the agent is created.
+              Their agent doesn&apos;t exist yet — name and save it in the Agent section above; migration follows.
             </Typography>
           )}
           <Typography variant="body2" color="text.secondary" data-testid="panel-migration-state">
@@ -728,7 +728,7 @@ export function MemberSidePanel({
         <Box data-testid="panel-save-failed" sx={{ mt: 1.5 }}>
           <Alert severity="warning">
             {failed.map((row) => (
-              <Typography key={row.id} variant="body2">{row.label} failed — {row.reason} The change is left in its field; save again to retry.</Typography>
+              <Typography key={row.id} variant="body2">{row.label} failed — {row.reason}</Typography>
             ))}
             {savedLabels.length > 0 && (
               <Typography variant="body2">The other{savedLabels.length === 1 ? " change" : " changes"} saved{savedLabels.length === 1 ? "" : ` (${savedLabels.length})`} and stay saved.</Typography>

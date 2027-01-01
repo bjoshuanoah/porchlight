@@ -144,7 +144,7 @@ test("ac-staging: a staged share opens the unified draft; audio stages nothing b
   assert.deepEqual(textShare.attachments, []);
   const audioShare = stagedShareDraft({ type: "audio", files: [AUDIO], text: "" });
   assert.deepEqual(audioShare.attachments, [], "audio stages nothing on the unified surfaces");
-  assert.match(audioShare.notice, /The audio file cannot be added/);
+  assert.match(audioShare.notice, /Audio can't attach here/);
   assert.equal(attachmentKind(PHOTO), "photo");
   assert.equal(attachmentKind(VIDEO), "video");
   assert.equal(attachmentKind(AUDIO), null);

@@ -405,8 +405,8 @@ test("screen ac: the narrowing control's options ARE the available set — a wit
   assert.ok(optionsPin.length > 0, "the narrowing dialog's source is present");
   assert.match(optionsPin, /agent\.loadMySelectableProfiles|loadMySelectableProfiles\(\)/, "the options ARE the member-facing available set");
   assert.match(optionsPin, /\{profile\.name\} · \{profile\.modelId\} · \{providerClassLabel\(profile\.providerClass\)\}/, "each option names model and provider class");
-  assert.match(optionsPin, /A profile the hub admin withheld never appears here — a parent can narrow, never widen/);
-  assert.match(optionsPin, /No narrowing — any available profile/, "clearing rides the same ONE write (empty set)");
+  assert.match(optionsPin, /A profile the hub admin withheld never appears here/);
+  assert.match(optionsPin, /Any available profile/, "clearing rides the same ONE write (empty set)");
   assert.match(optionsPin, /narrowingPayload\(profiles, picks\)/, "the save rides the model's available-set-only payload");
   // The hub's plain-language refusal renders verbatim in the dialog — the
   // fail-closed parental refusal the hub itself composes.
@@ -725,7 +725,7 @@ test("screen ac: the create-profile dialog is discovery-led — pick service, pi
   assert.ok(!models.includes("data-picker-group"), "the provider groups never render beside the model list");
   // The labeled hand-entry fallback renders on the model step — for models
   // outside the discovered catalog, exactly where the design places it.
-  assert.match(models, /Enter model ID manually/, "the labeled hand-entry fallback renders");
+  assert.match(models, /Model ID \(manual\)/, "the labeled hand-entry fallback renders");
   // Nothing discovered: the flow says so plainly and names the hand-add path.
   const none = renderToString(React.createElement(DiscoveryCandidateList, {
     discovery: { candidates: [], unreachable: [], at: "2026-11-28T00:00:00.000Z" }, pick: null, pickModel: "", onPick: () => {},
@@ -747,8 +747,7 @@ test("screen ac: the create-dialog source pins the discovery-led contract (ac-1,
   assert.match(agentSource, /Degraded — a known inference service is not answering/);
   // The hand-entry of record: the labeled manual model entry on the model
   // step — never a typed provider address in the define flow.
-  assert.match(agentSource, /Enter model ID manually/);
-  assert.match(agentSource, /the labeled hand-entry path/);
+  assert.match(agentSource, /"Model ID \(manual\)"/);
   // The edit law's re-entry: an existing profile opens on the model step
   // with the stored settings populated, saving through the update verb.
   assert.match(agentSource, /editingProfile \? "Edit model profile" : "New model profile"/);
@@ -980,7 +979,7 @@ test("PORCH-313 screen ac: the backup control renders the primary selection inte
   // class-first select, no endpoint picker, and no typed-model field render
   // in the control; add and change ride the chooser (the primary interface).
   assert.doesNotMatch(control, /Choose the provider class|Type the model|Choose the endpoint of record/);
-  assert.match(control, /aria-label="Change backup 1 through the provider list"/);
+  assert.match(control, /aria-label="Change backup 1"/);
   assert.match(control, /aria-label="Move backup 1 up"/);
   assert.match(control, /aria-label="Move backup 2 down"/);
   assert.match(control, /aria-label="Remove backup 1 from the fallback set"/);
@@ -997,7 +996,7 @@ test("PORCH-313 screen ac: the backup control renders the primary selection inte
     confirmDiscoveryEndpoint: async () => null,
     onAdd: () => {}, onUpdate: () => {}, onRemove: () => {}, onMove: () => {},
   }));
-  assert.match(empty, /No backups configured — with none, an outage lands the honest degraded state\./);
+  assert.match(empty, /No backups — an outage shows the degraded state\./);
 });
 
 test("PORCH-313 screen ac: the entry chooser IS the primary selection interface — the define flow's candidate list, the same confirm write, the labeled manual entry", async () => {
@@ -1103,7 +1102,7 @@ test("PORCH-305 screen ac: the conversion review renders at the source law — f
   // and the replacement law.
   assert.match(dialogSource, /const ok = await onApply\(table\);\s*if \(ok\) onClose\(\);/,
     "a refused apply never closes the review — the refusal renders until resolved");
-  assert.match(dialogSource, /Applying lands ONLY the rows you reviewed/);
+  assert.match(dialogSource, /Drop rows before applying/);
   assert.match(dialogSource, /the write is audited/);
   assert.match(dialogSource, /replaced by its reviewed entries/);
   assert.match(dialogSource, /Flagged rows never convert/);
@@ -1213,9 +1212,10 @@ test("PORCH-305 screen ac / PORCH-328: the connected providers render honest row
     "no hidden provider renders a connect affordance anywhere on the surface");
   // PORCH-328 ac-3: the intro copy reads one plain sentence per idea, each
   // its own line, with the hidden-provider notice in family language.
-  assert.match(htmlOffering, /Connect rides the provider's own sign-in in your browser\./);
+  // ("Connect rides the provider's own sign-in…" and "Anything the
+  // provider's published docs can't verify…" retired; the remaining
+  // sentences of record pin below.)
   assert.match(htmlOffering, /Your tokens stay hidden inside the hub — they never render here\./);
-  assert.match(htmlOffering, /Anything the provider's published docs can't verify shows up as a flagged term for your review instead of being guessed\./);
   assert.match(htmlOffering, /Anthropic and xAI connect options aren't offered on this hub right now\./);
   assert.doesNotMatch(htmlOffering, /sign-in in your browser — the tokens/, "the retired multi-clause intro sentence renders nowhere");
   // Privacy sweep: the OAuth material lives in the hub's secrets handling as

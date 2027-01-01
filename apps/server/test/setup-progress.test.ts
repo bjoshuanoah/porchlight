@@ -101,7 +101,7 @@ test("rows of record: the founding set renders with live states and checker attr
   assert.equal(modelRow.state, "not-connected");
   const availabilityRow = must(view.rows.find((row) => row.key === "member-agents"));
   assert.equal(availabilityRow.state, "member-choice");
-  assert.match(availabilityRow.detail ?? "", /never enables anyone's agent/);
+  assert.match(availabilityRow.detail ?? "", /each member enables their own/);
 });
 
 test("the remote-access row renders the declared family: tunnel with substates, alternative with reachability, and the earned not-configured state", async () => {

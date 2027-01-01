@@ -50,7 +50,7 @@ export function createIdentityRouter(controllers) {
       const length = Number(req.headers["content-length"] ?? 0);
       if (length > AVATAR_MAX_UPLOAD_BYTES) {
         return res.status(413).json({
-          error: "That photo is larger than 5 MB. Try a smaller copy — every face is stored as a small square.",
+          error: "That photo is larger than 5 MB. Try a smaller copy.",
           code: "E_AVATAR_TOO_LARGE",
         });
       }

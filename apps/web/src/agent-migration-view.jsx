@@ -146,7 +146,7 @@ export function WhatLanded({ row }) {
           </List>
           <Typography variant="body2" sx={{ color: "text.secondary" }}>
             {flags.some((flag) => flag.disposition === "by-design" && flag.kind !== "file")
-              ? "The conversations listed here were skipped by design: they carried only the old agent's own machinery, never the member's history (the old agent's dream kind and machine-maintenance jobs included — nothing of theirs was lost)."
+              ? "The conversations listed here carried only the old agent's own machinery — nothing of theirs was lost."
               : ""}
             {flags.some((flag) => flag.kind === "file")
               ? "The workspace files listed here were curated out by design: the hub imports what the move needs — the member's persona, memory, conversations, skills, and media — and leaves the old runtime's caches, OS junk, and hidden working files behind."
@@ -161,7 +161,7 @@ export function WhatLanded({ row }) {
               ? "The records listed here could not be read: the hub refuses to guess at unreadable content, so each was left out with its reason and nothing was invented from what it could not read."
               : ""}
             {flags.some((flag) => flag.disposition === "landed")
-              ? "The items listed here landed whole with their flag: the hub carried their material as written — any later tidying is theirs (or their agent's) to do on the agent's settings, never a migration prune."
+              ? "The items listed here landed whole with their flag."
               : ""}
             {flags.some((flag) => flag.disposition !== "by-design" && flag.disposition !== "protected" && flag.disposition !== "source-shape" && flag.disposition !== "unreadable" && flag.disposition !== "landed")
               ? "These are the hub's own fix work: the items were seen and skipped by the hub's moving machinery, and no re-zip of this workspace changes them. The fix happens on the hub's side, then a retry brings them over."
@@ -259,7 +259,7 @@ export function MigrationViewContent({ memberName = null, agentName = null, rows
               Their migration is running now{running.startedAt ? ` — started ${String(running.startedAt).slice(0, 10)}` : ""}.
             </Typography>
             <Typography variant="body2">
-              {runningStep ?? (runningPhaseLabel ? `Working on it — phase: ${runningPhaseLabel}.` : "The hub is moving their workspace over, and this view shows what is happening as it happens.")}
+              {runningStep ?? (runningPhaseLabel ? `Working on it — phase: ${runningPhaseLabel}.` : "The hub is moving their workspace over.")}
             </Typography>
           </Alert>
         </Box>

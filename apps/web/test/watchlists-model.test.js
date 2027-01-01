@@ -24,13 +24,13 @@ test("model ac-6: the teaching copy carries the expected-accuracy sentence verba
   // PORCH-308: no separate watchlist concept renders anywhere — the teaching
   // copy names the trained thing, never a standalone Watchlist surface.
   assert.doesNotMatch(TEACHING_COPY, /watchlist/i);
-  assert.match(TEACHING_COPY, /trained thing/);
+  assert.match(TEACHING_COPY, /Taught on this hub/);
   // The bound statement of record rides the teaching copy verbatim — a
   // surface that paraphrases it breaks the honesty law.
   assert.ok(TEACHING_COPY.includes(ACCURACY_NOTE));
-  assert.match(ACCURACY_NOTE, /narrow look-alike class/);
-  assert.match(ACCURACY_NOTE, /calibrated threshold/);
-  assert.match(ACCURACY_NOTE, /'looks like'/);
+  assert.match(ACCURACY_NOTE, /more example photos/);
+  assert.match(ACCURACY_NOTE, /uncertain matches/);
+  assert.match(ACCURACY_NOTE, /"looks like"/);
 });
 
 /* ---- the scope chip + its plain-language hint --------------------------- */
@@ -41,7 +41,7 @@ test("model ac-6: scope labels read Tracked / Detection only, nothing guessed", 
   assert.equal(scopeLabel("junk"), null);
   assert.equal(scopeLabel(null), null);
 
-  assert.match(scopeHint("tracked"), /followed between cameras/);
+  assert.match(scopeHint("tracked"), /between cameras/i);
   assert.equal(scopeHint("tracked"), SCOPE_HINTS.tracked);
   assert.match(scopeHint("detection-only"), /never followed/);
   assert.equal(scopeHint("junk"), null);

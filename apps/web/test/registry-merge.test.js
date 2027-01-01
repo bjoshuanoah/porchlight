@@ -73,7 +73,7 @@ test("screen ac-1: the merged registry opens as ONE surface — one heading, the
   // trainable registry surface).
   const headings = [...html.matchAll(/<h4[^>]*>([^<]*)<\/h4>/g)].map((m) => m[1].trim());
   assert.deepEqual(headings.map((h) => h.replace(/&#x26;|&amp;/, "&")), ["People & Things"], "exactly one surface heading renders");
-  assert.match(html, /One trainable registry: people, vehicles, and things/);
+  assert.match(html, /People, vehicles, and things, taught together on this hub\./);
   // The switch of record renders at the registry head — before the Faces
   // section the People screen owns, and before anything the Things screen owns.
   const switchAt = html.indexOf('type="checkbox"');

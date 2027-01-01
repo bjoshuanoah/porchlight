@@ -238,15 +238,15 @@ export function NotificationSettings({ data, actions }) {
     : denied
       ? reenableGuidance(capability.webkit)
       : deviceOn
-        ? "On for this device. The hub sends family moments to this device."
-        : "Turn on to receive family moments on this device.";
+        ? "On for this device."
+        : "Off on this device.";
   const rowLabel = "Device notifications";
 
   return <Card sx={cardSx} data-testid="notification-settings">
     <CardContent>
       <Typography variant="h6" gutterBottom>Notifications</Typography>
       <Typography variant="body2" color="text.secondary">
-        {`Choose which family moments reach ${identity?.name || "you"} on this device. These choices belong to this person, on the hub.`}
+        {`Which family moments reach ${identity?.name || "you"}, held on the hub.`}
       </Typography>
       {loadError && <Alert severity="info" sx={{ mt: 2 }}>{loadError}</Alert>}
       {settings && <List disablePadding sx={{ mt: 1 }}>
@@ -259,7 +259,7 @@ export function NotificationSettings({ data, actions }) {
         {expanded && EVENT_ROWS.map(({ key, label, secondary }) => <ListItem key={key} divider secondaryAction={
           <Switch checked={Boolean(settings.events?.[key])} disabled={disabled} slotProps={{ input: { "aria-label": label } }}
             onChange={(event) => void toggleEvent(key, event.target.checked)} />
-        }><ListItemText primary={label} secondary={secondary ?? (key === "groupPost" ? "Posts in your groups also reach you as notifications." : null)} /></ListItem>)}
+        }><ListItemText primary={label} secondary={secondary ?? null} /></ListItem>)}
         {expanded && receivesOwnerEvents(role) && <ListItem divider secondaryAction={
           <Switch checked={OWNER_EVENT_KEYS.every((key) => Boolean(settings.events?.[key]))} disabled={disabled}
             slotProps={{ input: { "aria-label": OWNER_EVENT_LABEL } }}
@@ -393,7 +393,7 @@ export function NotificationsBanner({ data, actions }) {
         data-testid="notifications-banner-dismiss">Not now</Button>
     </Stack>}
     data-testid="notifications-banner">
-    <Typography variant="body2">Turn on notifications to hear when family moments arrive.</Typography>
+    <Typography variant="body2">Family moments reach this device as notifications.</Typography>
     {denied && <Typography variant="body2" sx={{ mt: 1 }}>{reenableGuidance(webkit)}</Typography>}
     {error && !denied && <Typography variant="body2" sx={{ mt: 1 }}>{error}</Typography>}
   </Alert>;

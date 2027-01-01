@@ -64,7 +64,7 @@ export function BreakdownBody({ summary }) {
       <DialogTitle data-testid="context-breakdown-title">Context breakdown</DialogTitle>
       <DialogContent dividers>
         <Typography variant="body2" color="text.secondary" data-testid="context-breakdown-total">
-          {`Your conversation's context rides ${summary ? summary.total.toLocaleString("en") : 0} of ${budget.toLocaleString("en")} tokens (${summary ? summary.percent : 0}%).`}
+          {`Your conversation uses ${summary ? summary.total.toLocaleString("en") : 0} of ${budget.toLocaleString("en")} tokens (${summary ? summary.percent : 0}%).`}
         </Typography>
         <Stack spacing={0.5} sx={{ mt: 1 }}>
           {(summary?.rows ?? []).map((row) => (

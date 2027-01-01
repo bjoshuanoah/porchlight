@@ -67,10 +67,10 @@ function requireNames(firstName, lastName) {
   const first = typeof firstName === "string" ? firstName.trim() : "";
   const last = typeof lastName === "string" ? lastName.trim() : "";
   if (!first) {
-    throw typed("E_FIRST_NAME_REQUIRED", "First name is required — every member joins with a first and last name.");
+    throw typed("E_FIRST_NAME_REQUIRED", "First name is required.");
   }
   if (!last) {
-    throw typed("E_LAST_NAME_REQUIRED", "Last name is required — every member joins with a first and last name.");
+    throw typed("E_LAST_NAME_REQUIRED", "Last name is required.");
   }
   return { firstName: first, lastName: last, displayName: `${first} ${last}` };
 }
@@ -297,7 +297,7 @@ export class AccountService {
     if (!remote || !remote.document) {
       throw typed(
         "E_REMOTE_IDENTITY_NOT_FOUND",
-        `the DID ${did} does not resolve at the source hub ${sourceHubUrl}`,
+        `That identity is not on the source hub.`,
       );
     }
 
@@ -398,7 +398,7 @@ export class AccountService {
    */
   async accountFor({ did } = {}) {
     const row = did ? await this.identities.findOne({ did }) : null;
-    if (!row) throw typed("E_IDENTITY_NOT_FOUND", `no identity for ${did}`);
+    if (!row) throw typed("E_IDENTITY_NOT_FOUND", `That identity is not hosted here.`);
     return {
       did: row.did,
       firstName: row.firstName ?? null,

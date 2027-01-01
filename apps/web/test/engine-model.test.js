@@ -38,7 +38,7 @@ test("the degraded banner names the state and the repair path, keeping family-re
 test("a degraded engine's technical hub reason never renders — the model's own copy carries the repair path", () => {
   const banner = engineStateModel({ status: { state: "degraded", reason: "broker unreachable on port 8970" } });
   assert.notEqual(banner.reason, "broker unreachable on port 8970");
-  assert.match(banner.reason, /[Rr]econnec/);
+  assert.match(banner.reason, /isn't answering right now, so some cameras may be missing or late/);
   assert.ok(familyVocabularyOk(banner.reason));
 });
 

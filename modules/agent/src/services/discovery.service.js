@@ -260,7 +260,7 @@ export class InferenceDiscoveryService {
   /** A credential the admin typed this turn lands in the store of record; only its ref comes back. Fail closed when no store is mounted. */
   #requireCredentialStore(hasCredential) {
     if (!hasCredential || this.secrets) return null;
-    return fail("E_VALIDATION", "The hub has no credential store mounted — the credential cannot be kept as a secret reference. Save the endpoint without a credential, or mount the hub's credential store.");
+    return fail("E_VALIDATION", "The hub has no credential store mounted — the endpoint can't be saved with one.");
   }
 
   /**
@@ -621,7 +621,7 @@ export class InferenceDiscoveryService {
     const denied = await requireAdmin({ actorDid, isAdmin, audit: this.audit, action: "endpoint-delete" });
     if (denied) return denied;
     if (!this.removableProfiles) {
-      return fail("E_ENDPOINT_DELETE_REFERENCED", "Endpoint removal needs the profile store of record — refusing rather than cascading.");
+      return fail("E_ENDPOINT_DELETE_REFERENCED", "The hub can't confirm the endpoint is unused — nothing was removed.");
     }
     if (typeof endpointId !== "string" || !endpointId) {
       return fail("E_ENDPOINT_NOT_FOUND", "That endpoint does not exist.");

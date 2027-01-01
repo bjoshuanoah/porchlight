@@ -31,7 +31,7 @@ export function dependencyLine(row) {
 	}
 	const reason = typeof dependency.reason === "string" && dependency.reason.length > 0 ? dependency.reason : null;
 	if (reason) return reason;
-	return dependency.state === "failed" ? "Provisioning failed — Install to try again." : "Not provisioned yet — Install to provision it.";
+	return dependency.state === "failed" ? "Provisioning failed — Install to try again." : "Not provisioned yet — Install to add it.";
 }
 
 /** The one recent-activity line — the family's LATEST status (the owner's
@@ -90,7 +90,7 @@ export function provisionStatusLine(provision) {
 			.join("; ");
 		return `Provisioning ${run.dependency} finished ${familyTimeCopy(run.finishedAt)}, but not everything is provisioned yet — still failed: ${named}.`;
 	}
-	return `Provisioning ${run.dependency} finished ${familyTimeCopy(run.finishedAt)} — the affected families are live on the next read.`;
+	return `Provisioning ${run.dependency} finished ${familyTimeCopy(run.finishedAt)} — the affected families are live.`;
 }
 
 /** The date rendering of record for stamps (the hub's UTC stamp in plain

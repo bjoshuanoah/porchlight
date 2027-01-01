@@ -192,7 +192,7 @@ test("the Security surface renders the shared components with deep-linkable sub-
   // merged People & Things surface mounts there.
   const registry = render(surfaces.SecurityShell, { item: "registry", data, actions, navigate });
   assert.match(registry, /aria-controls="security-panel-registry"/);
-  assert.match(registry, /One trainable registry/, "the merged registry surface mounts under Security");
+  assert.match(registry, /People, vehicles, and things, taught together on this hub/, "the merged registry surface mounts under Security");
   assert.doesNotMatch(registry, /security-panel-watchlists/, "the standalone watchlists panel retires");
 });
 

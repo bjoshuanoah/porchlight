@@ -216,7 +216,7 @@ export function TorchConsoleScreen({ data, actions, navigate = null, initial = n
     try {
       await actions?.setTorchGrant?.(memberId, granted);
       await loadInto(setGrants, actions?.loadTorchGrants, (r) => r?.grants);
-      setGrantedNotice(granted ? "Chat access granted — the member chats with Torch." : "Chat access revoked — the member's attempts refuse.");
+      setGrantedNotice(granted ? "Chat access granted." : "Chat access revoked.");
     } catch (cause) {
       setGrantedNotice(cause?.message || "The hub refused that flip.");
     } finally {
@@ -247,13 +247,13 @@ export function TorchConsoleScreen({ data, actions, navigate = null, initial = n
     <Box>
       <Typography variant="h6" gutterBottom data-testid="torch-console-title">{ASSISTANT_NAME}</Typography>
       <Typography variant="body2" color="text.secondary">
-        The hub's admin agent. The standing chat, its own sessions, topics, projects, workspace, and jobs — and the rows that govern it. Only the owner and the delegates the owner grants reach this surface.
+        The hub's admin agent.
       </Typography>
     </Box>
 
     {hubUnwired && (
       <Alert severity="info" data-testid="torch-entity-absent">
-        Torch is not set up on this hub yet — the entity of record appears once the assisted path or Setup &amp; Diagnostics brings it up.
+        Torch is not set up on this hub yet.
       </Alert>
     )}
 
@@ -381,7 +381,7 @@ export function TorchConsoleScreen({ data, actions, navigate = null, initial = n
         {grants.error && <Alert severity="error">{grants.error}</Alert>}
         {!grants.error && grants.rows.length === 0 && (
           <Typography variant="body2" color="text.secondary">
-            No delegate grant rows yet — grant chat access beside a member below, or ask {ASSISTANT_NAME} to propose the flip.
+            No delegate grants yet.
           </Typography>
         )}
         {grants.rows.map((row) => (

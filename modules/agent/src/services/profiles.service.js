@@ -131,7 +131,7 @@ export class ProfileService {
           return { error: typed("E_VALIDATION", `This backup entry's class (${providerClass}) resolves against an endpoint record — pick one from the LLM Settings endpoint store.`) };
         }
         if (!this.endpoints || typeof this.endpoints.findOne !== "function") {
-          return { error: typed("E_VALIDATION", "The endpoint records are unreachable from the hub right now — the backup entry cannot be confirmed resolvable, so the write refuses (fail closed)." ) };
+          return { error: typed("E_VALIDATION", "The hub can't read its endpoint records right now — the backup entry wasn't saved." ) };
         }
         const row = await this.endpoints.findOne({ _id: endpointRef });
         if (!row) {

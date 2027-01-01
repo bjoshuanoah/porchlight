@@ -165,9 +165,9 @@ test("model ac: dial range honors the cap and clamps inside it", () => {
 
 test("model ac: dial copy states the cap and the audit fact", () => {
   const copy = dialCopy(5);
-  assert.match(copy, /1 to 5/);
-  assert.match(copy, /audited/i);
-  assert.match(dialCopy(2.4), /caps this dial at 2/);
+  assert.match(copy, /1–5 per second/);
+  assert.doesNotMatch(copy, /unlimited|no cap/i);
+  assert.match(dialCopy(2.4), /1–2 per second/);
 });
 
 /* ---- the model: tracked entities and followability --------------------- */
@@ -348,8 +348,8 @@ test("screen ac: the dial respects the cap of record", async () => {
   assert.match(html, /aria-valuemax="5"/);
   assert.match(html, /aria-valuemin="1"/);
   assert.match(html, /aria-valuenow="3"/);
-  assert.match(html, /caps this dial at 5/, "the cap copy rides the dial");
-  assert.match(html, /audited/);
+  assert.match(html, /Live overview frame rate, 1–5 per second/, "the cap copy rides the dial");
+  assert.match(html, /per second/);
   assert.match(html, /fps/);
 });
 
@@ -363,7 +363,7 @@ test("screen ac: with an empty hub the surface opens honestly empty", async () =
   });
   const html = renderToString(React.createElement(Overwatch, { actions }));
   assert.match(html, /Nothing is moving in view right now\./);
-  assert.match(html, /No visits recorded in the window yet\./);
+  assert.match(html, /No visits recorded yet\./);
   assert.match(html, /No Overwatch activity recorded yet\./);
   // The reads of record all fired once on mount.
   assert.deepEqual(calls, [], "SSR renders without fetch churn; reads are effects");

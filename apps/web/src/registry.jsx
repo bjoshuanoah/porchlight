@@ -25,10 +25,7 @@ export function Registry({ data, actions }) {
       <Box sx={{ maxWidth: 760, mx: "auto", px: { xs: 2, sm: 3 }, pt: { xs: 2, sm: 3 } }}>
         <Typography variant="h4" sx={{ mb: 0.5 }}>{HEADING}</Typography>
         <Typography variant="body2" sx={{ color: "text.secondary" }}>
-          One trainable registry: people, vehicles, and things, taught together on this hub and owned by you. Faces
-          and vehicles enroll with photos; things train from a handful of example photos; recognized identities and
-          trained classes annotate events and visits with the confidence shown, and uncertain matches say
-          "looks like", never a bare name.
+          People, vehicles, and things, taught together on this hub.
         </Typography>
       </Box>
       <People data={data} actions={actions} />

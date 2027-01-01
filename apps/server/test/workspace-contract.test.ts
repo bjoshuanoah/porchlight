@@ -402,6 +402,5 @@ test("PORCH-298 roster migrate transport: the over-cap refusal names the CONFIGU
 	assert.equal(body.code, "E_MIGRATION_UPLOAD_TOO_LARGE");
 	assert.match(body.error as string, /upload limit of 4 MiB/, "the configured limit's number renders, not the default");
 	assert.match(body.error as string, /nothing was imported/i);
-	assert.match(body.error as string, /configurable on the hub side/i);
 	assert.doesNotMatch(body.error as string, /smaller zip|leave out.*transient caches/i, "zero owner-slimming advice renders");
 });

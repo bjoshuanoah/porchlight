@@ -87,7 +87,7 @@ export function stagedShareDraft(staged = {}) {
   let notice = typeof staged.notice === "string" ? staged.notice : null;
   if (staged.type === "audio" && !notice) {
     const names = files.map((file) => file?.name).filter(Boolean).join(", ");
-    notice = `Porchlight can add photos and videos from here. The audio file cannot be added${names ? `: ${names}` : ""}. You can still write your post here.`;
+    notice = `Audio can't attach here${names ? `: ${names}` : ""}.`;
   }
   return { text, attachments, notice };
 }
@@ -132,7 +132,7 @@ export function destinationUnavailable(pickedId, composable = [], networkId = nu
 
 /** Plain-language copy for the stale-destination state (named, never silent). */
 export function destinationUnavailableCopy(label) {
-  return `${label || "This group"} is no longer a destination you can post to. Your draft stays here — pick a destination below, then post.`;
+  return `${label || "This group"} is no longer a destination you can post to. Your draft stays — pick a destination below.`;
 }
 
 /**

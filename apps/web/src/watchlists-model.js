@@ -28,12 +28,12 @@ const firstNonEmpty = (...values) => values.find((value) => nonEmpty(value)) ?? 
  * sentence renders VERBATIM on every surface that shows or creates a class —
  * promised accuracy is never invented beyond it. */
 export const ACCURACY_NOTE =
-  "Each example teaches a narrow look-alike class; accuracy grows with the pool. The class asserts only at or above its calibrated threshold — below it detections render 'looks like'.";
+  "Accuracy grows with more example photos; uncertain matches say \"looks like\".";
 
 /** The teaching copy of record: what a trained thing is, said plainly, with
  * the expected-accuracy sentence riding inside it. */
 export const TEACHING_COPY =
-  "A trained thing teaches the hub to recognize it from a handful of example photos, computed and stored on your hub like the registry's People and Vehicles — trained classes are not biometric entries. " + ACCURACY_NOTE;
+  "Taught on this hub from a handful of example photos, like the registry's People and Vehicles — not biometric entries. " + ACCURACY_NOTE;
 
 export const CREATE_TITLE = "Train a new thing";
 
@@ -42,8 +42,8 @@ export const CREATE_TITLE = "Train a new thing";
 // ---------------------------------------------------------------------------
 
 export const SCOPE_HINTS = {
-  tracked: "Tracked classes take part in tracking — an asserted sighting of this class is followed between cameras, the same way people and vehicles are.",
-  "detection-only": "Detection-only classes label what a camera sees, frame by frame — they are never followed between cameras as a tracked thing.",
+  tracked: "Followed between cameras when recognized.",
+  "detection-only": "Labels the frame; never followed.",
 };
 
 /** A class view's scope label: "Tracked" | "Detection only"; null for an

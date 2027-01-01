@@ -68,7 +68,7 @@ test("ac-1: the owner grants an existing identity selected device/scene/area con
         expiresAt: CHECKOUT,
       })),
     }),
-    (error) => error.code === "E_GRANTEE_UNKNOWN" && /ride the Porchlight identity/.test(error.message),
+    (error) => error.code === "E_GRANTEE_UNKNOWN" && /isn't on this hub/.test(error.message),
   );
   assert.equal(fx.listFamilyRows().length, 0);
   // A scope naming a resource outside THIS home fails closed.

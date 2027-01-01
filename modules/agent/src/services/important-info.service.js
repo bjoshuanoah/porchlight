@@ -133,20 +133,20 @@ export class MemberImportantInfoService {
     // writes rows only, so any other via refuses fail closed here (never
     // just client-side).
     if (via !== "member") {
-      return fail("E_VALIDATION", "The important-info editor is the member's own work — the agent's tool family adds and updates over its own seam, and removing entries is always the member's choice in settings.");
+      return fail("E_VALIDATION", "The important-info editor is the member's own work.");
     }
     this.#requireStore();
     const entity = await this.#entity(did);
     const updates = Array.isArray(entries) ? entries : [];
     const requested = Array.isArray(removedLabels) ? removedLabels : [];
     if (updates.length === 0 && requested.length === 0) {
-      return fail("E_VALIDATION", "Name the entry to save or remove — an empty set is not a change.");
+      return fail("E_VALIDATION", "Name the entry to save or remove.");
     }
     if (updates.length > 64) {
-      return fail("E_VALIDATION", "The block stays readable — up to 64 entries at once.");
+      return fail("E_VALIDATION", "Up to 64 entries at once.");
     }
     if (requested.length > 64) {
-      return fail("E_VALIDATION", "The block stays readable — up to 64 removals at once.");
+      return fail("E_VALIDATION", "Up to 64 removals at once.");
     }
     const pairs = [];
     for (const entry of updates) {

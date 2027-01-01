@@ -362,9 +362,9 @@ test("pane ac: the compact drawer rows — two lines per job, the overflow menu 
     onDelete: () => {},
   }));
   assert.doesNotMatch(unwired, /data-testid="jobs-new"/, "without the wire half no create affordance renders");
-  // Creation is also the conversation's ruled seam (job_schedule): the
+  // Creation is also the conversation's ruled seam: the
   // empty state names both paths — the drawer button and the seam.
-  assert.match(panelSource, /job_schedule/, "the empty state names the conversation seam");
+  assert.match(panelSource, /No jobs yet — ask your agent to schedule one/, "the empty state names the conversation seam");
   // The paused row's honest state renders on the when line (the engine's
   // own state suffix).
   assert.match(html, /Paused/, "the paused row reads its state");

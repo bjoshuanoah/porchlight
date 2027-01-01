@@ -184,7 +184,7 @@ function normalizeScanCandidate(row, protocol) {
 
 function normalizeDeviceOutcome(outcome) {
   if (!outcome || typeof outcome !== "object" || outcome.state === undefined) {
-    return fail("E_DEVICE_UNREACHABLE", "The device confirmed the command but didn't report its resulting state — Porchlight won't assume the flip took hold.");
+    return fail("E_DEVICE_UNREACHABLE", "The device confirmed the command but didn't report its resulting state.");
   }
   return { state: outcome.state, at: typeof outcome.at === "string" ? outcome.at : null };
 }

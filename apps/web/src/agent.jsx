@@ -223,14 +223,14 @@ export function ProfilesAdmin({ profiles, endpoints = [], error, busy, deleteErr
       {conversionsPending && (
         <Alert severity="warning" sx={{ mb: 1.5 }}>
           <Typography variant="body2">
-            Some profiles still carry the retired backup shape (profile references). Open the fallback conversion review to turn each stored reference into the concrete provider/model/endpoint entry it names — profiles cannot save the retired shape.
+            Some profiles still use the retired backup shape. Fallback conversion review converts each stored reference.
           </Typography>
         </Alert>
       )}
       {error && <Alert severity="warning" sx={{ mb: 1.5 }}>{error}</Alert>}
       {deleteError && <Alert severity="warning" sx={{ mb: 1.5 }}>{deleteError}</Alert>}
       {!error && listed.length === 0 && (
-        <EmptyLine>No profiles defined yet — New profile opens the guided flow.</EmptyLine>
+        <EmptyLine>No profiles yet.</EmptyLine>
       )}
       {listed.length > 0 && (
         <Stack direction="row" spacing={1.5} sx={{ py: 0.5, borderBottom: "1px solid", borderColor: "var(--porch-border)" }}>
@@ -352,13 +352,12 @@ export function DiscoveryCandidateList({ discovery, pick, pickModel, onPick, end
             // the named state renders with its next actions (its Edit dialog's
             // manual ids or the manual entry here), never a silent dead end.
             <Alert severity="info">
-              <Typography variant="body2">This service lists no models yet. Add the model ids it serves in its Edit dialog (the Providers tab), or type one manually below.</Typography>
+              <Typography variant="body2">No models listed yet — add them in the provider's Edit dialog, or type one below.</Typography>
             </Alert>
           )}
-          <TextField size="small" label="Enter model ID manually" value={manualText}
-            data-testid="picker-manual-model"
-            helperText="For models outside the discovered catalog — the labeled hand-entry path."
-            onChange={(event) => {
+          <TextField size="small" label="Model ID (manual)" value={manualText}
+             data-testid="picker-manual-model"
+             onChange={(event) => {
               const value = event.target.value;
               if (onManualModel) onManualModel(value);
               else setLocalManual(value);
@@ -370,7 +369,7 @@ export function DiscoveryCandidateList({ discovery, pick, pickModel, onPick, end
             // the named state renders on the model step itself (never
             // silent), and its stored model ids ride unchanged beside it.
             <Alert severity="warning">
-              <Typography variant="body2">{pick.modelDiscovery.reason ?? "The provider's model listing never came back — run discovery from the provider's connection row (its Run discovery affordance)."}</Typography>
+              <Typography variant="body2">{pick.modelDiscovery.reason ?? "The provider's model listing didn't come back — run discovery from its connection row."}</Typography>
             </Alert>
           )}
         </Stack>
@@ -516,7 +515,7 @@ export function CreateProfileDialog({ open, busy, error, onClose, onSubmit, onUp
         setPickModel(editingProfile.modelId ?? "");
         setStep("model");
       } else {
-        setReopenNote(`The profile's own provider is not answering discovery right now${editingProfile.providerClass === "native-mlx" ? " (the hub's own runtime row should always resolve)" : ""} — re-pick the provider below to save through the flow.`);
+        setReopenNote(`The provider for this profile isn't answering discovery — re-pick it below to save.`);
       }
     })();
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -671,14 +670,14 @@ export function CreateProfileDialog({ open, busy, error, onClose, onSubmit, onUp
                   (learnedCapabilities(pick, pickModel) ?? []).length > 0 ? (
                     <Alert severity="info" sx={{ mt: 1.5 }}>
                       <Typography variant="body2">
-                        Discovery learned from {pickModel}'s own protocol: {learnedCapabilities(pick, pickModel).join(", ")} —
-                        the matching declaration pre-filled on the Name step; review it and keep or flip it down.
+                        Discovery learned from {pickModel}'s protocol: {learnedCapabilities(pick, pickModel).join(", ")} —
+                        review it on the Name step.
                       </Typography>
                     </Alert>
                   ) : (
                     <Alert severity="info" sx={{ mt: 1.5 }}>
                       <Typography variant="body2">
-                        Discovery reports no known capabilities for {pickModel} — nothing was pre-filled; declare by hand if you know the model can.
+                        Discovery reports no known capabilities for {pickModel}.
                       </Typography>
                     </Alert>
                   )
@@ -711,7 +710,7 @@ export function CreateProfileDialog({ open, busy, error, onClose, onSubmit, onUp
                 <FormControlLabel
                   control={<Switch checked={Boolean(form.visionInput)}
                     onChange={(event) => setForm((value) => ({ ...value, visionInput: event.target.checked }))} />}
-                  label={<Typography variant="body2">Takes images (vision) — declare this when the model can receive image input{form.capabilitySource === "discovered" ? " · discovered from the provider's own protocol" : ""}.</Typography>}
+                  label={<Typography variant="body2">Takes images (vision){form.capabilitySource === "discovered" ? " · discovered from the provider's own protocol" : ""}</Typography>}
                 />
                 <Select size="small" value={form.memberSelectable ? "members" : "owner"}
                   inputProps={{ "aria-label": "Member availability", "data-testid": "editor-availability" }}
@@ -880,10 +879,10 @@ export function FallbackSetControl({ endpoints = [], rows, busy, disabled = fals
     <Box sx={{ mt: 1 }}>
       <Typography variant="body2" sx={{ fontWeight: 600 }}>Backup models (fallback set)</Typography>
       <Typography variant="body2" sx={{ color: "text.secondary", mb: 0.5 }}>
-        When this profile cannot answer, the walk tries these backups in order — each chosen the same way as the primary model: the provider list, then the model. Add, remove, and reorder them here; mixing provider classes is fine.
+        When the model can't answer, it falls back to these in order.
       </Typography>
       {ordered.length === 0 && (
-        <EmptyLine>No backups configured — with none, an outage lands the honest degraded state.</EmptyLine>
+        <EmptyLine>No backups — an outage shows the degraded state.</EmptyLine>
       )}
       {ordered.map((row, index) => {
         const entry = row ?? {};
@@ -904,7 +903,7 @@ export function FallbackSetControl({ endpoints = [], rows, busy, disabled = fals
                 <ArrowDownwardOutlined fontSize="small" />
               </IconButton>
               <Button size="small" disabled={chooserBusy}
-                aria-label={`Change backup ${index + 1} through the provider list`}
+                aria-label={`Change backup ${index + 1}`}
                 onClick={() => setChooser({ index })}>
                 Change
               </Button>
@@ -1062,7 +1061,7 @@ function ProviderRow({ endpoint, connection, busy, onEdit, onDelete, onConnect, 
         // The connected account whose model list was never pulled names the
         // run-discovery path (never silent) with the manual path beside it.
         <Typography variant="body2" sx={{ color: "text.secondary" }}>
-          This connection's model list hasn't been pulled yet — Run discovery from this row's actions, or type model ids by hand in its Edit dialog (the manual path).
+          The model list was not pulled yet — Run discovery from this row's actions.
         </Typography>
       )}
       {detail?.state === "listed" && (
@@ -1073,7 +1072,7 @@ function ProviderRow({ endpoint, connection, busy, onEdit, onDelete, onConnect, 
       {detail?.state === "unreachable" && (
         <Alert severity="warning">
           <Typography variant="body2">
-            The connection's model listing didn't come back: {detail.reason ?? "the listing was refused"}. Run discovery from this row's actions; the stored model ids are untouched.
+            The connection's model listing didn't come back: {detail.reason ?? "the listing was refused"}. The stored model ids are untouched.
           </Typography>
         </Alert>
       )}
@@ -1192,12 +1191,6 @@ export function EndpointsAdmin({
           Your tokens stay hidden inside the hub — they never render here.
         </Typography>
         <Typography variant="body2" sx={{ color: "text.secondary" }}>
-          Connect rides the provider's own sign-in in your browser.
-        </Typography>
-        <Typography variant="body2" sx={{ color: "text.secondary" }}>
-          Anything the provider's published docs can't verify shows up as a flagged term for your review instead of being guessed.
-        </Typography>
-        <Typography variant="body2" sx={{ color: "text.secondary" }}>
           Anthropic and xAI connect options aren't offered on this hub right now.
         </Typography>
       </Stack>
@@ -1209,12 +1202,12 @@ export function EndpointsAdmin({
       {pendingSignIn && (
         <Alert severity="info" sx={{ mb: 1.5 }}>
           <Typography variant="body2">
-            Sign-in started — finish the sign-in for {pendingSignIn} in the browser tab that just opened. When you come back, the list here speaks the state the hub resolved — nothing is assumed connected.
+            Sign-in started — finish it in the browser tab that just opened, then come back.
           </Typography>
         </Alert>
       )}
       {!error && endpointRows.length === 0 && orphanRows.length === 0 && connecting.length === 0 && (
-        <EmptyLine>No providers of record yet — add one by scan or by hand above.</EmptyLine>
+        <EmptyLine>No providers yet.</EmptyLine>
       )}
       {groups.filter((group) => group.rows.length > 0).map((group) => (
         <Box key={group.key} sx={{ mt: 1.5 }} data-providers-group={group.key}>
@@ -1386,7 +1379,7 @@ export function AddEndpointDialog({ open, busy, error, onClose, onSave, loadDisc
               {verdict.reason && <Typography variant="body2">{verdict.reason}</Typography>}
             </Alert>
             <Typography variant="body2" sx={{ color: "text.muted" }}>
-              The endpoint of record carries this state hub-side; the LLM Settings section renders it until the hub finds it answering again.
+              Shown here until this endpoint answers again.
             </Typography>
             <Stack direction="row" spacing={1}>
               <Button variant="outlined" onClick={() => { setVerdict(null); setPick(null); void scan(); }}>
@@ -1437,7 +1430,7 @@ export function AddEndpointDialog({ open, busy, error, onClose, onSave, loadDisc
             )}
             {mode === "manual" && (
               <Typography variant="body2" sx={{ color: "text.secondary" }}>
-                A first-class path for services discovery cannot see — the service address is typed here, by the hub admin, and nowhere else.
+                For services discovery cannot see — the address is typed here by the hub admin, and nowhere else.
               </Typography>
             )}
             {mode === "manual" && (
@@ -1446,7 +1439,7 @@ export function AddEndpointDialog({ open, busy, error, onClose, onSave, loadDisc
                   <TextField size="small" label="Name (defaults to the address)" value={draft.name}
                     onChange={(event) => setDraft((value) => ({ ...value, name: event.target.value }))} />
                   <FormControl size="small" fullWidth disabled={mode !== "manual"} error={mode === "manual" && draft.providerClass === ""}
-                    helperText="Names the wire protocol the hub speaks to this endpoint. Ollama-class covers a local Ollama (e.g. http://192.168.1.18:11434) AND Ollama Cloud (https://ollama.com); OpenAI-spec covers any /v1/chat/completions service. The save probe then verifies the choice."
+                    helperText="Ollama-class covers a local Ollama and Ollama Cloud; OpenAI-spec covers /v1/chat/completions services."
                   >
                     <InputLabel id="agent-endpoint-class-label">Provider class</InputLabel>
                     <Select labelId="agent-endpoint-class-label" label="Provider class" value={draft.providerClass}
@@ -1467,7 +1460,7 @@ export function AddEndpointDialog({ open, busy, error, onClose, onSave, loadDisc
                   )}
                   {!native && (
                     <TextField size="small" label="Credential (optional)" value={draft.credential}
-                      helperText="Stored as a secrets reference — the credential text is never kept on the endpoint record. Endpoints that gate their calls (Ollama Cloud's API key, an OpenAI-spec service's key) need it here; the probe verifies the credential itself."
+                      helperText="Stored as a secrets reference — the text itself is never kept."
                       onChange={(event) => setDraft((value) => ({ ...value, credential: event.target.value }))} />
                   )}
                   <Button type="submit" variant="contained" disabled={busy || !endpointFormReady(draft)}>
@@ -1545,7 +1538,7 @@ export function EditEndpointDialog({ open, endpoint, busy, error, onClose, onSav
               )}
               {!native && (
                 <TextField size="small" label="Credential (optional)" value={draft.credential}
-                  helperText="Leave empty to keep the stored secrets reference. A new credential again lands as a reference — never record text."
+                  helperText="Leave empty to keep the stored reference."
                   onChange={(event) => setDraft((value) => ({ ...value, credential: event.target.value }))} />
               )}
               <Button type="submit" variant="contained" disabled={busy || !ready}>Save changes</Button>
@@ -1614,7 +1607,7 @@ export function FallbackConversionDialog({ open, rows = [], busy, error, onClose
       <DialogContent>
         <Box component="form" onSubmit={apply}>
           <Typography variant="body2" sx={{ color: "text.secondary", mb: 1 }}>
-            Backups no longer point at other profiles. Each stored reference below is proposed as the concrete provider, model, and endpoint its target records — review the table, drop the rows that must not convert, and apply only what you reviewed.
+            Each stored backup reference is proposed below as its concrete provider, model, and endpoint. Drop rows before applying.
           </Typography>
           {table.length === 0 && (
             <EmptyLine>Nothing pending — every profile's backup set already carries concrete entries.</EmptyLine>
@@ -1625,7 +1618,7 @@ export function FallbackConversionDialog({ open, rows = [], busy, error, onClose
                 {row.profileName} — stored backup references: {row.storedRefs.length}
               </Typography>
               {row.items.length === 0 && (
-                <EmptyLine>No appliable proposals — drop the profile or keep every reviewed row dropped (the set lands empty).</EmptyLine>
+                <EmptyLine>No appliable proposals.</EmptyLine>
               )}
               {row.items.map((item, itemIndex) => (
                 <Stack key={itemIndex} direction="row" spacing={1} alignItems="center" sx={{ py: 0.5 }} data-conversion-entry={itemIndex}>
@@ -1645,7 +1638,7 @@ export function FallbackConversionDialog({ open, rows = [], busy, error, onClose
           ))}
           <Alert severity="warning" sx={{ mt: 1.5 }}>
             <Typography variant="body2">
-              Applying lands ONLY the rows you reviewed — the write is audited, and every named profile's backup set is replaced by its reviewed entries. Flagged rows never convert.
+              Flagged rows never convert.
             </Typography>
           </Alert>
           {reviewError && <Alert severity="warning" sx={{ mt: 1 }}>{reviewError}</Alert>}
@@ -1746,7 +1739,7 @@ export function HubAdminAssignRow({ actions, seeds = null, model = null, testId 
       await actions.assignProfile({ agentType: "hub-admin" }, selectedProfileId);
       const next = await actions.loadAssignments?.({ agentType: "hub-admin" });
       setTypeState(next ?? null);
-      setNotice("Profile assigned — the next turn rides it; no restart.");
+      setNotice("Profile assigned.");
     } catch (cause) {
       setError(cause?.message || "The hub refused the assignment.");
     } finally {
@@ -1777,7 +1770,7 @@ export function HubAdminAssignRow({ actions, seeds = null, model = null, testId 
       {!reading && (
         <Box data-testid={`${testId}-control`}>
           {(profiles ?? []).length === 0 && (
-            <EmptyLine>No model profiles exist yet — creating one stays first-class in LLM Settings (Settings → AI → LLM Settings).</EmptyLine>
+            <EmptyLine>No model profiles yet — create one in Settings → AI → LLM Settings.</EmptyLine>
           )}
           {(profiles ?? []).map((profile) => (
             <Stack
@@ -2970,17 +2963,17 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
     onImageView: (file) => { if (file?.path) setWorkspaceImageFile(file); },
     imageViewer: workspaceViewer,
     onRename: async (path, name) => {
-      if (!actions?.renameWorkspaceFile) throw new Error("The hub has no workspace write surface wired yet — nothing was renamed.");
+      if (!actions?.renameWorkspaceFile) throw new Error("Nothing was renamed.");
       await actions.renameWorkspaceFile(path, name);
       if (!workspaceStreamLiveRef.current) await reloadWorkspaceTree();
     },
     onMove: async (path, destination) => {
-      if (!actions?.moveWorkspaceFile) throw new Error("The hub has no workspace move surface wired yet — the drop moved nothing.");
+      if (!actions?.moveWorkspaceFile) throw new Error("The drop moved nothing.");
       await actions.moveWorkspaceFile(path, destination);
       if (!workspaceStreamLiveRef.current) await reloadWorkspaceTree();
     },
     onDelete: async (path) => {
-      if (!actions?.deleteWorkspaceFile) throw new Error("The hub has no workspace write surface wired yet — nothing was deleted.");
+      if (!actions?.deleteWorkspaceFile) throw new Error("Nothing was deleted.");
       await actions.deleteWorkspaceFile(path);
       if (!workspaceStreamLiveRef.current) await reloadWorkspaceTree();
     },
@@ -3127,7 +3120,7 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
     <Paper elevation={0} sx={surface}>
       <Typography variant="h5" sx={{ fontWeight: 600 }}>Create your agent</Typography>
       <Typography variant="body2" sx={{ color: "text.secondary", mb: 1 }}>
-        The hub has no agent of yours yet — name it here and it becomes the agent everywhere the hub shows agents.
+        No agent of yours yet — name it to begin.
       </Typography>
       <Box component="form" onSubmit={create}>
         <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} sx={{ alignItems: { sm: "center" } }}>
@@ -3138,7 +3131,7 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
         {error && <Alert severity="warning" sx={{ mt: 1.5 }}>{error}</Alert>}
       </Box>
       <Typography variant="body2" sx={{ color: "text.muted", mt: 1.5 }}>
-        The running model, profile assignments, and provenance appear once the agent exists — never before.
+        
       </Typography>
     </Paper>
   );
@@ -3340,8 +3333,8 @@ export function PersonalityEditor({ actions, navigate, initial = null }) {
         {error && <Alert severity="warning" sx={{ mt: 1.5 }}>{error}</Alert>}
         <Typography variant="caption" sx={{ color: "text.muted", display: "block", mt: 1.5 }}>
           {savedVersion
-            ? `Saved — live from your next exchange, everywhere your agent talks (instance ${savedVersion}).`
-            : "Saving applies it live from your agent's next exchange — nothing restarts."}
+            ? `Saved — live from your next exchange.`
+            : "Saved — live from your next exchange."}
         </Typography>
       </Box>
     </Paper>
@@ -3483,7 +3476,7 @@ export function UserProfileEditor({ agent, busy, setBusy, onSaved, setError, act
               multiline
               minRows={2}
               disabled
-              label={`${row.key} — from your settings, read-only`}
+              label={`${row.key} — from your settings`}
               value={row.value}
             />
           ))}
@@ -3491,7 +3484,7 @@ export function UserProfileEditor({ agent, busy, setBusy, onSaved, setError, act
       )}
       {system.length === 0 && (
         <Typography variant="caption" sx={{ color: "text.muted", display: "block", mb: 1 }}>
-          Name and timezone ride from your account settings automatically — your agent never has to ask.
+          Name and timezone come from your account settings.
         </Typography>
       )}
       {(keys ?? []).map((row) => (
@@ -3638,7 +3631,7 @@ export function TimezoneController({ busy, setBusy, setError, actions, initial =
     <Box component="form" onSubmit={save} sx={{ mt: 2, borderTop: "1px solid", borderColor: "divider", pt: 2 }} data-testid="timezone-controller">
       <Typography variant="subtitle2" gutterBottom>Timezone</Typography>
       <Typography color="text.secondary" variant="body2">
-        Where you live — your agent schedules jobs and reads times in this zone. It seeded from this browser; change it anytime.
+        Your agent reads times in this zone.
       </Typography>
       {zones.length > 0 ? (
         <FormControl size="small" fullWidth sx={{ mt: 1.5 }}>
@@ -3775,7 +3768,7 @@ export function ImportantInfoEditor({ actions, initial = null }) {
     <Paper elevation={0} sx={surface}>
       <Typography variant="h6" gutterBottom>Important info</Typography>
       <Typography variant="body2" sx={{ color: "text.secondary" }}>
-        What your agent keeps on file — the facts it has saved and you have set, read live from your next exchange.
+        What your agent keeps on file.
       </Typography>
       {readError && <Alert severity="warning" sx={{ mt: 1 }}>{readError}</Alert>}
       {(entries ?? []).length === 0 && !readError && (
@@ -4752,7 +4745,7 @@ export function Agent({ data = null, actions, scope = "all" }) {
           // owner-slimming advice.
           ? typeof failure?.message === "string" && failure.message
             ? failure.message
-            : "This workspace zip is larger than the hub's upload limit. Nothing was imported. The upload limit is configurable on the hub side."
+            : "This workspace zip is over the hub's upload limit. Nothing was imported."
           : messageOf(failure);
       setMigrationErrors((current) => ({ ...current, [row.memberId]: message }));
       await reloadRoster();

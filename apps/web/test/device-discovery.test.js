@@ -124,13 +124,11 @@ test("ac-2: credentials render only when the device demands them and the hub doe
 
 test("ac-2: the outcome renders the read-back states distinctly — confirmed vs the stale reason", () => {
   assert.match(dialogSlice, /outcome\.outcome === "confirmed"/);
-  assert.match(dialogSlice, /it shows as stale until it answers/, "a failed read-back renders the stale explanation, never silence");
+  assert.match(dialogSlice, /the device hasn't reported its state yet/, "a failed read-back renders the stale explanation, never silence");
 });
 
 test("ac-3: manual entry is the named fallback, never the front door", () => {
-  assert.match(dialogSlice, /Discovery can't see your device\? Manual entry is the fallback/,
-    "the fallback is named where the flow lives");
-  assert.match(dialogSlice, /Add manually instead/);
+  assert.match(dialogSlice, /Add manually instead/, "manual entry is reachable — never the front door");
   assert.match(dialogSlice, /Back to the scan/, "the fallback returns to the scan — it never owns the flow");
 });
 

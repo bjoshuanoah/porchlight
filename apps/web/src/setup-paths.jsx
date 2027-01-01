@@ -111,7 +111,7 @@ export function SetupProgressList({ view, dense = false }) {
 export function SetupPathChooser({ path, onChoose }) {
   return <Box>
     <Typography variant="body2" color="text.secondary" gutterBottom>
-      Two ways through the same steps — and you can switch at any point without losing progress.
+      Standard, or assisted by {ASSISTANT_NAME}.
     </Typography>
     <ToggleButtonGroup
       value={path}
@@ -126,8 +126,8 @@ export function SetupPathChooser({ path, onChoose }) {
     </ToggleButtonGroup>
     <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
       {path === 'assisted'
-        ? `${ASSISTANT_NAME} needs a working model first — connect and test one, then the assistant checks the hub, explains steps, and troubleshoots with you.`
-        : 'The wizard and its built-in checks walk every step; connecting a model is optional.'}
+        ? `${ASSISTANT_NAME} needs a connected model first.`
+        : 'Connecting a model is optional.'}
     </Typography>
   </Box>;
 }
@@ -258,8 +258,8 @@ export function SetupModelStep({ path, actions, onRecorded, onContinueStandard, 
     <Typography variant="body1" gutterBottom>{required ? 'Connect a model for the assistant' : 'Connect a model (optional)'}</Typography>
     <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
       {required
-        ? 'The assistant composes nothing until a tested model stands behind the hub — the provider record rides the LLM Settings store of record.'
-        : 'The household runs fine with no model connected. Connect one now or later from Setup & Diagnostics.'}
+        ? 'The assistant composes nothing until a tested model is connected.'
+        : 'The household runs fine with no model connected.'}
     </Typography>
     {profiles === null && !readError && (
       <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>Reading the hub's stored model profiles…</Typography>
@@ -271,7 +271,7 @@ export function SetupModelStep({ path, actions, onRecorded, onContinueStandard, 
           A model profile you already have
         </Typography>
         <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>
-          Picking one records the step and assigns it — no addresses, keys, or sign-ins to retype.
+          Picking one records the step and assigns it.
         </Typography>
         <Stack>
           {stored.map((profile) => (
@@ -328,7 +328,7 @@ export function SetupModelStep({ path, actions, onRecorded, onContinueStandard, 
         value={credential}
         onChange={(event) => setCredential(event.target.value)}
         type="secret"
-        helperText="Stored as a secret reference in LLM Settings — the text never renders again anywhere."
+        helperText="Stored once; never shown again."
       />
       <Button type="submit" variant="contained" disabled={busy}>Connect and test</Button>
     </Stack></Box>
@@ -366,7 +366,7 @@ export function SetupAccessStep({ onDecision, busy, path, recorded = null }) {
       return;
     }
     if (choice === 'alternative' && !String(origin).trim()) {
-      setError('A declared alternative carries the address to verify (the hub checks its reachability; the address never renders on any surface).');
+      setError('This address is verified.');
       return;
     }
     try {
@@ -390,7 +390,7 @@ export function SetupAccessStep({ onDecision, busy, path, recorded = null }) {
   return <Box sx={section} component="form" onSubmit={decide}>
     <Typography variant="body1" gutterBottom>Remote access (optional)</Typography>
     <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
-      How does the household reach the hub from away? A LAN-only household is a complete, valid setup.
+      A LAN-only household is a complete, valid setup.
     </Typography>
     {recordedDecision && (
       <Box data-testid="setup-access-recorded" sx={{ mb: 1 }}>
@@ -398,7 +398,7 @@ export function SetupAccessStep({ onDecision, busy, path, recorded = null }) {
           Recorded: {recordedLabel}
         </Typography>
         <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
-          Recorded here means the choice itself is stored on the hub's setup progress record — changed below and recorded again whenever you like. Nothing runs from this step either way.
+          Changeable any time. Nothing runs from this step.
         </Typography>
       </Box>
     )}
@@ -422,26 +422,26 @@ export function SetupAccessStep({ onDecision, busy, path, recorded = null }) {
         value={origin}
         onChange={(event) => setOrigin(event.target.value)}
         placeholder="http://your-origin:port"
-        helperText="Verified server-side through the reachability machinery of record; carried in the record, never rendered."
+        helperText="Verified by the hub."
       />
     )}
     {choice === 'tunnel' && (
       <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
-        What recording does: stores this choice on the shared setup progress record and starts nothing — the tunnel machinery does not run from this step, and nothing here probes reachability. The tunnel runs by your choice, from the hub machine's own terminal: sign in once with cloudflared tunnel login, then bind a persistent address with porchlight tunnel mint --hostname {'<your-host>'} — the hub service re-binds that identity on every boot. Until then the Remote access row reads awaiting-tunnel; once bound, the progress list renders the tunnel's persistent re-bind state and public reachability.
+        Recording saves the choice. The tunnel runs from the hub machine's terminal, not this step.
       </Typography>
     )}
     {choice === 'alternative' && (
       <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
-        What recording does: stores this choice (and the address, carried in the record and never rendered in the list) and starts nothing — the hub runs no machinery for your tool; you front it yourself. The reachability machinery verifies the address on later reads and the row renders the declared state with its verdict.
+        Recording saves the choice and the address. Nothing runs from this step.
       </Typography>
     )}
     {choice === 'not-configured' && (
       <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
-        What recording does: stores this choice as the earned not-configured state — a valid, completed setup. No machinery runs and nothing re-runs when you record it.
+        Recording saves the choice. A LAN-only household is complete.
       </Typography>
     )}
     <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
-      Recording writes your declared choice to the hub's setup progress record — the same list rendered below and in Setup &amp; Diagnostics, attributed to the path you work from — and executes nothing else. The row renders the recorded state, and you can record again to change it.
+      Recording saves the choice; change it any time.
     </Typography>
     {error && <Alert severity="error" sx={{ mt: 2 }}>{error}</Alert>}
     <Button type="submit" variant="contained" sx={{ mt: 2 }} disabled={busy}>Record the decision</Button>
@@ -510,7 +510,7 @@ export function SetupDiagnosticsScreen({ actions, navigate, busy, seeds = null }
     <Box>
       <Typography variant="h6" gutterBottom>Setup & Diagnostics</Typography>
       <Typography variant="body2" color="text.secondary">
-        Everything setup touches, live as it changes. Remaining steps resume where they paused — a completed step never re-runs.
+        Remaining steps resume where they paused.
       </Typography>
     </Box>
     <Paper elevation={0} sx={{ border: `1px solid ${cssVars.border}`, borderRadius: '14px', p: 2 }}>
@@ -549,7 +549,7 @@ export function SetupDiagnosticsScreen({ actions, navigate, busy, seeds = null }
           onClick={() => navigate?.('/settings/ai/torch')}>Reopen</Button>
       </Stack>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
-        Reconnecting a model or reopening the assistant here never touches any member's choice — each member enables their own agent.
+        Each member enables their own agent.
       </Typography>
       {/* PORCH-318: the model-assignment row — the SAME shared control the
           standing interface's profile-assignment row renders (one profile

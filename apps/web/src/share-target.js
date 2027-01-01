@@ -84,7 +84,7 @@ export function classifyStagedShare({ title = "", text = "", url = "", files = [
     // Unsupported share: nothing stages; the dialog renders the plain copy
     // naming what Porchlight can stage — never a broken dialog, never a
     // silent drop — and the member keeps the text area.
-    staged.notice = `Porchlight can add photos, videos, and audio. These files cannot be added: ${droppedNames.join(", ")}. You can still write your post here.`;
+    staged.notice = `These files cannot be added: ${droppedNames.join(", ")}.`;
   }
   return staged;
 }

@@ -85,7 +85,7 @@ function DetectionsPanel({ cls, homeId, actions }) {
       {loading && <EmptyLine>Reading this class's recorded detections…</EmptyLine>}
       {!loading && error && <Alert severity="warning">{error}</Alert>}
       {!loading && !error && rows.length === 0 && (
-        <EmptyLine>No recorded detections for this class yet — trained classes log them as cameras see them.</EmptyLine>
+        <EmptyLine>No recorded detections yet.</EmptyLine>
       )}
       {!loading && !error && rows.map((row) => (
         <DetectionRow key={row?._id ?? row?.at} names={names} classId={cls?._id} row={row} />
@@ -223,7 +223,7 @@ export function CreatePanel({ ownerHere, busy, error, draftCopy, onTrain }) {
         <Stack direction="row" spacing={1.5} sx={{ flexWrap: "wrap", useFlexGap: true }}>
           <TextField
             size="small"
-            label="What should the hub learn to name?"
+            label="Name"
             value={label}
             onChange={(event) => setLabel(event.target.value)}
             sx={{ minWidth: 260, flexGrow: 1 }}
@@ -276,7 +276,7 @@ function RetrainDialog({ cls, open, busy, error, onClose, onSubmit }) {
             <input type="file" accept="image/jpeg" hidden multiple onChange={(event) => pickExamples(event.target.files)} />
           </Button>
           <Typography variant="body2" sx={{ color: "text.secondary" }}>
-            More examples grow the pool; the hub replays what it kept aside and answers with the fresh expected accuracy.
+            More examples grow the pool.
           </Typography>
         </Stack>
       </DialogContent>
@@ -299,8 +299,7 @@ function DeleteDialog({ cls, open, busy, error, receipt, onClose, onSubmit }) {
           {error && <Alert severity="warning">{error}</Alert>}
           {receipt && <Alert severity="info" icon={false}>{receipt}</Alert>}
           <Typography variant="body2" sx={{ color: "text.secondary" }}>
-            Deleting purges this class's example photos and its recorded detections — the hub stops naming this
-            class, and nothing trained on it answers afterward. This cannot be undone.
+            Purges this class's example photos and recorded detections. This cannot be undone.
           </Typography>
         </Stack>
       </DialogContent>

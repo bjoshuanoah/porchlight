@@ -87,7 +87,7 @@ export class GrantService {
       const granteeDid = cleanDid(payload?.granteeDid, "Tell Porchlight who you're granting — their Porchlight identity (DID).");
       const resolved = await this.identityFacts.resolveIdentity?.(granteeDid);
       if (!resolved) {
-        return fail("E_GRANTEE_UNKNOWN", "That identity isn't on this hub — grants ride the Porchlight identity a person already has; Porchlight never mints one here.");
+        return fail("E_GRANTEE_UNKNOWN", "That identity isn't on this hub.");
       }
       grant.granteeDid = granteeDid;
       grant.createdFor = resolved.displayName ?? granteeDid;
@@ -367,7 +367,7 @@ function cleanExpiry(value, now) {
     return fail("E_VALIDATION", "That checkout time can't be read — use a date-time the hub understands.");
   }
   if (at.toISOString() <= new Date(now).toISOString()) {
-    return fail("E_VALIDATION", "The checkout has to be in the future — a visit grant that already ended grants nothing.");
+    return fail("E_VALIDATION", "The checkout has to be in the future.");
   }
   return at.toISOString();
 }

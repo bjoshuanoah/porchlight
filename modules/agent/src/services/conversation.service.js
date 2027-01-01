@@ -709,7 +709,7 @@ export class ConversationService {
       return fail("E_VALIDATION", "Every conversation turn names its member.");
     }
     if (typeof text !== "string" || text.trim().length === 0) {
-      return fail("E_VALIDATION", "Type a message before sending — an empty turn is not a conversation.");
+      return fail("E_VALIDATION", "Type a message before sending.");
     }
     // PORCH-306: the member agent's chat plane composes the enablement
     // predicate live — a closed member's send refuses with the layer's
@@ -776,11 +776,11 @@ export class ConversationService {
       return fail("E_VALIDATION", "Every conversation turn names its member.");
     }
     if (typeof text !== "string" || text.trim().length === 0) {
-      return fail("E_VALIDATION", "Type a message before sending — an empty turn is not a conversation.");
+      return fail("E_VALIDATION", "Type a message before sending.");
     }
     const agent = await this.agents.forMember(did);
     if (!agent) {
-      return fail("E_AGENT_REQUIRED", "Name your agent first — the conversation opens once it exists.");
+      return fail("E_AGENT_REQUIRED", "Name your agent first.");
     }
     this.#requireStore();
     const sid = await this.#resolveSession(did, session);
@@ -843,7 +843,7 @@ export class ConversationService {
     let attachmentMedia = [];
     if (attachment) {
       if (!this.#attachmentNotes) {
-        return fail("E_STORE_NOT_CONFIGURED", "The workspace intake hand-off is not wired on this hub yet — the attached file could not reach the turn. Nothing was sent.");
+        return fail("E_STORE_NOT_CONFIGURED", "Attachments aren't wired on this hub yet. Nothing was sent.");
       }
       if (typeof attachment !== "object" || typeof attachment.path !== "string" || !attachment.path.trim()) {
         return fail("E_VALIDATION", "Name the attached file's workspace path — the turn reads its content from the workspace.");

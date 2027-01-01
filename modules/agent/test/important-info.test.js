@@ -164,7 +164,7 @@ test("ac-2 (source pin): no agent or migration write path removes an entry — t
     await assertDenied(
       await mod.memberImportantInfoService.save(MEMBER, { entries: [], removedLabels: [LABEL_A], via }).catch((error) => error),
       "E_VALIDATION",
-      "the member's own work",
+      "The important-info editor is the member's own work.",
     );
   }
   // The store read of record after every refusal: the entry stands.

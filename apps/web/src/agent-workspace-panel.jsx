@@ -533,7 +533,7 @@ export function WorkspaceBrowser({
   // (the tree never moved — the update rides the envelope, not the hope).
   const runMove = async (from, destination) => {
     if (!onMove) {
-      setDropError("The hub has no workspace move surface wired yet — the drop moved nothing.");
+      setDropError("The drop moved nothing.");
       return;
     }
     setDropError("");
@@ -707,7 +707,7 @@ export function WorkspaceBrowser({
             <Typography variant="body2">No workspace files yet.</Typography>
           </Stack>
           <Typography variant="caption" color="text.secondary">
-            Hand a file over in conversation with the paperclip, or ask your agent for one — what your agent writes and delivers lands here.
+            Hand a file over in conversation — what your agent writes and delivers lands here.
           </Typography>
         </Box>
       )}

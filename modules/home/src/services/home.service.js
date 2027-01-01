@@ -238,7 +238,7 @@ export class HomeService {
         ? await this.grantResolver({ did, homeId })
         : null;
       if (!granted) {
-        return fail("E_NOT_PERMITTED", "You don't hold access to that home — Porchlight shows members and live visit grants only.");
+        return fail("E_NOT_PERMITTED", "You don't hold access to that home.");
       }
       const home = await this.homes.findOne({ _id: homeId });
       if (!home) return failHomeNotFound(homeId);

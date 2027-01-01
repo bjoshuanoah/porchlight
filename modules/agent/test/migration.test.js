@@ -106,7 +106,7 @@ test("every schema violation rejects with a plain-language reason and the typed 
     ["foreign top-level field", () => validateExport(artifactFor("m", { runtimeEndpoint: "ws://somewhere" })), /unexpected field\(s\) "runtimeEndpoint"/],
     ["wrong format tag", () => validateExport(artifactFor("m", { format: "some-other-export/9" })), /Unrecognized export format/],
     ["unknown source", () => validateExport(artifactFor("m", { source: "skynet-class" })), /Unknown or missing export source/],
-    ["unsafe memberId", () => validateExport(artifactFor("member:x")), /plain identifier/],
+    ["unsafe memberId", () => validateExport(artifactFor("member:x")), /readable form/],
     ["missing exportId", () => validateExport(artifactFor("m", { exportId: "" })), /exportId/],
     ["memory missing", () => validateExport(artifactFor("m", { memory: undefined })), /memory section/],
     ["entry bad role", () => validateExport(artifactFor("m", { memory: { entries: [{ role: "system", text: "x", topic: "t", at: "2026-01-01T00:00:00.000Z" }] } })), /role "system" is not one of user, agent, tool/],

@@ -92,7 +92,7 @@ export async function treatAvatar(bytes, contentType) {
     throw typed("E_AVATAR_UNSUPPORTED_TYPE", "That file isn't a photo type the hub can use. Photos arrive as JPEG, PNG, WebP, GIF, AVIF, or HEIC.");
   }
   if (Buffer.byteLength(bytes) > AVATAR_MAX_UPLOAD_BYTES) {
-    throw typed("E_AVATAR_TOO_LARGE", "That photo is larger than 5 MB. Try a smaller copy — every face is stored as a small square.");
+    throw typed("E_AVATAR_TOO_LARGE", "That photo is larger than 5 MB. Try a smaller copy.");
   }
   const sniffed = sniffImageType(bytes);
   if (sniffed === null) {

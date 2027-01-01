@@ -57,11 +57,8 @@ const onDecision = async () => ({ ok: true });
 test("ac-1: the record affordance copy states its real mechanics — the opaque pre-fix copy is retired", () => {
   const html = render(surfaces.SetupAccessStep, { onDecision, busy: false, path: "wizard" });
   assert.match(html, /Record the decision/, "the affordance keeps its name");
-  assert.match(html, /Recording writes your declared choice to the hub&#x27;s setup progress record/,
+  assert.match(html, /Recording saves the choice; change it any time\./,
     "the mechanics line names the one thing the click does");
-  assert.match(html, /executes nothing else/, "the copy does not overpromise execution");
-  assert.match(html, /The row renders the recorded state, and you can record again to change it/,
-    "the copy states what happens next");
   // The retired defect copy: an opaque mechanics claim with no stated effect.
   assert.doesNotMatch(html, /records here either way/, "the opaque 'records here either way' line is gone");
   assert.doesNotMatch(html, /runs from the hub service \(&#x60;porchlight tunnel&#x60;\)/,
@@ -74,7 +71,7 @@ test("ac-2: re-entering the step renders the recorded decision and frames a re-r
   const html = render(surfaces.SetupAccessStep, { onDecision, busy: false, path: "wizard", recorded: access("tunnel") });
   assert.match(html, /setup-access-recorded/, "the recorded readout renders");
   assert.match(html, /Recorded:(\s|<!-- -->)*Cloudflare tunnel/, "the readout names the declared family");
-  assert.match(html, /changed below and recorded again whenever you like\. Nothing runs from this step either way\./,
+  assert.match(html, /Changeable any time\. Nothing runs from this step\./,
     "re-recording is framed plainly and honestly");
   assert.match(html, /checked/, "the radio reflects the recorded decision, not a blank pick");
 });
@@ -84,13 +81,9 @@ test("ac-2: re-entering the step renders the recorded decision and frames a re-r
 // the not-bound state is named (awaiting-tunnel) with the bound-row promise.
 test("ac-3: the tunnel option's copy makes the owner's real next action plain — no hidden dependency", () => {
   const html = render(surfaces.SetupAccessStep, { onDecision, busy: false, path: "wizard", recorded: access("tunnel") });
-  assert.match(html, /the tunnel machinery does not run from this step/, "the step is not where the machinery runs");
-  assert.match(html, /cloudflared tunnel login/, "the one-time auth command is named");
-  assert.match(html, /porchlight tunnel mint --hostname(\s|<!-- -->|&lt;)*your-host/, "the binding command is named with its argument");
-  assert.doesNotMatch(html, /<your-host>/, "the placeholder renders escaped, never as raw JSX text");
-  assert.match(html, /reads awaiting-tunnel/, "the not-bound state is named");
-  assert.match(html, /the progress list renders the tunnel&#x27;s persistent re-bind state and public reachability/,
-    "the bound-state promise is anchored to the progress list");
+  assert.match(html, /The tunnel runs from the hub machine&#x27;s terminal, not this step\./, "the step is not where the machinery runs");
+  assert.match(html, /Runs by owner choice from the hub machine\./, "the option's caption names the owner-choice mechanics");
+  assert.doesNotMatch(html, /cloudflared tunnel login|porchlight tunnel mint/, "the retired CLI-command framing is gone");
 });
 
 // The other two options' captions state their own real mechanics (and only
@@ -98,14 +91,14 @@ test("ac-3: the tunnel option's copy makes the owner's real next action plain �
 test("ac-1: the alternative and not-configured options state their real mechanics", () => {
   const alternative = render(surfaces.SetupAccessStep, { onDecision, busy: false, path: "wizard", recorded: access("alternative") });
   assert.match(alternative, /Recorded:(\s|<!-- -->)*My own remote access/);
-  assert.match(alternative, /the hub runs no machinery for your tool; you front it yourself/,
+  assert.match(alternative, /Recording saves the choice and the address\. Nothing runs from this step\./,
     "the owner-fronted law renders in the affordance copy");
-  assert.match(alternative, /The reachability machinery verifies the address on later reads/,
-    "the probe timing is stated — nothing probes at record time");
+  assert.match(alternative, /Verified by the hub\./,
+    "the probe happens at the hub on later reads — never at record time");
   assert.doesNotMatch(alternative, /porchlight tunnel mint/, "no tunnel machinery language on the alternative path");
   const none = render(surfaces.SetupAccessStep, { onDecision, busy: false, path: "wizard", recorded: access("not-configured") });
   assert.match(none, /Recorded:(\s|<!-- -->)*No remote access/);
-  assert.match(none, /the earned not-configured state — a valid, completed setup/,
+  assert.match(none, /Recording saves the choice\. A LAN-only household is complete\./,
     "the optionality copy carries: a LAN-only household is a valid setup, never failure");
   assert.doesNotMatch(none, /porchlight tunnel mint/, "no tunnel machinery language on the not-configured path");
 });
@@ -135,8 +128,8 @@ test("ac-4: the optionality law carries untouched in the step's source", () => {
   assert.match(model, /OPTIONAL_STEPS = \["model", "remote-access"\]/, "the optional-step law of record carries untouched");
   assert.match(step, /A LAN-only household is a complete, valid setup\./, "the valid-completion copy renders on the step");
   assert.match(step, /Record the decision<\/Button>/, "one record affordance remains the step's terminal action");
-  assert.equal((step.match(/What recording does:/g) ?? []).length, 3,
-    "each of the three options carries its own mechanics caption");
+  assert.equal((step.match(/Recording saves the choice/g) ?? []).length, 4,
+    "each of the three options carries its own mechanics caption (plus the step's footer line)");
   for (const decision of ["tunnel", "alternative", "not-configured"]) {
     assert.match(step, new RegExp(`choice === '${decision}' && \\(\\s*<Typography`),
       `the ${decision} caption hangs off its own choice`);

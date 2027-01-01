@@ -161,7 +161,7 @@ function EngineStep({ home, flow, onConnected }) {
         <Paper elevation={0} sx={{ p: 2, mt: 1.5, borderRadius: 3, bgcolor: "var(--porch-surface)", border: "1px solid", borderColor: "primary.main" }}>
           <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>Connect {picked.label}</Typography>
           <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
-            Porchlight shows a pairing code on the engine's own screen. Type it here — one code joins one engine.
+            Porchlight shows the pairing code on the engine's own screen.
           </Typography>
           <TextField
             autoFocus margin="dense" size="small" label="Pairing code" fullWidth
@@ -249,7 +249,7 @@ function StorageStep({ home, flow, storage, onSaved }) {
       )}
       <TextField
         margin="dense" size="small" fullWidth sx={{ mt: 1.5 }}
-        label="Where should your recordings be saved?"
+        label="Recording location"
         value={primary}
         onChange={(event) => { setPrimary(event.target.value); setTestResult(null); setSaveResult(null); }}
         placeholder="A folder on this hub or a connected drive"
@@ -265,7 +265,7 @@ function StorageStep({ home, flow, storage, onSaved }) {
       {failoverOpen && (
         <TextField
           margin="dense" size="small" fullWidth sx={{ mt: 1 }}
-          label="If that one is down, save where instead?"
+          label="Backup location"
           value={failover}
           onChange={(event) => { setFailover(event.target.value); setSaveResult(null); }}
           placeholder="A second folder on a different drive"
@@ -276,7 +276,7 @@ function StorageStep({ home, flow, storage, onSaved }) {
         label="Keep event recordings for"
         value={days}
         onChange={(event) => setDays(event.target.value)}
-        helperText="Optional — how long event clips stay before the rolling cleanup."
+        helperText="Optional."
       >
         {RETENTION_CHOICES.map((choice) => (
           <MenuItem key={choice || "default"} value={choice}>{choice ? `${choice} days` : "Default"}</MenuItem>
@@ -297,7 +297,7 @@ function StorageStep({ home, flow, storage, onSaved }) {
         disabled={!primary.trim() || busy}
         onClick={save}
       >
-        {saving ? <CircularProgress size={18} /> : "Save this answer"}
+        {saving ? <CircularProgress size={18} /> : "Save"}
       </Button>
     </Box>
   );
@@ -425,7 +425,7 @@ function CameraStep({ home, areas, flow, onCameraLanded }) {
                 margin="dense" size="small" label="Camera name" fullWidth
                 value={draft.name}
                 onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))}
-                placeholder="Any household label works"
+                placeholder="Front gate"
               />
               <FormControl fullWidth margin="dense" size="small">
                 <InputLabel>Covering area</InputLabel>
@@ -485,7 +485,7 @@ function CameraStep({ home, areas, flow, onCameraLanded }) {
           )}
           <Divider sx={{ mt: 2.5 }} />
           <Typography variant="caption" sx={{ display: "block", mt: 1.5, color: "text.secondary" }}>
-            The scan can't see your camera? Manual entry is the fallback — for cameras the scan cannot find.
+            The scan can't see your camera?
           </Typography>
           <Button size="small" onClick={() => { setManual(true); setError(""); }}>Add manually instead</Button>
         </>
@@ -493,7 +493,7 @@ function CameraStep({ home, areas, flow, onCameraLanded }) {
       {manual && (
         <>
           <Typography variant="caption" sx={{ display: "block", mb: 1, color: "text.secondary" }}>
-            Manual entry — the fallback for cameras the scan cannot see.
+            Manual entry
           </Typography>
           <TextField
             autoFocus margin="dense" size="small" label="Camera name" fullWidth
@@ -615,7 +615,7 @@ export function CameraBringUpWizard({
       </DialogContent>
       <DialogActions>
         <Button onClick={finished ? () => { closeWizard(); onChanged?.(); } : closeWizard}>
-          {finished ? finished.actionLabel : "Pause — you can finish later"}
+          {finished ? finished.actionLabel : "Finish later"}
         </Button>
       </DialogActions>
     </Dialog>

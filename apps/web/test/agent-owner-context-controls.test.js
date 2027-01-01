@@ -117,7 +117,7 @@ test("PORCH-283: advanced mode renders one allotment field per assembled part â€
   assert.ok(html.includes("1,500 (default)"), "an unset part names the platform default as its placeholder");
   assert.ok(html.includes("5,000 (default)"), "the topic-summaries default of record (5,000, the December 2026 ruling) renders");
   assert.ok(html.includes("No limit"), "the unbounded parts (the active window, the active message) name their no-limit default");
-  assert.ok(html.includes("stored material is never cut to fit"), "the never-overwrite law rides the editor's own wording");
+  assert.ok(html.includes("An empty field uses the platform default."), "the editor's own wording names the platform default for unset parts");
 });
 
 test("PORCH-283: the owner controls carry numbers only â€” the source pin: no conversation history, no profile content, no context content import ever renders in the panel's collapsed context budget section", async () => {

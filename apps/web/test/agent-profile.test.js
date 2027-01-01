@@ -83,8 +83,8 @@ test("ac-4: the agent block renders the profile per key with the system keys rea
   assert.ok(rendered.includes("What your agent knows about you"), "the editor renders in the agent block");
   assert.ok(rendered.includes("Night walks and porch radios."), "the member's own words render verbatim");
   // The system keys render read-only from the settings of record.
-  assert.ok(rendered.includes("Name — from your settings, read-only"), "the name system key renders read-only");
-  assert.ok(rendered.includes("Timezone — from your settings, read-only"), "the timezone system key renders read-only");
+  assert.ok(rendered.includes("Name — from your settings"), "the name system key renders from the settings of record");
+  assert.ok(rendered.includes("Timezone — from your settings"), "the timezone system key renders from the settings of record");
   assert.ok(rendered.includes("June Parker"), "the settings-resolved name renders beside the stored keys");
   assert.ok(rendered.includes("Last saved"), "the profile's freshness renders");
   assert.ok(!rendered.includes("profileKeys") && !rendered.includes("profileUpdatedAt"), "no internal field names render member-side");
@@ -135,7 +135,8 @@ test("ac-2: the timezone controller renders in user settings and rides the accou
   assert.ok(rendered.includes("Timezone"), "the timezone controller renders in the settings block");
   assert.ok(rendered.includes('value="America/New_York"'), "the saved timezone of record renders in the select");
   assert.ok(rendered.includes("Save timezone"), "the member's save affordance renders");
-  assert.ok(rendered.includes("seeded from this browser"), "the copy names the browser seed of record");
+  assert.ok(rendered.includes("Your agent reads times in this zone."), "the copy names the zone the agent reads times in");
+  assert.match(agentSource, /const seed = browserTimezone\(\)/, "the copy names the browser seed of record (the seed rides the source law)");
   assert.ok(actionsSource.includes("identity/account/timezone"), "the timezone save rides the member-record write of record");
   assert.ok(agentSource.includes("browserTimezone"), "the browser seed rides the detection of record");
 });

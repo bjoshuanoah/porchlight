@@ -325,7 +325,7 @@ test("porch-263: the excluded-machinery counts render in family language, by cla
   // The ledger: per-item reasons ride; the by-design skip never reads as
   // nothing-lost dishonesty, and the hub-fix rows keep their resolution copy.
   assert.match(html, /only the old agent.{0,7}s own machinery after the exclusion/);
-  assert.match(html, /skipped by design/);
+  assert.match(html, /nothing of theirs was lost/);
   assert.match(html, /own fix work/);
 });
 
@@ -401,7 +401,7 @@ test("porch-267: the dream-class and machinery exclusions render on the flagged 
 	const html = await render({ memberName: "Sarah", rows: [CONVERSION_ROW] });
 	assert.match(html, /no dream job \(no driftless equivalent\)/);
 	assert.match(html, /its internal plumbing never migrates/);
-	assert.match(html, /skipped by design/);
+	assert.match(html, /nothing of theirs was lost/);
 	// The clean-workspace honest zero: no inventing entries or jobs.
 	const cleanRow = {
 		...MIGRATED_ROW,

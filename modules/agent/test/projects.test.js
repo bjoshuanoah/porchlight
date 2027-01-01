@@ -121,7 +121,7 @@ test("the member creates projects, adds their own conversations, and the list re
     await projects.moveConversation({ memberId: MEMBER, conversationId, projectId: null }),
     { moved: false, conversationId, projectId: null },
   );
-  await assertDenied(await projects.moveConversation({ memberId: MEMBER_B, conversationId, projectId: created.id }).catch((e) => e), "E_AGENT_REQUIRED", /the projects open once it exists/);
+  await assertDenied(await projects.moveConversation({ memberId: MEMBER_B, conversationId, projectId: created.id }).catch((e) => e), "E_AGENT_REQUIRED", /Name your agent first/);
 
   // Every mutation audited (the move rows carry the audited attribution).
   const audited = (await hub.mod.auditService.list({ limit: 200 })).rows.filter((row) => row.type.startsWith("member-project"));

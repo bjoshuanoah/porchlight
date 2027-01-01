@@ -168,7 +168,7 @@ export function AddEngineDialog({
       <DialogTitle>Camera engine</DialogTitle>
       <DialogContent>
         <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
-          The camera engine gathers your cameras — the live view, the recordings, the activity. Connect it to this home from here.
+          The camera engine gathers your cameras.
         </Typography>
         {checking && (
           <Stack direction="row" spacing={1.5} alignItems="center" sx={{ mt: 2 }}>
@@ -244,7 +244,7 @@ export function AddEngineDialog({
               <Paper elevation={0} sx={{ p: 2, mt: 1.5, borderRadius: 3, bgcolor: "var(--porch-surface)", border: "1px solid", borderColor: "primary.main" }}>
                 <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>Connect {picked.label}</Typography>
                 <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
-                  Porchlight shows a pairing code on the engine's own screen. Type it here — one code joins one engine.
+                  Porchlight shows the pairing code on the engine's own screen.
                 </Typography>
                 <TextField
                   autoFocus margin="dense" size="small" label="Pairing code" fullWidth
@@ -266,7 +266,7 @@ export function AddEngineDialog({
         )}
         {beat?.kind === "connected" && (
           <Alert severity="success" sx={{ mt: 2 }}>
-            {`Connected — ${engineName} is gathering your cameras now. Everything appears on this page as it comes in.`}
+            {`Connected — ${engineName} is gathering your cameras now.`}
             {!beat.verified && " The engine hasn't finished confirming yet, so cameras may take a moment to appear."}
           </Alert>
         )}
