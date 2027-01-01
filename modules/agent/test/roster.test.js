@@ -118,6 +118,43 @@ test("owner roster projects every member, joins the running profile and migratio
   }
 });
 
+test("effective-profile composition (PORCH-333): the roster row names the member's own assignment winner and the type-default inheritance — override wins, clearing restores inheritance, unassigned stays explicit", async () => {
+  const hub = makeAgentHub({
+    admins: [ADMIN],
+    memberRoster: async () => [
+      { memberId: ALICE, memberName: "Alice" },
+      { memberId: BOB, memberName: "Bob" },
+      { memberId: "did:porch:carol", memberName: "Carol" },
+    ],
+  });
+  const premium = await hub.mod.profileService.define({ actorDid: ADMIN, isAdmin: true, name: "Premium cloud", providerClass: "openai-spec", modelId: "sol-6.2" });
+  const local = await hub.mod.profileService.define({ actorDid: ADMIN, isAdmin: true, name: "Local family", providerClass: "local-server", modelId: "family-model" });
+  // The personal-agent type default: every member without their own rides it.
+  const typeDefault = await hub.mod.assignmentService.assign({ actorDid: ADMIN, isAdmin: true, target: { agentType: "household-member" }, profileId: local._id });
+  // Alice carries her own override — it wins over the type default.
+  const override = await hub.mod.assignmentService.assign({ actorDid: ADMIN, isAdmin: true, target: { memberId: ALICE }, profileId: premium._id });
+  const listed = await hub.mod.rosterService.list({ actorDid: ADMIN, isAdmin: true });
+  const byMember = new Map(listed.rows.map((row) => [row.memberName, row]));
+  assert.deepEqual(byMember.get("Alice").effectiveProfile, { name: "Premium cloud", state: "assigned" }, "the member-specific assignment wins over the personal-agent default");
+  assert.deepEqual(byMember.get("Bob").effectiveProfile, { name: "Local family", state: "household-default" }, "an inheriting member renders the type default with its source");
+  assert.deepEqual(byMember.get("Carol").effectiveProfile, { name: "Local family", state: "household-default" });
+
+  // Clearing the override: inheritance restores live (the same compose).
+  await hub.mod.assignmentService.revoke({ actorDid: ADMIN, isAdmin: true, assignmentId: override._id });
+  const afterClear = await hub.mod.rosterService.list({ actorDid: ADMIN, isAdmin: true });
+  assert.deepEqual(afterClear.rows.find((row) => row.memberName === "Alice").effectiveProfile, { name: "Local family", state: "household-default" }, "removing the override restores the household inheritance");
+
+  // Clearing the type default too: every member renders the explicit unassigned state.
+  await hub.mod.assignmentService.revoke({ actorDid: ADMIN, isAdmin: true, assignmentId: typeDefault._id });
+  const afterDefaultClear = await hub.mod.rosterService.list({ actorDid: ADMIN, isAdmin: true });
+  for (const row of afterDefaultClear.rows) {
+    assert.deepEqual(row.effectiveProfile, { name: null, state: "unassigned" });
+  }
+  const sweep = JSON.stringify(afterDefaultClear);
+  assert.ok(!sweep.includes("endpoint"), "no endpoint strings ride the projection");
+  assert.ok(!sweep.includes("token"), "no token strings ride the projection");
+});
+
 test("owner roster rename uses the live entity event and audit path, while assignment remains the existing assignment route", async () => {
   const events = [];
   const hub = makeAgentHub({ admins: [ADMIN], memberRoster: async () => [{ memberId: ALICE, memberName: "Alice" }], conversationEmit: (_memberId, event) => events.push(event) });
@@ -311,7 +348,11 @@ test("merged per-member governance (PORCH-274): the roster projection carries qu
       // content; the read refusal law is ownerContextContentRefusal's).
       "contextBudget", "contextAllotments",
       "profileName", "modelId", "providerClass",
-      "profileState", "migrationState", "workspaceQuota", "workspaceUsage", "localNetworkAccess", "localNetwork",
+      "profileState",
+      // PORCH-333: the additive effective-profile composition — the
+      // assignment source of record, no new fields beyond the name/state.
+      "effectiveProfile",
+      "migrationState", "workspaceQuota", "workspaceUsage", "localNetworkAccess", "localNetwork",
       // PORCH-306: the Lux enablement facts ride the same governance row —
       // the owner per-member state, the member's own self state, and the
       // composed verdict (names resolved, never DID strings in the facts).

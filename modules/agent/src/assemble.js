@@ -535,6 +535,9 @@ export function assembleAgentModule(store, options = {}) {
     // the governance rows (the one per-member list of record) beside the
     // owner global state.
     lux,
+    // PORCH-333: the effective-profile composition reads the ONE
+    // assignments vertical (the type default and the member overrides).
+    assignments,
   });
 
   // PORCH-149: the MCP-for-the-home tool registry. When the home module's

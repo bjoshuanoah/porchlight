@@ -603,13 +603,15 @@ test("identity ac (PORCH-167, amended PORCH-212): the header carries the agent n
   assert.ok(!pane.includes(LEAK_DID), "the envelope's did key never renders as a row label");
   assert.ok(!pane.includes("June"), "no member label renders beside the agent name (the Dec 15 identity law)");
   assert.ok(pane.includes("Rosie"), "the agent name is the header's own identity line");
-  // The wiring: the settings-class member card keeps its label (the
-  // ownership-label law carries it on roster, settings, and assignment
-  // surfaces) — never the conversation header.
-  assert.match(agentSource, /memberLabel=\{data\?\.identity\?\.name \?\? null\}/,
-    "the member card's label resolves from the open identity session");
-  assert.match(agentSource, /export function MyAgentCard\(\{ agentName, memberLabel = null,/,
-    "the card takes the label as its prop — no parallel read inside the component");
+  // The wiring: the redesigned owner rows carry the member names (the
+  // ownership-label law carries it on roster and settings surfaces) — never
+  // the conversation header.
+  assert.match(agentSource, /onOpenMember=\{\(row\) => setPanelMember\(row\)\}/,
+    "the roster rows' member names are the identity labels of record (hub-resolved)");
+  assert.match((await src("agent-roster.jsx")), /export function YourAgentRow\(\{ agentName = null, model = null/,
+    "the your-agent row takes the agent name as its prop — no parallel read inside the component");
+  assert.doesNotMatch(agentSource, /export function MyAgentCard/,
+    "the superseded member card is gone from the tab (PORCH-333's your-agent row composes instead)");
 });
 
 test("privacy ac (PORCH-167): the DOM sweep covers the model read, the provenance rows, and the settled history — the leak classes render nowhere", async () => {
@@ -652,15 +654,14 @@ test("privacy ac (PORCH-167): the DOM sweep covers the model read, the provenanc
 });
 
 test("single-source ac (PORCH-167): identity and provenance reads resolve the existing services only — no parallel read begins here", () => {
-  // The member label rides the ONE identity session read; the agent name
-  // rides MemberAgentService (GET /me/agent via loadMyAgent); the model
-  // rides the profile schema through loadMyModel. The surfaces gain no
-  // fetch, no name map, no second lookup path. PORCH-212 (the Dec 15
-  // identity law): the chat surface carries NO member label at all.
+  // The member name rides the ONE projection memberRoster callback
+  // (roster.service's per-row memberName — hub-resolved, names only); the
+  // agent name rides MemberAgentService (GET /me/agent via loadMyAgent);
+  // the model rides the profile schema through loadMyModel. The surfaces
+  // gain no fetch, no name map, no second lookup path. PORCH-212 (the Dec
+  // 15 identity law): the chat surface carries NO member label at all.
   assert.doesNotMatch(mainSource, /memberLabel=\{identity\?\.name \?\? null\}/,
     "the member agent surface carries no member label (the conversation header is the agent name alone)");
-  assert.match(agentSource, /memberLabel=\{data\?\.identity\?\.name \?\? null\}/,
-    "the settings-class member card's label comes from the same identity session");
   const entryBody = agentSource.slice(agentSource.indexOf("function MemberAgentEntry"));
   assert.doesNotMatch(entryBody.slice(0, entryBody.indexOf("export function Agent")), /request\(|fetch\(|loadMemberNames/,
     "the member agent surface performs no identity fetch of its own");

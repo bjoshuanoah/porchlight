@@ -124,10 +124,16 @@ test("the family organizer renders under Social Network → Families", () => {
 
 test("the AI items mount the ruled scopes", () => {
   const agents = render(surfaces.SettingsShell, { group: "ai", item: "agents", data, actions, navigate });
-  assert.match(agents, /Assign a profile/);
-  assert.match(agents, /Personal agents \(per member\)/);
+  // PORCH-333: the redesigned owner Agents page — the household strip, the
+  // searchable member roster, the your-agent row. The per-member assignment
+  // editor and the strips' assignment cards superseded (household strip +
+  // side panel compose them).
+  assert.match(agents, /household-strip|Household/, "the household controls strip mounts");
+  assert.match(agents, /data-testid="member-search"/, "the searchable member roster mounts");
+  assert.match(agents, /Your agent/, "the your-agent row mounts");
   assert.doesNotMatch(agents, /Model profiles</, "the profiles admin belongs to LLM Settings only");
   assert.doesNotMatch(agents, /Add provider/, "the providers tab belongs to the llm item only");
+  assert.doesNotMatch(agents, /Assign a profile/, "the inline assign form is superseded (the strip + side panel compose assignments)");
   const llm = render(surfaces.SettingsShell, { group: "ai", item: "llm-settings", data, actions, navigate });
   assert.match(llm, /Model profiles/, "the default Model profiles tab renders");
   assert.match(llm, /Providers/, "the Providers tab renders");

@@ -58,7 +58,7 @@ async function workspaceSurface() {
         'export { ChatComposer } from "./src/agent-chat-composer.jsx";',
         'export { AgentChatSurface } from "./src/agent-chat-surface.jsx";',
         'export { WorkspaceBrowser } from "./src/agent-workspace-panel.jsx";',
-        'export { OwnerAgentRoster } from "./src/agent-roster.jsx";',
+        'export { MemberRoster, MemberSidePanel } from "./src/agent-roster.jsx";',
         'export { MemberAgentEntry } from "./src/agent.jsx";',
       ].join("\n"),
       resolveDir: webRoot, loader: "jsx", sourcefile: "entry.jsx",
@@ -682,55 +682,89 @@ test("pane ac: the surface swaps the panel — the workspace browser under its r
   assert.doesNotMatch(home, /data-testid="workspace-panel"/);
 });
 
-/* ---- the merged per-member governance columns (PORCH-274) -------------------- */
+/* ---- the merged per-member governance (PORCH-274 → PORCH-333) ---------------- */
 
-test("pane ac (PORCH-274): the roster rows carry the merged governance columns for every member — quota + usage numbers, set/clear; numbers only", async () => {
-  const { OwnerAgentRoster } = await workspaceSurface();
-  const html = renderToString(React.createElement(OwnerAgentRoster, {
+test("pane ac (PORCH-274 / PORCH-333): the redesigned roster rows carry the governance summary fields for every member — usage against quota, Lux, local-network; the quota edit moves into the side panel's Storage section, set or clear in MB or GB", async () => {
+  const { MemberRoster, MemberSidePanel } = await workspaceSurface();
+  const roster = renderToString(React.createElement(MemberRoster, {
     rows: [
-      { memberId: "m1", memberName: "Ada", agentId: "agx", agentName: "Nova", profileName: "Family model", migrationState: { state: "not-migrated" }, workspaceUsage: 2048, workspaceQuota: 10240, localNetwork: { granted: false } },
-      { memberId: "m2", memberName: "Grace", agentId: null, agentName: null, profileName: null, migrationState: { state: "not-migrated" }, workspaceUsage: 512, workspaceQuota: null, localNetwork: { granted: false } },
+      { memberId: "m1", memberName: "Ada", agentId: "agx", agentName: "Nova", migrationState: { state: "not-migrated" }, effectiveProfile: { name: "Family model", state: "assigned" }, lux: { composed: true }, workspaceUsage: 2048, workspaceQuota: 10240, localNetwork: { granted: false } },
+      { memberId: "m2", memberName: "Grace", agentId: null, agentName: null, migrationState: { state: "not-migrated" }, effectiveProfile: { name: "Family model", state: "household-default" }, lux: { composed: false }, workspaceUsage: 512, workspaceQuota: null, localNetwork: { granted: false } },
     ],
     profiles: [],
-    onSetQuota: () => {},
+    onOpenMember: () => {},
     onRefresh: () => {},
   }));
-  assert.match(html, /data-testid="governance-columns"/, "the merged governance columns render on the row family");
-  assert.ok(html.includes("Ada") && html.includes("Grace"), "every member's row renders, agentless or not");
-  assert.match(html, /data-testid="workspace-quota-save"/, "the quota edit commits from the row");
-  assert.match(html, /data-testid="workspace-quota-clear"/, "the quota edit clears from the row");
-  assert.ok(html.includes("2 KB of 10 KB used") && html.includes("512 B used — no quota set"), "usage against quota renders as the numbers on both rows");
+  assert.ok(roster.includes("Ada") && roster.includes("Grace"), "every member's row renders, agentless or not");
+  assert.ok(roster.includes("2 KB of 10 KB used") && roster.includes("512 B used — no quota set"), "usage against quota renders as the numbers on both rows");
+  assert.match(roster, /data-testid="member-row-storage"/, "the storage summary rides the compact row");
+  assert.match(roster, /data-testid="member-row-lux"/, "the Lux badge rides the compact row");
+  assert.match(roster, /data-testid="member-row-network"/, "the local-network state rides the compact row");
   // Governance is numbers only — no file names, no browsing, no downloads.
-  assert.doesNotMatch(html, /report\.html|plan\.txt|scan\.pdf|download/i, "no file material renders on the roster rows");
+  assert.doesNotMatch(roster, /report\.html|plan\.txt|scan\.pdf|download/i, "no file material renders on the roster rows");
   assert.doesNotMatch(rosterSource, /workspaceFileBytes|workspace-file-row|mirror/i, "no file browsing exists owner-side on the roster");
+  // The quota edit of record lives in the side panel's Storage section:
+  // MB or GB (or bare bytes) in — BYTES out, converted at the existing
+  // API boundary (the ONE workspace quota write). The section renders
+  // collapsed: the collapsed row's summary carries the usage line; the
+  // field and the clear affordance render when the owner expands it
+  // (source-pinned — no interaction harness renders them).
+  const panel = renderToString(React.createElement(MemberSidePanel, {
+    member: { memberId: "m1", memberName: "Ada", agentName: "Nova", agentId: "agx", migrationState: { state: "not-migrated" }, workspaceUsage: 2048, workspaceQuota: 10240, localNetwork: { granted: false }, lux: { enabled: true, composed: true, self: false } },
+    profiles: [],
+    ownAssignment: null,
+    householdDefaultName: null,
+    busy: false,
+    onClose: () => {},
+  }));
+  assert.match(panel, /data-testid="panel-section-storage"/, "the collapsed Storage section renders");
+  assert.match(panel, /2 KB of 10 KB used/, "the collapsed row's summary carries the current usage against quota");
+  assert.match(rosterSource, /data-testid="panel-quota-input"/, "the quota field renders in the expanded Storage section");
+  assert.match(rosterSource, /data-testid="panel-quota-clear"/, "the quota clear affordance renders beside the field");
+  assert.match(rosterSource, /Set or clear in MB or GB/, "the field labels the unit law in family language");
+  assert.match(rosterSource, /helperText="Set or clear in MB or GB \(for example 500 MB or 2 GB\)\."/);
+  const pure = await import("../src/agent-workspace.js");
+  assert.equal(pure.quotaBytesFromUnits("500 MB"), 500 * 1024 * 1024, "MB converts to bytes at the API boundary");
+  assert.equal(pure.quotaBytesFromUnits("2 GB"), 2 * 1024 * 1024 * 1024, "GB converts to bytes at the API boundary");
+  assert.equal(pure.quotaBytesFromUnits("2048"), 2048, "bare byte numbers carry unchanged");
+  assert.equal(pure.quotaBytesFromUnits(""), undefined, "an empty entry is not an edit");
+  assert.equal(pure.quotaBytesFromUnits("-5"), undefined, "a negative entry is not a quota");
 });
 
-/* ---- the roster migration status cell (PORCH-282) -------------------------- */
+/* ---- the roster migration state (PORCH-282 → PORCH-333) --------------------- */
 
-test("pane ac (PORCH-282): the migration status cell carries the one-line state of record plus a single \"Migration info\" affordance — the giant summary renders only behind it", async () => {
-  const { OwnerAgentRoster } = await workspaceSurface();
-  const html = renderToString(React.createElement(OwnerAgentRoster, {
-    rows: [
-      { memberId: "m1", memberName: "Ada", agentId: "agx", agentName: "Nova", profileName: "Family model", migrationState: { state: "migrated", sourceRuntime: "nanobot", counts: { sessions: 12, topics: 45, entries: 201, personaKeys: 2, profileKeys: 3, skills: 5 }, flags: [{ subject: "old session", reason: "carried only the old agent's machinery" }] } },
-      { memberId: "m2", memberName: "Grace", agentId: null, agentName: null, profileName: null, migrationState: { state: "not-migrated" } },
-      { memberId: "m3", memberName: "Lin", agentId: "agy", agentName: "Comet", profileName: "Family model", migrationState: { state: "failed", reason: "the zip could not be read as a known agent workspace" } },
-    ],
+test("pane ac (PORCH-282 / PORCH-333): the migration state supersedes to the side panel's Workspace migration section — the one-line state of record plus a single \"Migration info\" affordance, the wizard as the open front door; the giant summary renders only behind it", async () => {
+  const { MemberRoster, MemberSidePanel } = await workspaceSurface();
+  const html = renderToString(React.createElement(MemberSidePanel, {
+    member: { memberId: "m1", memberName: "Ada", agentId: "agx", agentName: "Nova", migrationState: { state: "migrated", sourceRuntime: "nanobot", counts: { sessions: 12, topics: 45, entries: 201, personaKeys: 2, profileKeys: 3, skills: 5 }, flags: [{ subject: "old session", reason: "carried only the old agent's machinery" }] }, workspaceUsage: 0, workspaceQuota: null, localNetwork: { granted: false }, lux: { enabled: true, composed: true, self: true } },
     profiles: [],
-    onViewMigration: () => {},
+    ownAssignment: null,
+    householdDefaultName: null,
+    busy: false,
+    onClose: () => {},
+    onOpenWizard: () => {},
+    onOpenMigrationView: () => {},
+  }));
+  assert.match(html, /Migrated from nanobot/, "the collapsed section's summary renders the one-line family-language state");
+  assert.match(html, /data-testid="panel-section-migration"/, "the Workspace migration section renders (collapsed; the summary names the state of record)");
+  assert.match(rosterSource, /data-testid="panel-migration-info"/, "the 'Migration info' affordance opens the view from the panel's expanded section");
+  assert.match(rosterSource, /data-testid="panel-migration-open"/, "the section carries the wizard front door (Migrate workspace / View the running migration / Retry migration)");
+  assert.ok(html.includes("Not migrated yet") || html.includes("Migrated"), "the section's summary names the migration state in plain language");
+  assert.doesNotMatch(html, /12 sessions|45 topics|201 entries|persona keys|profile keys|5 skills/, "no migration detail list renders in the section itself");
+  // The summary lives in the migration view of record (MigrationViewDialog),
+  // unchanged by the redesign.
+  const roster = renderToString(React.createElement(MemberRoster, {
+    rows: [{ memberId: "m1", memberName: "Ada", agentId: "agx", agentName: "Nova", migrationState: { state: "migrated", sourceRuntime: "nanobot" }, effectiveProfile: { name: "Family model", state: "assigned" }, lux: { composed: true }, workspaceUsage: 0, workspaceQuota: null, localNetwork: { granted: false } }],
+    profiles: [],
+    onOpenMember: () => {},
     onRefresh: () => {},
   }));
-  assert.match(html, /Migrated from nanobot/, "the migrated row renders the one-line family-language state");
-  assert.match(html, /Migration failed: the zip could not be read as a known agent workspace/, "the failed row renders the plain reason as its one-line state");
-  assert.match(html, /Not migrated yet/, "the not-migrated row renders the plain state");
-  const affordances = [...html.matchAll(/data-testid="migration-info-open"/g)].length;
-  assert.equal(affordances, 2, "exactly one 'Migration info' affordance on the migrated row and one on the failed row");
-  assert.ok(html.includes("Migration info"), "the affordance carries Brian's label of record");
-  assert.doesNotMatch(html, /12 sessions|45 topics|201 entries|persona keys|profile keys|5 skills/, "no migration detail list renders on the row itself");
+  assert.doesNotMatch(roster, /Migrated from nanobot/, "the roster body no longer renders the migration line — it rides the panel's section");
   assert.doesNotMatch(html, /carried only the old agent's machinery/, "the flagged-item ledger renders only inside the view");
-  // The privacy sweep posture carries on the row: zero endpoint, key,
+  // The privacy sweep posture carries on the section: zero endpoint, key,
   // auth-token, or DID strings — the context controls' plain unit word
   // ("(tokens)") is a count unit, never a secret of any class.
-  assert.doesNotMatch(html, /did:|Bearer |sk-|endpoint|token(?!s)|apiKey/i, "no endpoint, key, auth-token, or DID strings render on the row");
+  assert.doesNotMatch(html, /did:|Bearer |sk-|endpoint|token(?!s)|apiKey/i, "no endpoint, key, auth-token, or DID strings render in the panel section");
 });
 
 /* ---- the workspace live transport (PORCH-202) ----------------------------- */
@@ -988,28 +1022,49 @@ test("wire ac (PORCH-248): the drop rides the member-acting move route over the 
   assert.match(actionsSource, /"agent\/me\/workspace\/move"[\s\S]{0,80}method: "PUT"/, "the move rides PUT — the mutation verb the family's write routes carry");
 });
 
-/* ---- the PORCH-252 local-network control on the merged roster (PORCH-274) --- */
+/* ---- the PORCH-252 local-network state on the redesigned surface ---------- */
 
-test("pane ac (PORCH-252): the roster rows carry the per-member local-network control — default-off state line, the grant/revoke write, resolved attribution, never a DID", async () => {
-  const { OwnerAgentRoster } = await workspaceSurface();
-  const html = renderToString(React.createElement(OwnerAgentRoster, {
+test("pane ac (PORCH-252 / PORCH-333): the local-network state rides the compact row's summary and the side panel's section — the grant/revoke write through the existing owner action, the resolved attribution, never a DID", async () => {
+  const { MemberRoster, MemberSidePanel } = await workspaceSurface();
+  const roster = renderToString(React.createElement(MemberRoster, {
     rows: [
-      { memberId: "m1", memberName: "Ada", agentId: null, agentName: null, migrationState: { state: "not-migrated" }, workspaceUsage: 0, workspaceQuota: null, localNetwork: { granted: false, updatedAt: null, updatedByName: null } },
-      { memberId: "m2", memberName: "Grace", agentId: null, agentName: null, migrationState: { state: "not-migrated" }, workspaceUsage: 0, workspaceQuota: null, localNetwork: { granted: true, updatedAt: "2026-12-17T12:00:00.000Z", updatedByName: "Brian H." } },
+      { memberId: "m1", memberName: "Ada", agentName: null, migrationState: { state: "not-migrated" }, workspaceUsage: 0, workspaceQuota: null, lux: { composed: true }, localNetwork: { granted: false, updatedAt: null, updatedByName: null } },
+      { memberId: "m2", memberName: "Grace", agentName: null, migrationState: { state: "not-migrated" }, workspaceUsage: 0, workspaceQuota: null, lux: { composed: false }, localNetwork: { granted: true, updatedAt: "2026-12-17T12:00:00.000Z", updatedByName: "Brian H." } },
     ],
     profiles: [],
+    onOpenMember: () => {},
+    onRefresh: () => {},
   }));
-  assert.match(html, /data-testid="local-network-state"/, "each member's local-network state renders on its row");
-  // The ungranted member: the default-off state names the owner as the fix
-  // path; the granted member's row swaps to the revoke control (Ada carries
-  // the Grant control, Grace Revoke) — agentless members included.
-  assert.match(html, /data-testid="local-network-state">Off/);
-  assert.match(html, /the owner grants access/);
-  assert.match(html, /data-testid="local-network-grant"/);
-  assert.match(html, /data-testid="local-network-revoke"/);
-  // The granted member: the attribution renders resolved names and a
-  // timestamp (never a DID), and the Revoke control replaces the Grant one.
-  assert.ok(html.includes("Granted") && html.includes("Brian H."), "the grant state carries the owner's resolved name");
+  assert.match(roster, /data-testid="member-row-network"/, "each member's local-network summary renders on its row");
+  assert.match(roster, /Local network: Off/, "the ungranted member renders the off summary — agentless members included");
+  assert.match(roster, /Local network: Allowed/, "the granted member renders the allowed summary");
+  const ungranted = renderToString(React.createElement(MemberSidePanel, {
+    member: { memberId: "m1", memberName: "Ada", agentName: null, migrationState: { state: "not-migrated" }, workspaceUsage: 0, workspaceQuota: null, lux: { enabled: true, composed: true, self: true }, localNetwork: { granted: false, updatedAt: null, updatedByName: null } },
+    profiles: [],
+    ownAssignment: null,
+    householdDefaultName: null,
+    busy: false,
+    onClose: () => {},
+  }));
+  assert.match(ungranted, /data-testid="panel-section-network"/, "the collapsed local-network section renders with its summary");
+  assert.match(rosterSource, /until you grant access/, "the default-off state names the owner as the fix path (expanded section content)");
+  assert.match(rosterSource, /data-testid="panel-network-toggle"/, "the grant/revoke affordance renders in the section");
+  const granted = renderToString(React.createElement(MemberSidePanel, {
+    member: { memberId: "m2", memberName: "Grace", agentName: null, migrationState: { state: "not-migrated" }, workspaceUsage: 0, workspaceQuota: null, lux: { enabled: true, composed: true, self: true }, localNetwork: { granted: true, updatedAt: "2026-12-17T12:00:00.000Z", updatedByName: "Brian H." } },
+    profiles: [],
+    ownAssignment: null,
+    householdDefaultName: null,
+    busy: false,
+    onClose: () => {},
+  }));
+  // The granted member: the collapsed summary reads Allowed; the resolved
+  // attribution and the revoke affordance render in the expanded section
+  // (source-pinned — no interaction harness renders them).
+  assert.match(granted, />Allowed</, "the granted member's collapsed summary reads Allowed");
+  assert.match(granted, /data-testid="panel-section-network"/);
+  assert.match(rosterSource, /Allowed\$\{member\.localNetwork\?\.updatedByName/, "the grant state carries the owner's resolved name");
+  assert.match(rosterSource, /on \$\{String\(member\.localNetwork\.updatedAt\)\.slice\(0, 10\)\}/, "the latest change's date renders beside the acting owner");
+  assert.match(rosterSource, /\{networkValue \? "Revoke access" : "Grant local network access"\}/, "the granted member's expanded section reads revoke");
 });
 
 test("pure ac (PORCH-252): the local-network state line — plain default-off copy, grant attribution with timestamp, no DID fallbacks", async () => {
