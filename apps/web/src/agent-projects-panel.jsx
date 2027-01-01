@@ -441,7 +441,7 @@ export function ProjectsPanel({ projects = null, conversations = [], loading = f
           )}
           {rows.length === 0 && unfiled.length === 0 ? (
             <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid="projects-empty">
-              No projects yet. Create one with the New project button — conversations file themselves under General until they're moved.
+              No projects yet — conversations file under General.
             </Typography>
           ) : (
             <>

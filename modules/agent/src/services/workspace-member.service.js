@@ -341,7 +341,7 @@ export class MemberWorkspaceService {
     }
     const trimmed = name.trim();
     if (trimmed === "." || trimmed === ".." || trimmed.includes("/") || trimmed.includes("\\") || trimmed.includes("\0")) {
-      return fail("E_VALIDATION", "A file name is one name — it carries no folders and no path escapes.");
+      return fail("E_VALIDATION", "File names carry no folders.");
     }
     const from = typeof path === "string" ? path : "";
     if (from.trim().length === 0) {
@@ -393,10 +393,10 @@ export class MemberWorkspaceService {
   async moveFile(did, { path, destination }) {
     const from = typeof path === "string" ? path.trim() : "";
     if (from.length === 0) {
-      return fail("E_VALIDATION", "Name the workspace file or folder to move — the drag moved nothing.");
+      return fail("E_VALIDATION", "Name the file or folder to move.");
     }
     if (typeof destination !== "string" || destination.trim().length === 0) {
-      return fail("E_VALIDATION", "Name the destination path — a move lands somewhere, or it is not a move.");
+      return fail("E_VALIDATION", "Name where the move goes.");
     }
     return this.workspace.move(did, {
       path: from,

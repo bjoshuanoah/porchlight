@@ -592,7 +592,7 @@ function PendingBubble({ turn, conversation, agent }) {
           sx={{ display: "flex", alignItems: "center", mt: "4px", px: "10px", py: "6px", maxWidth: "90%", borderRadius: "4px",
             bgcolor: "action.hover", borderLeft: "3px solid", borderLeftColor: "warning.main", color: "text.secondary" }}>
           <Typography variant="caption" fontStyle="italic">
-            Your agent&apos;s provider is having trouble. We&apos;ll keep trying — the stop button is there if you want to cancel.
+            Your agent&apos;s provider is having trouble — still trying.
             {` Retrying (attempt ${retries}).`}
           </Typography>
         </Box>
@@ -694,7 +694,7 @@ export function MessageList({ agent, conversation, topics = null, showModelLine 
       {!rows.length && !pendings.length ? (
         <Box sx={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: "4px", px: "12px", py: "40px" }}>
           <Typography variant="h6" data-testid="chat-empty-state" sx={{ fontWeight: 600, textAlign: "center", color: "text.primary" }}>
-            {`Message ${agent?.name ?? "your agent"} — your conversation opens here.`}
+            {`Message ${agent?.name ?? "your agent"}`}
           </Typography>
         </Box>
       ) : (

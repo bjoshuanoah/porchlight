@@ -207,7 +207,7 @@ export async function enablePush({ pushManager, vapidPublicKey, register }) {
  */
 export async function walkedEnable({ load, save, enable } = {}) {
   if (typeof load !== "function" || typeof save !== "function" || typeof enable !== "function") {
-    throw new Error("The walked enable flow needs its hub reads and writes.");
+    throw new Error("The hub could not complete this action.");
   }
   const row = normalizeSettings((await load())?.settings ?? null);
   const saved = await save(withMaster(row, true));

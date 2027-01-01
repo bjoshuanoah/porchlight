@@ -93,7 +93,7 @@ test("screen ac-3: a clean removal leaves no stale row — the removed profile r
     profiles: [], endpoints: [], error: "", busy: false, deleteError: "",
     onOpenCreate: () => {}, onDelete: () => {}, onEdit: () => {}, onFallback: () => {},
   }));
-  assert.match(empty, /No profiles defined yet/);
+  assert.match(empty, /No profiles yet/);
 });
 
 test("wire ac-1: the removal rides the same agent wire — one DELETE per removal, refusals render the hub's message", () => {

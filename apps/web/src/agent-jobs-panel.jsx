@@ -370,14 +370,14 @@ export function DeliveryEditor({ delivery, onDelivery, actions = null }) {
 				/>
 			)}
 			<Typography variant="caption" sx={{ display: "block", mt: 0.5, color: "text.secondary" }} data-testid="jobs-editor-silent">
-				Runs are still logged — with both switches off, the job runs silently and every run's outcome shows in Run history, here in the job's details.
+				Runs are still logged — Run history shows each outcome.
 			</Typography>
 			{typeof actions?.loadMemberNames === "function" && (
 				<AddUserPicker
 					open={pickOpen}
 					onClose={() => setPickOpen(false)}
 					title="Who receives the notification"
-					subtitle="Search the hub's identities by name."
+					subtitle="Search by name."
 					confirmLabel="Notify these members"
 					loadCandidates={async (q) => {
 						// PORCH-243: the delivery-target option mode — self rides
@@ -849,7 +849,7 @@ export function JobsPanel({ jobs = [], loading = false, error = "", busy = null,
 					)}
 					{empty ? (
 						<Typography variant="body2" sx={{ color: "text.secondary" }} data-testid="jobs-empty">
-							You have no jobs yet. Create one with the New job button — or ask your agent in conversation (“remind me to…”, the job_schedule seam) and its jobs land here to pause, edit, or delete.
+							No jobs yet — ask your agent to schedule one, or use New job.
 						</Typography>
 					) : (
 						<Stack>{(Array.isArray(jobs) ? jobs : []).map((row) => (

@@ -2984,7 +2984,6 @@ function mediaIds(result) {
 export function Albums({ navigate }) {
   return <Box>
     <Heading title="Albums" subtitle="Find moments by their album name" />
-    <Alert severity="info">This family server can search album names, but does not provide a direct album browsing or organization action yet. Nothing here has been created or changed.</Alert>
     <Stack direction="row" spacing={1} flexWrap="wrap" sx={{ mt: 2 }}>
       <Button variant="contained" onClick={() => navigate?.('/search')}>Search albums</Button>
       <Button variant="outlined" onClick={() => navigate?.('/uploads')}>Upload originals</Button>

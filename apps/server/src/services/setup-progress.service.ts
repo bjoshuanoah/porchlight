@@ -239,7 +239,7 @@ export class SetupProgressService {
         key: "remote-access",
         label: "Remote access",
         state: "awaiting-tunnel",
-        detail: "The tunnel family is chosen but the tunnel is not bound yet — run the tunnel setup when convenient.",
+        detail: "The tunnel family is chosen but the tunnel is not bound yet.",
         checker: ledgerChecker(status.access?.by ?? null),
         updatedAt: status.access?.at ?? null,
       };
@@ -310,7 +310,7 @@ export class SetupProgressService {
       key: "connected-model",
       label: "Connected model",
       state: step?.status === "complete" ? "connected" : "not-connected",
-      detail: step?.status === "complete" ? (step.detail ?? "A model is connected for use on this hub.") : "Connecting a model is optional — the household runs without one until you connect it.",
+      detail: step?.status === "complete" ? (step.detail ?? "A model is connected for use on this hub.") : "No model connected — the household runs without one.",
       checker: ledgerChecker(step?.by ?? null),
       updatedAt: step?.at ?? null,
     };
@@ -328,7 +328,7 @@ export class SetupProgressService {
         key: "assistant",
         label: "Hub assistant",
         state: "not-created",
-        detail: "The hub assistant appears here once it is set up with a working model.",
+        detail: "Awaiting a working model.",
         checker: "system",
         updatedAt: null,
       };
@@ -360,7 +360,7 @@ export class SetupProgressService {
         key: "member-agents",
         label: "Member agents availability",
         state: "member-choice",
-        detail: `${summary.agents} of ${summary.members} members have an agent — each member enables their own; setup never enables anyone's agent.`,
+        detail: `${summary.agents} of ${summary.members} members have an agent — each member enables their own.`,
         checker: "system",
         updatedAt: now(),
       };
@@ -369,7 +369,7 @@ export class SetupProgressService {
       key: "member-agents",
       label: "Member agents availability",
       state: "member-choice",
-      detail: "Members enable their own agent when they join — setup never enables anyone's agent.",
+      detail: "Members enable their own agent when they join.",
       checker: "system",
       updatedAt: now(),
     };

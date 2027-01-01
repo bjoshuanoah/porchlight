@@ -314,7 +314,7 @@ test("pane ac: the entry surface mounts with the creation flow byte-intact and t
     loadConversation: async () => CONVERSATION_READ, loadMyModel: async () => MODEL_VIEW,
   } }));
   assert.ok(initial.includes("Rosie"), "the agent name is the header");
-  assert.ok(initial.includes("opens here"), "the conversation opens composable on mount (effects land the history client-side)");
+  assert.ok(initial.includes("conversation-column"), "the conversation opens composable on mount (the column and its composer render; effects land the history client-side)");
   assert.ok(initial.includes("Message Rosie"), "the composer is present on the mounted surface");
   assert.ok(!agentSource.includes("socket.io-client") && !agentSource.includes("openConversationStream"),
     "a view never opens a socket of its own");
@@ -538,7 +538,7 @@ test("landing ac (PORCH-166): naming resolves to conversation in the SAME intera
     loadConversation: async () => CONVERSATION_READ, loadMyModel: async () => MODEL_VIEW,
   } }));
   assert.ok(landed.includes("Rosie"), "the newly named agent is the landing's surface identity");
-  assert.ok(landed.includes("opens here"), "the conversation opens composable on the landing");
+  assert.ok(landed.includes("conversation-column"), "the conversation opens composable on the landing");
   assert.ok(landed.includes("Message Rosie"), "the first message composes immediately");
   assert.ok(!landed.includes("Your member agent") && !landed.includes("not available yet"),
     "no interstitial copy renders on the landing");

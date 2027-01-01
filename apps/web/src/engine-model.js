@@ -45,7 +45,7 @@ export function engineStateModel({ status } = {}) {
     return {
       state: "unpaired",
       title: "The camera engine isn't connected yet",
-      reason: "Every camera on this page — the live view, the recordings, the activity — gathers through the camera engine. Connect it to this home and everything appears here.",
+      reason: "The camera engine gathers the live view, the recordings, and the activity.",
       action: "Connect it",
     };
   }
@@ -55,7 +55,7 @@ export function engineStateModel({ status } = {}) {
       title: "The camera engine is connected but degraded",
       reason: familyReason(
         status?.reason,
-        "The engine isn't doing everything it should right now, so some cameras may be missing or late. Reconnect it to bring everything back.",
+        "The engine isn't answering right now, so some cameras may be missing or late.",
       ),
       action: "Reconnect it",
     };

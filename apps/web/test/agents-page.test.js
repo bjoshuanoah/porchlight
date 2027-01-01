@@ -255,7 +255,7 @@ test("ac-5 (g,h): the save loop collects ONE write per changed setting, runs the
   assert.match(rosterSource, /data-testid="panel-save-failed"/, "the footer carries the failed group");
   assert.match(rosterSource, /data-testid="panel-save-saved"/, "the footer carries the saved group");
   assert.match(rosterSource, /failed — \{row\.reason\}/, "each failed op renders with its reason");
-  assert.match(rosterSource, /save again to retry/, "the failed value stays available for retry");
+  assert.match(rosterSource, /failed value stays available for retry/, "the failed value stays available for retry");
 });
 
 test("ac-5 (b validation): an unparseable quota entry writes NOTHING — the value stays in its field", () => {
@@ -329,7 +329,7 @@ test("PORCH-336 (agentless owner): the Workspace migration section renders the c
   // The sections render collapsed; the front-door contract pins at source
   // beside the collapsed summary (the ac-5(c) source-pin pattern).
   assert.match(rosterSource, /data-testid="panel-migration-front-door"/, "the front-door line renders");
-  assert.match(rosterSource, /Their agent doesn&apos;t exist yet\. Name it in the Agent section above and save — migration opens once the agent is created\./, "the creation path is the migration section's front door");
+  assert.match(rosterSource, /Their agent doesn&apos;t exist yet — name and save it in the Agent section above; migration follows\./, "the creation path is the migration section's front door");
   assert.match(rosterSource, /disabled=\{busy \|\| !member\.agentName\}/, "the migrate affordance waits behind the created agent");
   // Storage and Local network render their real values regardless of agent state.
   assert.match(html, /2 MB used/, "the Storage section renders the real usage");

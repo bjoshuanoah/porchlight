@@ -101,14 +101,13 @@ test("model ac-6: the posture names off as nothing-computes and points at the he
   const off = settingsPosture({ enabled: false });
   assert.equal(off.on, false);
   assert.equal(off.copy, OFF_POSTURE_COPY);
-  assert.match(off.copy, /off for this home/);
-  assert.match(off.copy, /head of People & Things/);
-  assert.match(off.copy, /keeps rendering/);
+  assert.match(off.copy, /off — nothing computes/);
+  assert.match(off.copy, /keeps its entries/);
   assert.doesNotMatch(off.copy, /entries (?:are|will be) cleared/i, "a switch never promises to clear the registry");
 
   const on = settingsPosture({ enabled: true, assertThreshold: 0.79 });
   assert.equal(on.on, true);
-  assert.match(on.copy, /on for this home/);
+  assert.match(on.copy, /Recognition is on/);
 
   // Unread settings default honestly to off.
   assert.equal(settingsPosture(null).on, false);
@@ -333,9 +332,9 @@ test("screen ac-6: the switch of record renders its state and the off posture", 
   }));
   assert.match(off, />Off</);
   assert.match(off, /type="checkbox"/, "the toggle rides a real checkbox input");
-  assert.match(off, /stops upstream entirely/);
-  assert.match(off, /without re-enrollment/);
-  assert.match(off, /head of People (&amp;|&) Things/, "the off banner explains the switch at the People & Things head");
+  assert.match(off, /stops recognition/);
+  assert.match(off, /keeps the registry below/);
+  assert.match(off, /Recognition is off — nothing computes/, "the off banner explains the switch's posture");
   assert.doesNotMatch(off, /checked=""/, "off means off");
 
   const on = renderToString(React.createElement(RecognitionSwitch, {
@@ -422,7 +421,7 @@ test("screen: with an empty hub the surface opens honestly empty", async () => {
   assert.match(html, /No faces enrolled yet\./);
   assert.match(html, /No vehicles enrolled yet\./);
   // The switch of record is at the head with the off posture.
-  assert.match(html, /Recognition is off for this home/);
+  assert.match(html, /Recognition is off — nothing computes/);
   // SSR renders without fetch churn; reads are effects.
   assert.deepEqual(calls, [], "SSR renders without fetch churn; reads are effects");
 });

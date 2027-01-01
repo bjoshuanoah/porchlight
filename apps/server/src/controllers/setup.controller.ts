@@ -64,7 +64,7 @@ export const setupController = (
     if (!session) return;
     const body = (req.body ?? {}) as { path?: unknown };
     if (body.path !== "wizard" && body.path !== "assisted") {
-      res.status(400).json({ error: "E_VALIDATION", message: "Choose one of the two setup front doors." });
+      res.status(400).json({ error: "E_VALIDATION", message: "Choose the setup path." });
       return;
     }
     await bootstrap.notePath(body.path as BootstrapStatus["pathOfRecord"]);

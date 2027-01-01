@@ -176,7 +176,7 @@ function TitleEditor({ initial, busy, onCommit, onCancel }) {
   return (
     <Box data-testid="conversation-title-editor" sx={{ p: 1.5, borderBottom: "1px solid", borderColor: "divider" }}>
       <Stack direction="row" spacing={1} alignItems="center">
-        <TextField autoFocus fullWidth size="small" data-testid="conversation-title-input" label="Name this conversation"
+        <TextField autoFocus fullWidth size="small" data-testid="conversation-title-input" label="Conversation title"
           value={draft} onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); commit(); } if (event.key === "Escape") onCancel?.(); }}
           disabled={busy} />

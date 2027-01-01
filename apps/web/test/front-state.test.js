@@ -127,8 +127,8 @@ test("ac-1: the zero-registration front state leads with the pairing prompt besi
   );
   // The lead prompt rides Brian's verbatim ask, with the code input on the
   // surface; "profile" swept to "settings" with the PORCH-076 rename.
-  assert.match(chooser, /Coming here from another device or browser\?/);
-  assert.match(chooser, /Get your pairing code from the settings section, and enter it here\./);
+  assert.match(chooser, />Pairing code<\/Typography>/);
+  assert.match(chooser, /Your pairing code, from Settings on a connected device\./);
   assert.match(chooser, /<PairingCodeEntry data=\{data\} actions=\{actions\} navigate=\{navigate\} autoFocus showLinkFallback=\{false\}/);
   // The "New here" door renders beside the pairing lead, owner-routed admission only.
   assert.match(chooser, />New here<\/Typography>/);

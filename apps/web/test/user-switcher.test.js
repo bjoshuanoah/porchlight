@@ -143,7 +143,7 @@ test("ac-4: chrome discipline and copy audit hold", () => {
   assert.doesNotMatch(settings, /Switch person/);
   assert.match(settings, /actions\.signOut\(\)/);
   // The front-state pairing guidance now names Settings.
-  assert.match(identitySource, /open Settings, tap “Make pairing code”/);
+  assert.match(identitySource, /From a connected device: Settings → Make pairing code/);
 });
 
 test("member settings are one destination and owner settings remain delegation-gated", () => {

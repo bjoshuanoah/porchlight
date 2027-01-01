@@ -131,7 +131,7 @@ function ZoneEditorControls({ cameras, cameraId, zone, draft, closed, onPick, on
           variant="outlined"
           label={
             draft && closed
-              ? `Draft complete: ${draft.length} vertices — Save to keep or Discard`
+              ? `Draft complete: ${draft.length} vertices`
               : draft
                 ? `Drawing: ${draft.length} vertices — click the first vertex to finish, or Save`
                 : zone
@@ -142,7 +142,7 @@ function ZoneEditorControls({ cameras, cameraId, zone, draft, closed, onPick, on
       </Stack>
       {camera?.uncovered && (
         <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-          {camera.cameraId} covers no ground yet — no zone is inferred for it until you draw one.
+          {camera.cameraId} has no zone yet — draw one.
         </Typography>
       )}
     </Paper>
@@ -234,7 +234,7 @@ function AdjacencyPanel({ state, suggestions, onSave, onError }) {
       })}
       {adjacency.length === 0 && (
         <EmptyLine>
-          No camera pairs declared yet. Pairs whose zones touch are suggested here; Overwatch walks each handoff in the declared minutes.
+          No camera pairs declared yet.
         </EmptyLine>
       )}
     </Stack>
@@ -268,7 +268,7 @@ export function DialLive({ capFps, initial, onSave, onError }) {
       setValue(Number.isFinite(served) ? served : settled);
       setNote(answer?.clamped
         ? `The hub clamped the setting to ${served} frame(s) per second.`
-        : "The overview now serves this frame rate. The change is audited.");
+        : "Overview frame rate set.");
     } catch (failure) {
       onError(messageOf(failure));
     } finally {
@@ -465,7 +465,7 @@ export function FollowedStream({ stream }) {
         {entityClassLabel(stream.cls) ?? "Tracked object"} now: {stateLabel}
       </Typography>
       {clips.length === 0 ? (
-        <EmptyLine>No recorded clips for this watch yet.</EmptyLine>
+        <EmptyLine>No recorded clips yet.</EmptyLine>
       ) : (
         <Stack spacing={0.75} sx={{ mt: 1 }}>
           {clips.map((clip, index) => (
@@ -786,7 +786,7 @@ export function Overwatch({ actions, navigate }) {
     <Box sx={{ maxWidth: 760, mx: "auto", px: { xs: 2, sm: 3 }, py: { xs: 2, sm: 3 }, pb: 12 }}>
       <Typography variant="h4" sx={{ mb: 0.5 }}>Overwatch</Typography>
       <Typography variant="body2" sx={{ color: "text.secondary" }}>
-        Your cameras' shared ground, what moves across it, and how the view follows. Owner's surface — changes are audited.
+        Your cameras' shared ground and the things that move across it.
       </Typography>
 
       {error && <Alert severity="warning" sx={{ mt: 2 }}>{error}</Alert>}
@@ -798,7 +798,7 @@ export function Overwatch({ actions, navigate }) {
       {cameras.length === 0
         ? <ExplainedEmpty
             title="Connect cameras to use this"
-            reason="The property map, tracked objects, and visits all ride connected cameras. The family's owner connects them in Settings → Home Management → Camera."
+            reason="The property map follows the connected cameras."
             to="/settings/home/camera"
             navigate={navigate}
           />
@@ -856,7 +856,7 @@ export function Overwatch({ actions, navigate }) {
 
       <SectionHeader title="Visits" />
       {visitsError && <Alert severity="warning" sx={{ mb: 1.5 }}>{visitsError}</Alert>}
-      {visits.length === 0 && <EmptyLine>No visits recorded in the window yet.</EmptyLine>}
+      {visits.length === 0 && <EmptyLine>No visits recorded yet.</EmptyLine>}
       <Stack spacing={1.5}>
         {visits.map((visit) => (
           <VisitRow key={visit?.visitId} visit={visit} timeline={timelines[visit?.visitId]} recognitions={recognitions} onOpen={openVisit} />

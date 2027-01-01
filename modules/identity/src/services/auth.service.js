@@ -54,7 +54,7 @@ export class AuthService {
     if (!did) throw typedError("E_IDENTITY_NOT_FOUND", "did is required");
     const known = await this.deviceRegistrations.findOne({ did });
     if (!known) {
-      throw typedError("E_IDENTITY_NOT_FOUND", `no identity is registered for ${did}`);
+      throw typedError("E_IDENTITY_NOT_FOUND", `That device isn't enrolled with this identity.`);
     }
     const now = new Date();
     const nonce = randomBytes(32).toString("base64url");
@@ -86,7 +86,7 @@ export class AuthService {
     // 2) The active registration for (did, deviceId).
     const registration = await this.deviceRegistrations.findOne({ did, deviceId, status: "active" });
     if (!registration) {
-      throw typedError("E_NO_REGISTRATION", `no active device registration for (${did}, ${deviceId})`);
+      throw typedError("E_NO_REGISTRATION", `This device isn't enrolled with that identity.`);
     }
 
     // 3) Ed25519 verify over exactly the nonce (utf8).

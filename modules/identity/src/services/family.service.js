@@ -45,11 +45,11 @@ export class FamilyService {
     const actor = await this.#identityOf(actorDid, "Sign in to create a family.");
     const parents = await this.#cleanRefs(
       parentIdentityRefs,
-      "Every parent is a real identity — check the DIDs and try again.",
+      "That person isn't on this hub yet.",
     );
     const members = await this.#cleanRefs(
       memberIdentityRefs,
-      "Every family member is a real identity — check the DIDs and try again.",
+      "That person isn't on this hub yet.",
     );
     const clean = cleanFamilyName(name);
     const overlap = members.filter((did) => parents.includes(did));
@@ -120,7 +120,7 @@ export class FamilyService {
         return fail("E_NOT_A_PARENT", "That person isn't a parent of this family.");
       }
       if (family.parentIdentityRefs.length === 1) {
-        return fail("E_LAST_PARENT", "A family keeps at least one parent — designate another parent before stepping down.");
+        return fail("E_LAST_PARENT", "Designate another parent before stepping down.");
       }
       return {
         parentIdentityRefs: family.parentIdentityRefs.filter((row) => row !== did),
@@ -283,7 +283,7 @@ export class FamilyService {
   async #extendList(family, did, role) {
     const clean = typeof did === "string" ? did.trim() : "";
     if (!clean) return fail("E_VALIDATION", "Name the person by their Porchlight identity (DID).");
-    await this.#identityOf(clean, "Every parent and member is an existing Porchlight identity — check that DID and try again.");
+    await this.#identityOf(clean, "That person isn't on this hub yet.");
     const parents = family.parentIdentityRefs ?? [];
     const members = family.memberIdentityRefs ?? [];
     if (role === "parent") {

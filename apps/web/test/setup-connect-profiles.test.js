@@ -89,7 +89,7 @@ test("ac-1: with a populated store the collapsed render carries zero endpoint, c
   assert.ok(!html.includes("API key or credential"), "the credential field stays inside the secondary branch");
   assert.ok(!html.includes("Model ids (comma separated)"), "the model-id field stays inside the secondary branch");
   assert.ok(!html.includes('data-testid="setup-new-connection-form"'), "the re-entry form stays closed until the owner opens it");
-  assert.match(html, /no addresses, keys, or sign-ins to retype/, "the zero-re-entry contract renders in plain language");
+  assert.match(html, /Picking one records the step and assigns it\./, "the profiles-first block states its real mechanics in plain language");
 });
 
 // ---------------------------------------------------------------------------

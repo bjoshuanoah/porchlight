@@ -129,18 +129,15 @@ test("ac-2: the confirm phase gathers the area and the camera's credentials — 
 test("ac-2: the outcome renders the video-verify states distinctly — verified vs the named reason", () => {
   assert.match(cameraDialogSlice, /outcome\.outcome === "verified"/);
   assert.match(cameraDialogSlice, /the live feed hasn't been verified yet/, "a gap renders the honest explanation, never a fake verified");
-  assert.match(cameraDialogSlice, /The feed will explain its state on the cameras surface/, "the gap hands the member to the explained state");
+  assert.match(cameraDialogSlice, /unreachable/, "the gap hands the member the hub's named reason, or the honest fallback");
 });
 
 test("ac-3: manual stream-URL entry is the named fallback — reachable, labeled, and never the front door", () => {
-  assert.match(cameraDialogSlice, /Discovery can't see your camera\? Manual stream-URL entry is the fallback/,
+  assert.match(cameraDialogSlice, /Add manually instead/,
     "the fallback is named where the flow lives");
-  assert.match(cameraDialogSlice, /Add manually instead/);
-  assert.match(cameraDialogSlice, /Manual entry — the fallback for cameras discovery cannot see\./,
-    "the manual screen names itself the fallback");
   assert.match(cameraDialogSlice, /Back to the scan/, "the fallback returns to the scan — it never owns the flow");
   assert.match(cameraDialogSlice, /label="Stream URL \(RTSP\)"/, "the stream URL field lives ONLY on the manual fallback screen");
-  const discoveryPhase = cameraDialogSlice.slice(0, cameraDialogSlice.indexOf("? Manual stream-URL entry is the fallback"));
+  const discoveryPhase = cameraDialogSlice.slice(0, cameraDialogSlice.indexOf("Add manually instead"));
   assert.doesNotMatch(discoveryPhase, /label="Stream URL \(RTSP\)"/, "the discovery front door stays URL-free");
 });
 

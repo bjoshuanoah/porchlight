@@ -124,7 +124,7 @@ export class MemberProjectsService {
   async #agentOf(memberId) {
     const agent = await this.agents.forMember(memberId);
     if (!agent || !agent._id) {
-      return fail("E_AGENT_REQUIRED", "Name your agent first — the projects open once it exists.");
+      return fail("E_AGENT_REQUIRED", "Name your agent first.");
     }
     return agent;
   }
@@ -200,7 +200,7 @@ export class MemberProjectsService {
   /** Plain-language name validation — never a guessed default. */
   #name(value) {
     if (typeof value !== "string" || value.trim().length === 0) {
-      return fail("E_VALIDATION", "Name your project in plain words — an empty one is not a project.");
+      return fail("E_VALIDATION", "Name your project in plain words.");
     }
     return value.trim().replace(/\s+/g, " ").slice(0, PROJECT_NAME_MAX);
   }

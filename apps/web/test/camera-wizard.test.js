@@ -238,7 +238,7 @@ test("ac-1: the unpaired banner's action IS the wizard door — the surface neve
 
 test("ac-2: three steps of record, resumable — the shell derives the stage and quitting is a pause", () => {
   assert.match(wizardSource, /WIZARD_STEPS\.indexOf\(current\)/, "the rail renders the three steps of record");
-  assert.match(wizardSource, /"Pause — you can finish later"/, "quitting mid-wizard is a pause, never a loss");
+  assert.match(wizardSource, /"Finish later"/, "quitting mid-wizard is a pause, never a loss");
   assert.match(wizardSource, /wizardStageModel\(\{ engine, storage, cameras: cameraCount \}\)/,
     "the stage derives from the hub's state of record on every open");
   // The camera step rides the discovery-first machinery of record.
@@ -260,7 +260,7 @@ test("ac-3: the storage step re-hosts PORCH-136's validated question — test be
   assert.match(storageSlice, /flow\.storageConfigure\(home\._id, /, "the save writes the same configuration of record through the relay");
   assert.match(storageSlice, /storageTestResultModel\(answer\)/, "the verdict reads family-safe with the hub's reason verbatim");
   assert.match(storageSlice, /"Add a backup spot"/, "the optional failover question carries");
-  assert.equal(STEP_TITLES.storage, "Choose where recordings are saved");
+  assert.equal(STEP_TITLES.storage, "Recording location");
 });
 
 test("ac-4: every failure class is earned — distinct from loading, each carrying its one next action", () => {

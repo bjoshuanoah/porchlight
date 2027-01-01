@@ -281,7 +281,7 @@ export function AutomationsList({ rules = [], loading = false, error = "", visit
         <Box>
           {automationsIsEmpty(rules) ? (
             <EmptyLine data-testid="automations-empty">
-              No rules yet — the New rule button builds one: what it watches, what it does, and who hears about it.
+              No rules yet.
             </EmptyLine>
           ) : (
             <Stack>
@@ -531,7 +531,7 @@ export function AutomationsSurface({ home, actions, devices = [], visitorAccess 
       {typeof actions?.loadAutomations !== "function" ? (
         <Box>
           <SectionHeader title="Automations" />
-          <EmptyLine>The automations surface is not wired on this hub yet.</EmptyLine>
+          <EmptyLine>Automations are not available on this hub yet.</EmptyLine>
         </Box>
       ) : (
         <AutomationsList
@@ -574,7 +574,7 @@ export function AutomationsSurface({ home, actions, devices = [], visitorAccess 
               />
               <TextField
                 margin="dense"
-                label="What it does when it fires"
+                label="Instructions"
                 fullWidth
                 multiline
                 data-testid="automations-builder-instructions"
@@ -737,7 +737,7 @@ export function AutomationsSurface({ home, actions, devices = [], visitorAccess 
               {draft.action === "reminder" && (
                 <TextField
                   margin="dense"
-                  label="The reminder's message (the instructions stand in when left empty)"
+                  label="Reminder message"
                   fullWidth
                   data-testid="automations-builder-reminder-message"
                   value={draft.reminderMessage}

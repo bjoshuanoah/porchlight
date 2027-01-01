@@ -119,7 +119,7 @@ export class MemberAgentService {
     const memberId = forMemberId?.trim() ? forMemberId.trim() : actorDid;
     const trimmed = typeof name === "string" ? name.trim() : "";
     if (!trimmed) {
-      return fail("E_NAME_REQUIRED", "Give your agent a name — that is what every surface will call it.");
+      return fail("E_NAME_REQUIRED", "Give your agent a name.");
     }
     if (trimmed.length > 64) {
       return fail("E_VALIDATION", "Agent names stay under 64 characters.");
@@ -241,14 +241,14 @@ export class MemberAgentService {
     }
     const trimmed = typeof name === "string" ? name.trim() : "";
     if (!trimmed) {
-      return fail("E_VALIDATION", "Type a name before saving — an empty name is not a rename.");
+      return fail("E_VALIDATION", "Type a name before saving.");
     }
     if (trimmed.length > 64) {
       return fail("E_VALIDATION", "Agent names stay under 64 characters.");
     }
     const existing = await this.memberAgents.findOne({ memberId: actorDid });
     if (!existing) {
-      return fail("E_AGENT_REQUIRED", "Name your agent first — a rename happens once an agent exists.");
+      return fail("E_AGENT_REQUIRED", "Name your agent first.");
     }
     if (trimmed === existing.name) {
       return agentProjection(existing);
@@ -335,7 +335,7 @@ export class MemberAgentService {
     }
     const existing = await this.memberAgents.findOne({ memberId: target });
     if (!existing) {
-      return fail("E_AGENT_REQUIRED", "Name your agent first — the heartbeat cadence rides the agent of record.");
+      return fail("E_AGENT_REQUIRED", "Name your agent first.");
     }
     const previous = typeof existing.heartbeatMinutes === "number" ? existing.heartbeatMinutes : null;
     if (previous === value) {

@@ -63,7 +63,7 @@ test("the dependency line is the hub's own reason verbatim; provisioned rows car
 	// The member-facing fix path is the owner at every turn: a missing
 	// family's line never says "broken", it says what stands between the
 	// member and the tool.
-	assert.match(dependencyLine(missingRow({ dependency: { state: "missing", reason: null } })), /Install to provision/);
+	assert.match(dependencyLine(missingRow({ dependency: { state: "missing", reason: null } })), /Install to add it/);
 });
 
 test("the latest-status line renders the newest row only — display names, never DIDs, no run-on history", () => {
@@ -145,9 +145,9 @@ test("PORCH-214 ac-9: no finished/success line renders while a failed row stands
 	// Missing/empty failedRows (an older hub or an unresolvable manifest)
 	// keeps the honest success line — nothing invented.
 	const clean = provisionStatusLine({ dependency: "parsers", running: false, state: "ok", finishedAt: "2026-12-16T17:00:00.000Z" });
-	assert.match(clean, /the affected families are live on the next read/);
+	assert.match(clean, /the affected families are live/);
 	const noRows = provisionStatusLine({ dependency: "parsers", running: false, state: "ok", finishedAt: "2026-12-16T17:00:00.000Z", failedRows: [] });
-	assert.match(noRows, /the affected families are live on the next read/);
+	assert.match(noRows, /the affected families are live/);
 });
 
 test("the Install affordance targets the FAMILY'S dependency key, never the family key", () => {

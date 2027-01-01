@@ -284,7 +284,7 @@ function Composer({ open, onClose, data = {}, actions = {}, target = null, stage
           .map((entry) => typeof entry === "string" ? entry : entry?.mediaId ?? entry?._id ?? entry?.id)
           .filter(Boolean);
         if (resolved.length !== attachments.length || new Set(resolved).size !== attachments.length) {
-          throw new Error("Could not attach every original. Check your uploads before trying again.");
+          throw new Error("Some originals could not be attached.");
         }
         mediaRefs.push(...resolved);
       }
@@ -297,7 +297,7 @@ function Composer({ open, onClose, data = {}, actions = {}, target = null, stage
       });
       const result = await invoke(actions, 'submitPost', payload);
       if (!result?.post || !identityOf(result.post)) {
-        throw new Error("The family server did not confirm this post. Refresh your timeline before trying again.");
+        throw new Error("The family server did not confirm this post — refresh the timeline.");
       }
       return result;
     }, () => {
@@ -427,7 +427,7 @@ function Composer({ open, onClose, data = {}, actions = {}, target = null, stage
         {previewText && <Stack direction="row" spacing={1} alignItems="center" sx={{ pt: 0.5 }}>
           {preview && previewAttached && <Chip
             size="small"
-            label={preview.kind === "embed" ? `${preview.provider ?? "link"}: tap-to-play link attached` : "Link preview attached"}
+            label={preview.kind === "embed" ? `${preview.provider ?? "Link"}: link preview attached` : "Link preview attached"}
             onDelete={() => setPreviewAttached(false)}
             sx={{ alignSelf: "flex-start", maxWidth: "100%" }} />}
           {previewLoading && <Typography variant="caption" color="porchlight.muted">Resolving the link preview…</Typography>}
@@ -463,7 +463,7 @@ function Composer({ open, onClose, data = {}, actions = {}, target = null, stage
               color: staleDestination ? "warning.main" : "text.secondary",
               "& .MuiButton-startIcon": { mr: 0.5, color: staleDestination ? "warning.main" : "text.secondary" },
             }}>
-            {staleDestination ? "Pick a destination" : label}
+            {staleDestination ? "Destination" : label}
           </Button>
           <Menu
             anchorEl={anchorEl ?? (destinationForce ? destinationRef.current : null)}

@@ -129,7 +129,6 @@ test("PORCH-337 ac-1: the avatar dropdown carries the appearance segment; Profil
   assert.match(switcher, /value="light" aria-label="Light mode"[^>]*>Light</);
   assert.match(switcher, /value="dark" aria-label="Dark mode"[^>]*>Dark</);
   assert.match(switcher, /value="system" aria-label="Follow this device's theme"[^>]*>System</);
-  assert.match(switcher, /The choice stays on this device for everyone using it/);
   assert.match(switcher, /actions\.chooseMode\(next\)/);
   assert.match(switcher, /value=\{mode\}/); // preference, never the resolved theme
 

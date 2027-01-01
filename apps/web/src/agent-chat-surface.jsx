@@ -428,7 +428,7 @@ export function AgentChatSurface({ agent, conversation, conversations, topics = 
       {outaged && (
         <Alert severity="warning" data-testid="stream-outage" sx={{ borderRadius: 0 }}>
           <Typography variant="body2" sx={{ fontWeight: 600 }}>The conversation stream is unreachable right now</Typography>
-          <Typography variant="body2">The hub cannot be re-reached from this device yet — the stream re-arms on its own; sending still works and lands in the record.</Typography>
+          <Typography variant="body2">The hub cannot be re-reached from this device yet — sending still works and lands in the record.</Typography>
         </Alert>
       )}
       {/* PORCH-228: the reconnecting affordance of record — the floating

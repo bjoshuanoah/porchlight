@@ -207,11 +207,10 @@ export function dialStep(value, direction, capFps) {
   return clampFrameRate(Number(value) + delta, capFps);
 }
 
-/** The dial's contract copy: the cap is stated, and the audit fact rides it —
- * frame-rate changes are audited, never silent. */
+/** The dial's contract copy: the cap is stated. */
 export function dialCopy(capFps) {
   const cap = dialCap(capFps);
-  return `Frame rate of the live overview, 1 to ${cap} per second — the hub caps this dial at ${cap}. Changes are audited.`;
+  return `Live overview frame rate, 1–${cap} per second.`;
 }
 
 // ---------------------------------------------------------------------------

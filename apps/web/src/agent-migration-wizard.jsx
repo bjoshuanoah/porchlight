@@ -384,7 +384,7 @@ export function MigrationWizardContent({ row, busy = false, wizard, draftName, o
       {nameError && <Alert severity="warning" sx={{ mb: 1 }} data-testid="wizard-name-error">{nameError}</Alert>}
       {named && (
         <Alert severity="success" icon={false} sx={{ mb: 1 }}>
-          Their agent is named {named} — every surface shows it from here forward.
+          Their agent is named {named}.
         </Alert>
       )}
       <OverallProgress row={row} wizard={wizard} />

@@ -86,7 +86,7 @@ test("screen ac: the define dialog offers the declaration on the advanced hand-e
   // so the declaration affordance is pinned at source the same way
   // llm-endpoints.test.js pins its dialogs.
   assert.match(agentSource, /setForm\(\{ name: "", memberSelectable: true, visionInput: false, capabilitySource: "hand" \}\)/, "the fresh define seeds the declaration with the honest hand provenance");
-  assert.match(agentSource, /Takes images \(vision\) — declare this when the model can receive image input/);
+  assert.match(agentSource, /Takes images \(vision\)/);
   assert.match(agentSource, /candidatePayload\(\{\s*name: nameValue\.trim\(\),\s*candidate:/, "the composed define carries the declaration and its provenance");
 });
 
@@ -98,8 +98,8 @@ test("screen ac: the pick flow pre-fills the declaration from the probe's learni
   assert.match(agentSource, /capabilitySource: learned\.length > 0 \? "discovered" : "hand"/, "the provenance records where the pre-fill came from — never a guess");
   // Never silent: the dialog states what discovery learned, and states the
   // honest zero just as plainly.
-  assert.match(agentSource, /Discovery learned from \{pickModel\}'s own protocol:/, "the learned state renders plainly at define time");
-  assert.match(agentSource, /Discovery reports no known capabilities for \{pickModel\} — nothing was pre-filled; declare by hand if you know the model can\./, "a model whose protocol revealed nothing states that plainly — honest zero, never guessed");
+  assert.match(agentSource, /Discovery learned from \{pickModel\}'s protocol:/, "the learned state renders plainly at define time");
+  assert.match(agentSource, /Discovery reports no known capabilities for \{pickModel\}\./, "a model whose protocol revealed nothing states that plainly — honest zero, never guessed");
   // The profile row render carries the stored declaration state with the
   // flip affordance as the review surface for both sources:
   assert.match(agentSource, /form\.capabilitySource === "discovered" \? " · discovered from the provider's own protocol"/, "the editor renders the declaration's stored provenance beside the flip");

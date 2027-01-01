@@ -133,7 +133,7 @@ export function validateExport(doc) {
     return fail("E_MIGRATION_REJECTED", `Unknown source runtime ${JSON.stringify(doc.sourceRuntime)}; expected nanobot, hermes, or openclaw.`);
   }
   if (typeof doc.memberId !== "string" || !MEMBER_ID.test(doc.memberId)) {
-    return fail("E_MIGRATION_REJECTED", "The export's memberId must be a plain identifier (letters, digits, dash, underscore) — it names the member's storage namespace.");
+    return fail("E_MIGRATION_REJECTED", "The export's memberId is not in a readable form.");
   }
   if (typeof doc.exportId !== "string" || doc.exportId.trim().length === 0) {
     return fail("E_MIGRATION_REJECTED", "The export artifact must carry an exportId — its one-time identity.");

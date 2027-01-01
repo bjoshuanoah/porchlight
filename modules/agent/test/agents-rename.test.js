@@ -86,14 +86,14 @@ test("rename: fail-closed guards — no agent, empty name, oversized name, and t
   await assertDenied(
     await mod.memberAgentService.rename({ actorDid: OTHER, name: "Nobody" }).catch((error) => error),
     "E_AGENT_REQUIRED",
-    "a rename happens once an agent exists",
+    "Name your agent first",
   );
 
   await mod.memberAgentService.create({ actorDid: MEMBER, name: "Jarvis" });
   await assertDenied(
     await mod.memberAgentService.rename({ actorDid: MEMBER, name: "   " }).catch((error) => error),
     "E_VALIDATION",
-    "empty name is not a rename",
+    "Type a name before saving",
   );
   await assertDenied(
     await mod.memberAgentService.rename({ actorDid: MEMBER, name: "x".repeat(65) }).catch((error) => error),

@@ -544,7 +544,7 @@ export class ConnectedProvidersService {
         outcome: "denied",
         detail: { provider, reason: "no credential store mounted — the tokens could not be kept as secret references" },
       });
-      return fail("E_VALIDATION", "The hub has no credential store mounted — the connected tokens cannot be kept as secret references, so nothing was stored (fail closed).");
+      return fail("E_VALIDATION", "The hub has no credential store mounted — nothing was stored.");
     }
     // expires_in is the ONLY lifetime source (verified per provider in the
     // mechanics above; no lifetime is ever guessed).

@@ -19,8 +19,8 @@ export { familyVocabularyOk };
 export const WIZARD_STEPS = ["engine", "storage", "cameras"];
 
 export const STEP_TITLES = {
-  engine: "Connect the camera engine",
-  storage: "Choose where recordings are saved",
+  engine: "Camera engine",
+  storage: "Recording location",
   cameras: "Add your first camera",
 };
 
@@ -52,7 +52,7 @@ export function wizardStageModel({ engine, storage, cameras } = {}) {
 export function wizardEntryModel() {
   return {
     actionLabel: "Set up your cameras",
-    reasonSuffix: "The bring-up wizard walks you through it — three short steps, in plain language, nothing technical asked of you.",
+    reasonSuffix: "Three short steps: engine, location, first camera.",
   };
 }
 
@@ -61,18 +61,18 @@ export function stepIntroModel(step) {
   if (step === "engine") {
     return {
       title: STEP_TITLES.engine,
-      body: "Every camera on this page — the live view, the recordings, the activity — gathers through the camera engine. Connect it to this home from here.",
+      body: "The camera engine gathers the live view, the recordings, and the activity.",
     };
   }
   if (step === "storage") {
     return {
       title: STEP_TITLES.storage,
-      body: "Video needs a spot to be saved to. Name a spot on this hub or a connected drive — Porchlight tests it can actually take video before saving anything.",
+      body: "Porchlight tests the spot can take video before saving anything.",
     };
   }
   return {
     title: STEP_TITLES.cameras,
-    body: "Porchlight scans the home network for cameras and proposes what it finds — you confirm what joins, one camera at a time. Nothing joins without you.",
+    body: "Nothing joins without you.",
   };
 }
 
@@ -83,9 +83,9 @@ export function stepIntroModel(step) {
  */
 export function storageStatusLine(storage) {
   if (storage?.configured === true) {
-    return "An answer is already saved — recordings are saving to it. You can change it below.";
+    return "Recordings are saving now. You can change it below.";
   }
-  return "No answer saved yet — this is the missing piece before recordings can start.";
+  return "No spot saved yet — recordings need one.";
 }
 
 /** The write-test's verdict, family-read: the hub's reason verbatim where it's family-safe. */
@@ -160,7 +160,7 @@ export function cameraConfirmFailureModel(message) {
 export function wizardCompleteModel() {
   return {
     title: "Your cameras are live",
-    body: "They appear on the Cameras page — the live view, the recordings, and the activity as it comes in. You can add more cameras anytime with Add camera.",
+    body: "On the Cameras page: the live view, the recordings, and the activity.",
     actionLabel: "See your cameras",
   };
 }

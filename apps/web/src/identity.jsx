@@ -320,11 +320,11 @@ export function Join({ data, actions, navigate }) {
     </Box>
     <Heading title={stage === 'done' ? "You're home." : 'Join your family'}
       subtitle={stage === 'done' ? `Your place on ${network?.name || 'your family network'} is ready.`
-        : stage === 'fields' || stage === 'mismatch' ? 'The network URL is the hub you are joining; the invite code is your proof of invitation.'
+        : stage === 'fields' || stage === 'mismatch' ? 'The hub address, and your invite code.'
         : stage === 'busy' ? 'Checking the invitation with the hub…'
         : 'Connect once and this device stays yours.'} />
     {stage === 'done' ? <Paper elevation={0} sx={frontPanel}><Stack spacing={2}>
-      <Typography>Your family can see you now. Nothing to import, nothing to set up twice.</Typography>
+      <Typography>Your family can see you now.</Typography>
       {/* PORCH-055: joining from the front state returns to the chooser with
           the new face present; a device with an open turn lands on the
           timeline. */}
@@ -336,13 +336,13 @@ export function Join({ data, actions, navigate }) {
       <Alert severity="warning" icon={false}>
         This invitation was made for {mismatch.named}, but you are visiting {mismatch.visited}.
       </Alert>
-      <Typography>One join link belongs to one address. Open the invitation's own address to continue, or enter the two details yourself.</Typography>
+      <Typography>Open the invitation's own address to continue, or enter the two details yourself.</Typography>
       <Button component="a" href={mismatch.joinUrl} variant="contained" sx={{ height: 48 }}>Open the invite's own address</Button>
       <Button variant="outlined" sx={{ height: 48 }} onClick={() => setStage('fields')}>Enter the two details yourself</Button>
     </Stack></Paper>
       : stage === 'confirm' || stage === 'naming' || stage === 'busy' ? <Paper elevation={0} sx={frontPanel}><Stack spacing={2}>
         <Alert severity="success" icon={false}>
-          {stage === 'busy' ? 'Checking this hub…' : `You're joining ${network?.name || 'your family'}. Connect once and this device stays yours.`}
+          {stage === 'busy' ? 'Checking this hub…' : `You're joining ${network?.name || 'your family'}.`}
         </Alert>
         {stage === 'naming' && <>
           <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
@@ -371,9 +371,9 @@ export function Join({ data, actions, navigate }) {
       </Stack></Paper>
         : <Paper elevation={0} sx={frontPanel}><form onSubmit={connect}><Stack spacing={2}>
           <TextField label="Network URL" type="url" value={url} onChange={(event) => setUrl(event.target.value)} required fullWidth
-            helperText="The hub you are joining — your family's Porchlight lives at this address." autoComplete="url" />
+            helperText="The hub address you are joining." autoComplete="url" />
           <TextField label="Invite code" value={code} onChange={(event) => setCode(event.target.value)} required fullWidth
-            helperText="Proof of invitation: the code from the join link your family's owner sent." autoComplete="off" />
+            helperText="The code from the join link your family's owner sent." autoComplete="off" />
           <Feedback operation={operation} />
           <Button type="submit" variant="contained" fullWidth sx={{ height: 48 }} disabled={operation.busy}>Connect</Button>
         </Stack></form></Paper>}
@@ -416,7 +416,7 @@ function SetupShell({ children }) {
     <Paper elevation={0} sx={{ borderRadius: "18px", border: `1px solid ${cssVars.border}`, boxShadow: cssVars.shadowCard, overflow: "hidden" }}>
       <Box sx={{ display: "grid", gridTemplateColumns: { md: "58% 42%" } }}>
         <Box sx={{ p: { xs: 2.5, sm: 4, md: 5 } }}>
-          <Heading title="Set up your porch" subtitle="Two quick questions and you are home: the network's name, and who you are. Everything else waits until you are inside." />
+          <Heading title="Set up your porch" subtitle="The network's name, and who you are." />
           {children}
         </Box>
         {/* Brand surface (PORCH-032): the lamp mark glows over the porch-side gradient. */}
@@ -432,7 +432,7 @@ function NetworkNameStep({ name, onChange, onNext, busy }) {
   return <Box sx={section}>
     <SetupProgress stageIndex={0} />
     <Box component="form" onSubmit={onNext}><Stack spacing={2}>
-      <Typography color="text.secondary">What is your family's Porchlight called? You can change it later in the owner console.</Typography>
+      <Typography color="text.secondary">You can change it later in the owner console.</Typography>
       <TextField label="Network name" value={name} onChange={(event) => onChange(event.target.value)} required autoFocus fullWidth placeholder="The Noah Family" />
       <Button type="submit" variant="contained" sx={{ height: 48 }} disabled={busy}>Continue</Button>
     </Stack></Box>
@@ -446,7 +446,7 @@ function AccountStep({ stageIndex, network, fields, onField, errors, photo, onPh
       <Typography color="text.secondary">
         {existing
           ? `Your place already exists on this hub. Now it joins ${network}.`
-          : `Say who you are on ${network}. First and last names, and — only if you like — a photo.`}
+          : ``}
       </Typography>
       <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
         <TextField label="First name" value={fields.first} onChange={(event) => onField("first", event.target.value)} required autoFocus fullWidth autoComplete="given-name" error={Boolean(errors?.first)} helperText={errors?.first} />
@@ -686,7 +686,7 @@ export function PairingCodeEntry({ data, actions, navigate, autoFocus = false, s
   return <form onSubmit={submit}><Stack spacing={2}>
     <TextField label="Pairing code" value={code} onChange={event => setCode(event.target.value)}
       required autoFocus={autoFocus} autoComplete="off" fullWidth />
-    <Typography variant="body2" color="text.secondary">The code works once and for ten minutes. If anything unexpected connects, your other device shows it right away so it can be removed in one tap.</Typography>
+    <Typography variant="body2" color="text.secondary">The code works once, for ten minutes.</Typography>
     <Feedback operation={operation} />
     <Button variant="contained" type="submit" disabled={operation.busy}>Connect this device</Button>
     {showLinkFallback && <Button onClick={() => navigate?.('/device-link')}>Use a device link instead</Button>}
@@ -695,7 +695,7 @@ export function PairingCodeEntry({ data, actions, navigate, autoFocus = false, s
 
 export function Pair({ data, actions, navigate }) {
   return <Box sx={{ maxWidth: 540, mx: 'auto' }}>
-    <Heading title="Add this device" subtitle={`You're already part of ${networkName(data)}. Enter the code shown on your other device once, and this device joins your place.`} />
+    <Heading title="Add this device" subtitle={`You're already part of ${networkName(data)}.`} />
     <Paper sx={{ p: 3 }}><PairingCodeEntry data={data} actions={actions} navigate={navigate} /></Paper>
   </Box>;
 }
@@ -742,12 +742,12 @@ export function DeviceLink({ data, actions, navigate }) {
     return <LanternBoot variant="surface" status={arrivalBeatCopy} />;
   }
   return <Box sx={{ maxWidth: 540, mx: 'auto' }}>
-    <Heading title="Welcome back" subtitle={`Welcome back. This link adds this device to your place in ${network}. Your moments, groups, and profile arrive untouched — nothing to bring over.`} />
+    <Heading title="Welcome back" subtitle={`This link adds this device to your place in ${network}. Your moments, groups, and profile arrive untouched.`} />
     <Paper sx={{ p: 3 }}><form onSubmit={consume}><Stack spacing={2}>
-      {grant && <Alert severity="info" icon={false}>Your family owner sent this link. It works once, for the person it was made for.</Alert>}
+      {grant && <Alert severity="info" icon={false}>This link works once, for the person it was made for.</Alert>}
       <TextField label="Device link" value={grant} onChange={event => setGrant(event.target.value)} required autoComplete="off" fullWidth
-        helperText="The long code inside the link your family owner sent." />
-      <Typography variant="body2" color="text.secondary">Connect once and this device stays yours. If the link stops working, ask your family owner for a fresh one.</Typography>
+        helperText="The code inside your family owner's link." />
+      <Typography variant="body2" color="text.secondary">If the link stops working, ask your family owner for a fresh one.</Typography>
       <Feedback operation={operation} />
       <Button type="submit" variant="contained" disabled={operation.busy}>Add this device</Button>
       <Button onClick={() => navigate?.('/pair')}>Use a code from a signed-in device instead</Button>
@@ -882,7 +882,7 @@ function AvatarPanel({ account, actions, origin, name }) {
           alt="Your photo" sx={{ width: 96, height: 96, fontSize: 34, flexShrink: 0 }}>{initialOf(name)}</AvatarFace>}
     {ready ? <Stack spacing={1} sx={{ alignItems: 'flex-start' }}>
       <Typography variant="body2" color="text.secondary">
-        {pending ? 'This is your photo, squared and ready by the hub. Use it or take another.' : 'Optional. Your photo shows everywhere the family sees you.'}
+        {pending ? 'This is your photo, squared by the hub.' : 'Optional. Your photo shows everywhere the family sees you.'}
       </Typography>
       {pending
         ? <>
@@ -973,26 +973,26 @@ export function Settings({ data, actions, navigate }) {
             and the avatar menu carries the owner-settings entry. */}
         {['owner', 'delegate'].includes(viewerRole(data)) && <Button onClick={() => navigate?.('/settings/social/members')}>Members</Button>}
         {typeof actions?.signOut === 'function' && <Button variant="text" disabled={operation.busy} onClick={() => actions.signOut()}>Sign out</Button>}</Box>
-      <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>Signing out ends this device's open turn. The device stays connected: the next open shows the family greeting — Who's using Porchlight? — and one tap reopens your place.</Typography>
+      <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>Signing out ends this device's open turn; the device stays connected.</Typography>
       <Collapse in={membershipOpen}><Divider sx={{ my: 2 }} /><Typography variant="h6">Your memberships</Typography>
         {memberships.length ? <List dense>{memberships.map((entry, index) => <ListItem key={idOf(entry) || index}><ListItemText primary={named(entry)} secondary={entry.role || entry.server} /></ListItem>)}</List> : <Typography color="text.secondary">No additional memberships are available here.</Typography>}
       </Collapse>
     </CardContent></Card>
     <Card sx={section}><CardContent><Typography variant="h6" gutterBottom>Devices</Typography>
       <DeviceList devices={available(data, 'devices') ? data?.devices || [] : null} operation={operation} actions={actions} currentDeviceId={connection?.deviceId} />
-      <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>New connections become active when their code is used. This hub does not offer a separate confirmation step on the original device. Check this list and remove unfamiliar devices.</Typography>
+      <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>New connections become active when their code is used.</Typography>
       <Box sx={{ ...rows, mt: 2 }}><Button variant="contained" disabled={!connection || operation.busy || typeof actions?.createPairingCode !== 'function'} onClick={() => setPairOpen(true)}>Make pairing code</Button><Button onClick={() => navigate?.('/pair')}>Connect another device</Button></Box>
       {pairing && <Alert severity="info" sx={{ mt: 2 }}><Typography fontWeight="bold">Pairing code: {pairing.code}</Typography><Typography variant="body2">Enter this once on your new device{pairing.expiresAt ? ` before ${displayDate(pairing.expiresAt)}` : ''}.</Typography></Alert>}
     </CardContent></Card>
     <Card sx={section}><CardContent><Typography variant="h6">Local PIN</Typography>
-      <Typography color="text.secondary">Optional on this device, for this identity only. It does not change access on the hub. If you do not use one, opening your identity takes one tap.</Typography>
+      <Typography color="text.secondary">Optional on this device, for this identity only. It does not change access on the hub.</Typography>
       {connection ? <Box sx={{ ...rows, mt: 2 }}>{hasPin
         ? <><Typography variant="body2">On for this device.</Typography><Button onClick={removePin}>Turn off local PIN</Button><Button onClick={() => setPinOpen(true)}>Change local PIN</Button></>
         : <><Typography variant="body2">Off on this device.</Typography><Button onClick={() => setPinOpen(true)}>Turn on local PIN</Button></>}</Box>
         : <Typography color="text.secondary" sx={{ mt: 2 }}>Open an identity registered on this device before setting a local PIN.</Typography>}
     </CardContent></Card>
     <Card sx={section}><CardContent><Typography variant="h6">Hidden items</Typography>
-      <Typography color="text.secondary" sx={{ mt: 1 }}>Posts you hide stay hidden for you on this device, in the timeline and the highlighted section. Showing one here brings it back for you only; your family was never affected.</Typography>
+      <Typography color="text.secondary" sx={{ mt: 1 }}>Hidden posts stay hidden for you on this device only.</Typography>
       {hiddenList.length ? <List dense>{hiddenList.map((item) => <ListItem key={item} divider sx={{ gap: 1, flexWrap: 'wrap' }} secondaryAction={typeof actions?.showPost === 'function'
         ? <Button size="small" disabled={operation.busy} onClick={() => { actions.showPost(item); setHiddenList(actions.hiddenItems()); }}>Show again</Button>
         : undefined}><ListItemText primary={item.replace(/^https?:\/\//, '')} secondary="Hidden on this device" /></ListItem>)}</List>
@@ -1008,7 +1008,7 @@ export function Settings({ data, actions, navigate }) {
     <Button onClick={() => navigate?.('/who-is-here')}>Choose another person</Button>
     <Dialog open={pairOpen} onClose={() => setPairOpen(false)} fullWidth maxWidth="xs">
       <DialogTitle>Allow another device?</DialogTitle>
-      <DialogContent><Typography>Only make a pairing code on this original device if you are connecting another device for {named(identity)} on {networkName(data)}. The code can be used once. The hub connects the new device when it is entered, without a second approval here.</Typography></DialogContent>
+      <DialogContent><Typography>Only make a pairing code on this original device if you are connecting another device for {named(identity)} on {networkName(data)}. The code is single-use.</Typography></DialogContent>
       <DialogActions><Button onClick={() => setPairOpen(false)}>Cancel</Button><Button variant="contained" disabled={operation.busy} onClick={makeCode}>Yes, make code</Button></DialogActions>
     </Dialog>
     <Dialog open={pinOpen} onClose={() => { setPinOpen(false); setPin(''); setRepeat(''); }} fullWidth maxWidth="xs">
@@ -1072,7 +1072,7 @@ export function WhoIsHere({ data, actions, navigate }) {
       {faces.length > 0 && <>
         <Typography variant="h1" component="h1">Who's using Porchlight?</Typography>
         <Typography variant="body1" color="text.secondary" sx={{ mt: 1 }}>
-          Tap a face to open. A local PIN is optional; without one, one tap opens.
+          A local PIN is optional.
         </Typography>
       </>}
     </Box>
@@ -1087,10 +1087,10 @@ export function WhoIsHere({ data, actions, navigate }) {
       <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} sx={{ alignItems: 'stretch' }}>
         <Paper elevation={0} sx={{ ...frontPanel, flex: { sm: 5 } }} component="section">
           <Stack spacing={1.5}>
-            <Typography variant="h6" component="h2">Coming here from another device or browser?</Typography>
-            <Typography>Get your pairing code from the settings section, and enter it here.</Typography>
+            <Typography variant="h6" component="h2">Pairing code</Typography>
+            <Typography>Your pairing code, from Settings on a connected device.</Typography>
             <Typography variant="body2" color="text.secondary">
-              On the device where you are already connected: open Settings, tap “Make pairing code”, and enter that code below.
+              From a connected device: Settings → Make pairing code.
             </Typography>
             <Box component="section" sx={{ pt: 1 }}>
               <PairingCodeEntry data={data} actions={actions} navigate={navigate} autoFocus showLinkFallback={false} />
@@ -1311,7 +1311,7 @@ export function UserSwitcher({ data, actions, navigate, mode }) {
           whole menu (segment included) renders nowhere. */}
       <Divider />
       {typeof mode === 'string' && typeof actions?.chooseMode === 'function' && <Box px={2} pt={1.5} pb={1}>
-        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>Light, dark, or follow this device. The choice stays on this device for everyone using it.</Typography>
+        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}></Typography>
         <ToggleButtonGroup exclusive size="small" aria-label="Display mode" value={mode} onChange={(event, next) => next && actions.chooseMode(next)} sx={{ width: '100%' }}>
           <ToggleButton value="light" aria-label="Light mode" sx={{ flex: 1 }}>Light</ToggleButton>
           <ToggleButton value="dark" aria-label="Dark mode" sx={{ flex: 1 }}>Dark</ToggleButton>
@@ -1592,7 +1592,7 @@ export function OwnerConsole({ data, actions, navigate, initialTab = 'invitation
         })}</List> : <Typography color="text.secondary">No members to show.</Typography>}
     </CardContent></Card>
     <Card sx={section}><CardContent><Typography variant="h6" gutterBottom>Your devices</Typography>
-      <Typography color="text.secondary" sx={{ mb: 1 }}>This list only shows registrations for your identity. Member devices live just below.</Typography>
+      <Typography color="text.secondary" sx={{ mb: 1 }}>Registrations for your identity.</Typography>
       <DeviceList devices={available(data, 'devices') ? data?.devices || [] : null} operation={operation} actions={actions} currentDeviceId={localRegistration(data, data?.identity)?.deviceId} />
     </CardContent></Card>
     <Card sx={section}><CardContent><Typography variant="h6" gutterBottom>Member devices</Typography>
@@ -1613,7 +1613,7 @@ export function OwnerConsole({ data, actions, navigate, initialTab = 'invitation
           })}</List>}
     </CardContent></Card>
     <Card sx={section}><CardContent><Typography variant="h6" gutterBottom>Device links sent</Typography>
-      <Typography color="text.secondary" sx={{ mb: 1 }}>Device links work once, for the member they were made for. They die the moment they are revoked or used.</Typography>
+      <Typography color="text.secondary" sx={{ mb: 1 }}>Device links work once, for the member they were made for.</Typography>
       {availability?.deviceLinks === false || !Array.isArray(data?.deviceLinks) ? <Typography color="text.secondary">Device-link status is not available from this hub.</Typography>
         : data.deviceLinks.length === 0 ? <Typography color="text.secondary">No device links have been sent yet.</Typography>
           : <List dense>{data.deviceLinks.map(row => <ListItem key={idOf(row)} divider sx={{ gap: 1, flexWrap: 'wrap' }}>
@@ -1659,7 +1659,7 @@ export function OwnerConsole({ data, actions, navigate, initialTab = 'invitation
     </div>
     <div role="tabpanel" id="owner-tabpanel-updates" aria-labelledby="owner-tab-updates" hidden={tab !== 'updates'}>
     <Card sx={section}><CardContent><Typography variant="h6" gutterBottom>Updates</Typography>
-      <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>Updates are owner-initiated only — this hub never fetches, downloads, or applies a release on its own.</Typography>
+      <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>Updates run only when you apply them.</Typography>
       {!available(data, 'update') || !data.update ? <Typography color="text.secondary">Release status is not available from this hub.</Typography>
         : (() => {
           const card = updateCardModel(data.update);
@@ -1677,7 +1677,7 @@ export function OwnerConsole({ data, actions, navigate, initialTab = 'invitation
                   : <ReleaseNotesBlocks text={card.notes.text} />}
               </Box>}
               <Button variant="contained" disabled={updating || typeof actions?.applyUpdate !== 'function'} onClick={applyNewRelease}>Update now</Button>
-              <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>One owner action: the hub installs the release through npm and restarts itself, serving at the same address.</Typography>
+              <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>The hub restarts itself and serves the new release at the same address.</Typography>
             </Box>}
           </>;
         })()}
@@ -1720,7 +1720,7 @@ export function OwnerConsole({ data, actions, navigate, initialTab = 'invitation
         <LanternLoader size={20} label="Checking the new address" />
         <Typography color="text.secondary">Checking the new address, then redirecting your browser there…</Typography>
       </Box>}
-      <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>The hub checks the new address first. If it cannot be reached, or belongs to some other hub, nothing changes and the refusal says which.</Typography>
+      <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>Nothing changes unless the new address checks out.</Typography>
     </CardContent></Card>
     </div>
     <div role="tabpanel" id="owner-tabpanel-activity" aria-labelledby="owner-tab-activity" hidden={tab !== 'activity'}>
@@ -1732,7 +1732,7 @@ export function OwnerConsole({ data, actions, navigate, initialTab = 'invitation
       open={linkPickOpen}
       onClose={() => setLinkPickOpen(false)}
       title="Send device link to…"
-      subtitle="Device links work once, for the member they were made for. Pick the member by name."
+      subtitle="Device links work once, for the member they were made for."
       confirmLabel="Continue"
       single
       loadCandidates={(q) => {
@@ -1763,7 +1763,7 @@ export function OwnerConsole({ data, actions, navigate, initialTab = 'invitation
     </Dialog>
     <Dialog open={Boolean(linking)} onClose={() => { setLinking(null); setIssuedDeviceLink(''); }} fullWidth maxWidth="xs">
       <DialogTitle>Send a device link to {linking?.name || 'this member'}?</DialogTitle>
-      <DialogContent><Typography>The link works once, for 24 hours, and only for this member's place on {networkName(data)} — it never creates a new identity. Share it in a family chat like any other link.</Typography>
+      <DialogContent><Typography>The link works once, for 24 hours, and only for this member's place on {networkName(data)}.</Typography>
         {issuedDeviceLink && <Alert severity="info" sx={{ mt: 2 }}><Typography>Send this link:</Typography><Typography sx={{ wordBreak: 'break-all' }}>{issuedDeviceLink}</Typography></Alert>}
       </DialogContent>
       <DialogActions>
@@ -1805,7 +1805,7 @@ export function OwnerConsole({ data, actions, navigate, initialTab = 'invitation
     <Dialog open={inviteOpen} onClose={() => { setInviteOpen(false); setIssued(''); }} fullWidth maxWidth="xs">
       <DialogTitle>Make a join link</DialogTitle>
       <DialogContent>{!issued ? <Typography>
-          One link, one new member of {networkName(data)}. You send it to the family member joining — it is never for you: you became a member when you created the network. Anyone holding the link becomes a member; you can withdraw it at any time.
+          One link, one new member of {networkName(data)}. You can withdraw the link at any time.
       </Typography>
       : <>
           <Typography gutterBottom>Send this link to the family member joining {networkName(data)}:</Typography>

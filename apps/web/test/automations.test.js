@@ -375,7 +375,7 @@ test("pane ac: a visit grant renders the section without mutation affordances; a
   const surface = renderToString(React.createElement(AutomationsSurface, { home: { _id: "home_1" }, actions: {}, devices: [], visitorAccess: true }));
   assert.match(surface, /data-testid="automations-surface"/);
   assert.doesNotMatch(surface, /data-testid="automations-new-rule"/, "an unwired surface renders no builder affordance");
-  assert.match(surface, /not wired on this hub yet/, "an unwired surface names its state — never silent");
+  assert.match(surface, /Automations are not available on this hub yet/, "an unwired surface names its state — never silent");
 });
 
 test("wiring ac: the builder dialog — the drawer's create editor shape with the trigger/action pairing and the delivery switches", () => {

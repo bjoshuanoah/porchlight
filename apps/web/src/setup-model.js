@@ -132,8 +132,8 @@ export function checkerLabel(checker, assistantName = "the assistant") {
 
 /** The remote-access decisions the owner can declare (reachability of record). */
 export const ACCESS_DECISIONS = [
-  { decision: "tunnel", label: "Cloudflare tunnel", detail: "The built-in remote-access happy path — the tunnel machinery runs by owner choice." },
-  { decision: "alternative", label: "My own remote access", detail: "A VPN-class tool (for example Tailscale) you front yourself — the hub verifies reachability and adds nothing else there." },
+  { decision: "tunnel", label: "Cloudflare tunnel", detail: "Runs by owner choice from the hub machine." },
+  { decision: "alternative", label: "My own remote access", detail: "Your tool, for example Tailscale." },
   { decision: "not-configured", label: "No remote access", detail: "A LAN-only household is a valid, complete setup — nothing is missing." },
 ];
 

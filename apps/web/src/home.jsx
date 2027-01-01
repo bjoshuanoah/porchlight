@@ -168,7 +168,7 @@ function ActionRows({ devices, rows, setRows }) {
     setRows(rows.map((row, at) => (at === index ? { ...row, ...patch } : row)));
   return (
     <Stack spacing={1.5}>
-      {rows.length === 0 && <EmptyLine>No actions picked yet — add one below.</EmptyLine>}
+      {rows.length === 0 && <EmptyLine>No actions yet.</EmptyLine>}
       {rows.map((row, index) => (
         <Stack key={index} direction={{ xs: "column", sm: "row" }} spacing={1.5} alignItems={{ sm: "center" }}>
           <Select
@@ -190,7 +190,7 @@ function ActionRows({ devices, rows, setRows }) {
             onChange={(event) => setRow(index, { command: event.target.value })}
             sx={{ minWidth: { xs: "100%", sm: 160 } }}
           >
-            <MenuItem value="" disabled><em>What it does</em></MenuItem>
+            <MenuItem value="" disabled><em>Command</em></MenuItem>
             <MenuItem value="turnOn">Turn on</MenuItem>
             <MenuItem value="turnOff">Turn off</MenuItem>
           </Select>
@@ -459,9 +459,6 @@ function DistributionEditor({ grant, family, devices, areas, scenes, myDid, busy
   return (
     <Box sx={{ mt: 2, pt: 2, borderTop: "1px solid", borderColor: "var(--porch-border)" }}>
       <Typography variant="subtitle2">What this family's members reach in the visit</Typography>
-      <Typography variant="body2" sx={{ color: "text.muted", mt: 0.5 }}>
-        You parent this family — hand each of its members their own share of the host's envelope, never more than it holds.
-      </Typography>
       <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} sx={{ mt: 1 }} alignItems={{ sm: "center" }}>
         <FormControl size="small" sx={{ minWidth: { xs: "100%", sm: 220 } }}>
           <InputLabel>Family member</InputLabel>
@@ -524,7 +521,7 @@ export function NarrowingDialog({ family, memberId, memberLabel, open, profiles,
       <DialogContent>
         <Typography variant="body2" sx={{ color: "text.secondary", mb: 1 }}>
           {/* PORCH-159 DID visibility law: the member renders by name. */}
-          These are the profiles the hub admin made available. Tick what {memberLabel || "this member"} may run; anything unticked is outside their set. A profile the hub admin withheld never appears here — a parent can narrow, never widen.
+          Tick what {memberLabel || "this member"} may run. A profile the hub admin withheld never appears here.
         </Typography>
         {Array.isArray(profiles) && profiles.length === 0 && (
           <Typography variant="body2" sx={{ color: "text.muted" }}>
@@ -543,7 +540,7 @@ export function NarrowingDialog({ family, memberId, memberLabel, open, profiles,
         ))}
       </DialogContent>
       <DialogActions>
-        <Button onClick={onClear} disabled={busy}>No narrowing — any available profile</Button>
+        <Button onClick={onClear} disabled={busy}>Any available profile</Button>
         <Button onClick={onClose}>Cancel</Button>
         <Button variant="contained" disabled={busy} onClick={() => onSave(narrowingPayload(profiles, picks))}>
           {busy ? <CircularProgress size={18} /> : "Save"}
@@ -748,7 +745,7 @@ export function FamilyCard({ family, myDid, mutate, agent, names = null, loadCan
         {creatorDid && !creatorIsParent && chip(creatorDid, "administrator")}
         {(parents.length + members.length) === 0 && (
           <Typography variant="body2" sx={{ color: "text.muted" }}>
-            No parents designated yet — the family's administrator can designate its parents, and designated parents add its members.
+            No parents designated yet.
           </Typography>
         )}
       </Stack>
@@ -829,7 +826,7 @@ export function FamilyCard({ family, myDid, mutate, agent, names = null, loadCan
           title={pickerFor === "parents" ? "Add parents to this family" : pickerFor === "narrowing" ? "Whose profiles?" : "Add members to this family"}
           subtitle={pickerFor === "narrowing"
             ? "Pick the family member whose model profiles you want to narrow."
-            : "Search the hub's identities by name — the family's roster stays in sync with the membership you choose."}
+            : "Search the hub's identities by name."}
           confirmLabel={pickerFor === "narrowing" ? "Continue" : pickerFor === "parents" ? "Add as parents" : "Add members"}
           single={pickerFor === "narrowing"}
           filter={pickerFilter}
@@ -986,7 +983,7 @@ function AddDeviceDialog({
         {!manual && (
           <>
             <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
-              Porchlight scans the home network and proposes the devices it finds — you confirm what joins. Nothing joins without your confirmation.
+              Devices the scan found — confirm what joins.
             </Typography>
             {scan.loading && (
               <Stack direction="row" spacing={1.5} alignItems="center" sx={{ mt: 2 }}>
@@ -1041,7 +1038,7 @@ function AddDeviceDialog({
                 <TextField
                   margin="dense" size="small" label="Device name" fullWidth
                   value={draft.name} onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))}
-                  placeholder="Any household label works"
+                  placeholder="Porch light"
                 />
                 <FormControl fullWidth margin="dense" size="small">
                   <InputLabel>Area</InputLabel>
@@ -1089,7 +1086,7 @@ function AddDeviceDialog({
                   <Alert severity={outcome.outcome === "confirmed" ? "success" : "info"} sx={{ mt: 1.5 }}>
                     {outcome.outcome === "confirmed"
                       ? "Added — the device reported its current state."
-                      : `Added — it hasn't reported its state yet (${outcome.reason ?? "unreachable"}), so it shows as stale until it answers.`}
+                      : `Added — the device hasn't reported its state yet (${outcome.reason ?? "unreachable"}).`}
                   </Alert>
                 )}
                 {confirming && (
@@ -1107,14 +1104,11 @@ function AddDeviceDialog({
                   disabled={busy || !draft.areaId}
                   onClick={submitConfirm}
                 >
-                  {confirming ? "Confirming…" : outcome?.outcome === "confirmed" ? "Closed — Add another" : "Confirm device"}
+                  {confirming ? "Confirming…" : outcome?.outcome === "confirmed" ? "Add another" : "Confirm device"}
                 </Button>
               </Paper>
             )}
             <Divider sx={{ mt: 2.5 }} />
-            <Typography variant="caption" sx={{ color: "text.secondary", display: "block", mt: 1.5 }}>
-              Discovery can't see your device? Manual entry is the fallback — you name what it is and how it connects.
-            </Typography>
             <Button size="small" onClick={() => setManual(true)}>Add manually instead</Button>
           </>
         )}
@@ -1264,7 +1258,7 @@ function AddCameraDiscoveryDialog({
         {!manual && (
           <>
             <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
-              Porchlight scans the home network for cameras and proposes what it finds — you confirm what joins. Nothing joins without your confirmation.
+              Cameras the scan found — confirm what joins.
             </Typography>
             {scan.loading && (
               <Stack direction="row" spacing={1.5} alignItems="center" sx={{ mt: 2 }}>
@@ -1315,7 +1309,7 @@ function AddCameraDiscoveryDialog({
                 <TextField
                   margin="dense" size="small" label="Camera name" fullWidth
                   value={draft.name} onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))}
-                  placeholder="Any household label works"
+                  placeholder="Porch camera"
                 />
                 <FormControl fullWidth margin="dense" size="small">
                   <InputLabel>Covering area</InputLabel>
@@ -1360,7 +1354,7 @@ function AddCameraDiscoveryDialog({
                   <Alert severity={outcome.outcome === "verified" ? "success" : "info"} sx={{ mt: 1.5 }}>
                     {outcome.outcome === "verified"
                       ? "Added — the camera validated and its live feed answered."
-                      : `Added — the live feed hasn't been verified yet (${outcome.reason ?? "unreachable"}). The feed will explain its state on the cameras surface.`}
+                      : `Added — the live feed hasn't been verified yet (${outcome.reason ?? "unreachable"}).`}
                   </Alert>
                 )}
                 <Button
@@ -1373,17 +1367,11 @@ function AddCameraDiscoveryDialog({
               </Paper>
             )}
             <Divider sx={{ mt: 2.5 }} />
-            <Typography variant="caption" sx={{ color: "text.secondary", display: "block", mt: 1.5 }}>
-              Discovery can't see your camera? Manual stream-URL entry is the fallback — for cameras the scan cannot find.
-            </Typography>
             <Button size="small" onClick={() => setManual(true)}>Add manually instead</Button>
           </>
         )}
         {manual && (
           <>
-            <Typography variant="caption" sx={{ color: "text.secondary", display: "block", mb: 1 }}>
-              Manual entry — the fallback for cameras discovery cannot see.
-            </Typography>
             <TextField autoFocus margin="dense" size="small" label="Camera name" fullWidth value={manualDraft.name} onChange={(event) => setManualDraft((current) => ({ ...current, name: event.target.value }))} />
             <FormControl fullWidth margin="dense" size="small">
               <InputLabel>Covering area</InputLabel>
@@ -1589,7 +1577,7 @@ function HomeDialogs({
         <DialogContent>
           <TextField autoFocus margin="dense" label="Automation name" fullWidth value={name} onChange={(event) => setName(event.target.value)} />
           <FormControl fullWidth margin="dense">
-            <InputLabel>When this happens</InputLabel>
+            <InputLabel>Trigger</InputLabel>
             <Select value={eventClass} label="When this happens" onChange={(event) => setEventClass(event.target.value)}>
               {EVENT_CLASSES.map((value) => <MenuItem key={value} value={value}>{EVENT_CLASS_LABELS[value]}</MenuItem>)}
             </Select>
@@ -1612,7 +1600,7 @@ function HomeDialogs({
             </Stack>
           )}
           <Box sx={{ mt: 2 }}>
-            <Typography variant="subtitle2" sx={{ mb: 1 }}>What it does</Typography>
+            <Typography variant="subtitle2" sx={{ mb: 1 }}>Actions</Typography>
             <ActionRows devices={controllableDevices} rows={actionRows} setRows={setActionRows} />
           </Box>
           {errorLine}
@@ -1850,7 +1838,7 @@ function CameraAccessPanel({ home, actions, origin, ownerHere, navigate = null }
   };
   return (
     <Box sx={{ mt: 2 }}>
-      <Typography variant="body2" sx={{ fontWeight: 600 }}>Camera access — separate from visit grants</Typography>
+      <Typography variant="body2" sx={{ fontWeight: 600 }}>Camera access</Typography>
       <Typography variant="caption" sx={{ color: "text.secondary" }}>
         Home members reach cameras only with this authorization; visit grants never carry cameras.
       </Typography>
@@ -1876,7 +1864,7 @@ function CameraAccessPanel({ home, actions, origin, ownerHere, navigate = null }
         open={pickOpen}
         onClose={() => setPickOpen(false)}
         title="Grant camera access to…"
-        subtitle="Camera access is its own grant class — separate from visit grants. Pick the member by name."
+        subtitle="Pick the member by name."
         confirmLabel="Choose this member"
         single
         filter={(candidates) => candidates.filter((row) => !rows.some((entry) => entry.did === row.did && !entry.revokedAt))}
@@ -2803,7 +2791,7 @@ export function HomeDashboard({ data, actions, section = null, subNav = true, na
       )}
       {home && visitorAccess && (
         <Chip
-          label="Visiting — the controls granted for this visit"
+          label="Visiting"
           variant="outlined"
           size="small"
           sx={{ mt: 1 }}

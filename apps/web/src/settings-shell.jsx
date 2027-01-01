@@ -45,7 +45,7 @@ function SurfaceVisibilitySettings({ data, actions }) {
   };
   return <Stack spacing={2}>
     <Typography variant="h6">Surface visibility</Typography>
-    <Typography color="text.secondary">These switches control who sees Home and Security entry points. They do not change access scopes.</Typography>
+    <Typography color="text.secondary">Entry points only; access scopes are unchanged.</Typography>
     {error && <Alert severity="error">{error}</Alert>}
     <FormControlLabel control={<Switch checked={settings.home === true} onChange={(_event, checked) => void change("home", checked)} />} label="Home" />
     <FormControlLabel control={<Switch checked={settings.security === true} onChange={(_event, checked) => void change("security", checked)} />} label="Security" />

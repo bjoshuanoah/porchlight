@@ -32,12 +32,12 @@ export function kindLabel(kind) {
 /** The head's posture line while recognition runs. The audit fact rides it —
  * descriptor computations are auditable in the metrics plane. */
 export const ON_POSTURE_COPY =
-  "Recognition is on for this home — recognized sightings annotate events and visits at the confidence shown, and every computation stays on the hub. The zero-computation audit rides the metrics below.";
+  "Recognition is on — recognized sightings annotate events and visits.";
 
 /** OFF is a posture, not an error state: registry and history keep rendering,
  * and the copy explains the switch at the People & Things head. */
 export const OFF_POSTURE_COPY =
-  "Recognition is off for this home — nothing computes and no new sightings annotate. The registry below keeps rendering with existing entries and history, and no entry is ever cleared by a switch. Flip recognition on at the head of People & Things to enroll or resume.";
+  "Recognition is off — nothing computes. The registry keeps its entries and history.";
 
 /** The switch's own label-of-record; the toggle is the household-visible
  * control of the biometric opt-in law. */
@@ -355,4 +355,4 @@ export function sightingHasEvidence(sighting) {
 }
 
 export const EVIDENCE_UNOPENABLE_COPY =
-  "This sighting has no camera moment linked to it yet — its evidence opens once the sighting references an event.";
+  "No camera moment linked to this sighting.";

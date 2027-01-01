@@ -153,7 +153,7 @@ test("screen ac: the Providers tab renders every connection of record with name,
     endpoints: [], error: "", busy: false, deleteError: "",
     onRefresh: () => {}, onOpenAdd: () => {}, onEdit: () => {}, onDelete: () => {},
   }));
-  assert.match(empty, /No providers of record yet/);
+  assert.match(empty, /No providers yet/);
 });
 
 test("screen ac: the hub's delete-guardrail refusal renders verbatim, naming the referencing profiles", async () => {
@@ -176,26 +176,26 @@ test("screen ac: the add flow is discovery-first with manual entry first-class; 
   assert.match(agentSource, /discoveryShape\(await loadDiscovery\(\)\)/);
   // Manual entry as a first-class peer path, not a buried fallback.
   assert.match(agentSource, /Add manually/);
-  assert.match(agentSource, /A first-class path for services discovery cannot see/);
-  assert.match(agentSource, /the service address is typed here, by the hub admin, and nowhere else/);
+  assert.match(agentSource, /For services discovery cannot see/);
+  assert.match(agentSource, /For services discovery cannot see — the address is typed here by the hub admin, and nowhere else/);
   assert.match(agentSource, /label="Service address"/);
   assert.match(agentSource, /label="Credential \(optional\)"/);
-  assert.match(agentSource, /the credential text is never kept on the endpoint record/);
+  assert.match(agentSource, /Stored as a secrets reference/);
   // Brian's Nov 29 report: the manual form silently preselected Ollama-class
   // for every typed address. The class is now the admin's explicit choice —
   // no default, an error state until chosen, and the protocol each class
   // speaks named where the choice happens.
   assert.match(agentSource, /providerClass: "", serviceAddress: "", models: "", credential: ""/);
-  assert.match(agentSource, /Ollama-class covers a local Ollama .* AND Ollama Cloud/);
-  assert.match(agentSource, /OpenAI-spec covers any \/v1\/chat\/completions service/);
+  assert.match(agentSource, /Ollama-class covers a local Ollama and Ollama Cloud/);
+  assert.match(agentSource, /OpenAI-spec covers \/v1\/chat\/completions services/);
   // The save verdict renders; unreachable stays a saved state.
   assert.match(modelSource, /Saved as unreachable/);
   // The edit surface exists on the same vertical and re-probes via the hub.
   assert.match(agentSource, /function EditEndpointDialog/);
-  assert.match(agentSource, /Leave empty to keep the stored secrets reference/);
+  assert.match(agentSource, /Leave empty to keep the stored reference/);
   // An endpoint of record that lists no models never dead-ends the pick
   // flow silently — the pick form says so and names the edit dialog.
-  assert.match(agentSource, /This service lists no models/);
+  assert.match(agentSource, /No models listed yet/);
   assert.match(agentSource, /candidatePayload\(\{/, "the define payload of record shapes the pick");
 });
 
@@ -281,8 +281,8 @@ test("screen ac: a connected row whose list was never pulled names the run-disco
       connectOptions: ["openai"],
       onRefresh: () => {}, onOpenAdd: () => {}, onEdit: () => {}, onDelete: () => {}, onRecheckConnected: () => {}, onRediscoverConnected: () => {},
     }));
-    assert.match(html, /model list hasn't been pulled yet/, "the never-listed state names itself (never silent)");
-    assert.match(html, /type model ids by hand in its Edit dialog/, "the manual path renders beside the named state");
+    assert.match(html, /was not pulled yet/, "the never-listed state names itself (never silent)");
+    assert.match(html, /Run discovery from this row's actions/, "the run-discovery path renders beside the named state");
     const revokedOnly = textOf(React.createElement(EndpointsAdmin, {
       endpoints: [{ ...neverListed, _id: "endpoint_openai_r" }], error: "", busy: false,
       connected: [{ provider: "openai", state: "revoked", reason: "seeded", flags: [], endpointName: null, endpointModels: [], endpointRef: "endpoint_openai_r" }],
@@ -309,7 +309,7 @@ test("picker ac: the discovered candidates carry the named degradation state ins
   // Dialog contents render nothing on SSR — the two-step candidate law pins
   // at source, exactly like the repo's other dialogs.
   assert.match(agentSource, /pick\.modelDiscovery\?\.state === "unreachable"/, "the picked provider's model step renders the unreachable listing's named state");
-  assert.match(agentSource, /run discovery from the provider's connection row/, "the degraded candidate names where the re-run lives");
+  assert.match(agentSource, /run discovery from its connection row/, "the degraded candidate names where the re-run lives");
 });
 
 /* ---- PORCH-329: the connect surface learns on its own ---- */

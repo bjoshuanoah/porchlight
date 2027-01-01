@@ -101,7 +101,7 @@ test("ac-4: a mixed share stages what can be staged and names what was left out"
 test("ac-4: an unsupported share stages nothing and renders plain copy naming it", () => {
   const unsupported = classifyStagedShare({ files: [pdf] });
   assert.deepEqual(unsupported.files, []);
-  assert.match(unsupported.notice, /photos, videos, and audio/);
+  assert.match(unsupported.notice, /These files cannot be added/);
   assert.match(unsupported.notice, /list\.pdf/);
   // Extra videos beyond the one video compose carries ride the same copy.
   const extra = classifyStagedShare({ files: [mp4, { name: "more.mp4", type: "video/mp4" }] });
