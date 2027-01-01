@@ -104,7 +104,7 @@ test("ac-2: the searchable member roster renders one compact row per member with
   assert.match(agentSource, /onOpenMember=\{\(row\) => setPanelMember\(row\)\}/, "clicking the row opens the member's side panel");
 });
 
-test("ac-2 (your agent): the row reads the acting owner's own member agent — never duplicated as a Members row", async () => {
+test("ac-2 (your agent + the PORCH-336 flip): the owner's agent row keeps its brief role, and the acting owner renders as one Members row like every other member", async () => {
   const { YourAgentRow, MemberRoster } = await pageSurface();
   const html = unescaped(renderToString(React.createElement(YourAgentRow, {
     agentName: "Pemberton", model: { state: "running", model: { name: "Qwen 4", modelId: "qwen4", providerClass: "openai-spec" } },
@@ -112,12 +112,26 @@ test("ac-2 (your agent): the row reads the acting owner's own member agent — n
   })));
   assert.ok(html.includes("Your agent · Pemberton"), "the acting owner's agent row renders");
   assert.ok(html.includes("Running qwen4"), "the running model renders");
+  // PORCH-336 (the Jan 1, 2027 Members-list flip of record): the acting
+  // owner renders inside the Members list as one row like every other
+  // member — the same projection row, the same Edit affordance, the same
+  // member side panel; no second owner-only row surface exists.
+  const ownerRow = {
+    memberId: "m_me", memberName: "Brian Noah", agentId: "agx_me", agentName: "Pemberton",
+    effectiveProfile: { name: "Qwen 4", state: "assigned" }, migrationState: { state: "not-migrated" },
+    workspaceQuota: null, workspaceUsage: 1048576, localNetwork: { granted: false, updatedAt: null, updatedByName: null },
+    lux: { enabled: true, self: true, composed: true, updatedAt: null, updatedByName: null },
+  };
   const roster = unescaped(renderToString(React.createElement(MemberRoster, {
-    rows: [{ ...rows[0], memberId: "m_me", memberName: "Brian Noah" }],
-    error: "", busy: false, onOpenMember: () => {},
+    rows: [...rows, ownerRow], error: "", busy: false, onOpenMember: () => {}, onRefresh: () => {},
   })));
-  assert.match(roster, /Brian Noah/, "the roster renders the members it's given");
-  assert.match(agentSource, /rows=\{\(roster \?\? \[\]\)\.filter\(\(row\) => row\.memberId !== myDid\)\}/, "the acting owner's own row is excluded from the Members list on the page (never duplicated)");
+  assert.match(roster, /Brian Noah/, "the acting owner renders inside the Members list like every other member");
+  const editCount = (roster.match(/data-testid="member-row-edit"/g) ?? []).length;
+  assert.equal(editCount, rows.length + 1, "the owner's Members row carries the same member fields and Edit affordance — the same side panel opens for him");
+  const yourAgentCount = (roster.match(/data-testid="your-agent-change"/g) ?? []).length;
+  assert.equal(yourAgentCount, 0, "the your-agent row keeps its brief role with Change model, rendered separately outside the list");
+  assert.match(agentSource, /rows=\{roster \?\? \[\]\}/, "the page renders the projection whole — the superseded owner-exclusion filter retires (the flip of record)");
+  assert.doesNotMatch(agentSource, /\(roster \?\? \[\]\)\.filter\(\(row\) => row\.memberId !== ?myDid\)/, "no second owner-only row filter remains (the flip of record)");
 });
 
 test("ac-3 (display): the row's effective profile composes — the member's own assignment wins, inheritance names the household default, unassigned stays explicit", () => {
@@ -297,6 +311,32 @@ test("ac-5 (a): Use household default clears the override — inheritance restor
     drafts: { name: "Whistle" }, handlers: { onCreate: () => {} },
   });
   assert.match(agentless.ops[0].label, /Create the agent/, "the panel composes the hub's existing create path");
+});
+
+test("PORCH-336 (agentless owner): the Workspace migration section renders the creation path as its front door — migration waits behind the created agent while the governance sections carry their real values", async () => {
+  const { MemberSidePanel } = await pageSurface();
+  const agentlessOwner = {
+    memberId: "m_me", memberName: "Brian Noah", agentId: null, agentName: null,
+    effectiveProfile: { name: null, state: "unassigned" }, migrationState: null,
+    workspaceQuota: null, workspaceUsage: 2097152, // real governance values regardless of agent state
+    localNetwork: { granted: false, updatedAt: null, updatedByName: null },
+    lux: { enabled: true, self: true, composed: true, updatedAt: null, updatedByName: null },
+  };
+  const html = unescaped(renderToString(React.createElement(MemberSidePanel, {
+    member: agentlessOwner, profiles: [], ownAssignment: null, householdDefaultName: null,
+    busy: false, onClose: () => {},
+  })));
+  // The sections render collapsed; the front-door contract pins at source
+  // beside the collapsed summary (the ac-5(c) source-pin pattern).
+  assert.match(rosterSource, /data-testid="panel-migration-front-door"/, "the front-door line renders");
+  assert.match(rosterSource, /Their agent doesn&apos;t exist yet\. Name it in the Agent section above and save — migration opens once the agent is created\./, "the creation path is the migration section's front door");
+  assert.match(rosterSource, /disabled=\{busy \|\| !member\.agentName\}/, "the migrate affordance waits behind the created agent");
+  // Storage and Local network render their real values regardless of agent state.
+  assert.match(html, /2 MB used/, "the Storage section renders the real usage");
+  assert.match(html, /Local network/, "the Local network section renders");
+  // The Agent section carries the create path (the name field + the create write).
+  assert.ok(html.includes('data-testid="panel-section-agent"'), "the Agent section renders visible");
+  assert.match(rosterSource, /New agent name/, "the unpopulated name field carries the create path");
 });
 
 /* ---- ac-6: the change-model dialog ---------------------------------------- */

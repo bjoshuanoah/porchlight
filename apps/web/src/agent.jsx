@@ -4738,7 +4738,8 @@ export function Agent({ data = null, actions, scope = "all" }) {
   // availability ruling explicitly keeps it ungated — so the picker must
   // offer it. The assignment payload resolves the did hub-side; nothing
   // here renders the DID.
-  const myDid = data?.identity?.id ?? "";
+  // PORCH-336: PORCH-333's myDid filter retires with the Members-list
+  // flip; the projection's rows (the owner's row included) render whole.
   // PORCH-333: the open side panel re-reads its row on every roster
   // reload, so the panel's landed values (and the footer's results)
   // render from the hub's current state.
@@ -4770,8 +4771,15 @@ export function Agent({ data = null, actions, scope = "all" }) {
             onClearType={(agentType) => void clearTypeAssignment(agentType)}
           />
           {memberError && <Alert severity="warning" sx={{ mb: 1.5 }}>{memberError}</Alert>}
+          {/* PORCH-336 (the Jan 1, 2027 Members-list flip of record): the
+              acting owner renders as one Members row like every other
+              member — the same projection row, the same side panel, the
+              same per-member write family keyed to his own identity; no
+              second owner-only seam exists. The superseded exclusion
+              (PORCH-333's "never duplicated" reading) stands as shipped
+              history on the shipped page. */}
           <MemberRoster
-            rows={(roster ?? []).filter((row) => row.memberId !== myDid)}
+            rows={roster ?? []}
             error={rosterError}
             busy={adminBusy}
             onRefresh={reloadRoster}
