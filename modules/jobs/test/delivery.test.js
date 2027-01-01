@@ -28,7 +28,10 @@ function turnLog({ agents = new Set() } = {}) {
 				error.code = "E_AGENT_REQUIRED";
 				throw error;
 			}
-			return { turnId: `turn_${did.replace(/[^a-z]/g, "")}` };
+			// PORCH-335: the turn machinery resolves the settled verdict of
+			// record — `reported` carries the reply truth the resolver
+			// verifies before any delivered stamp.
+			return { turnId: `turn_${did.replace(/[^a-z]/g, "")}`, verdict: "report", reported: true };
 		},
 	};
 }
@@ -115,6 +118,55 @@ test("ac-3: the fallback's own failure stays a failed delivery — logged, never
 	const results = await delivery.resolveDelivery({ job: jobRow, run: runRow });
 	assert.ok(results.every((row) => row.status === "failed" && row.fallback === true && /push pipeline refused/.test(row.error)));
 	assert.equal(auditRows.filter((row) => row.type === "job-delivery" && row.outcome === "failed").length, 2);
+});
+
+test("ac-3 (PORCH-335): delivered means delivered — a settled turn without a visible reply is an undelivered agent path taking the fallback", async () => {
+	// The Dec 20 live exhibit: the delivery turn settled hollow (no agent
+	// message ever landed), yet the row stamped delivered, route agent.
+	// The stamp now rides the turn's reported artifact of record.
+	const turns = { deliverTurn: async () => ({ turnId: "turn_hollow", verdict: "quiet", reported: false }) };
+	const pushes = notifyLog();
+	const { delivery } = await fakeDelivery({ now: () => NOW, deliverTurn: turns.deliverTurn, notify: pushes.notify, resolveNetworkId: async () => "net_1" });
+	const results = await delivery.resolveDelivery({ job: jobRow, run: runRow });
+	assert.equal(results.length, 2);
+	for (const row of results) {
+		assert.equal(row.status, "delivered", "the fallback DID deliver — the plain notification is the artifact");
+		assert.equal(row.route, "notification");
+		assert.equal(row.fallback, true);
+		assert.match(row.error, /settled without a visible agent reply/);
+	}
+	assert.equal(pushes.calls.length, 2, "the plain notification fired for every recipient, never dropped silently");
+});
+
+test("ac-3 (PORCH-335): a delivery turn resolving no verdict is unverifiable — no delivered stamp is claimed, the fallback carries it", async () => {
+	const turns = { deliverTurn: async () => undefined };
+	const pushes = notifyLog();
+	const { delivery, auditRows } = await fakeDelivery({ now: () => NOW, deliverTurn: turns.deliverTurn, notify: pushes.notify, resolveNetworkId: async () => "net_1" });
+	const results = await delivery.resolveDelivery({ job: jobRow, run: runRow });
+	assert.equal(results.length, 2);
+	assert.ok(results.every((row) => row.status === "delivered" && row.route === "notification" && row.fallback === true), JSON.stringify(results));
+	assert.ok(results.every((row) => /without a verifiable verdict/.test(row.error)), JSON.stringify(results));
+	// The dead stamp never lands on the run record: the resolution rows
+	// name the fallback, never a route agent + delivered claim.
+	assert.ok(auditRows.filter((row) => row.type === "job-delivery").every((row) => row.detail.route === "notification" && row.detail.status === "delivered"), JSON.stringify(auditRows));
+});
+
+test("ac-3 (PORCH-335): the raw settled entry's visible reply IS the artifact — scheduledTurn's settled result stamps delivered", async () => {
+	// The hub's real seam resolves scheduledTurn's raw settled result:
+	// { turnId, session, answer: {id, text}, ... } — no verdict wrapper.
+	const turns = { deliverTurn: async () => ({ turnId: "turn_raw", session: "s1", answer: { id: "e1", text: "Bins go out Sunday night — don't forget." } }) };
+	const pushes = notifyLog();
+	const { delivery } = await fakeDelivery({ now: () => NOW, deliverTurn: turns.deliverTurn, notify: pushes.notify, resolveNetworkId: async () => "net_1" });
+	const results = await delivery.resolveDelivery({ job: jobRow, run: runRow });
+	assert.equal(results.filter((row) => row.kind === "notify").length, 2);
+	assert.ok(results.every((row) => row.kind === "notify" && row.route === "agent" && row.status === "delivered"), JSON.stringify(results));
+	assert.equal(pushes.calls.length, 0, "no plain notification rode — the agent reply was the delivery");
+	// An empty settled entry composes nothing visible — no artifact.
+	const empty = { deliverTurn: async () => ({ turnId: "turn_empty", answer: { id: "e2", text: "   " } }) };
+	const pushes2 = notifyLog();
+	const { delivery: gate } = await fakeDelivery({ now: () => NOW, deliverTurn: empty.deliverTurn, notify: pushes2.notify, resolveNetworkId: async () => "net_1" });
+	const rows = await gate.resolveDelivery({ job: jobRow, run: runRow });
+	assert.ok(rows.every((row) => row.route === "notification" && row.fallback === true), JSON.stringify(rows));
 });
 
 test("ac-3: unwired seams resolve failed deliveries, never fake successes", async () => {

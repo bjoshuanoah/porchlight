@@ -952,8 +952,8 @@ declare module "@porchlight/jobs" {
         cameraVisible?: ((input: { did: string; houseId: string; cameraRef: string }) => Promise<Record<string, unknown> | null>) | null;
       } | null;
       fire?: ((job: Record<string, unknown>) => Promise<object>) | null;
-      /** PORCH-204: the recipient agent's delivery turn seam (the agent module's trigger-envelope machinery keyed to the recipient's own agent) — resolved live per delivery; absent → every recipient routes through the plain-notification law, honestly. */
-      deliverTurn?: ((input: { did: string; job: Record<string, unknown>; run: Record<string, unknown> | null; instruction: string }) => Promise<unknown>) | null;
+      /** PORCH-204: the recipient agent's delivery turn seam (the agent module's trigger-envelope machinery keyed to the recipient's own agent) — resolved live per delivery. PORCH-335: it resolves with the turn's settled result of record — `reported` (the verdict family) or the raw settled `answer` entry — and the notify resolver stamps `delivered` only on that visible reply; a turn without it takes the delivery-law fallback. Absent → every recipient routes through the plain-notification law, honestly. */
+      deliverTurn?: ((input: { did: string; job: Record<string, unknown>; run: Record<string, unknown> | null; instruction: string }) => Promise<{ reported?: boolean; answer?: { text?: string } | null } | unknown> | Promise<unknown>) | null;
       /** PORCH-204: the plain-notification seam (the social module's push send pipeline: master switch, per-event toggle, `jobResult` class, live membership per member at send time). */
       notify?: ((input: { networkId: string; targetDids: string[]; excerpt: string | null }) => Promise<{ sent: number; skipped: number; failed?: boolean }>) | null;
       /** PORCH-204, amended PORCH-242: the automation-attributed post write — destination "timeline" names the origin timeline (groupId null), a group id its containment-checked group, "conversation:<sessionId>" (PORCH-242) the member's conversation write through the agent module's deliverPost seam. */
