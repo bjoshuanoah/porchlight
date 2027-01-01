@@ -15,7 +15,7 @@
 //  - Access: the owner and owner-granted delegates only; everyone else is
 //    refused with plain-language owner-class copy, audited.
 import { randomUUID, createHash } from "node:crypto";
-import { AgentRuntime, ToolRegistry, SESSION_DEFAULT } from "@porchlight/agent-runtime";
+import { AgentRuntime, ToolRegistry, SESSION_DEFAULT, APPROVAL_TRIGGER_KIND } from "@porchlight/agent-runtime";
 import { fail } from "./errors.js";
 // PORCH-312: the standing interface's panel projections reuse the SAME
 // projections the member-experience panel renders — one projection family,
@@ -234,6 +234,9 @@ export class TorchService {
 		if (typeof ownerDid !== "function") {
 			throw new TypeError("TorchService: the ownerDid fact of record is required — chat access fails closed without it");
 		}
+		// PORCH-341: the hub-scoped tool registry of record — the decision's
+		// immediate apply rides the SAME seam the apply tool carries.
+		this.tools = tools;
 		this.torch = torch;
 		this.chatGrants = chatGrants;
 		this.approvals = approvals;
@@ -287,6 +290,13 @@ export class TorchService {
 	// The live-turn map of record (actor:session → AbortController) — the
 	// abort seam the chat surface's stop control addresses.
 	#active = new Map();
+	// PORCH-341: each conversation's turn chain (session → last turn's
+	// settle) — a decision's report turn composes behind any in-flight
+	// turn of its conversation, never concurrent.
+	#sessionChains = new Map();
+	// PORCH-341: a decision's report settle by proposal id (the awaiter
+	// of record for the detached wake).
+	#pendingReports = new Map();
 	/** PORCH-319: the lazy member conversation machinery (history page + the ONE delete family). */
 	#conversations = null;
 
@@ -495,6 +505,11 @@ export class TorchService {
 						decidedAt: row.decidedAt ?? null,
 						appliedAt: row.appliedAt ?? null,
 						...(decidedBy ? { decidedBy } : {}),
+						// PORCH-341: the silent-decision posture's named
+						// fallback state rides when the report could not
+						// compose — an additive, optional key; the shipped
+						// payload carries unchanged otherwise.
+						...(row.report ? { report: row.report } : {}),
 					},
 				});
 			} catch {
@@ -508,7 +523,7 @@ export class TorchService {
 	 * language; nothing mutates here (a proposal alone never changes hub
 	 * state) — the row is the approval gate's pending envelope.
 	 */
-	async propose({ actorDid = null, action, justification = null, detail = {} }) {
+	async propose({ actorDid = null, action, justification = null, detail = {}, origin = null }) {
 		// When the proposal arrives through the runtime's gated tool seam,
 		// the acting principal is not resolvable at the tool authority
 		// (actorDid null): that call only exists inside a chat conversation
@@ -518,6 +533,15 @@ export class TorchService {
 		if (typeof action !== "string" || !action.trim()) {
 			throw fail("E_VALIDATION", "A proposal names the administrative action it seeks.");
 		}
+		// PORCH-341: the proposal's originating conversation of record —
+		// the decision's report turn lands exactly where the proposal was
+		// proposed from. Unstamped (an old row or a bare surface call) →
+		// the standing conversation is the honest fallback, never an
+		// invented session.
+		const originConversationId =
+			origin != null && typeof origin?.conversationId === "string" && origin.conversationId.trim().length > 0
+				? origin.conversationId
+				: null;
 		const at = this.now();
 		const row = {
 			_id: `agapr_${randomUUID()}`,
@@ -532,6 +556,7 @@ export class TorchService {
 			proposedAt: at,
 			updatedAt: at,
 		};
+		if (originConversationId) row.origin = { conversationId: originConversationId };
 		await this.approvals.insertOne(row);
 		await this.audit.record({
 			type: "torch-mutation-proposed",
@@ -591,7 +616,237 @@ export class TorchService {
 		// every chat-access principal's control row composes the new
 		// state, no polling.
 		await this.#fanApproval(row);
-		return row;
+		// PORCH-341: an approved decision executes IMMEDIATELY through the
+		// gate's own seam — the SAME registry apply machinery the shipped
+		// apply_admin_action tool carries (assertApproval's fingerprint and
+		// once-only consumption, the vertical's owner-side write path, the
+		// same audit family), never routed through or delayed by the agent
+		// wake. The wake is reporting, never the execution vehicle.
+		const outcome = approved ? await this.#executeApprovedDecision(row) : { state: "declined", applied: false, approvalId, action: row.action };
+		// PORCH-341: the decision wakes the proposing agent beside the
+		// fan-out — structured, invisible trigger context; the agent composes
+		// exactly one report turn in the proposal's originating conversation.
+		// Detached: the decision write settles here; the wake composes at its
+		// own settle (behind any in-flight turn in that conversation, never
+		// concurrent). A missing wake attempt is the build failure of record,
+		// so the attempt itself is unconditional.
+		this.#beginApprovalReport(row, approved ? "approved" : "refused", outcome);
+		return this.approvals.findOne({ _id: approvalId });
+	}
+
+	/**
+	 * PORCH-341: the decision's immediate execution — the SAME registry
+	 * seam the apply tool carries, at the gate's own seam, on the ledger
+	 * the owner just decided (assertApproval's fingerprint law and
+	 * once-only consumption ride verbatim). The outcome is structured and
+	 * honest: the applied change, or the failure with its plain reason
+	 * (an unwired administrative seam refuses the same plain language the
+	 * apply tool renders). The gate's evaluation laws carry — nothing
+	 * about the apply is invented here.
+	 * @returns {Promise<{ state: "applied" | "failed", applied: boolean, result?: unknown, reason?: string, approvalId: string, action: string }>}
+	 */
+	async #executeApprovedDecision(row) {
+		const approvalId = row._id;
+		const action = row.action;
+		try {
+			const verdict = await this.tools.execute("apply_admin_action", { action, approvalId, detail: row.detail ?? {} }, { memberId: TORCH_MEMBER_ID, scopes: [TORCH_AUTHORITY_CLASS] });
+			if (verdict?.applied !== true) {
+				return { state: "failed", applied: false, reason: verdict?.reason ?? "the change did not apply", approvalId, action };
+			}
+			return { state: "applied", applied: true, result: verdict.result ?? null, approvalId, action };
+		} catch (error) {
+			// The gate's own refusal or the vertical's failure: the decision
+			// stands as audited, and the wake reports the honest failure.
+			return { state: "failed", applied: false, reason: error?.message ?? String(error ?? "the change could not apply"), approvalId, action };
+		}
+	}
+
+	/**
+	 * PORCH-341: the decision's wake, unconditionally scheduled beside the
+	 * decision's fan-out — a decision with zero wake attempt is the build
+	 * failure of record (the silent decision is the pinned regression).
+	 * Detached: the decision write settles here; the report composes at
+	 * its own settle, behind any in-flight turn of the proposal's
+	 * originating conversation, never concurrent.
+	 */
+	#beginApprovalReport(row, decision, outcome) {
+		const settle = this.#composeApprovalReport(row, decision, outcome);
+		this.#pendingReports.set(row._id, settle);
+		settle.catch(() => {}).finally(() => {
+			this.#pendingReports.delete(row._id);
+		});
+	}
+
+	/**
+	 * PORCH-341: the awaiter of record for a decision's report turn — the
+	 * detached wake's settle promise (a decision before the wake resolves,
+	 * or an unknown id, resolves null).
+	 */
+	approvalReportSettled(approvalId) {
+		return this.#pendingReports.get(approvalId) ?? Promise.resolve(null);
+	}
+
+	/** The report instruction of record: the decision's real outcome, and the reporting law. */
+	#reportInstruction(decision, outcome) {
+		const law = "Compose exactly ONE short report message now — the real outcome and nothing further, with no narration beyond it. You are reporting, never acting: the decision already executed at the approval gate, so do not propose, do not apply, and do not call the gate's tools this turn.";
+		if (decision === "refused") {
+			return `The owner declined your proposal ${outcome.approvalId}. The change did not apply — declined, nothing done. ${law}`;
+		}
+		if (outcome.state === "applied") {
+			return `The owner approved your proposal ${outcome.approvalId} and the change applied through the approval gate. Report the change's real outcome, re-verifying the affected state live with your read tools where one exists. ${law}`;
+		}
+		return `The owner approved your proposal ${outcome.approvalId}, but the change did not apply: ${outcome.reason ?? "the change could not apply"}. Report the honest outcome and its reason. ${law}`;
+	}
+
+	/**
+	 * PORCH-341: the wake's composition — exactly one report turn landed
+	 * in the proposal's originating conversation (the stamped session
+	 * when it truly exists on Torch's stream, else the standing
+	 * conversation; never a minted session, never another conversation).
+	 * The trigger context rides the runtime's structured trigger envelope
+	 * (invisible to the member, never a rendered message, no extra
+	 * message on the wire); the report turn is a real transcript turn.
+	 * Composition failure (an unresolvable profile, a failed provider,
+	 * an inference error) is NOT the decision's failure: the apply
+	 * stands, the audit rows carry it, and the absence renders honestly
+	 * as the named silent-decision fallback state — never a synthetic
+	 * reply the gate invented.
+	 */
+	async #composeApprovalReport(row, decision, outcome) {
+		const approvalId = row._id;
+		let sid = SESSION_DEFAULT;
+		try {
+			await this.ensureEntity();
+			const entity = this.#entityOf();
+			// The never-silent posture the chat compose carries — an
+			// unresolvable model profile (the connect-and-test gate refuses)
+			// is the report's composition failure, never the decision's:
+			// the apply stands, the wake attempt is audited (composed/
+			// uncomposed), and the named fallback state renders honestly.
+			if (this.providerGate) {
+				const verdict = await this.providerGate().catch((error) => ({
+					ok: false,
+					reason: error?.message ?? String(error ?? "the provider test could not verify"),
+				}));
+				if (!verdict || verdict.ok !== true) {
+					const reason = typeof verdict?.reason === "string" && verdict.reason.length > 0
+						? verdict.reason
+						: "the model profile is not available";
+					return await this.#recordReportFailure({ row, decision, reason });
+				}
+			}
+			const origin = row?.origin?.conversationId;
+			if (typeof origin === "string" && origin && origin !== SESSION_DEFAULT && (await entity.sessions.get(origin))) {
+				sid = origin;
+			}
+			if (!(await entity.sessions.get(sid))) {
+				if (sid !== SESSION_DEFAULT) sid = SESSION_DEFAULT;
+				if (!(await entity.sessions.get(sid))) await entity.sessions.create({ id: sid });
+			}
+			// The report turn composes behind any in-flight turn of this
+			// conversation (the shared chain the chat send's turns ride),
+			// never concurrent with it.
+			const pending = (this.#sessionChains.get(sid) ?? Promise.resolve()).catch(() => {});
+			await pending;
+			// The report fans the SAME closed wire vocabulary the chat
+			// composes, keyed to every chat-access principal (the family
+			// the approval control already rides; an ungranted principal
+			// never receives anything).
+			const dids = await this.#chatAccessDids();
+			const turnId = randomUUID();
+			const sink = (event) => {
+				for (const did of dids) {
+					try {
+						this.emit?.(did, { ...event, did });
+					} catch {
+						// An unreachable fan-out never errors the settled report.
+					}
+				}
+			};
+			const trigger = {
+				kind: APPROVAL_TRIGGER_KIND,
+				approvalId,
+				decision,
+				outcome: { ...outcome },
+				conversationId: sid,
+				instruction: this.#reportInstruction(decision, outcome),
+				firedAt: this.now(),
+			};
+			const firedAt = trigger.firedAt;
+			const result = await entity.runTurn({
+				trigger,
+				session: sid,
+				onToken: (delta) => {
+					if (typeof delta === "string" && delta.length > 0) sink({ type: "conversation.token", session: sid, turnId, delta });
+				},
+				onTool: ({ entry }) => {
+					if (entry) sink({ type: "conversation.tool", session: sid, turnId, entry });
+				},
+				onAgentEntry: (entry) => {
+					if (entry) sink({ type: "conversation.entry", session: sid, turnId, entry });
+				},
+				onUserEntry: (entry) => {
+					if (entry) sink({ type: "conversation.entry", session: sid, turnId, entry });
+				},
+				onEvent: (event) => {
+					const { type: kind, ...fields } = event ?? {};
+					if (typeof kind !== "string") return;
+					sink({ type: `conversation.${kind}`, session: sid, turnId, ...fields });
+				},
+			});
+			sink({ type: "conversation.state", session: sid, turnId, provenance: result?.provenance ?? null });
+			// The report turn landed: the wake attempt's audited row of
+			// record (composed — exactly one report turn in the
+			// originating conversation, zero user entries composed).
+			await this.audit.record({
+				type: "torch-approval-wake",
+				actorIdentityRef: null,
+				detail: { approvalId, decision, conversationId: sid, state: "composed", agent: TORCH_ATTRIBUTION },
+				outcome: "recorded",
+			});
+			return { state: "composed", session: sid, approved: decision === "approved", firedAt };
+		} catch (error) {
+			// The wake attempted and could not compose (the agent's model
+			// profile unresolvable or inference failed): the decision is
+			// not blocked — the apply stands, the audit rows carry it, and
+			// the absence renders honestly as the named fallback state on
+			// the approval control (never an invented synthetic reply).
+			return await this.#recordReportFailure({
+				row,
+				decision,
+				reason: error?.message ?? String(error ?? "the report could not compose"),
+				...(sid !== SESSION_DEFAULT ? { conversationId: sid } : {}),
+			});
+		}
+	}
+
+	/**
+	 * PORCH-341: the silent-decision posture's named fallback of record —
+	 * the report could not compose; the decision's audit trail stands, the
+	 * named uncomposed state persists on the ledger row and fans live on
+	 * the approval control, and nothing synthetic is ever invented in the
+	 * report's place.
+	 */
+	async #recordReportFailure({ row, decision, reason, conversationId = null }) {
+		const approvalId = row._id;
+		const report = { state: "uncomposed", reason, at: this.now() };
+		try {
+			await this.approvals.updateOne({ _id: approvalId }, { $set: { report } });
+		} catch {
+			// An unwritable report mark never errors the settled wake.
+		}
+		await this.audit.record({
+			type: "torch-approval-wake",
+			actorIdentityRef: null,
+			detail: { approvalId, decision, conversationId, state: "uncomposed", reason, agent: TORCH_ATTRIBUTION },
+			outcome: "uncomposed",
+		});
+		// The fresh row of record fans the honest fallback state (the
+		// control renders the decision's standing state, never a stale
+		// pre-apply copy).
+		const fresh = await this.approvals.findOne({ _id: approvalId }).catch(() => null);
+		if (fresh) await this.#fanApproval({ ...fresh, report });
+		return { state: "uncomposed", reason, approved: decision === "approved" };
 	}
 
 	/**
@@ -626,9 +881,14 @@ export class TorchService {
 		};
 		if (!row || row.status === "refused") await refusal("the approval does not exist or was refused");
 		if (row.status === "pending") await refusal("the owner has not approved it yet");
-		if (row.status === "consumed") await refusal("the approval was already applied once");
 		if (row.action !== action) await refusal("the approval names a different action");
+		// PORCH-341 carries the fingerprint law ahead of the once-only
+		// consumption mark: under the decision's immediate apply the row
+		// consumes within the decision itself, and a stale replay still
+		// refuses on the fingerprint FIRST — the change must match the
+		// approved action before any apply or replay is judged.
 		if (row.fingerprint !== actionFingerprint({ action, detail })) await refusal("the change no longer matches the approved action");
+		if (row.status === "consumed") await refusal("the approval was already applied once");
 		const at = this.now();
 		await this.approvals.updateOne({ _id: approvalId }, { $set: { status: "consumed", appliedAt: at } });
 		// PORCH-330: the consumed mark fans live (the control's honest
@@ -702,35 +962,43 @@ export class TorchService {
 		const controller = new AbortController();
 		const turnKey = `${actorDid}:${sid}`;
 		this.#active.set(turnKey, controller);
-		let result;
-		try {
-			result = await entity.runTurn({
-				text,
-				session: sid,
-				signal: controller.signal,
-				onToken: (delta) => sink({ type: "conversation.token", did: actorDid, session: sid, turnId, delta }),
-				// PORCH-168's law carries: every tool entry reports AS the loop
-				// appends it — the pane renders the turn's real tool activity
-				// live and a refusal never sits silent.
-				onTool: ({ entry }) => {
-					if (!entry) return;
-					sink({ type: "conversation.tool", did: actorDid, session: sid, turnId, entry });
-				},
-				// PORCH-165 reopen's law carries: EVERY agent and user entry
-				// reports AS the loop appends it.
-				onAgentEntry: (entry) => sink({ type: "conversation.entry", did: actorDid, session: sid, entry }),
-				onUserEntry: (entry) => sink({ type: "conversation.entry", did: actorDid, session: sid, entry }),
-				// The activity family (thinking/tool_call_*/provider_retry/
-				// turn_end) rides the SAME translation the member wire composes.
-				onEvent: (event) => {
-					const { type: kind, ...fields } = event ?? {};
-					if (typeof kind !== "string") return;
-					sink({ type: `conversation.${kind}`, did: actorDid, session: sid, turnId, ...fields });
-				},
-			});
-		} finally {
-			this.#active.delete(turnKey);
-		}
+		const runTurn = async () => {
+			try {
+				return await entity.runTurn({
+					text,
+					session: sid,
+					signal: controller.signal,
+					onToken: (delta) => sink({ type: "conversation.token", did: actorDid, session: sid, turnId, delta }),
+					// PORCH-168's law carries: every tool entry reports AS the loop
+					// appends it — the pane renders the turn's real tool activity
+					// live and a refusal never sits silent.
+					onTool: ({ entry }) => {
+						if (!entry) return;
+						sink({ type: "conversation.tool", did: actorDid, session: sid, turnId, entry });
+					},
+					// PORCH-165 reopen's law carries: EVERY agent and user entry
+					// reports AS the loop appends it.
+					onAgentEntry: (entry) => sink({ type: "conversation.entry", did: actorDid, session: sid, entry }),
+					onUserEntry: (entry) => sink({ type: "conversation.entry", did: actorDid, session: sid, entry }),
+					// The activity family (thinking/tool_call_*/provider_retry/
+					// turn_end) rides the SAME translation the member wire composes.
+					onEvent: (event) => {
+						const { type: kind, ...fields } = event ?? {};
+						if (typeof kind !== "string") return;
+						sink({ type: `conversation.${kind}`, did: actorDid, session: sid, turnId, ...fields });
+					},
+				});
+			} finally {
+				this.#active.delete(turnKey);
+			}
+		};
+		// PORCH-341: each conversation's turns queue behind their own
+		// conversation only — a decision's report turn composes behind any
+		// in-flight turn here, never concurrent.
+		const pending = (this.#sessionChains.get(sid) ?? Promise.resolve()).catch(() => {});
+		const settle = pending.then(runTurn);
+		this.#sessionChains.set(sid, settle.catch(() => {}));
+		const result = await settle;
 		// The settle's state frame of record (provenance beside turnId — the
 		// pane's model line and the row's association ride it).
 		sink({

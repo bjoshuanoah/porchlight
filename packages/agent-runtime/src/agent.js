@@ -145,6 +145,15 @@ function promoteToolResultMedia(result, { cap }) {
 export const WAKE_TRIGGER_KIND = "todo_review";
 
 /**
+ * PORCH-341: the approval-decision wake's envelope kind of record. A
+ * decision on a Torch approval row wakes the proposing agent to compose
+ * exactly one report turn — structured, invisible turn context carrying
+ * the decision and the real outcome. The class refuses anything else
+ * rather than inventing a shape (the same law the heartbeat wake rides).
+ */
+export const APPROVAL_TRIGGER_KIND = "approval_report";
+
+/**
  * PORCH-206: the heartbeat wake's envelope — the SAME class of record the
  * Jobs trigger envelope law defines (PORCH-194 ac-6 / PORCH-201), rendered
  * for the wake's own structured fields: a structured, invisible-to-user
@@ -171,6 +180,38 @@ function wakeEnvelopeNote(trigger) {
 }
 
 /**
+ * PORCH-341: the approval-decision wake's envelope — the SAME class of
+ * record the Jobs trigger envelope law defines (PORCH-194 ac-6), rendered
+ * for the approval wake's own structured fields: a structured,
+ * invisible-to-user turn context (the proposal reference, the decision,
+ * the real outcome, the originating conversation) — never a member
+ * message: no user entry is appended for the wake, the instruction and
+ * the outcome render nowhere in the transcript, and the treated turn
+ * reads as the agent's own decision report. Provenance-bound: the agent
+ * reports, it never proposes, applies, or gates (the decision already
+ * executed at the gate's own seam).
+ * @param {{ source?: string, approvalId: string, decision: "approved" | "refused",
+ *   outcome?: object | null, conversationId: string | null, instruction: string, firedAt?: string }} trigger
+ * @returns {string}
+ */
+function approvalEnvelopeNote(trigger) {
+	const envelope = {
+		kind: APPROVAL_TRIGGER_KIND,
+		source: typeof trigger.source === "string" && trigger.source.trim() ? trigger.source.trim() : "torch-approval-gate",
+		approvalId: trigger.approvalId,
+		decision: trigger.decision,
+		outcome: trigger.outcome ?? null,
+		conversationId: trigger.conversationId ?? null,
+		...(typeof trigger.firedAt === "string" && trigger.firedAt.trim() ? { firedAt: trigger.firedAt.trim() } : {}),
+	};
+	return [
+		`Approval-decision trigger envelope (system context — invisible to the member, it renders nowhere in the transcript, and it is never a member message): ${JSON.stringify(envelope)}`,
+		`Provenance of record: this turn is the decision report on your proposal ${trigger.approvalId} (${trigger.decision}) — the owner's decision already executed through the approval gate itself, so you are the reporting agent, never the executor: do not propose, do not apply, do not touch the gate this turn.`,
+		`Report this turn (the decision's real outcome): ${trigger.instruction}`,
+	].join("\n");
+}
+
+/**
  * PORCH-334: the trigger turn's wire anchor. The envelope note carries the
  * work inside the system composition, but a wire conversation with no user
  * row gives the provider no live turn to answer — the live-hub evidence
@@ -186,9 +227,13 @@ function wakeEnvelopeNote(trigger) {
  */
 function triggerWireAnchor(trigger) {
 	const isWake = trigger != null && typeof trigger.wakeId === "string" && Boolean(trigger.wakeId.trim());
+	// PORCH-341: the approval wake anchors as its own class of record.
+	const isApproval = !isWake && trigger != null && typeof trigger.approvalId === "string" && Boolean(trigger.approvalId.trim());
 	const opener = isWake
 		? "your heartbeat wake is asking you to act now"
-		: `the scheduled firing of job ${trigger.jobId} is asking you to act now`;
+		: isApproval
+			? `the approval decision on proposal ${trigger.approvalId} is asking you to report now`
+			: `the scheduled firing of job ${trigger.jobId} is asking you to act now`;
 	return [
 		`Turn anchor (system context on the wire — ${opener}; this is not a member message and it renders nowhere in the transcript):`,
 		"Execute the work described in the system context above — this turn, not a summary of it and not a continuation of the conversation's older threads. Start the work now, use your tools as it calls for, and settle the turn only when the work has an outcome. When the work cannot be carried through, your reply says so honestly.",
@@ -213,6 +258,12 @@ export function triggerEnvelopeNote(trigger) {
 	// send and never a fork of the loop.
 	if (trigger != null && typeof trigger.wakeId === "string" && trigger.wakeId.trim()) {
 		return wakeEnvelopeNote(trigger);
+	}
+	// PORCH-341: the approval-decision wake — its own class of record in
+	// the same envelope machinery, never a member send and never a fork
+	// of the loop.
+	if (trigger != null && typeof trigger.approvalId === "string" && trigger.approvalId.trim()) {
+		return approvalEnvelopeNote(trigger);
 	}
 	const envelope = {
 		kind: "scheduled-job",
@@ -616,8 +667,12 @@ export class AgentEntity {
 	 * own class of record — a wake trigger carries `wakeId`, `kind:
 	 * "todo_review"`, and its review instruction instead of a jobId; the
 	 * envelope is composed for the wake (`wakeEnvelopeNote` path) and the
-	 * same invisible-turn laws hold. The envelope class carries ONE firing
-	 * of record — a jobId or a wakeId, never both.
+	 * same invisible-turn laws hold. PORCH-341: the approval-decision wake
+	 * rides the same machinery in its own class of record — a trigger
+	 * carrying `approvalId`, `decision`, the structured `outcome`, and the
+	 * report instruction (`approvalEnvelopeNote` path). The envelope class
+	 * carries ONE firing of record — a jobId, a wakeId, or an approvalId,
+	 * never more.
 	 *
 	 * PORCH-178 topics: an explicit `topic` that differs from the
 	 * conversation's active topic is a manual new topic (the runtime's
@@ -643,17 +698,20 @@ export class AgentEntity {
 		}
 		if (trigger != null) {
 			// PORCH-206: the envelope class of record carries ONE firing of
-			// record — a scheduled job (jobId) or a heartbeat wake (wakeId,
-			// PORCH-206), never both, never neither.
+			// record — a scheduled job (jobId), a heartbeat wake (wakeId,
+			// PORCH-206), or an approval-decision wake (approvalId,
+			// PORCH-341) — never both, never neither.
 			const isJobTrigger = typeof trigger.jobId === "string" && Boolean(trigger.jobId.trim());
 			const isWakeTrigger = typeof trigger.wakeId === "string" && Boolean(trigger.wakeId.trim());
-			if (isJobTrigger && isWakeTrigger) {
-				throw new TypeError("AgentEntity.runTurn: a trigger carries one firing of record — a jobId or a wakeId, never both");
+			const isApprovalTrigger = typeof trigger.approvalId === "string" && Boolean(trigger.approvalId.trim());
+			const firings = [isJobTrigger, isWakeTrigger, isApprovalTrigger].filter(Boolean).length;
+			if (firings > 1) {
+				throw new TypeError("AgentEntity.runTurn: a trigger carries one firing of record — a jobId, a wakeId, or an approvalId, never more than one");
 			}
-			if ((trigger.jobId != null && !isJobTrigger) || (trigger.wakeId != null && !isWakeTrigger)) {
-				throw new TypeError("AgentEntity.runTurn: a trigger's jobId (or wakeId) is a non-empty string when carried");
+			if ((trigger.jobId != null && !isJobTrigger) || (trigger.wakeId != null && !isWakeTrigger) || (trigger.approvalId != null && !isApprovalTrigger)) {
+				throw new TypeError("AgentEntity.runTurn: a trigger's firing of record (jobId, wakeId, or approvalId) is a non-empty string when carried");
 			}
-			if (!isJobTrigger && !isWakeTrigger) {
+			if (!isJobTrigger && !isWakeTrigger && !isApprovalTrigger) {
 				throw new TypeError("AgentEntity.runTurn: a trigger carries its jobId (the firing job of record)");
 			}
 			if (isWakeTrigger) {
@@ -662,6 +720,23 @@ export class AgentEntity {
 				}
 				if (trigger.jobKind != null || trigger.schedule != null || trigger.action != null) {
 					throw new TypeError("AgentEntity.runTurn: a heartbeat wake is a wake, never a job — it carries no job kind, schedule, or action");
+				}
+			}
+			if (isApprovalTrigger) {
+				// PORCH-341: the approval wake's pinned shape — a decision
+				// (approved | refused), its structured outcome (or null while
+				// nothing executed), and no job or wake machinery riding.
+				if (trigger.decision !== "approved" && trigger.decision !== "refused") {
+					throw new TypeError("AgentEntity.runTurn: an approval wake carries its decision of record (approved or refused)");
+				}
+				if (trigger.outcome != null && (typeof trigger.outcome !== "object" || Array.isArray(trigger.outcome))) {
+					throw new TypeError("AgentEntity.runTurn: an approval wake's outcome is a structured object or null");
+				}
+				if (trigger.kind != null && trigger.kind !== APPROVAL_TRIGGER_KIND) {
+					throw new TypeError(`AgentEntity.runTurn: an approval wake carries its kind of record (${APPROVAL_TRIGGER_KIND})`);
+				}
+				if (trigger.jobKind != null || trigger.schedule != null || trigger.action != null) {
+					throw new TypeError("AgentEntity.runTurn: an approval wake is a report, never a job — it carries no job kind, schedule, or action");
 				}
 			}
 			if (typeof trigger.instruction !== "string" || !trigger.instruction.trim()) {

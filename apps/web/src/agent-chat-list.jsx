@@ -280,6 +280,15 @@ function ApprovalControlRow({ approval, onApprovalDecision = null }) {
             {statusLabel}
           </Typography>
         )}
+        {/* PORCH-341: the silent-decision posture's named fallback — the
+            report could not compose (an unresolvable model profile or a
+            failed provider); the decision stands as recorded and nothing
+            invented rides in its place. */}
+        {approval.report?.state === "uncomposed" && (
+          <Typography variant="caption" sx={{ display: "block", color: "text.secondary", mt: "2px", whiteSpace: "pre-wrap" }} data-testid="approval-control-report">
+            {`The report could not compose just now — ${approval.report.reason ?? "the model profile is not available"}. The decision stands as recorded.`}
+          </Typography>
+        )}
         {error && <Typography variant="caption" sx={{ display: "block", color: "error.main", mt: "2px", whiteSpace: "pre-wrap" }}>{error}</Typography>}
         <Stack direction="row" spacing={1} sx={{ mt: "2px" }}>
           {pending && (

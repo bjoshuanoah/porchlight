@@ -58,7 +58,7 @@ function auditRows(mod, type) {
 // exactly once through the shipped seam
 // ---------------------------------------------------------------------------
 
-test("the approve click writes the audited decision on the gate's ledger, and the apply executes exactly once through the vertical carrying its approval reference", async () => {
+test("the approve click writes the audited decision on the gate's ledger, and the decision executes the change exactly once through the gate's own seam carrying its approval reference", async () => {
   const { mod, fanned } = await setup();
   const proposal = await mod.torch.service.propose({
     actorDid: null,
@@ -69,9 +69,11 @@ test("the approve click writes the audited decision on the gate's ledger, and th
   assert.equal(proposal.status, "pending");
 
   // The decision write (the Approve row's PUT seam): owner-attributed on
-  // the ledger the apply seam evaluates.
+  // the ledger the apply seam evaluates. PORCH-341: the same decision
+  // immediately consumed the approval (the returned row is the ledger's
+  // post-apply state — the decision carries in the audit trail below).
   const decided = await mod.torch.service.decide({ actorDid: OWNER, approvalId: proposal._id, approved: true });
-  assert.equal(decided.status, "approved");
+  assert.equal(decided.status, "consumed");
   const rows = (await mod.auditService.list({ limit: 500 })).rows;
   const decisionRows = rows.filter((r) => r.type === "torch-approval-decision");
   assert.equal(decisionRows.length, 1, "the decision lands its own audited row of record");
@@ -81,17 +83,19 @@ test("the approve click writes the audited decision on the gate's ledger, and th
   assert.equal(decisionRows[0].detail.actor, "Hub Owner", "the actor's resolved name rides the audit row — never a bare DID as the name");
   assert.equal(decisionRows[0].detail.agent, "Torch (hub admin)", "the decision row carries the agent attribution");
 
-  // The approved proposal executes exactly once through the shipped apply
-  // seam carrying its approval reference (the same consumption the gate
-  // shipped — PORCH-303's ledger is the single one).
-  const before = fanned.length;
-  const verdict = await mod.torch.registry.execute("apply_admin_action", { action: "tool_gate_flip", approvalId: proposal._id, detail: { toolKey: "web", enabled: false } }, torchAuthority);
-  assert.deepStrictEqual(verdict, { applied: true, action: "tool_gate_flip", approvalReference: proposal._id, result: { action: "tool_gate_flip", detail: { toolKey: "web", enabled: false }, applied: true } });
-  // The consumed mark fans live (the post-apply state re-renders honestly).
-  const consumed = fanned.slice(before).filter((f) => f.envelope?.approval?.id === proposal._id);
+  // PORCH-341: the approved decision executed the change IMMEDIATELY
+  // through the gate's own seam — the same registry apply machinery
+  // carrying its approval reference (once-only consumption inside the
+  // decision, before any agent turn rides it).
+  const appliedRows = rows.filter((r) => r.type === "torch-admin-action");
+  assert.equal(appliedRows.length, 1, "the approved decision applied the change exactly once through the shipped apply seam");
+  assert.equal(appliedRows[0].detail.approvalReference, proposal._id, "the applied change carries its approval reference");
+  assert.equal(appliedRows[0].detail.agent, "Torch (hub admin)");
+  const consumed = fanned.filter((f) => f.envelope?.approval?.id === proposal._id && f.envelope.approval.status === "consumed");
   assert.ok(consumed.length >= 1, "the consumed mark re-renders live on the event channel");
-  assert.ok(consumed.every((f) => f.envelope.approval.status === "consumed"));
-  // Single-use: a replay refuses and consumes nothing further.
+  const ledgerRows = await mod.torch.service.listApprovals({ actorDid: OWNER });
+  assert.equal(ledgerRows.find((r) => r._id === proposal._id).status, "consumed", "the decision's immediate apply consumed the approval exactly once");
+  // Single-use: a replayed apply refuses and consumes nothing further.
   await assert.rejects(
     () => mod.torch.registry.execute("apply_admin_action", { action: "tool_gate_flip", approvalId: proposal._id, detail: { toolKey: "web", enabled: false } }, torchAuthority),
     (err) => err.code === "E_TORCH_APPROVAL_REQUIRED" && /already applied once/.test(err.message),
