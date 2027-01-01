@@ -153,3 +153,25 @@ test("member settings are one destination and owner settings remain delegation-g
   assert.equal((switcher.match(/\{consoleReader && </g) || []).length, 1);
   assert.match(switcher, /<MenuItem onClick=\{signOut\} aria-label="Sign out">/);
 });
+
+// PORCH-337: the dropdown gains the display-mode appearance segment — the
+// three-way control riding the menu's existing MUI treatment, above the ruled
+// items, divider-bounded, on the one menu the shell renders at every
+// breakpoint; it obeys the switcher's standing never-render rule.
+test("PORCH-337: the dropdown carries the display-mode segment above the ruled items, on every breakpoint's one menu", () => {
+  // Presence and preference binding (the PR #62 pin extends here: the
+  // control binds the stored preference, never the resolved theme).
+  assert.match(switcher, /aria-label="Display mode"/);
+  assert.match(switcher, /value=\{mode\} onChange=\{\(event, next\) => next && actions\.chooseMode\(next\)\}/);
+  // Above the ruled items and divider-bounded.
+  assert.ok(switcher.indexOf('aria-label="Display mode"') < switcher.indexOf('aria-label="Settings"'));
+  assert.ok(switcher.slice(0, switcher.indexOf('aria-label="Display mode"')).lastIndexOf('<Divider />') > -1);
+  assert.ok(switcher.indexOf('<Divider />', switcher.indexOf('aria-label="Display mode"')) > -1);
+  // No breakpoint branch: the segment rides the one menu the shell renders
+  // at every breakpoint (ac-1 pins `<UserSwitcher {...props} />` in the
+  // AppBar with the xs/lg toolbar both forms share).
+  assert.doesNotMatch(switcher, /useMediaQuery|breakpoint/);
+  // Never in the front states: with no open identity the whole menu —
+  // segment included — renders nowhere.
+  assert.match(switcher, /if \(!data\?\.identity\?\.id\) return null;/);
+});

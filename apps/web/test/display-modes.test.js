@@ -97,13 +97,14 @@ test("PORCH-042 ac-2: main.jsx resolves mode pre-theme, tracks the device prefer
   assert.equal((source.match(/location\.reload\(\)/g) ?? []).length, 2, "reload sites are the update flow's tap apply and cold-open marker reload only");
 });
 
-// Regression (user-reported, Oct 10 2026): clicking System did not stick —
-// the Profile toggle was controlled by the *resolved* mode, so choosing
-// System on a device whose theme already matched the cleared override snapped
-// the selection straight back and looked like nothing happened. The control
-// must be bound to the stored preference, and the resolved mode must keep
-// driving only the theme.
-test("PORCH-042 regression: the Profile appearance control is bound to the preference, not the resolved mode", async () => {
+// Regression (user-reported, Oct 10 2026; PR #62): clicking System did not
+// stick — the control was bound to the *resolved* mode, so choosing System on
+// a device whose theme already matched the cleared override snapped the
+// selection straight back and looked like nothing happened. The control must
+// be bound to the stored preference, and the resolved mode must keep driving
+// only the theme. PORCH-337: the pin extends verbatim to the dropdown's
+// appearance segment.
+test("PORCH-042/337 regression: the mode control is bound to the preference, not the resolved mode", async () => {
   const source = await readFile(join(webRoot, "src", "main.jsx"), "utf8");
   assert.match(source, /mode: modePref/); // preference drives the control
   assert.doesNotMatch(source, /mode: displayMode/); // resolved mode never controls it
@@ -111,15 +112,37 @@ test("PORCH-042 regression: the Profile appearance control is bound to the prefe
   assert.match(source, /const muiTheme = themeFor\(displayMode\)/);
 });
 
-// ac-1: the appearance setting renders in Profile with the three modes.
-test("PORCH-042 ac-1: the Profile appearance setting offers Light / Dark / System", async () => {
-  const source = await readFile(join(webRoot, "src", "identity.jsx"), "utf8");
-  assert.match(source, /Appearance<\/Typography>/);
-  assert.match(source, /ToggleButtonGroup exclusive/);
-  assert.match(source, /value="light" aria-label="Light mode">Light</);
-  assert.match(source, /value="dark" aria-label="Dark mode">Dark</);
-  assert.match(source, /value="system" aria-label="Follow this device's theme">System</);
-  assert.match(source, /The choice stays on this device for everyone using it/);
-  // Device-level, not identity-scoped: the chooser rides actions.chooseMode.
-  assert.match(source, /actions\.chooseMode\(next\)/);
+// PORCH-337: the display-mode control's surface of record is the avatar
+// dropdown's appearance segment — the same three-way control and shipped
+// copy, bound to the stored preference — and the Profile Appearance card is
+// retired (no duplicate mode surface anywhere).
+test("PORCH-337 ac-1: the avatar dropdown carries the appearance segment; Profile's card retires", async () => {
+  const identitySource = await readFile(join(webRoot, "src", "identity.jsx"), "utf8");
+  const switcher = identitySource.slice(
+    identitySource.indexOf("export function UserSwitcher("),
+    identitySource.indexOf("\nfunction invitationUrl("),
+  );
+  // The shipped PORCH-042 copy and options ride the segment, bound to the
+  // stored preference through actions.chooseMode.
+  assert.match(switcher, /ToggleButtonGroup exclusive/);
+  assert.match(switcher, /aria-label="Display mode"/);
+  assert.match(switcher, /value="light" aria-label="Light mode"[^>]*>Light</);
+  assert.match(switcher, /value="dark" aria-label="Dark mode"[^>]*>Dark</);
+  assert.match(switcher, /value="system" aria-label="Follow this device's theme"[^>]*>System</);
+  assert.match(switcher, /The choice stays on this device for everyone using it/);
+  assert.match(switcher, /actions\.chooseMode\(next\)/);
+  assert.match(switcher, /value=\{mode\}/); // preference, never the resolved theme
+
+  // The Profile Appearance card is gone — no duplicate mode surface exists
+  // anywhere else: Settings renders no display-mode control, and the only
+  // mode chooser in the file is the dropdown's own segment.
+  const settings = identitySource.slice(
+    identitySource.indexOf("export function Settings("),
+    identitySource.indexOf("The device front state (PORCH-055)"),
+  );
+  assert.doesNotMatch(settings, /ToggleButtonGroup/);
+  assert.doesNotMatch(settings, /Appearance<\/Typography>/);
+  const choosers = identitySource.match(/aria-label="Display mode"/g) ?? [];
+  assert.equal(choosers.length, 1, "the dropdown segment is the one mode surface of record");
+  assert.ok(identitySource.indexOf("aria-label=\"Display mode\"") > identitySource.indexOf("export function UserSwitcher("));
 });
