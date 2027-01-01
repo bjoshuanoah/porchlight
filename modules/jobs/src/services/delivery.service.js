@@ -25,6 +25,10 @@ function defaultNow() {
  *     delivered post carries automation attribution so no agent output
  *     ever reads as a human member's post.
  *
+ * PORCH-334: a run with no result payload never stamps delivered — the
+ * dead-run resolution fires no seam and writes the honest failed rows
+ * naming the run's own verdict (below, resolveDelivery).
+ *
  * Both switches off: the run resolves silently — no member-visible
  * artifact exists, and the run still carries its delivery decision (the
  * run's deliveryResults row of record).
@@ -163,6 +167,48 @@ export class JobDeliveryService {
 		const at = this.now();
 		const results = [];
 		const base = { jobId: job._id, runId: run._id, outcome: run.outcome };
+
+		// PORCH-334 (ac-3): a run that carries no result payload never
+		// stamps a green delivered light on a dead payload. The
+		// discriminator is the payload itself: a non-success verdict whose
+		// fired turn landed NO reply (the hollow exhibit's empty final
+		// compose) is a dead payload — the honesty rows resolve here and
+		// no seam fires (no post write, no agent delivery turn, no plain
+		// notification narrating a result that was never produced). A
+		// non-outcome run WITH a reply (the reminder class — the message
+		// IS the work) still delivers exactly as before.
+		if (run.outcome !== "success" && run.hasReply !== true) {
+			const outcomePhrase = OUTCOME_PHRASES[run.outcome] ?? "recorded a result";
+			const deadReason = `the run ${outcomePhrase} — no result of the job exists to deliver`;
+			if (channel?.enabled === true) {
+				results.push({
+					...base,
+					kind: "channel",
+					status: "failed",
+					destination: typeof channel.destination === "string" && channel.destination.trim() ? channel.destination.trim() : null,
+					reason: deadReason,
+					at,
+				});
+			}
+			if (notify?.enabled === true) {
+				const recipients = [...new Set((Array.isArray(notify.recipients) ? notify.recipients : []).map((did) => String(did ?? "").trim()).filter(Boolean))];
+				for (const recipientId of recipients) {
+					results.push({ ...base, kind: "notify", recipientId, status: "failed", reason: deadReason, at });
+				}
+			}
+			if (results.length === 0) {
+				results.push({ ...base, kind: "none", status: "silent", reason: "both delivery switches off — the run logged silently", at });
+			}
+			for (const result of results) {
+				await this.audit.record({
+					type: "job-delivery",
+					actorIdentityRef: job.ownerId,
+					detail: { ...result },
+					outcome: result.status === "failed" ? "failed" : "recorded",
+				});
+			}
+			return results;
+		}
 
 		// THE CHANNEL PATH (independent switch; the copy + attribution ride
 		// the post write — never a human member's post).

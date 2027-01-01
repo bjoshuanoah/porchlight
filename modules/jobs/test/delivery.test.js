@@ -157,6 +157,38 @@ test("ac-4: the channel switch posts to its explicit destination through the aut
 	assert.match(rows[0].error, /group refuses automations/);
 });
 
+// PORCH-334: the dead-payload resolution — a verdict that is not a
+// success carries no result the job exists to deliver, every enabled
+// switch resolves its honest failed row naming the run's own verdict,
+// and no seam fires (no post, no agent turn, no plain notification).
+test("ac-3: a run with no result payload resolves honest failed rows — no green light on a dead payload", async () => {
+	const turns = turnLog({ agents: new Set(["did:porch:bob"]) });
+	const pushes = notifyLog();
+	const posts = postLog();
+	const { delivery, auditRows } = await fakeDelivery({ now: () => NOW, deliverTurn: turns.deliverTurn, notify: pushes.notify, post: posts.post });
+	const deadJob = { ...jobRow, delivery: { notify: { enabled: true, recipients: ["did:porch:bob", "did:porch:carol"] }, channel: { enabled: true, destination: "conversation:s000022-8dec5b33" } } };
+	for (const outcome of ["non-outcome", "failure"]) {
+		const rows = await delivery.resolveDelivery({ job: deadJob, run: { ...runRow, outcome, log: null } });
+		assert.equal(rows.length, 3, `three dead rows for ${outcome}`);
+		assert.ok(rows.every((row) => row.status === "failed"), `every dead row is a failed decision for ${outcome}`);
+		assert.ok(rows.every((row) => /no result of the job exists to deliver/.test(row.reason)), `the reason names the dead payload for ${outcome}`);
+		assert.ok(rows.find((row) => row.kind === "channel" && row.destination === "conversation:s000022-8dec5b33"));
+		assert.ok(rows.find((row) => row.kind === "notify" && row.recipientId === "did:porch:bob"));
+	}
+	// No member-visible artifact was produced for the dead run.
+	assert.equal(turns.calls.length, 0);
+	assert.equal(pushes.calls.length, 0);
+	assert.equal(posts.calls.length, 0);
+	// The audit names every dead row failed, never recorded.
+	assert.equal(auditRows.filter((row) => row.type === "job-delivery" && row.outcome === "failed").length, 6);
+	// The discriminator is the payload itself: the SAME non-success verdict
+	// with the fired turn's reply riding the run (the reminder class — the
+	// message IS the work) delivers exactly as before.
+	const withReply = await delivery.resolveDelivery({ job: { ...jobRow, delivery: { notify: { enabled: true, recipients: ["did:porch:bob"] }, channel: { enabled: false } } }, run: { ...runRow, outcome: "non-outcome", hasReply: true } });
+	assert.equal(withReply[0].status, "delivered");
+	assert.equal(withReply[0].route, "agent");
+});
+
 test("ac-5: both switches off resolves silently — no member-visible artifact exists, the run still records its delivery decision", async () => {
 	const turns = turnLog({ agents: new Set() });
 	const pushes = notifyLog();
@@ -225,20 +257,17 @@ test("integration: the run's verdict lands its deliveryResults — the agent's c
 	assert.ok(stored.deliveredAt);
 });
 
-test("integration: a failed verdict resolves its delivery — the failure phrase rides the copy", async () => {
+test("integration: a failed verdict resolves honest failed delivery rows — no green light posts for a run with no result", async () => {
 	let engineRef = null;
-	const copies = [];
 	const { engine, runs } = await wiredEngine({
 		now: () => NOW,
 		fire: async ({ ownerId, _id }) => {
 			await engineRef.recordCompletion({ memberId: ownerId, jobId: _id, outcome: "failure", log: null });
 			return { toolsUsed: ["job_complete"] };
 		},
-		deliverTurn: async ({ did }) => {
-			if (did !== "did:porch:bob") throw Object.assign(new Error("no agent"), { code: "E_AGENT_REQUIRED" });
-			return { turnId: "turn_1" };
-		},
-		notify: async ({ excerpt }) => { copies.push(excerpt); return { sent: 1, skipped: 0 }; },
+		deliverTurn: async () => { throw new Error("no seam should fire for a dead payload"); },
+		notify: async () => { throw new Error("no notification should fire for a dead payload"); },
+		post: async () => { throw new Error("no post should write for a dead payload"); },
 		resolveNetworkId: async () => "net_1",
 	});
 	engineRef = engine;
@@ -246,29 +275,31 @@ test("integration: a failed verdict resolves its delivery — the failure phrase
 	await engine.tick("2026-12-15T18:00:00.000Z");
 	const settled = await runs.find({});
 	assert.equal(settled[0].outcome, "failure");
-	assert.equal(settled[0].deliveryResults[0].status, "delivered");
-	// The plain-notification copy speaks the failure honestly (no result
-	// text existed — the run recorded none).
-	assert.match(copies[0], /failed/);
+	// The dead payload never stamps delivered: the row is the honest
+	// failed decision naming the run's own verdict.
+	assert.equal(settled[0].deliveryResults.length, 1);
+	assert.equal(settled[0].deliveryResults[0].status, "failed");
+	assert.equal(settled[0].deliveryResults[0].outcome, "failure");
+	assert.match(settled[0].deliveryResults[0].reason, /the run failed — no result of the job exists to deliver/);
 });
 
-test("integration: a non-outcome run still resolves its delivery — the honest non-verdict rides the resolution", async () => {
-	const turns = turnLog({ agents: new Set(["did:porch:bob"]) });
+test("integration: a non-outcome run resolves honest failed delivery rows — the no-verdict truth names itself, nothing delivers", async () => {
 	const { engine, runs } = await wiredEngine({
 		now: () => NOW,
 		fire: async () => ({ toolsUsed: ["job_schedule"] }),
-		deliverTurn: turns.deliverTurn,
-		notify: async () => ({ sent: 1, skipped: 0 }),
+		deliverTurn: async () => { throw new Error("no seam should fire for a dead payload"); },
+		notify: async () => { throw new Error("no notification should fire for a dead payload"); },
 		resolveNetworkId: async () => "net_1",
 	});
 	await seedJob(engine, { ownerId: "did:porch:alice", schedule: { spec: { class: "daily", time: "18:00" }, tz: null }, delivery: { notify: { enabled: true, recipients: ["did:porch:bob"] } } });
 	await engine.tick("2026-12-15T18:00:00.000Z");
 	// No completion verdict ever landed — the settled turn logs its
-	// non-outcome and the delivery resolved against it.
+	// non-outcome and the delivery resolves the honest dead row against it.
 	const settled = await runs.find({});
 	assert.equal(settled[0].outcome, "non-outcome");
-	assert.equal(settled[0].deliveryResults[0].route, "agent");
+	assert.equal(settled[0].deliveryResults[0].status, "failed");
 	assert.equal(settled[0].deliveryResults[0].outcome, "non-outcome");
+	assert.match(settled[0].deliveryResults[0].reason, /settled without a completion verdict — no result of the job exists to deliver/);
 });
 
 test("integration: a skipped-forward run resolves no delivery — no verdict exists to deliver", async () => {

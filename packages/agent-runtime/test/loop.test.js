@@ -168,6 +168,76 @@ test("the trigger envelope rides invisibly — no member entry, provenance bound
 	await assert.rejects(() => entity.runTurn({ trigger: { jobId: "j", instruction: "x", jobKind: "   " }, session: "cv_evening" }), /jobKind/);
 });
 
+// PORCH-334: the trigger turn's wire anchor — the hollow-run exhibit's
+// mechanism from the live hub records (job_runs + the member stream: zero
+// tools, an empty final compose, non-outcome, the mechanical near-empty
+// copy stamped delivered). The wire conversation a trigger turn composed
+// had no user row, so the provider held no live turn to answer: the model
+// emitted an empty continuation or answered the conversation's standing
+// threads, never the envelope's work. The anchor rides the inference
+// request's messages only — a wire-only user row naming the system
+// context's work as this turn's work of record — and never touches the
+// stream (the invisibility law holds).
+test("a trigger turn's wire anchor rides the inference request's last row — never the stream (PORCH-334)", async () => {
+	const seen = [];
+	const runtime = new AgentRuntime({
+		inference: {
+			name: "test",
+			providerClass: "openai-spec",
+			complete: async ({ messages }) => {
+				seen.push(messages);
+				return { text: "the work, carried through" };
+			},
+		},
+	});
+	const entity = runtime.agentFor("alice");
+	// Seed the conversation's standing rows first: the trigger rides a
+	// conversation whose window ends on the agent's own past work (the
+	// exhibit's composition), so the anchor must land AFTER any window row
+	// — the provider's final row is the live turn, never the old reply.
+	await entity.memory.append({ role: "user", text: "the earlier exchange", topic: "general", session: "cv_fire" });
+	await entity.memory.append({ role: "agent", text: "the earlier standing reply", topic: "general", session: "cv_fire" });
+	const result = await entity.runTurn({
+		trigger: { jobId: "job_hollow", conversationId: "cv_fire", instruction: "Compose a digest of the record" },
+		session: "cv_fire",
+	});
+	assert.equal(result.text, "the work, carried through");
+	const last = seen[seen.length - 1];
+	const anchorRow = last.at(-1);
+	assert.equal(anchorRow.role, "user", "the anchor gives the provider a live turn to answer");
+	assert.match(anchorRow.content, /Turn anchor/);
+	assert.match(anchorRow.content, /job job_hollow is asking you to act now/);
+	assert.match(anchorRow.content, /Execute the work described in the system context above/);
+	// A text turn composes NO anchor row — the anchor is the trigger class's.
+	await entity.runTurn({ text: "a member turn of record" });
+	const textTurnMessages = seen.at(-1);
+	assert.equal(textTurnMessages.at(-1).role, "user");
+	assert.equal(textTurnMessages.at(-1).content, "a member turn of record");
+	// Transcript stays clean: the anchor renders nowhere in the stream.
+	const entries = await entity.memory.bySession("cv_fire");
+	assert.ok(entries.every((row) => !/Turn anchor/.test(String(row.text))), "the anchor never stores");
+	assert.deepEqual(entries.map((row) => row.role).slice(-2), ["agent", "agent"]);
+});
+
+// The wake class rides the same anchor with its own class line.
+test("a heartbeat wake's wire anchor names the wake as the live turn (PORCH-334)", async () => {
+	const seen = [];
+	const runtime = new AgentRuntime({
+		inference: {
+			name: "test",
+			providerClass: "openai-spec",
+			complete: async ({ messages }) => {
+				seen.push(messages);
+				return { text: "the review ran" };
+			},
+		},
+	});
+	await runtime.agentFor("bob").runTurn({
+		trigger: { wakeId: "wake_1", kind: "todo_review", instruction: "Review the todo posture", conversationId: "cv_default" },
+	});
+	assert.match(seen.at(-1).at(-1).content, /your heartbeat wake is asking you to act now/);
+});
+
 test("a tool error lands as the refused tool outcome, and the loop settles", async () => {
 	const registry = new ToolRegistry();
 	registry.register({
