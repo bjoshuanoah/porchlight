@@ -23,6 +23,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const webRoot = fileURLToPath(new URL("../", import.meta.url));
 const agentSource = await readFile(join(webRoot, "src", "agent.jsx"), "utf8");
 const rosterSource = await readFile(join(webRoot, "src", "agent-roster.jsx"), "utf8");
+const settingsSource = await readFile(join(webRoot, "src", "agent-settings-model.js"), "utf8");
 const actionsSource = await readFile(join(webRoot, "src", "agent-actions.js"), "utf8");
 const streamSource = await readFile(join(webRoot, "src", "agent-roster-stream.js"), "utf8");
 
@@ -36,7 +37,7 @@ async function luxSurface() {
   if (Built) return Built;
   await build({
     stdin: {
-      contents: 'export { OwnerAgentRoster } from "./src/agent-roster.jsx";\nexport { MemberAgentSettings } from "./src/agent.jsx";',
+      contents: 'export { HouseholdStrip, MemberRoster, MemberSidePanel } from "./src/agent-roster.jsx";\nexport { MemberAgentSettings } from "./src/agent.jsx";',
       resolveDir: webRoot, loader: "jsx", sourcefile: "entry306.jsx",
     },
     bundle: true, format: "esm", jsx: "automatic", platform: "neutral",
@@ -89,16 +90,16 @@ test("PORCH-306 ac-5: the AI group sits beside the platform family at the top of
 
 /* ---- ac-1: the owner household toggle (the roster's top-level global) ----- */
 
-test("PORCH-306 ac-1: the household Lux toggle renders at the top of the owner settings item — the roster payload's global state with its attribution, and one switch", async () => {
-  const { OwnerAgentRoster } = await luxSurface();
-  const html = unescaped(renderToString(React.createElement(OwnerAgentRoster, {
-    rows: [{ memberId: "m1", memberName: "Ada", migrationState: { state: "not-migrated" } }],
-    profiles: [],
+test("PORCH-306 ac-1 / PORCH-333 (household strip): the household Lux switch renders in the household controls strip — the roster payload's global state with its attribution, and one switch", async () => {
+  const { HouseholdStrip } = await luxSurface();
+  const html = unescaped(renderToString(React.createElement(HouseholdStrip, {
     luxGlobal: { enabled: false, updatedAt: "2026-12-22T18:00:00.000Z", updatedByName: "Sam" },
+    memberDefault: { state: "unassigned" },
+    adminDefault: { state: "unassigned" },
+    profiles: [],
     onSetLuxGlobal: () => {},
-    onRefresh: () => {},
   })));
-  assert.ok(html.includes('data-testid="lux-global"'), "the household Lux block renders");
+  assert.ok(html.includes('data-testid="household-strip"'), "the household controls strip renders");
   assert.ok(html.includes("Lux is off for the whole household."), "the family-language global state renders");
   assert.ok(html.includes('data-testid="lux-global-switch"'), "the one household switch renders");
   assert.ok(!switchHtmlOf(html, "lux-global-switch").includes("disabled="), "the known state renders the switch live for the owner");
@@ -107,14 +108,14 @@ test("PORCH-306 ac-1: the household Lux toggle renders at the top of the owner s
   assert.doesNotMatch(html, /did:porch|Bearer |token/i, "no DID, token, or endpoint strings render on the owner surface");
 });
 
-test("PORCH-306 ac-1: the household Lux state renders on and its switch reads enabled when the household toggle is live", async () => {
-  const { OwnerAgentRoster } = await luxSurface();
-  const html = unescaped(renderToString(React.createElement(OwnerAgentRoster, {
-    rows: [],
-    profiles: [],
+test("PORCH-306 ac-1 / PORCH-333 (household strip): the household Lux state renders on and its switch reads enabled when the household toggle is live", async () => {
+  const { HouseholdStrip } = await luxSurface();
+  const html = unescaped(renderToString(React.createElement(HouseholdStrip, {
     luxGlobal: { enabled: true, updatedAt: "2026-12-22T18:00:00.000Z", updatedByName: "Sam" },
+    memberDefault: { state: "unassigned" },
+    adminDefault: { state: "unassigned" },
+    profiles: [],
     onSetLuxGlobal: () => {},
-    onRefresh: () => {},
   })));
   assert.ok(html.includes("Lux is on for the whole household."), "the on state renders in family language");
   const switchHtml = switchHtmlOf(html, "lux-global-switch");
@@ -122,13 +123,13 @@ test("PORCH-306 ac-1: the household Lux state renders on and its switch reads en
   assert.ok(!switchHtml.includes("disabled="), "the live switch stays enabled for the owner");
 });
 
-test("PORCH-306 ac-1: an absent household state states itself honestly and keeps the switch disabled until the roster reports it", async () => {
-  const { OwnerAgentRoster } = await luxSurface();
-  const html = unescaped(renderToString(React.createElement(OwnerAgentRoster, {
-    rows: [],
+test("PORCH-306 ac-1 / PORCH-333 (household strip): an absent household state states itself honestly and keeps the switch disabled until the roster reports it", async () => {
+  const { HouseholdStrip } = await luxSurface();
+  const html = unescaped(renderToString(React.createElement(HouseholdStrip, {
+    memberDefault: { state: "unassigned" },
+    adminDefault: { state: "unassigned" },
     profiles: [],
     onSetLuxGlobal: () => {},
-    onRefresh: () => {},
   })));
   assert.ok(html.includes("The household Lux state is not available yet."), "the honest zero renders its own line");
   assert.ok(switchHtmlOf(html, "lux-global-switch").includes("disabled="), "the switch never guesses an owner act without the state of record");
@@ -141,34 +142,46 @@ test("PORCH-306 ac-1: the household toggle's act rides the ONE global lux write 
   assert.match(actionsSource, /setLuxGlobal: \(enabled\) => request\(connection\(\), "agent\/lux", \{[\s\S]{0,120}?method: "PUT", body: JSON\.stringify\(\{ enabled: Boolean\(enabled\) \}\)/, "the global toggle rides PUT /agent/lux");
 });
 
-/* ---- ac-2: the roster row's Lux column ------------------------------------- */
+/* ---- ac-2 / PORCH-333: the member rows + side panel's Lux composition ------ */
 
-test("PORCH-306 ac-2: every roster row carries the Lux column — the owner per-member state with attribution, the composed/self layer facts as plain secondary facts, and one toggle affordance", async () => {
-  const { OwnerAgentRoster } = await luxSurface();
-  const html = unescaped(renderToString(React.createElement(OwnerAgentRoster, {
-    rows: [
-      { memberId: "m1", memberName: "Ada", migrationState: { state: "not-migrated" }, lux: { enabled: true, composed: true, self: false, updatedAt: "2026-12-22T18:00:00.000Z", updatedByName: "Sam" } },
-      { memberId: "m2", memberName: "Grace", migrationState: { state: "not-migrated" }, lux: { enabled: false, composed: false, self: true, updatedAt: null, updatedByName: "Sam" } },
-      { memberId: "m3", memberName: "Lin", migrationState: { state: "not-migrated" } },
-    ],
-    profiles: [],
-    onSetLuxMember: () => {},
-    onRefresh: () => {},
+const PANEL_ROW = {
+  memberId: "m1",
+  memberName: "Ada",
+  agentId: "agx",
+  agentName: "Rosie",
+  migrationState: { state: "not-migrated" },
+  lux: { enabled: true, composed: true, self: false, updatedAt: "2026-12-22T18:00:00.000Z", updatedByName: "Sam" },
+};
+
+test("PORCH-306 ac-2 / PORCH-333: the roster badge reflects what the member can actually use, and the side panel carries the composed and self facts beside the owner's toggle", async () => {
+  const { MemberRoster, MemberSidePanel } = await luxSurface();
+  const on = unescaped(renderToString(React.createElement(MemberRoster, {
+    rows: [{ ...PANEL_ROW, lux: { ...PANEL_ROW.lux, composed: true } }, { memberId: "m2", memberName: "Grace", agentName: null, migrationState: { state: "not-migrated" }, lux: { enabled: false, composed: false, self: true, updatedAt: null, updatedByName: "Sam" } }],
+    error: "", busy: false, onOpenMember: () => {},
   })));
-  assert.equal([...html.matchAll(/data-testid="row-lux"/g)].length, 3, "the Lux column renders on every member row");
-  assert.ok(html.includes("Lux for this member: on") && html.includes("Lux for this member: off"), "the owner per-member state renders on and off");
-  assert.ok(html.includes("Last changed by Sam on 2026-12-22."), "the per-member attribution renders");
-  assert.ok(html.includes("What Ada sees right now: Lux is on for them.") && html.includes("Their own switch: off."), "the composed fact renders as the plain secondary line");
-  assert.ok(html.includes("What Grace sees right now: Lux is off for them right now.") && html.includes("Their own switch: on."), "the self fact renders beside the composed fact");
-  assert.ok(html.includes("Lin's Lux state is not available yet."), "an honest empty state renders where the row carries no lux facts");
-  assert.equal([...html.matchAll(/data-testid="lux-member-toggle"/g)].length, 2, "the toggle affordance renders only where the state is known");
-  assert.ok(html.includes("Turn Lux off") && html.includes("Turn Lux on"), "the toggle names the act in family language");
+  assert.equal([...on.matchAll(/data-testid="member-row-lux"/g)].length, 2, "the Lux badge renders on every member row");
+  assert.ok(on.includes("Lux: On") && on.includes("Lux: Off"), "the badge reflects the composed state the member can actually use — on and off");
+  const panel = unescaped(renderToString(React.createElement(MemberSidePanel, {
+    member: PANEL_ROW,
+    profiles: [],
+    ownAssignment: null,
+    householdDefaultName: null,
+    busy: false,
+    onClose: () => {},
+  })));
+  assert.ok(panel.includes("Lux for this member: on"), "the owner per-member state renders");
+  assert.ok(panel.includes("What Ada sees right now: Lux is on for them."), "the composed fact renders as the plain line");
+  assert.ok(panel.includes("Their own switch: off."), "the member's own preference fact renders beside it");
+  assert.ok(panel.includes("Last changed by Sam on 2026-12-22.") === false, "the panel's Lux line carries the state, the attribution stays roster-side");
+  assert.ok(panel.includes('data-testid="panel-lux-switch"'), "the owner's member-level Lux switch renders in the panel");
 });
 
-test("PORCH-306 ac-2: the row's Lux toggle wires the ONE member lux write — the row calls onSetLuxMember with the flipped state, and the Agent handler composes the write with the roster reload", () => {
-  assert.match(rosterSource, /data-testid="lux-member-toggle"[\s\S]{0,300}?onClick=\{\(\) => onSetLuxMember\?\.\(row, row\.lux\.enabled !== true\)\}/, "the row's toggle flips the member's own state through the one handler");
-  assert.match(agentSource, /const setMemberLuxToggle = async \(row, enabled\) => \{[\s\S]{0,200}?await actions\.setLuxMember\(row\.memberId, enabled\);[\s\S]{0,80}?await reloadRoster\(\);/, "the member write rides actions.setLuxMember and re-renders from the one roster read");
-  assert.match(agentSource, /onSetLuxMember=\{\(row, enabled\) => void setMemberLuxToggle\(row, enabled\)\}/, "the roster rows carry the member toggle handler");
+test("PORCH-306 ac-2 / PORCH-333: the panel's Lux toggle wires the ONE member lux write through the per-operation save loop — the write rides actions.setLuxMember and the loop re-renders from the one roster read", () => {
+  // The panel composes the member's Lux flip in its save-loop draft (the
+  // pure operation collector), and the loop runs it strictly in order.
+  assert.match(settingsSource, /id: "lux",[\s\S]{0,300}?run: \(\) => handlers\.onSetLux\?\.\(member, drafts\.lux\)/, "the panel's lux op rides the ONE member lux handler");
+  assert.match(agentSource, /onSetLux=\{\(row, enabled\) => actions\.setLuxMember\(row\.memberId, enabled\)\}/, "the panel carries the member lux write handler");
+  assert.match(agentSource, /for \(const op of ops\) \{[\s\S]{0,500}?\}[\s\S]{0,200}?await reloadRoster\(\);/, "the per-operation loop runs each write then re-renders from the one roster read");
   assert.match(actionsSource, /setLuxMember: \(memberId, enabled\) => request\(connection\(\), `agent\/lux\/\$\{enc\(memberId\)\}`, \{[\s\S]{0,120}?method: "PUT"/, "the member toggle rides PUT /agent/lux/:memberId");
 });
 

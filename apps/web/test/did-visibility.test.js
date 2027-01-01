@@ -53,12 +53,17 @@ test("no membership surface offers a DID entry field any more", () => {
   assert.doesNotMatch(home, /label="Porchlight DID"/);
   assert.doesNotMatch(agent, /label="Member DID"/);
   assert.doesNotMatch(agent, /One member \(by DID\)/);
-  // The picker's rows render names — a DID never renders in the one shared
+  // PORCH-333: the redesigned agents page collects no identity reference at
+  // all — the side panel's member targets are the roster projection's own
+  // member rows (names resolved hub-side), never a typed or picked DID.
+  assert.doesNotMatch(agent, /AddUserPicker/);
+  assert.match(agent, /ownAssignment=\{\(assignments \?\? \[\]\)\.find\(\(row\) => row\.target\?\.memberId === panelMember\.memberId\)/,
+    "the panel's override row resolves from the admin assignment list against the roster row, never a typed identity");
+  // The home picker's rows render names — a DID never renders in the one shared
   // component, and every collecting surface rides it.
   assert.match(picker, /primary=\{row\.name \|\| "Unnamed member"\}/);
   assert.ok(!/\bprimary=\{row\.did|label=\{row\.did\b|secondary=\{row\.did\b/.test(picker));
   assert.match(home, /import \{ AddUserPicker \} from "\.\/picker\.jsx";/);
-  assert.match(agent, /import \{ AddUserPicker \} from "\.\/picker\.jsx";/);
   assert.match(social, /import \{ AddUserPicker \} from '\.\/picker\.jsx';/);
   // The group-add flow mounts the shared picker (the PORCH-030 pattern re-hosted).
   const addDialog = social.slice(social.indexOf("function AddMembersDialog"));
@@ -80,14 +85,16 @@ test("the home domain's DID-bearing surfaces render resolved names", () => {
   assert.doesNotMatch(home, /row\.did\.slice\(0, 20\)/);
 });
 
-test("the conversation surface rides the same law — names and family labels, never a DID (PORCH-167)", async () => {
+test("the conversation surface rides the same law — names and family labels, never a DID (PORCH-167, composed by PORCH-333)", async () => {
   // The rebuilt stream's bubbles carry no DID labels at all (roles ride the
-  // bubble alignment); the member label beside the agent name rides the
-  // open identity session, never a DID.
+  // bubble alignment); the redesigned agents page renders hub-resolved
+  // member names (the roster rows' memberName) and the your-agent row
+  // self-identifies — the ownership label law carries in family language,
+  // never a DID.
   const surface = await src("src/agent-chat-surface.jsx");
   const list = await src("src/agent-chat-list.jsx");
   const sidebar = await src("src/agent-chat-sidebar.jsx");
-  assert.match(agent, /memberLabel \|\| "You"/);
+  assert.match(agent, /Your agent/);
   // No agent surface collects or renders a member DID — the reveal in user
   // management remains the one DID surface on the hub (tested above).
   assert.doesNotMatch(agent, /label="Member identity"/);

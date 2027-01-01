@@ -33,9 +33,6 @@ import ArrowDownwardOutlined from "@mui/icons-material/ArrowDownwardOutlined";
 import ArrowUpwardOutlined from "@mui/icons-material/ArrowUpwardOutlined";
 // PORCH-332: the composed rows' action menus.
 import MoreVertOutlined from "@mui/icons-material/MoreVertOutlined";
-// PORCH-159: the standard add-user picker and the assignment target it
-// rides; no agent surface collects a Porchlight DID.
-import { AddUserPicker } from "./picker.jsx";
 // PORCH-165: the conversation state machine (event application, idempotent
 // settle) and the standing outage bound of record. The state machine is the
 // pure module (live.js twin); the transport rides agent-chat.js at app scope.
@@ -73,7 +70,11 @@ import { AgentChatSurface, PANEL_TABS } from "./agent-chat-surface.jsx";
 // rides it; Torch's standing interface renders the SAME dialog).
 import { ConversationDeleteDialog } from "./agent-delete-dialog.jsx";
 import { trackedAgentHref } from "./agent-deeplink.js";
-import { OwnerAgentRoster } from "./agent-roster.jsx";
+// PORCH-333: the redesigned Agents owner surface — the household strip,
+// the searchable member roster, the your-agent row, the change-model
+// dialog, and the member side panel (composition over the standing
+// verticals; OwnerAgentRoster's per-member inline forms superseded.
+import { HouseholdStrip, MemberRoster, YourAgentRow, ChangeModelDialog, MemberSidePanel } from "./agent-roster.jsx";
 // PORCH-258: the migration view — the roster row's clickable migration
 // state opens the full status of record, the what-landed detail, the
 // class-by-class failure handling with its resolution, the rejection
@@ -83,11 +84,9 @@ import MigrationViewDialog from "./agent-migration-view.jsx";
 // existing import run (choose and name, upload and detect, map, analyze
 // and land), with migration-time agent naming and live phase states.
 import MigrationWizardDialog from "./agent-migration-wizard.jsx";
-import { viewerRole } from "./member-directory.js";
 import {
-  MEMBER_AGENT_TYPE_LABEL, ENDPOINT_CLASSES, PROVIDER_CLASSES, advancedFormReady, agentTypeLabel,
-  assignmentNameRows, assignmentPayload, assignmentPickerCandidates,
-  assignmentTargetLabel, candidatePayload, discoveryShape,
+  ENDPOINT_CLASSES, PROVIDER_CLASSES, advancedFormReady, agentTypeLabel,
+  assignmentPayload, candidatePayload, discoveryShape,
   endpointFormReady, endpointSaveCopy, endpointStateCopy,
   fallbackEntriesPayload, fallbackEntryReady, learnedCapabilities,
   memberModelChoiceVisible, memberStateCopy, modelsFromText,
@@ -125,42 +124,6 @@ function SelectableProfileRow({ profile, busy, onChoose }) {
         Use this model
       </Button>
     </Stack>
-  );
-}
-
-/** The member-facing card of record: the member's chosen agent name (the
- * name of record renders at the top of the card) with the member's own
- * label beside it (PORCH-167 identity: names, never DIDs — the label rides
- * the open identity session, never a parallel read), the running model +
- * class, the earned state named (never silent), and the member-selectable
- * list. */
-export function MyAgentCard({ agentName, memberLabel = null, model, profiles, busy, error, chooseError, onChoose, onRefresh }) {
-  const copy = memberStateCopy(model);
-  return (
-    <Paper elevation={0} sx={surface}>
-      <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1 }}>
-        <Typography variant="subtitle1" sx={{ fontWeight: 600, flex: 1 }}>
-          {agentName ? `${agentName} — your agent` : "Your agent"}
-        </Typography>
-        <Typography variant="caption" sx={{ color: "text.secondary" }}>{memberLabel || "You"}</Typography>
-        <IconButton size="small" onClick={onRefresh} aria-label="Refresh agent model"><RefreshOutlined /></IconButton>
-      </Stack>
-      {error && <Alert severity="warning" sx={{ mb: 1.5 }}>{error}</Alert>}
-      <Alert severity={copy.tone} sx={{ mb: 1.5 }}>
-        <Typography variant="body2" sx={{ fontWeight: 600 }}>{copy.line}</Typography>
-        {copy.reason && <Typography variant="body2">{copy.reason}</Typography>}
-      </Alert>
-      <Typography variant="body2" sx={{ color: "text.secondary", mb: 1 }}>
-        Models your family's hub lets you use — choosing one applies to your agent's next turn.
-      </Typography>
-      {Array.isArray(profiles) && profiles.length === 0 && (
-        <EmptyLine>No model profiles have been made available to members yet.</EmptyLine>
-      )}
-      {(profiles ?? []).map((profile) => (
-        <SelectableProfileRow key={profile.profileId} profile={profile} busy={busy} onChoose={onChoose} />
-      ))}
-      {chooseError && <Alert severity="warning" sx={{ mt: 1.5 }}>{chooseError}</Alert>}
-    </Paper>
   );
 }
 
@@ -1650,21 +1613,6 @@ export function FallbackConversionDialog({ open, rows = [], busy, error, onClose
   );
 }
 
-/** One assignment row: target, profile, who/when, and the revoke act that
- * renders the target explicitly unassigned again. */
-export function AssignmentRow({ row, busy, onRevoke, names = null }) {
-  return (
-    <Stack direction={{ xs: "column", sm: "row" }} spacing={{ xs: 0.5, sm: 1.5 }} sx={{ py: 0.75, borderBottom: "1px solid", borderColor: "var(--porch-border)" }} alignItems={{ sm: "center" }}>
-      <Typography variant="body2" sx={{ fontWeight: 600, minWidth: { sm: 200 } }}>{assignmentTargetLabel(row.target, names, undefined, row.agentName ?? null)}</Typography>
-      <Typography variant="body2" sx={{ color: "text.secondary", flex: 1 }}>
-        {row.profile?.name ? `${row.profile.name} · ${row.profile.modelId} · ${providerClassLabel(row.profile.providerClass)}` : "The assigned profile no longer exists"}
-        {` · assigned ${row.assignedAt}`}
-      </Typography>
-      <Button size="small" color="error" disabled={busy} onClick={() => onRevoke(row)}>Revoke</Button>
-    </Stack>
-  );
-}
-
 /** The explicit unassigned state (ac-3): a queried agent type with no
  * assignment renders the hub's own detail — never a silent default model. */
 export function TypeAssignmentState({ typeState, error }) {
@@ -1806,79 +1754,6 @@ export function HubAdminAssignRow({ actions, seeds = null, model = null, testId 
       )}
       {notice && <Alert severity="success" onClose={() => setNotice("")}>{notice}</Alert>}
     </Stack>
-  );
-}
-
-/** The assign form: exactly one target — the household-member agent type or
- * a member (picked by name through the shared add-user picker; PORCH-159:
- * no surface accepts or expects a DID) — and the profile to ride. The hub
- * refuses anything else. */
-export function AssignForm({ profiles, busy, error, onAssign, loadCandidates = null }) {
-  const empty = { kind: "agentType", memberId: "", memberName: "" };
-  const [draft, setDraft] = useState(empty);
-  const [pickOpen, setPickOpen] = useState(false);
-  const ready = Boolean(draft.profileId) && (draft.kind === "agentType" || draft.memberId.trim().length > 0);
-  const submit = async (event) => {
-    event.preventDefault();
-    const target = draft.kind === "agentType" ? { agentType: "household-member" } : { memberId: draft.memberId.trim() };
-    const ok = await onAssign(target, draft.profileId);
-    if (ok) setDraft(empty);
-  };
-  return (
-    <Paper elevation={0} sx={surface}>
-      <SectionHeader title="Assign a profile" />
-      <Box component="form" onSubmit={submit}>
-        <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} sx={{ alignItems: { sm: "center" } }}>
-          <Select size="small" value={draft.kind} sx={{ minWidth: 170 }}
-            onChange={(event) => setDraft((value) => ({ ...value, kind: event.target.value }))}
-            aria-label="Assignment target class">
-            <MenuItem value="agentType">{MEMBER_AGENT_TYPE_LABEL}</MenuItem>
-            <MenuItem value="memberId">One member</MenuItem>
-          </Select>
-          {draft.kind === "memberId" && (typeof loadCandidates === "function" ? (
-            <>
-              <Button size="small" variant="outlined" onClick={() => setPickOpen(true)}>
-                {draft.memberId ? `Agent for ${draft.memberName || "this member"}` : "Pick a member…"}
-              </Button>
-              <AddUserPicker
-                open={pickOpen}
-                onClose={() => setPickOpen(false)}
-                title="Assign the profile to…"
-                subtitle="Search the hub's identities by name — the write resolves the name hub-side."
-                confirmLabel="Assign to this member"
-                single
-                loadCandidates={loadCandidates}
-                onConfirm={(rows) => {
-                  const row = rows[0];
-                  setDraft((current) => ({ ...current, memberId: row?.did ?? "", memberName: row?.name ?? "" }));
-                  setPickOpen(false);
-                }}
-              />
-            </>
-          ) : (
-            <Typography variant="body2" sx={{ color: "text.muted" }}>
-              The member picker rides the hub's identity search, which is not wired on this deployment.
-            </Typography>
-          ))}
-          <Select size="small" value={draft.profileId} sx={{ minWidth: 220 }} displayEmpty
-            onChange={(event) => setDraft((value) => ({ ...value, profileId: event.target.value }))}
-            aria-label="Profile to assign">
-            <MenuItem value="" disabled><Typography variant="body2">Profile to assign</Typography></MenuItem>
-            {(profiles ?? []).map((profile) => (
-              <MenuItem key={profile._id} value={profile._id}>
-                {profile.name} · {profile.modelId}
-                {!profile.memberSelectable ? " (withheld from members)" : ""}
-              </MenuItem>
-            ))}
-          </Select>
-          <Button type="submit" variant="contained" disabled={busy || !ready}>Assign</Button>
-        </Stack>
-        <Typography variant="body2" sx={{ color: "text.secondary", mt: 1 }}>
-          A member-specific assignment wins over the type default. Withheld profiles still run here — the admin's own assignment power is never gated on member availability.
-        </Typography>
-        {error && <Alert severity="warning" sx={{ mt: 1.5 }}>{error}</Alert>}
-      </Box>
-    </Paper>
   );
 }
 
@@ -4178,12 +4053,19 @@ export function Agent({ data = null, actions, scope = "all" }) {
   const [createError, setCreateError] = useState("");
   const [adminBusy, setAdminBusy] = useState(false);
   const [assignError, setAssignError] = useState("");
-  const [memberNames, setMemberNames] = useState(null);
   const [roster, setRoster] = useState(null);
   const [rosterError, setRosterError] = useState("");
   // PORCH-306: the roster payload's top-level `global` field — the owner's
   // whole-household Lux toggle state the settings item renders at the top.
   const [householdLux, setHouseholdLux] = useState(null);
+  // PORCH-333: the redesign's owned state — the household strip's two
+  // type-default reads (the personal-agent default and the hub admin
+  // profile, both riding the ONE assignment read), the open member side
+  // panel, and the your-agent row's change-model picker.
+  const [hubAdminTypeState, setHubAdminTypeState] = useState(null);
+  const [panelMember, setPanelMember] = useState(null);
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [pendingModelName, setPendingModelName] = useState(null);
   const [migrationErrors, setMigrationErrors] = useState({});
   // PORCH-258: the open migration view — the roster row whose full status
   // of record is on screen.
@@ -4259,64 +4141,19 @@ export function Agent({ data = null, actions, scope = "all" }) {
     }
   };
 
-  // PORCH-190 → PORCH-274: the governance writes ride their own verticals
-  // from the roster rows — the quota write through the workspace seam's
-  // owner quota path, the grant flip through the grant-document path; the
-  // merged roster read re-renders the row's columns with the landed values.
-  const setMemberWorkspaceQuota = async (row, quotaBytes) => {
-    setAdminBusy(true);
-    setRosterError("");
-    try {
-      await actions.setWorkspaceQuota(row.memberId, quotaBytes);
-      await reloadRoster();
-    } catch (failure) {
-      setRosterError(messageOf(failure));
-      await reloadRoster();
-    } finally {
-      setAdminBusy(false);
-    }
-  };
-
-  // PORCH-252: the owner's per-member local-network flip — the grant or
-  // revoke rides the one governance write, the state of record re-reads
-  // live (the row's attribution line names the acting owner), and the
-  // refusal copy of the member's agent follows from the member's next call.
-  const setMemberLocalNetwork = async (row, granted) => {
-    setAdminBusy(true);
-    setRosterError("");
-    try {
-      await actions.setLocalNetworkGrant(row.memberId, granted);
-      await reloadRoster();
-    } catch (failure) {
-      setRosterError(messageOf(failure));
-      await reloadRoster();
-    } finally {
-      setAdminBusy(false);
-    }
-  };
+  // PORCH-333: the per-member quota, grant, and lux writes moved to the
+  // member side panel's per-operation save loop (below) — the same ONE
+  // wire paths, composed once with the loop's single re-read.
 
   // PORCH-306: the Lux writes of record, riding their own verticals from
-  // the settings item — the owner's whole-household toggle and the
-  // per-member toggle; the roster read re-renders the landed state (the
-  // attribution lines name the acting owner).
+  // the settings item — the owner's whole-household toggle; the roster
+  // read re-renders the landed state (the attribution line names the
+  // acting owner).
   const setHouseholdLuxToggle = async (enabled) => {
     setAdminBusy(true);
     setRosterError("");
     try {
       await actions.setLuxGlobal(enabled);
-      await reloadRoster();
-    } catch (failure) {
-      setRosterError(messageOf(failure));
-      await reloadRoster();
-    } finally {
-      setAdminBusy(false);
-    }
-  };
-  const setMemberLuxToggle = async (row, enabled) => {
-    setAdminBusy(true);
-    setRosterError("");
-    try {
-      await actions.setLuxMember(row.memberId, enabled);
       await reloadRoster();
     } catch (failure) {
       setRosterError(messageOf(failure));
@@ -4396,18 +4233,24 @@ export function Agent({ data = null, actions, scope = "all" }) {
       }
       setAssignmentsError("");
       try {
-        const [all, typed] = await Promise.all([actions.loadAssignments(), actions.loadAssignments({ agentType: "household-member" })]);
+        const [all, typed, adminTyped] = await Promise.all([
+          actions.loadAssignments(),
+          actions.loadAssignments({ agentType: "household-member" }),
+          actions.loadAssignments({ agentType: "hub-admin" }),
+        ]);
         if (stale) return;
         setAssignments(Array.isArray(all?.rows) ? all.rows : []);
         setTypeState(typed ?? null);
+        // PORCH-333: the strip's hub-admin control rides the same read.
+        setHubAdminTypeState(adminTyped ?? null);
       } catch (failure) {
         if (!stale) {
           setAssignments(null);
           setTypeState(null);
+          setHubAdminTypeState(null);
           setAssignmentsError(messageOf(failure));
         }
       }
-      if (!stale) void loadMemberNamesRows();
       // PORCH-164: the endpoints of record ride their own admin read; the
       // non-admin refusal lands in the section's inline error slot.
       setEndpointsError("");
@@ -4463,6 +4306,10 @@ export function Agent({ data = null, actions, scope = "all" }) {
     try {
       await actions.chooseModel(profileId);
       await reloadMember();
+      // PORCH-333: the your-agent row states what applies on the next turn
+      // the moment the write lands; the "running" verdict waits for the
+      // hub's own confirming report (never rendered before).
+      setPendingModelName((Array.isArray(profiles) ? profiles : []).find((profile) => profile.profileId === profileId)?.name ?? null);
       return true;
     } catch (failure) {
       setChooseError(messageOf(failure));
@@ -4477,9 +4324,17 @@ export function Agent({ data = null, actions, scope = "all" }) {
     try {
       const listed = await actions.loadAdminProfiles();
       setAdminProfiles(Array.isArray(listed?.profiles) ? listed.profiles : []);
-      const [all, typed] = await Promise.all([actions.loadAssignments(), actions.loadAssignments({ agentType: "household-member" })]);
+      const [all, typed, adminTyped] = await Promise.all([
+        actions.loadAssignments(),
+        actions.loadAssignments({ agentType: "household-member" }),
+        actions.loadAssignments({ agentType: "hub-admin" }),
+      ]);
       setAssignments(Array.isArray(all?.rows) ? all.rows : []);
       setTypeState(typed ?? null);
+      setHubAdminTypeState(adminTyped ?? null);
+      // PORCH-333: a strip assignment change re-renders the roster's
+      // effective-profile columns from the one roster read.
+      await reloadRoster();
     } catch (failure) {
       setAdminError(messageOf(failure));
     } finally {
@@ -4792,9 +4647,44 @@ export function Agent({ data = null, actions, scope = "all" }) {
     }
   };
 
-  const assignRosterProfile = async (row, profileId) => {
-    const ok = await assign({ memberId: row.memberId }, profileId);
-    if (ok) await reloadRoster();
+  // PORCH-333: the household strip's type-default controls — Change
+  // assigns through the ONE profile-assignments write (replace semantics
+  // hub-side); Clear rides the standing revoke. Both reload the strip's
+  // reads and the roster (reloadAdmin re-reads everything of record).
+  const changeTypeAssignment = async (agentType, profileId) => {
+    await assign({ agentType }, profileId);
+  };
+  const clearTypeAssignment = async (agentType) => {
+    const state = agentType === "hub-admin" ? hubAdminTypeState : typeState;
+    const assignmentId = state?.assignment?._id
+      ?? (Array.isArray(assignments) ? assignments.find((row) => row.target?.agentType === agentType)?._id : null);
+    if (!assignmentId) return;
+    await revoke({ _id: assignmentId });
+  };
+
+  // PORCH-333: the member side panel's per-operation save loop — the
+  // panel's drafts ride this ONE composition: each changed setting writes
+  // through the hub's existing operation, sequentially; results come back
+  // grouped, each failure named with its reason. One roster re-read lands
+  // all of the saved writes.
+  const saveMemberPanel = async (row, ops) => {
+    const results = [];
+    setAdminBusy(true);
+    setRosterError("");
+    try {
+      for (const op of ops) {
+        try {
+          await op.run();
+          results.push({ id: op.id, label: op.label, status: "saved" });
+        } catch (failure) {
+          results.push({ id: op.id, label: op.label, status: "failed", reason: messageOf(failure) });
+        }
+      }
+      await reloadRoster();
+    } finally {
+      setAdminBusy(false);
+    }
+    return results;
   };
 
   const migrateRosterAgent = async (row, file, { rethrow = false } = {}) => {
@@ -4849,51 +4739,53 @@ export function Agent({ data = null, actions, scope = "all" }) {
   // offer it. The assignment payload resolves the did hub-side; nothing
   // here renders the DID.
   const myDid = data?.identity?.id ?? "";
-  const selfRow = myDid
-    ? { did: myDid, name: data?.identity?.name ?? null, role: viewerRole(data) }
-    : null;
-  const loadCandidates = (q) => {
-    if (typeof actions?.loadMemberNames !== "function") return Promise.resolve({ candidates: [] });
-    return Promise.resolve().then(() => actions.loadMemberNames(typeof q === "string" ? q : ""))
-      .then((result) => ({ candidates: assignmentPickerCandidates(result?.members, selfRow) }));
-  };
-  const loadMemberNamesRows = async () => {
-    try {
-      const result = await actions?.loadMemberNames?.();
-      setMemberNames(assignmentNameRows(result?.members, selfRow));
-    } catch { /* rows render the family-language fallback */ }
-  };
+  // PORCH-333: the open side panel re-reads its row on every roster
+  // reload, so the panel's landed values (and the footer's results)
+  // render from the hub's current state.
+  useEffect(() => {
+    if (!panelMember) return;
+    const fresh = (roster ?? []).find((row) => row.memberId === panelMember.memberId);
+    if (fresh && fresh !== panelMember) setPanelMember(fresh);
+  }, [roster]); // eslint-disable-line react-hooks/exhaustive-deps
   const agentsScope = scope === "all" || scope === "agents";
   const llmScope = scope === "all" || scope === "llm";
   return (
     <Box sx={{ pb: 4 }}>
       {agentsScope && (
         <>
-          <Typography variant="body2" sx={{ color: "text.secondary", mb: 1.5 }}>
-            Model profiles decide where your household's agents think. The hub admin defines them and keeps them available or withheld; parents narrow what their members' agents may use, inside the family organizer.
-          </Typography>
-          <OwnerAgentRoster
-            rows={roster ?? []}
+          {/* PORCH-333: the redesigned owner Agents page — the household
+              strip, the searchable member roster, and the your-agent row;
+              per-member edits live in the side panel. Zero new stores,
+              writes, or parallel control paths: every control below is a
+              rendering of the standing verticals. */}
+          <HouseholdStrip
+            luxGlobal={householdLux}
+            memberDefault={typeState}
+            adminDefault={hubAdminTypeState}
             profiles={adminProfiles ?? []}
+            busy={adminBusy}
+            error={assignError}
+            onSetLuxGlobal={(enabled) => void setHouseholdLuxToggle(enabled)}
+            onChangeType={(agentType, profileId) => void changeTypeAssignment(agentType, profileId)}
+            onClearType={(agentType) => void clearTypeAssignment(agentType)}
+          />
+          {memberError && <Alert severity="warning" sx={{ mb: 1.5 }}>{memberError}</Alert>}
+          <MemberRoster
+            rows={(roster ?? []).filter((row) => row.memberId !== myDid)}
             error={rosterError}
-            migrationErrors={migrationErrors}
             busy={adminBusy}
             onRefresh={reloadRoster}
-            onCreate={createRosterAgent}
-            onAssign={assignRosterProfile}
-            onRename={renameRosterAgent}
-            onMigrate={(row) => setWizardRow(row)}
-            onViewMigration={(row) => setViewRow(row)}
-            onSetQuota={(row, quotaBytes) => void setMemberWorkspaceQuota(row, quotaBytes)}
-            onSetLocalNetwork={(row, granted) => void setMemberLocalNetwork(row, granted)}
-            onSetContextBudget={(row, budget) => void setRosterContextBudget(row, budget)}
-            onSetContextAllotments={(row, allotments) => void setRosterContextAllotments(row, allotments)}
-            luxGlobal={householdLux}
-            onSetLuxGlobal={(enabled) => void setHouseholdLuxToggle(enabled)}
-            onSetLuxMember={(row, enabled) => void setMemberLuxToggle(row, enabled)}
+            onOpenMember={(row) => setPanelMember(row)}
           />
-          {/* PORCH-258: the migration view — opened from the roster row's
-              clickable migration state; the retry affordance and the
+          <YourAgentRow
+            agentName={model?.agent?.name ?? null}
+            model={model}
+            pendingModelName={pendingModelName}
+            busy={chooseBusy}
+            onChangeModel={() => setModelPickerOpen(true)}
+          />
+          {/* PORCH-258: the migration view — opened from the side panel's
+              Workspace migration section; the retry affordance and the
               class-by-class resolution ride the view. */}
           <MigrationViewDialog
             row={viewRow}
@@ -4902,15 +4794,13 @@ export function Agent({ data = null, actions, scope = "all" }) {
             onClose={() => setViewRow(null)}
             onRetry={migrateRosterAgent}
           />
-          {/* PORCH-264: the migration wizard — the roster's migrate action
-              opens the staged walk of the ONE existing import run; the
-              naming step rides the shipped owner rename seam, the live
+          {/* PORCH-264: the migration wizard — the side panel's migration
+              section opens the staged walk of the ONE existing import run;
+              the naming step rides the shipped owner rename seam, the live
               phase states apply from the import's own stage envelopes
               through the roster stream subscription (no polling), and the
               already-migrated refusal renders read-only with the prior
-              landing. The direct upload and the migration view remain
-              available — the view still opens from the row's migration
-              state, and its retry affordance keeps the direct pick-zip. */}
+              landing. */}
           <MigrationWizardDialog
             row={wizardRow}
             busy={adminBusy}
@@ -4921,28 +4811,51 @@ export function Agent({ data = null, actions, scope = "all" }) {
             subscribeRoster={typeof actions?.subscribeRoster === "function" ? actions.subscribeRoster : null}
             onViewMigration={(row) => setViewRow(row)}
           />
-          <MyAgentCard
-            agentName={model?.agent?.name ?? null}
-            memberLabel={data?.identity?.name ?? null}
-            model={model}
+          {/* PORCH-333: the member side panel — one per-open-member mount
+              (the key keeps the draft state per member); the save loop
+              rides saveMemberPanel. */}
+          {panelMember && (
+            <MemberSidePanel
+              key={panelMember.memberId}
+              member={panelMember}
+              profiles={adminProfiles ?? []}
+              ownAssignment={(assignments ?? []).find((row) => row.target?.memberId === panelMember.memberId) ?? null}
+              householdDefaultName={typeState?.state === "assigned" ? typeState.profile?.name ?? null : null}
+              busy={adminBusy}
+              onClose={() => setPanelMember(null)}
+              onSave={(ops) => saveMemberPanel(panelMember, ops)}
+              onRename={renameRosterAgent}
+              onCreate={createRosterAgent}
+              onAssign={(row, profileId) => actions.assignProfile({ memberId: row.memberId }, profileId)}
+              onClearOverride={(row) => {
+                const own = (assignments ?? []).find((assignment) => assignment.target?.memberId === row.memberId);
+                if (!own) return Promise.resolve();
+                return actions.revokeAssignment(own._id);
+              }}
+              onSetLux={(row, enabled) => actions.setLuxMember(row.memberId, enabled)}
+              onSetQuota={(row, quotaBytes) => actions.setWorkspaceQuota(row.memberId, quotaBytes)}
+              onSetLocalNetwork={(row, granted) => actions.setLocalNetworkGrant(row.memberId, granted)}
+              onSetContextBudget={(row, budget) => void setRosterContextBudget(row, budget)}
+              onSetContextAllotments={(row, allotments) => void setRosterContextAllotments(row, allotments)}
+              onOpenWizard={(row) => setWizardRow(row)}
+              onOpenMigrationView={(row) => setViewRow(row)}
+            />
+          )}
+          {/* PORCH-333: the member-facing change-model dialog — the only
+              profiles listed are those the hub's projection lets the
+              signed-in owner use; the save rides the owner's existing
+              profile-assignment seam (the self-assignment POST). */}
+          <ChangeModelDialog
+            open={modelPickerOpen}
             profiles={profiles ?? []}
             busy={chooseBusy}
-            error={memberError}
-            chooseError={chooseError}
-            onChoose={choose}
-            onRefresh={reloadMember}
+            error={chooseError}
+            onClose={() => setModelPickerOpen(false)}
+            onUse={async (profileId) => {
+              const ok = await choose(profileId);
+              if (ok) setModelPickerOpen(false);
+            }}
           />
-          <TypeAssignmentState typeState={typeState} error={assignmentsError} />
-          <AssignForm profiles={adminProfiles ?? []} busy={adminBusy} error={assignError} onAssign={assign} loadCandidates={loadCandidates} />
-          <Paper elevation={0} sx={surface}>
-            <SectionHeader title="Current assignments" />
-            {!assignmentsError && Array.isArray(assignments) && assignments.length === 0 && (
-              <EmptyLine>Nothing assigned yet — personal agents (per member) above name the unassigned state.</EmptyLine>
-            )}
-            {(assignments ?? []).map((row) => (
-              <AssignmentRow key={row._id} row={row} busy={adminBusy} onRevoke={revoke} names={memberNames} />
-            ))}
-          </Paper>
         </>
       )}
       {llmScope && (

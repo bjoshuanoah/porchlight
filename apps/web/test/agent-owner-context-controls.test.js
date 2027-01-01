@@ -33,7 +33,7 @@ async function rosterSuite() {
   if (Built) return Built;
   await build({
     stdin: {
-      contents: `export { OwnerAgentRoster, ContextControls, CONTEXT_PARTS, DEFAULT_CONTEXT_BUDGET } from "./src/agent-roster.jsx";`,
+      contents: `export { MemberSidePanel, ContextControls, CONTEXT_PARTS, DEFAULT_CONTEXT_BUDGET } from "./src/agent-roster.jsx";`,
       resolveDir: webRoot, loader: "jsx", sourcefile: "entry.jsx",
     },
     bundle: true, format: "esm", jsx: "automatic", platform: "neutral",
@@ -54,13 +54,17 @@ const ROW = {
   contextAllotments: { identity: 1800, soul: 1500 },
 };
 
-const renderRoster = async (row, handlers = {}) =>
-  renderToString(React.createElement((await rosterSuite()).OwnerAgentRoster, {
-    rows: [row],
+const renderPanel = async (row, handlers = {}) =>
+  unescaped(renderToString(React.createElement((await rosterSuite()).MemberSidePanel, {
+    member: row,
     profiles: [],
+    ownAssignment: null,
+    householdDefaultName: null,
+    busy: false,
+    onClose: () => {},
     onSetContextBudget: handlers.onSetContextBudget ?? (() => {}),
     onSetContextAllotments: handlers.onSetContextAllotments ?? (() => {}),
-  }));
+  })));
 
 const renderControls = async (row, mode = "simple", handlers = {}) =>
   renderToString(React.createElement((await rosterSuite()).ContextControls, {
@@ -75,12 +79,15 @@ const unescaped = (html) => html.replaceAll("&#x27;", "'").replaceAll("<!-- -->"
 
 /* ---- the two modes and the pre-fill --------------------------------------- */
 
-test("PORCH-283: the roster row's context controls render in simple mode — the profile's ACTUAL stored budget displays (field and current line), the 32,000 default named as the unset fallback, no editor on the simple form", async () => {
-  const html = unescaped(await renderRoster(ROW));
-  assert.ok(html.includes('data-testid="context-controls"'), "the roster row carries the context controls");
+test("PORCH-283 / PORCH-333: the collapsed context-budget row names the profile's ACTUAL stored budget; expanded, the simple mode carries the budget field and the 32,000 default as the unset fallback", async () => {
+  const panelHtml = unescaped(await renderPanel(ROW));
+  assert.ok(panelHtml.includes('data-testid="panel-section-context"'), "the collapsed context-budget row renders");
+  assert.ok(panelHtml.includes("24,000 tokens"), "the collapsed row names the profile's ACTUAL stored budget (Brian's live report: the UI never showed the real value — retired)");
+  // Expanded (the section's content): the simple-mode control of record.
+  const html = unescaped(await renderControls(ROW, "simple"));
   assert.ok(html.includes('data-testid="context-budget-input"'), "the simple-mode budget field renders");
   assert.ok(html.includes('data-testid="context-budget-current"'), "the current-budget line renders beside the field");
-  assert.ok(html.includes("Budget: 24,000 tokens"), "the profile's ACTUAL stored budget displays (Brian's live report: the UI never showed the real value — retired)");
+  assert.ok(html.includes("Budget: 24,000 tokens"), "the profile's ACTUAL stored budget displays");
   assert.ok(html.includes('value="24000"'), "the budget field pre-fills the profile's stored budget of record");
   assert.ok(html.includes("32,000 (default)"), "the default of 32,000 (Brian-pinned) renders beside the field as the unset fallback — never a cap");
   assert.ok(!html.includes('data-testid="context-allotments-editor"'), "simple mode renders no caps-table editor (the editor hides away from the simple form)");
@@ -89,7 +96,7 @@ test("PORCH-283: the roster row's context controls render in simple mode — the
 
 test("PORCH-283: an unset profile's budget control names the 32,000 platform default as its current display — the default of record, never a cap on the field", async () => {
   const { contextBudget: _omitted, ...unsetRow } = ROW;
-  const html = unescaped(await renderRoster(unsetRow));
+  const html = unescaped(await renderControls(unsetRow, "simple"));
   assert.ok(html.includes("32,000 tokens (the platform default"), "the unset profile displays the 32,000 default of record");
   assert.ok(!html.includes('value="24000"'), "no stored budget renders for the unset profile");
   assert.ok(html.includes("32,000 (default)"), "the field's placeholder names the 32,000 default (Brian-pinned)");
@@ -113,11 +120,11 @@ test("PORCH-283: advanced mode renders one allotment field per assembled part �
   assert.ok(html.includes("stored material is never cut to fit"), "the never-overwrite law rides the editor's own wording");
 });
 
-test("PORCH-283: the owner controls carry numbers only — the source pin: no conversation history, no profile content, no context content import ever renders in the roster's controls", async () => {
+test("PORCH-283: the owner controls carry numbers only — the source pin: no conversation history, no profile content, no context content import ever renders in the panel's collapsed context budget section", async () => {
   // The source pin of record: the controls component reads neither the
   // conversation machinery nor any member-content source — numbers, names,
   // and the caps table of record only.
-  assert.ok(!/from "\.\/agent-conversation|agent-chat|memory|conversations\(/.test(rosterSource.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\n]*/g, " ")), "no member-context content path rides the roster's controls");
-  const html = unescaped(await renderRoster(ROW));
+  assert.ok(!/from "\.\/agent-conversation|agent-chat|memory|conversations\(/.test(rosterSource.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\n]*/g, " ")), "no member-context content path rides the panel's collapsed context budget section");
+  const html = unescaped(await renderPanel(ROW));
   assert.ok(!html.includes("did:porch"), "the controls render no DID anywhere");
 });

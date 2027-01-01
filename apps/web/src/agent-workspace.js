@@ -468,6 +468,51 @@ export function quotaByteValue(text) {
   return Math.floor(value);
 }
 
+/**
+ * PORCH-333 (the member side panel's storage field): the owner sets or
+ * clears the quota in MB or GB (or bare bytes), and the panel converts the
+ * entry to the BYTES the existing workspace quota write carries — the
+ * conversion happens at the API boundary, unit math only, never
+ * validation. "500 MB", "1.5 GB", "2gb", and bare byte numbers all land
+ * bytes; an empty or unparseable entry is undefined. Pure.
+ * @returns {number | undefined} — undefined is "not a valid entry"
+ */
+export function quotaBytesFromUnits(text) {
+  const trimmed = typeof text === "string" ? text.trim() : "";
+  if (trimmed.length === 0) return undefined;
+  const match = trimmed.match(/^(\d+(?:\.\d+)?)\s*(kb|mb|gb)$/i);
+  if (match) {
+    const value = Number(match[1]);
+    if (!Number.isFinite(value) || value <= 0) return undefined;
+    const scale = match[2].toLowerCase() === "kb" ? 1024 : match[2].toLowerCase() === "mb" ? 1024 * 1024 : 1024 * 1024 * 1024;
+    return Math.floor(value * scale);
+  }
+  const parsed = quotaByteValue(trimmed);
+  return parsed === null || parsed === undefined ? undefined : parsed;
+}
+
+/**
+ * The effective-profile line of record for one roster row (PORCH-333):
+ * the composed profile name with its source label — "Assigned" for a
+ * member's own override, "Household default" for the type-level
+ * inheritance, "Unassigned" when nothing is assigned. Rows without the
+ * composed field fall back to the running-model profile name. Pure.
+ */
+export function effectiveProfileCopy(row) {
+  const composed = row?.effectiveProfile ?? null;
+  if (composed) {
+    return {
+      name: composed.name ?? "Unassigned",
+      source: composed.state === "assigned" ? "Assigned" : composed.state === "household-default" ? "Household default" : "Unassigned",
+    };
+  }
+  const name = row?.profileName ?? null;
+  return {
+    name: name ?? "Unassigned",
+    source: name ? (row?.profileState === "assigned" ? "Assigned" : null) : "Unassigned",
+  };
+}
+
 /** The local-network grant line of record for one member row: plain
  * language naming the state and its attribution (resolved names, never
  * DIDs); an unset grant says the default plainly. PORCH-274: the helper

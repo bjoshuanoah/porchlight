@@ -48,7 +48,7 @@ let FamilySurface = null;
 async function screenSurface() {
   if (Surface) return Surface;
   await build({
-    stdin: { contents: 'export { Agent, MyAgentCard, ProfilesAdmin, EndpointsAdmin, TypeAssignmentState, AssignForm, CreateProfileDialog, FallbackSetControl, FallbackEntryChooser, FallbackSetDialog, AssignmentRow, MemberAgentEntry, DiscoveryCandidateList } from "./src/agent.jsx";', resolveDir: webRoot, loader: "jsx", sourcefile: "entry.jsx" },
+    stdin: { contents: 'export { Agent, ProfilesAdmin, EndpointsAdmin, TypeAssignmentState, CreateProfileDialog, FallbackSetControl, FallbackEntryChooser, FallbackSetDialog, MemberAgentEntry, DiscoveryCandidateList } from "./src/agent.jsx";\nexport { HouseholdStrip, MemberRoster, YourAgentRow, ChangeModelDialog, MemberSidePanel } from "./src/agent-roster.jsx";', resolveDir: webRoot, loader: "jsx", sourcefile: "entry.jsx" },
     bundle: true, format: "esm", jsx: "automatic", platform: "neutral",
     external: EXTERNALS,
     outfile: join(tmpRoot, "screen.built.mjs"), logLevel: "silent",
@@ -193,46 +193,74 @@ test("model ac: the narrowing payload rides the available set only — list orde
 
 /* ---- the screens --------------------------------------------------------- */
 
-test("screen ac: the member card names the running model and its class; earned states speak", async () => {
-  const { MyAgentCard } = await (await screenSurface());
-  const html = renderToString(React.createElement(MyAgentCard, {
-    model: memberView, profiles: [KIDS], busy: false, error: "", chooseError: "",
-    onChoose: () => {}, onRefresh: () => {},
+test("screen ac: the your-agent row names the running model and its class; earned states speak (PORCH-333 ac-2, ac-6)", async () => {
+  const { YourAgentRow } = await (await screenSurface());
+  const html = renderToString(React.createElement(YourAgentRow, {
+    agentName: "Pemberton", model: memberView, pendingModelName: null, busy: false,
+    onChangeModel: () => {},
   }));
+  assert.match(html, /Your agent · Pemberton/, "the acting owner's own agent renders as the short row");
   assert.match(html, /Running glm-5\.3/);
   assert.match(html, /Ollama-class server \(local or Ollama Cloud\)/);
-  assert.match(html, /Kids model/);
-  assert.match(html, /Use this model/);
-  // The never-silent law in the earned states:
-  const degraded = renderToString(React.createElement(MyAgentCard, {
-    model: memberStateCopyFixtures.degraded, profiles: [], busy: false, error: "", chooseError: "",
-    onChoose: () => {}, onRefresh: () => {},
+  assert.match(html, /data-testid="your-agent-change"/, "the Change model affordance renders");
+  // The earned states speak through the hub's own copy (never silent):
+  const degraded = renderToString(React.createElement(YourAgentRow, {
+    agentName: "Pemberton", model: memberStateCopyFixtures.degraded, pendingModelName: null, busy: false,
+    onChangeModel: () => {},
   }));
   assert.match(degraded, /Degraded/);
   assert.match(degraded, /could not answer/, "the hub's own never-silent reason renders verbatim, never a stand-in");
-  const unassigned = renderToString(React.createElement(MyAgentCard, {
-    model: memberStateCopyFixtures.unassigned, profiles: [], busy: false, error: "", chooseError: "",
-    onChoose: () => {}, onRefresh: () => {},
+  const unassigned = renderToString(React.createElement(YourAgentRow, {
+    agentName: null, model: memberStateCopyFixtures.unassigned, pendingModelName: null, busy: false,
+    onChangeModel: () => {},
   }));
   assert.match(unassigned, /No model assigned yet/);
   assert.match(unassigned, /no silent default model/);
 });
 
-test("screen ac: withheld profiles render nowhere member-side; no endpoint/token strings leak — DOM sweep", async () => {
-  const { MyAgentCard, Agent } = await (await screenSurface());
-  // The member card: the selectable list carries nothing withheld (the hub's
-  // projection already omits it) — and the admin-only Premium profile's very
-  // name and its secrets reference must not leak into member HTML.
-  const cardHtml = renderToString(React.createElement(MyAgentCard, {
-    model: memberView, profiles: [KIDS, GLM], busy: false, error: "", chooseError: "",
-    onChoose: () => {}, onRefresh: () => {},
+test("screen ac (PORCH-333 ac-6): a saved choice states the next-turn model until the hub confirms — the running verdict waits, never renders early", async () => {
+  const { YourAgentRow } = await (await screenSurface());
+  // After the save, before the hub confirms: the next-turn line renders.
+  const pending = renderToString(React.createElement(YourAgentRow, {
+    agentName: "Pemberton", model: memberView, pendingModelName: "Kids model", busy: false,
+    onChangeModel: () => {},
   }));
-  assert.ok(!cardHtml.includes("Premium"), "the withheld profile's name never renders member-side");
-  assert.ok(!cardHtml.includes("engine:premium-endpoint"), "no secrets reference member-side");
-  assert.ok(!cardHtml.includes("://"), "no URL-shaped strings render member-side");
-  assert.ok(!cardHtml.includes("engine:"), "no token/secrets strings member-side");
+  assert.match(pending, /Next turn: Kids model/, "the saved choice names what applies on the next turn");
+  assert.match(pending, /the hub applies your choice from your next turn/);
+  assert.doesNotMatch(pending, /Running glm-5\.3/, "the running verdict never renders before the hub confirms the saved model");
+  // The hub's confirming report: the row reads as running the chosen model.
+  const confirmed = renderToString(React.createElement(YourAgentRow, {
+    agentName: "Pemberton",
+    model: { state: "running", model: { name: "Kids model", modelId: "gemma4:e2b-mlx", providerClass: "native-mlx" } },
+    pendingModelName: "Kids model", busy: false,
+    onChangeModel: () => {},
+  }));
+  assert.match(confirmed, /Running gemma4:e2b-mlx/, "the hub's own confirming report flips the row to running");
+  const pure = await import("../src/agent-settings-model.js");
+  assert.equal(
+    pure.yourAgentLine(memberView, "Kids model", memberStateCopy),
+    "Next turn: Kids model — the hub applies your choice from your next turn.",
+    "the pure line names the next-turn model while the hub has not reported it",
+  );
+});
 
-  // The whole tab too — the member card is composed inside it.
+test("screen ac: withheld profiles render nowhere member-side; no endpoint/token strings leak — DOM sweep", async () => {
+  const { ChangeModelDialog, YourAgentRow, Agent } = await (await screenSurface());
+  // The member-facing picker: the selectable list carries nothing withheld
+  // (the hub's projection already omits it) — and the admin-only Premium
+  // profile's very name and its secrets reference must not leak.
+  const dialogHtml = renderToString(React.createElement(ChangeModelDialog, {
+    open: true, profiles: [KIDS, GLM], busy: false, error: "",
+    onClose: () => {}, onUse: () => {},
+  }));
+  assert.doesNotMatch(dialogHtml, /Premium/, "the withheld profile's name never renders member-side");
+  assert.doesNotMatch(dialogHtml, /engine:|secref/, "no secrets strings member-side");
+  const rowHtml = renderToString(React.createElement(YourAgentRow, {
+    agentName: "Pemberton", model: memberView, pendingModelName: null, busy: false,
+    onChangeModel: () => {},
+  }));
+  assert.doesNotMatch(rowHtml, /Premium|engine:|secref/, "the your-agent row stays privacy-clean");
+  // The whole tab too — the your-agent row is composed inside it.
   const tabHtml = renderToString(React.createElement(Agent, {
     actions: {
       loadMyModel: async () => memberView,
@@ -242,10 +270,8 @@ test("screen ac: withheld profiles render nowhere member-side; no endpoint/token
     },
   }));
   // SSR never runs effects, so the fixture reads above render first paint:
-  // ...the admin sections open honestly empty at first paint (SSR runs no
-  // effects) and carry the refusal slot of record; the non-admin's
-  // plain-language refusal lands there at runtime (the hub's own error text).
-  assert.match(agentSource, /\{error && <Alert severity="warning" sx=\{\{ mb: 1\.5 \}\}>\{error\}<\/Alert>\}/, "the admin sections render the hub's refusal verbatim, inline");
+  // the owner surfaces render honestly empty at first paint; a non-admin's
+  // plain-language refusal lands in the family's error slots at runtime.
   assert.doesNotMatch(agentSource, /Only the hub admin/, "the refusal text is the hub's, never a client-pinned stand-in");
   // ...and the member-facing payloads that DID render stay privacy-clean.
   for (const needle of ["Premium", "engine:premium-endpoint", "engine:ollama-endpoint"]) {
@@ -305,57 +331,33 @@ test("screen ac: the explicit unassigned state renders the hub's own detail (ac-
   assert.match(assigned, /Ollama GLM/);
 });
 
-test("screen ac: assignments render target, profile, who/when — and the revoke act", async () => {
-  const { AssignmentRow, AssignForm } = await (await screenSurface());
-  const row = renderToString(React.createElement(AssignmentRow, {
-    row: {
-      _id: "passign_1", target: { memberId: "did:porchlight:kid" },
-      profile: { name: "Kids model", modelId: "gemma4:e2b-mlx" },
-      assignedBy: "did:porchlight:admin", assignedAt: "2026-11-26T10:00:00Z",
-    },
-    names: [{ did: "did:porchlight:kid", name: "June" }],
-    busy: false, onRevoke: () => {},
-  }));
-  // PORCH-159 DID visibility law: the row names the member and never renders
-  // the identity reference.
-  assert.match(row, /Member · June/);
-  assert.doesNotMatch(row, /did:porchlight:kid/);
-  assert.match(row, /Kids model · gemma4:e2b-mlx/);
-  assert.match(row, /Revoke/);
-  const form = renderToString(React.createElement(AssignForm, { profiles: adminProfiles, busy: false, error: "", onAssign: async () => true }));
-  assert.match(form, /Assign a profile/);
-  assert.match(form, /aria-label="Assignment target class"/, "the target pick (agent type or member) carries its affordance");
-  assert.match(form, /aria-label="Profile to assign"/);
-  assert.match(form, /A member-specific assignment wins over the type default/);
-  assert.match(form, /never gated on member availability/, "the admin's own assignment power is not the member gate");
-});
-
 /* ---- the assignment target picker carries the acting member (PORCH-162 reopen) */
 
-test("PORCH-162 reopen: the assign-to-member picker offers the acting member themself — the owner can assign a withheld profile to their own member (Brian's Nov 29 ruling)", async () => {
-  const { assignmentNameRows, assignmentPickerCandidates } = await import("../src/agent-model.js");
-  const roster = [{ did: "did:porch:kid", name: "June", role: "member" }];
-  const self = { did: "did:porch:owner", name: "Brian", role: "owner" };
-  // The picker roster carries self first, beside the hub's name-search rows.
-  const candidates = assignmentPickerCandidates(roster, self);
-  assert.deepEqual(candidates, [self, { did: "did:porch:kid", name: "June", role: "member" }]);
-  // A failed or unwired member search never strands the owner: self is still
-  // offered, so assigning a withheld profile to their own member stays open.
-  assert.deepEqual(assignmentPickerCandidates(null, self), [self]);
-  assert.deepEqual(assignmentPickerCandidates(undefined, self), [self]);
-  // The name-resolution table the assignment rows label from carries self
-  // too: the admin's own assignment row renders their name — never the
-  // family-language fallback, never a DID.
-  assert.deepEqual(assignmentNameRows(roster, self), [self, { did: "did:porch:kid", name: "June", role: "member" }]);
-  // No open self identity → the roster rides the hub rows exactly as before
-  // (the mention-composer exclusion stays untouched).
-  assert.deepEqual(assignmentPickerCandidates(roster, null), [{ did: "did:porch:kid", name: "June", role: "member" }]);
-  assert.deepEqual(assignmentPickerCandidates(roster, {}), [{ did: "did:porch:kid", name: "June", role: "member" }]);
-  // Source pins: the Agent tab carries the open identity and rides the two
-  // helpers for the picker roster and the assignment label table.
-  assert.match(agentSource, /assignmentPickerCandidates\(result\?\.members, selfRow\)/);
-  assert.match(agentSource, /assignmentNameRows\(result\?\.members, selfRow\)/);
-  assert.match(agentSource, /data\?\.identity\?\.id/);
+test("PORCH-162 reopen: the owner's own member carries the admin assignment power — withheld profiles stay assignable by an authorized owner while the member picker keeps them out (Brian's Nov 29 ruling)", async () => {
+  // The composition law of record: the availability gate is on member
+  // self-selection and member-facing availability, never on the admin's own
+  // assignment power. PORCH-333 composes it as: the your-agent row's picker
+  // lists the member-facing selectable set only (the dialog maps the hub's
+  // projection and never adds one back), while the member side panel's
+  // profile assignment rides the ONE ungated admin write
+  // (POST /agent/assignments, target: the member).
+  const panel = await import("../src/agent-settings-model.js");
+  const { ops } = panel.collectPanelOperations({
+    member: { memberId: "did:porch:owner", memberName: "Brian", agentName: "Pemberton" },
+    ownAssignment: null,
+    profiles: adminProfiles,
+    drafts: { profileId: "p_premium" },
+    handlers: { onAssign: () => {} },
+  });
+  assert.equal(ops.length, 1, "the admin's own withheld-profile assignment composes through the panel");
+  assert.match(ops[0].label, /Premium/, "the withheld profile is assignable by an authorized owner");
+  // The member-facing picker never gains a withheld option by construction:
+  // the dialog renders exactly the passed profiles (the hub's projection).
+  const rosterSource = await readFile(join(webRoot, "src", "agent-roster.jsx"), "utf8");
+  assert.doesNotMatch(rosterSource, /memberSelectable\s*\?\?|memberSelectable.*filter/, "the dialog never widens the member-facing set client-side");
+  // The panel's assignment write is the ONE admin path, ungated.
+  const tabSource = await readFile(join(webRoot, "src", "agent.jsx"), "utf8");
+  assert.match(tabSource, /onAssign=\{\(row, profileId\) => actions\.assignProfile\(\{ memberId: row\.memberId \}, profileId\)\}/, "the panel rides the admin assignment write for member targets");
 });
 
 /* ---- the family organizer's narrowing control (ac-2) ---------------------- */
@@ -755,7 +757,7 @@ test("screen ac: the create-dialog source pins the discovery-led contract (ac-1,
 });
 
 test("screen ac: the admin surfaces carry no schema jargon anywhere they render (ac-3 sweep)", async () => {
-  const { ProfilesAdmin, TypeAssignmentState, AssignmentRow } = await (await screenSurface());
+  const { ProfilesAdmin, TypeAssignmentState, MemberRoster } = await (await screenSurface());
   // The profiles admin renders every profile — and never the schema string.
   const adminHtml = renderToString(React.createElement(ProfilesAdmin, {
     profiles: [...adminProfiles, { ...KIDS, _id: KIDS.profileId, memberSelectable: true }], error: "", busy: false, onAvailability: () => {}, onOpenCreate: () => {},
@@ -774,15 +776,15 @@ test("screen ac: the admin surfaces carry no schema jargon anywhere they render 
     typeState: { state: "unassigned", agentType: "household-member", detail: "Nothing is assigned to this agent type yet." }, error: "",
   }));
   assert.ok(!unassigned.includes("household-member"));
-  // An assignment row names the member AND their agent (the member-chosen
-  // name of record); a DID never renders.
-  const row = renderToString(React.createElement(AssignmentRow, {
-    row: { _id: "as1", target: { memberId: "did:porch:kid" }, profile: { name: "Kids model", modelId: "gemma4:e2b-mlx", providerClass: "native-mlx" }, assignedAt: "2026-11-28T00:00:00.000Z", agentName: "Rosie" },
-    busy: false, onRevoke: () => {}, names: [{ did: "did:porch:kid", name: "June" }],
+  // The portrait law on the redesigned roster (PORCH-159 carries): the
+  // rows render member and agent names, never DID strings.
+  const rosterHtml = renderToString(React.createElement(MemberRoster, {
+    rows: [{ memberId: "m1", memberName: "June", agentName: "Rosie", migrationState: { state: "not-migrated" }, effectiveProfile: { name: "Kids model", state: "assigned" }, lux: { composed: true }, workspaceUsage: 512, workspaceQuota: 1024, localNetwork: { granted: true } }],
+    error: "", busy: false, onOpenMember: () => {},
   }));
-  assert.ok(!row.includes("did:"), "a DID never renders on an assignment row");
-  assert.match(row, /June/);
-  assert.match(row, /Rosie/, "the member-chosen agent name renders on the assignment row");
+  assert.ok(!rosterHtml.includes("did:"), "a DID never renders on the member roster");
+  assert.match(rosterHtml, /June/);
+  assert.match(rosterHtml, /Rosie/, "the member's chosen agent name renders on its row");
   // Source-level: the old user-facing jargon strings are gone from the tab.
   assert.doesNotMatch(agentSource, /The household-member agent type|Household-member agent type/);
 });
@@ -1087,7 +1089,7 @@ test("PORCH-305 screen ac: the conversion review renders at the source law — f
   assert.match(agentSource, /export function FallbackConversionDialog/);
   const dialogSource = agentSource.slice(
     agentSource.indexOf("export function FallbackConversionDialog"),
-    agentSource.indexOf("/** One assignment row"),
+    agentSource.indexOf("/** The explicit unassigned state"),
   );
   // The reviewed table is a local working copy: flagged proposals ride their
   // flag and NO concrete entry (they render the flag verbatim and are never

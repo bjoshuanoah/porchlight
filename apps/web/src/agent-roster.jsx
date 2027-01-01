@@ -1,18 +1,41 @@
 import React, { useState } from "react";
-import { Alert, Box, Button, FormControl, FormControlLabel, InputLabel, MenuItem, Paper, Select, Stack, Switch, TextField, Typography } from "@mui/material";
-import { quotaUsageLine, quotaByteValue, localNetworkStateLine } from "./agent-workspace.js";
+import {
+  Alert,
+  Box,
+  Button,
+  Collapse,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  Divider,
+  FormControlLabel,
+  InputLabel,
+  LinearProgress,
+  MenuItem,
+  Menu,
+  Paper,
+  Radio,
+  RadioGroup,
+  Select,
+  Stack,
+  Switch,
+  TextField,
+  Typography,
+} from "@mui/material";
+import { memberStateCopy, providerClassLabel } from "./agent-model.js";
+import { quotaUsageLine, quotaBytesFromUnits, effectiveProfileCopy } from "./agent-workspace.js";
+import { collectPanelOperations, HOUSEHOLD_SENTINEL, yourAgentLine } from "./agent-settings-model.js";
 
 /**
- * PORCH-274 (the merged per-member governance roster): the row's
- * governance columns ride the merged projection — workspace quota and
- * usage against it, and the local-network access state — beside the
- * member, agent, profile, and migration columns. Governance is
- * per-member regardless of agent state: the columns render real values
- * for agentless members while the agent columns keep the explained
- * empty-state law. The quota edit and the grant flip write through the
- * workspace quota path and the grant-document path — the roster is the
- * rendering home, never a second control path. Numbers and state only:
- * no member file contents or context content render anywhere here.
+ * PORCH-333 (the Agents owner-settings redesign): one compact owner surface
+ * of record — the household controls strip, the searchable member roster,
+ * the your-agent row, and the member side panel. Zero new stores and zero
+ * new write paths: every control below composes the standing verticals (the
+ * profile-assignments vertical, the lux family, the workspace quota and
+ * grant-document seams, the context-budget routes, the rename seam, and the
+ * migration wizard + view) — the roster is the rendering home, never a
+ * second control path.
  */
 
 const surface = { p: 2, mb: 1.5, borderRadius: 3, bgcolor: "var(--porch-surface)", border: "1px solid", borderColor: "var(--porch-border)" };
@@ -181,31 +204,87 @@ function luxAttribution(entry) {
   return `Last changed by ${entry.updatedByName}${entry.updatedAt ? ` on ${String(entry.updatedAt).slice(0, 10)}` : ""}.`;
 }
 
-/** Owner-only roster projection and its per-agent actions. IDs stay in state and request paths; family copy renders names only. */
-export function OwnerAgentRoster({ rows = [], profiles = [], error = "", migrationErrors = {}, busy = false, luxGlobal = null, onRefresh, onCreate, onAssign, onRename, onMigrate, onViewMigration, onSetQuota, onSetLocalNetwork, onSetContextBudget, onSetContextAllotments, onSetLuxGlobal, onSetLuxMember }) {
-  const [names, setNames] = useState({});
-  const [selected, setSelected] = useState({});
-  const [quotas, setQuotas] = useState({});
-  const [quotaErrors, setQuotaErrors] = useState({});
+/** The type-default label of record: wire keys stay hub-side. Pure. */
+function defaultTitle(agentType) {
+  return agentType === "hub-admin" ? "Hub admin profile" : "Personal agent default";
+}
+
+/** The type-default testid stem: wire keys stay hub-side; the DOM names
+ * the control family-friendly (schema keys never render, even as ids). */
+function defaultTestId(agentType) {
+  return agentType === "hub-admin" ? "admin" : "member";
+}
+
+/**
+ * PORCH-333: one assignment-change control — the profile display name
+ * beside a Change affordance whose menu lists the profile store's rows
+ * (owners change or clear the assignment through the same control). The
+ * write rides the ONE profile-assignments vertical (assign with replace
+ * semantics; clear is the standing revoke). Never a D-ID, never a model id
+ * alone: the display name is the row's name of record.
+ */
+function AssignmentControl({ agentType, typeState, profiles, busy, onChange, onClear }) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [anchor, setAnchor] = useState(null);
+  const assigned = typeState?.state === "assigned";
+  const name = assigned ? typeState.profile?.name ?? null : null;
+  const reading = typeState == null;
   return (
-    <Paper elevation={0} sx={surface}>
-      <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 1.5 }}>
-        <Typography variant="h6" sx={{ flex: 1 }}>Personal agents</Typography>
-        <Button size="small" onClick={onRefresh} disabled={busy}>Refresh</Button>
-      </Stack>
-      <Typography variant="body2" sx={{ color: "text.secondary", mb: 1.5 }}>
-        Every member rides one row here: their agent (name, running profile, migration state) and their governance — the storage quota and usage against it, their local-network access state, and their Lux switch. Governance writes ride the hub's own paths directly from the row.
+    <Stack direction={{ xs: "column", md: "row" }} spacing={{ xs: 0.25, md: 1 }} alignItems={{ xs: "flex-start", md: "center" }}>
+      <Typography variant="body2" color="text.secondary" data-testid={`default-${defaultTestId(agentType)}-label`} sx={{ minWidth: { md: 168 } }}>
+        {defaultTitle(agentType)}
       </Typography>
-      <Typography variant="body2" sx={{ color: "text.secondary", mb: 1.5 }}>
-        Zip the member's entire nanobot, hermes, or openclaw workspace folder and drop it here. Either zip the folder itself or zip everything inside it; both layouts are accepted. The zip is used once and is not retained.
+      <Typography variant="body1" data-testid={`default-${defaultTestId(agentType)}-name`} sx={{ fontWeight: 600, minWidth: { md: 148 }, flex: 1 }}>
+        {reading ? "Reading…" : name ?? "Unassigned"}
       </Typography>
-      {/* PORCH-306: the household Lux toggle of record — the roster payload's
-          top-level `global` state, the one owner act for the whole
-          household, with its attribution line. It rides the top of the item
-          (the Lux & AI settings' first family). */}
-      <Box data-testid="lux-global" sx={{ p: 1.5, mb: 1.5, border: "1px solid", borderColor: "var(--porch-border)", borderRadius: 2, bgcolor: "var(--porch-surface)" }}>
-        <Stack direction={{ xs: "column", md: "row" }} spacing={{ xs: 1, md: 2 }} alignItems={{ md: "center" }}>
-          <Typography variant="body1" sx={{ fontWeight: 600 }}>Lux</Typography>
+      <Button size="small" data-testid={`default-${defaultTestId(agentType)}-change`} disabled={busy || reading || typeof onChange !== "function"}
+        aria-haspopup="menu" aria-expanded={menuOpen}
+        onClick={(event) => { setAnchor(event.currentTarget); setMenuOpen(true); }}>
+        Change
+      </Button>
+      <Menu anchorEl={anchor} open={menuOpen} onClose={() => setMenuOpen(false)}
+        data-testid={`default-${defaultTestId(agentType)}-menu`}>
+        {(profiles ?? []).length === 0 && (
+          <MenuItem disabled>No model profiles exist yet — create one in LLM Settings.</MenuItem>
+        )}
+        {(profiles ?? []).map((profile) => (
+          <MenuItem key={profile._id} data-testid={`default-${defaultTestId(agentType)}-option`}
+            onClick={() => { setMenuOpen(false); onChange(profile._id); }}>
+            {profile.name} · {profile.modelId}
+            {!profile.memberSelectable ? " (withheld from members)" : ""}
+          </MenuItem>
+        ))}
+        {assigned && typeof onClear === "function" && [
+          <Divider key="divider" />,
+          <MenuItem key="clear" data-testid={`default-${defaultTestId(agentType)}-clear`}
+            onClick={() => { setMenuOpen(false); onClear(); }}>
+            Clear — no default
+          </MenuItem>,
+        ]}
+      </Menu>
+    </Stack>
+  );
+}
+
+/**
+ * PORCH-333: the household controls strip — the ONE compact owner strip
+ * for the household's defaults: the Household Lux switch with its quiet
+ * last-changed line, the Personal agent default, and the Hub admin
+ * profile, each its display name + Change through the same control. It
+ * replaces the repeated assignment cards.
+ */
+export function HouseholdStrip({ luxGlobal = null, memberDefault = null, adminDefault = null, profiles = [], busy = false, error = "", onSetLuxGlobal, onChangeType, onClearType }) {
+  return (
+    <Paper elevation={0} sx={{ ...surface, bgcolor: "var(--porch-warm)" }} data-testid="household-strip">
+      <Typography variant="h6" sx={{ mb: 1 }}>Household</Typography>
+      {error && <Alert severity="warning" sx={{ mb: 1.5 }}>{error}</Alert>}
+      <Stack spacing={1.25}>
+        {/* PORCH-306: the household Lux toggle of record — the roster
+            payload's top-level `global` state with its attribution line. */}
+        <Stack direction={{ xs: "column", md: "row" }} spacing={{ xs: 0.5, md: 2 }} alignItems={{ md: "center" }}>
+          <Typography variant="body2" color="text.secondary" sx={{ minWidth: { md: 168 } }} data-testid="household-lux-label">
+            Household Lux
+          </Typography>
           <Typography variant="body2" color="text.secondary" data-testid="lux-global-state" sx={{ minWidth: { md: 260 }, flex: 1 }}>
             {luxGlobal == null
               ? "The household Lux state is not available yet."
@@ -221,173 +300,440 @@ export function OwnerAgentRoster({ rows = [], profiles = [], error = "", migrati
             label={luxGlobal?.enabled === true ? "On" : "Off"} />
         </Stack>
         {luxGlobal?.updatedByName && (
-          <Typography variant="body2" color="text.secondary" data-testid="lux-global-attribution" sx={{ mt: 0.5 }}>
+          <Typography variant="body2" color="text.secondary" data-testid="lux-global-attribution" sx={{ mt: -0.75 }}>
             {luxAttribution(luxGlobal)}
           </Typography>
         )}
-      </Box>
+        <AssignmentControl agentType="household-member" typeState={memberDefault} profiles={profiles} busy={busy}
+          onChange={(profileId) => onChangeType?.("household-member", profileId)}
+          onClear={() => onClearType?.("household-member")} />
+        <AssignmentControl agentType="hub-admin" typeState={adminDefault} profiles={profiles} busy={busy}
+          onChange={(profileId) => onChangeType?.("hub-admin", profileId)}
+          onClear={() => onClearType?.("hub-admin")} />
+      </Stack>
+    </Paper>
+  );
+}
+
+/**
+ * PORCH-333: the searchable member roster — one compact row per member
+ * (member name, agent name, the effective profile with its Assigned or
+ * Household default beneath it, Lux status, storage used, local-network
+ * access; quota beside usage when one exists). Clicking the member name
+ * or Edit opens the member's side panel. Search is a client-side filter
+ * over the already-read projection — member and agent names both — no
+ * new read seam. Row fields are labeled on narrow screens (one compact
+ * item per member); every action is a real button.
+ */
+export function MemberRoster({ rows = [], error = "", busy = false, onRefresh, onOpenMember }) {
+  const [query, setQuery] = useState("");
+  const text = query.trim().toLowerCase();
+  const filtered = text.length === 0
+    ? rows
+    : rows.filter((row) =>
+        String(row.memberName ?? "").toLowerCase().includes(text)
+        || String(row.agentName ?? "").toLowerCase().includes(text));
+  const rosterCopy = (row) => effectiveProfileCopy(row);
+  return (
+    <Paper elevation={0} sx={surface}>
+      <Stack direction={{ xs: "column", md: "row" }} spacing={1} alignItems={{ md: "center" }} sx={{ mb: 1 }}>
+        <Typography variant="h6" sx={{ flex: 1 }}>Members · {rows.length}</Typography>
+        <TextField size="small" data-testid="member-search" label="Search members"
+          placeholder="Search members"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)} />
+        <Button size="small" data-testid="roster-refresh" onClick={onRefresh} disabled={busy}>Refresh</Button>
+      </Stack>
       {error && <Alert severity="warning" sx={{ mb: 1.5 }}>{error}</Alert>}
       {!error && rows.length === 0 && <Typography color="text.secondary">No family members are available to this owner.</Typography>}
-      {(rows ?? []).map((row) => {
-        const draftName = names[row.memberId] ?? row.agentName ?? "";
-        const profileId = selected[row.memberId] ?? "";
+      {!error && rows.length > 0 && filtered.length === 0 && (
+        <Typography color="text.secondary" data-testid="member-search-empty">
+          No members match “{query.trim()}”.
+        </Typography>
+      )}
+      {filtered.map((row) => {
+        const profile = rosterCopy(row);
+        const luxRow = row.lux ?? null;
         return (
-          <Box key={row.memberId} sx={{ py: 1.5, borderBottom: "1px solid", borderColor: "var(--porch-border)" }} data-testid="owner-agent-row">
-            <Stack direction={{ xs: "column", md: "row" }} spacing={1.5} alignItems={{ md: "center" }}>
-              <Box sx={{ minWidth: { md: 220 }, flex: 1 }}>
-                <Typography variant="body1" sx={{ fontWeight: 600 }}>{row.memberName}</Typography>
-                {row.agentName
-                  ? <Typography variant="body2" color="text.secondary">Agent: {row.agentName}</Typography>
-                  : <Alert severity="info" sx={{ mt: 0.75 }}>This member has no agent yet. Create one here so the member can use it.</Alert>}
-              </Box>
-              <Typography variant="body2" color="text.secondary" sx={{ minWidth: { md: 190 } }}>
-                Profile: {row.profileName ?? "Unassigned"}
+          <Stack
+            key={row.memberId}
+            id={`member-row-${row.memberId}`}
+            tabIndex={-1}
+            direction={{ xs: "column", md: "row" }}
+            spacing={{ xs: 0.25, md: 1.5 }}
+            sx={{ py: 1.25, borderBottom: "1px solid", borderColor: "var(--porch-border)", alignItems: { md: "center" }, outline: "none" }}
+            data-testid="member-row"
+          >
+            <Box sx={{ minWidth: { md: 200 }, flex: 1.2 }}>
+              <Button variant="text" data-testid="member-row-name"
+                sx={{ textTransform: "none", p: 0, minWidth: 0, typography: "body1", fontWeight: 600, color: "text.primary", justifyContent: "flex-start" }}
+                onClick={() => onOpenMember?.(row)}>
+                {row.memberName}
+              </Button>
+              <Typography variant="body2" color="text.secondary" data-testid="member-row-agent" sx={{ textAlign: "left" }}>
+                {row.agentName ?? "No agent yet"}
               </Typography>
-              <Box sx={{ minWidth: { md: 230 } }}>
-                <Stack direction="row" spacing={1} alignItems="baseline" sx={{ flexWrap: "wrap", rowGap: 0.5 }}>
-                  <Typography variant="body2" color="text.secondary">
-                    {migrationStateCopy(row.migrationState)}
-                  </Typography>
-                  {(["migrated", "failed", "running"].includes(row.migrationState?.state)) && (
-                    <Button
-                      color="inherit"
-                      size="small"
-                      disabled={busy || typeof onViewMigration !== "function"}
-                      data-testid="migration-info-open"
-                      onClick={() => onViewMigration(row)}
-                      sx={{ p: 0, minWidth: 0, textTransform: "none", fontWeight: 600, fontSize: "0.875rem", lineHeight: 1.43, color: "primary.main" }}
-                    >
-                      Migration info
-                    </Button>
-                  )}
-                </Stack>
-              </Box>
-            </Stack>
-            {migrationErrors[row.memberId] && (
-              <Alert severity="warning" sx={{ mt: 1 }}>
-                {migrationErrors[row.memberId]} Choose the zip again with Retry migration.
-              </Alert>
-            )}
-            {(() => {
-              // The merged governance columns (PORCH-274): quota + usage
-              // numbers and the grant state render for every member —
-              // agentless members included — beside the agent columns.
-              const usageRow = { usedBytes: row.workspaceUsage, quotaBytes: row.workspaceQuota };
-              const grant = row.localNetwork ?? { granted: false };
-              const granted = grant.granted === true;
-              const commit = (value) => {
-                const parsed = quotaByteValue(value);
-                if (parsed === undefined) {
-                  setQuotaErrors((current) => ({ ...current, [row.memberId]: "A storage quota is a positive number of bytes (or clear it)." }));
-                  return;
-                }
-                setQuotaErrors((current) => ({ ...current, [row.memberId]: "" }));
-                setQuotas((current) => ({ ...current, [row.memberId]: "" }));
-                onSetQuota?.(row, parsed);
-              };
-              const draftQuota = quotas[row.memberId] ?? "";
-              const quotaError = quotaErrors[row.memberId] ?? "";
-              return (
-                <Box data-testid="governance-columns" sx={{ mt: 1 }}>
-                  <Stack direction={{ xs: "column", md: "row" }} spacing={{ xs: 1, md: 2 }} alignItems={{ md: "center" }}>
-                    <Typography variant="body2" color="text.secondary" data-testid="governance-usage" sx={{ minWidth: { md: 220 }, flex: 1 }}>
-                      {row.workspaceUsage == null
-                        ? "Workspace storage is not set up on this hub yet."
-                        : quotaUsageLine(usageRow)}
-                    </Typography>
-                    <TextField size="small" data-testid="workspace-quota-input" label="Storage quota (bytes)"
-                      placeholder={row.workspaceQuota != null ? String(row.workspaceQuota) : "No quota"}
-                      value={draftQuota}
-                      onChange={(event) => {
-                        setQuotas((current) => ({ ...current, [row.memberId]: event.target.value }));
-                        setQuotaErrors((current) => ({ ...current, [row.memberId]: "" }));
-                      }} />
-                    <Button variant="outlined" size="small" data-testid="workspace-quota-save" disabled={busy || typeof onSetQuota !== "function" || draftQuota.trim().length === 0}
-                      onClick={() => commit(draftQuota)}>Save</Button>
-                    <Button size="small" data-testid="workspace-quota-clear" disabled={busy || typeof onSetQuota !== "function" || row.workspaceQuota == null}
-                      onClick={() => { setQuotas((current) => ({ ...current, [row.memberId]: "" })); onSetQuota?.(row, null); }}>Clear</Button>
-                  </Stack>
-                  <Stack direction={{ xs: "column", md: "row" }} spacing={{ xs: 1, md: 2 }} alignItems={{ md: "center" }} sx={{ mt: 0.75 }}>
-                    <Typography variant="body2" color="text.secondary" data-testid="local-network-state" sx={{ minWidth: { md: 220 }, flex: 1 }}>
-                      {localNetworkStateLine(row)}
-                    </Typography>
-                    {!granted && (
-                      <Button variant="outlined" size="small" data-testid="local-network-grant" disabled={busy || typeof onSetLocalNetwork !== "function"}
-                        onClick={() => onSetLocalNetwork?.(row, true)}>Grant local network access</Button>
-                    )}
-                    {granted && (
-                      <Button size="small" data-testid="local-network-revoke" disabled={busy || typeof onSetLocalNetwork !== "function"}
-                        onClick={() => onSetLocalNetwork?.(row, false)}>Revoke</Button>
-                    )}
-                  </Stack>
-                  {quotaError && <Alert severity="warning" sx={{ mt: 1 }}>{quotaError}</Alert>}
-                </Box>
-              );
-            })()}
-            {/* PORCH-306: the row's Lux enablement column — the owner's
-                per-member state (`row.lux.enabled`) with its attribution,
-                the composed/self layer facts rendered as the secondary
-                plain facts. The toggle rides the ONE member lux write. */}
-            <Box data-testid="row-lux" sx={{ mt: 0.75 }}>
-              <Stack direction={{ xs: "column", md: "row" }} spacing={{ xs: 1, md: 2 }} alignItems={{ md: "center" }}>
-                <Typography variant="body2" color="text.secondary" data-testid="row-lux-state" sx={{ minWidth: { md: 220 }, flex: 1 }}>
-                  {!row.lux
-                    ? `${row.memberName ?? "This member"}'s Lux state is not available yet.`
-                    : `Lux for this member: ${row.lux.enabled === true ? "on" : "off"}`}
-                </Typography>
-                {row.lux && (
-                  <Button variant="outlined" size="small" data-testid="lux-member-toggle"
-                    disabled={busy || typeof onSetLuxMember !== "function"}
-                    onClick={() => onSetLuxMember?.(row, row.lux.enabled !== true)}>
-                    {row.lux.enabled === true ? "Turn Lux off" : "Turn Lux on"}
-                  </Button>
-                )}
-              </Stack>
-              {row.lux && (
-                <Typography variant="body2" color="text.secondary" data-testid="row-lux-layers" sx={{ mt: 0.5 }}>
-                  What {row.memberName ?? "the member"} sees right now: {row.lux.composed === true ? "Lux is on for them." : "Lux is off for them right now."} Their own switch: {row.lux.self === true ? "on" : "off"}.
-                </Typography>
-              )}
-              {row.lux && luxAttribution(row.lux) && (
-                <Typography variant="body2" color="text.secondary" data-testid="row-lux-attribution" sx={{ mt: 0.25 }}>
-                  {luxAttribution(row.lux)}
-                </Typography>
-              )}
             </Box>
-            {row.agentId && (
-              <ContextControls row={row} busy={busy} onSetContextBudget={onSetContextBudget} onSetContextAllotments={onSetContextAllotments} />
-            )}
-            <Stack direction={{ xs: "column", md: "row" }} spacing={1} sx={{ mt: 1.25 }}>
-              <TextField size="small" label={row.agentName ? "Agent name" : "New agent name"} value={draftName}
-                onChange={(event) => setNames((current) => ({ ...current, [row.memberId]: event.target.value }))} />
-              <Button variant="outlined" disabled={busy || !draftName.trim() || draftName.trim() === row.agentName}
-                onClick={() => (row.agentName ? onRename(row, draftName) : onCreate(row, draftName))}>
-                {row.agentName ? "Rename agent" : "Create agent"}
-              </Button>
-              <FormControl size="small" sx={{ minWidth: 220 }}>
-                <InputLabel>Running profile</InputLabel>
-                <Select label="Running profile" value={profileId} onChange={(event) => setSelected((current) => ({ ...current, [row.memberId]: event.target.value }))}>
-                  <MenuItem value=""><em>Choose a profile</em></MenuItem>
-                  {(profiles ?? []).map((profile) => <MenuItem key={profile._id} value={profile._id}>{profile.name} · {profile.modelId}</MenuItem>)}
-                </Select>
-              </FormControl>
-              <Button variant="contained" disabled={busy || !profileId || !row.agentId} onClick={() => onAssign(row, profileId)}>Assign profile</Button>
-              <Button variant="outlined" disabled={busy || !row.agentId || typeof onMigrate !== "function"} onClick={() => onMigrate(row)} data-testid="migrate-open">
-                {/* PORCH-264: the wizard is the migrate action's front door —
-                    the staged walk of the ONE existing import run. The
-                    direct zip pick still rides the migration view's retry
-                    affordance, and the row's migration state still opens
-                    the view. PORCH-287: a run in flight reads as one —
-                    the button opens the wizard watching the live run,
-                    never a second import over it. */}
-                {row.migrationState?.state === "running" ? "View the running migration" : row.migrationState?.state === "failed" ? "Retry migration" : "Migrate workspace"}
-              </Button>
-            </Stack>
-          </Box>
+            <Box sx={{ minWidth: { md: 190 }, flex: 1 }}>
+              <Typography variant="body2" data-testid="member-row-profile" sx={{ textAlign: { md: "left" } }}>
+                {profile.name}
+              </Typography>
+              <Typography variant="caption" color="text.secondary" data-testid="member-row-profile-source">
+                {profile.source}
+              </Typography>
+            </Box>
+            <Typography variant="body2" color="text.secondary" data-testid="member-row-lux" sx={{ minWidth: { md: 90 } }}>
+              {luxRow == null ? "—" : luxRow.composed === true ? "Lux: On" : "Lux: Off"}
+            </Typography>
+            <Typography variant="body2" color="text.secondary" data-testid="member-row-storage" sx={{ minWidth: { md: 170 }, flex: 1 }}>
+              {row.workspaceUsage == null ? "—" : quotaUsageLine({ usedBytes: row.workspaceUsage, quotaBytes: row.workspaceQuota })}
+              {row.workspaceQuota != null && row.workspaceUsage == null ? "quota set" : ""}
+            </Typography>
+            <Typography variant="body2" color="text.secondary" data-testid="member-row-network" sx={{ minWidth: { md: 110 } }}>
+              {row.localNetwork?.granted === true ? "Local network: Allowed" : "Local network: Off"}
+            </Typography>
+            <Button size="small" variant="outlined" data-testid="member-row-edit"
+              disabled={busy}
+              onClick={() => onOpenMember?.(row)}>
+              Edit
+            </Button>
+          </Stack>
         );
       })}
     </Paper>
   );
 }
 
-export default OwnerAgentRoster;
+/**
+ * PORCH-333: the your-agent row of record — the acting owner's own member
+ * agent (already on the roster projection; never duplicated as a Members
+ * row). The current agent and running model render; Change model opens the
+ * member-facing picker (the profiles the signed-in owner can use). After a
+ * save, the surface names the model that applies on the next turn; the
+ * model reports as running only once the hub's own view confirms it.
+ */
+export function YourAgentRow({ agentName = null, model = null, pendingModelName = null, busy = false, onChangeModel }) {
+  const stateLine = yourAgentLine(model, pendingModelName, memberStateCopy);
+  return (
+    <Paper elevation={0} sx={surface}>
+      <Stack direction={{ xs: "column", md: "row" }} spacing={{ xs: 0.5, md: 2 }} alignItems={{ md: "center" }} data-testid="your-agent-row">
+        <Typography variant="subtitle1" sx={{ fontWeight: 600, minWidth: { md: 260 } }} data-testid="your-agent-name">
+          {agentName ? `Your agent · ${agentName}` : "Your agent"}
+        </Typography>
+        <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }} data-testid="your-agent-model">
+          {stateLine}
+        </Typography>
+        {memberStateCopy(model).reason && (
+          <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }} data-testid="your-agent-state-reason">
+            {memberStateCopy(model).reason}
+          </Typography>
+        )}
+        <Button size="small" variant="outlined" data-testid="your-agent-change" disabled={busy} onClick={onChangeModel}>
+          Change model
+        </Button>
+      </Stack>
+    </Paper>
+  );
+}
+
+/**
+ * PORCH-333: the member-facing model picker — the dialog the your-agent
+ * row's Change model opens, listing ONLY the profiles the signed-in
+ * member can use (the hub's member-facing projection; withheld profiles
+ * render nowhere). Cancel + Use model; the write rides the owner's
+ * existing profile-assignment seam (the member self-assignment POST).
+ */
+export function ChangeModelDialog({ open = false, profiles = [], busy = false, error = "", onClose, onUse }) {
+  const [selected, setSelected] = useState(null);
+  if (!open) return null;
+  return (
+    <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm" aria-label="Change your model" data-testid="change-model-dialog">
+      <DialogTitle>Change your model</DialogTitle>
+      <DialogContent>
+        <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+          Choose an available model for your agent's next turn.
+        </Typography>
+        {error && <Alert severity="warning" sx={{ mb: 1 }}>{error}</Alert>}
+        {(profiles ?? []).length === 0 && (
+          <Typography variant="body2" color="text.secondary">No model profiles have been made available to you yet.</Typography>
+        )}
+        <RadioGroup value={selected ?? ""} onChange={(event) => setSelected(event.target.value)}>
+          {(profiles ?? []).map((profile) => (
+            <Stack key={profile.profileId} direction={{ xs: "column", sm: "row" }} spacing={{ xs: 0.25, sm: 1.5 }}
+              sx={{ py: 0.75, borderBottom: "1px solid", borderColor: "var(--porch-border)" }}
+              data-testid="change-model-option" alignItems={{ sm: "center" }}>
+              <FormControlLabel value={profile.profileId} control={<Radio />} label={profile.name} sx={{ minWidth: { sm: 180 } }} />
+              <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }}>
+                {profile.modelId} · {providerClassLabel(profile.providerClass)}
+              </Typography>
+            </Stack>
+          ))}
+        </RadioGroup>
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={onClose}>Cancel</Button>
+        <Button variant="contained" data-testid="change-model-use" disabled={busy || !selected} onClick={() => onUse(selected)}>
+          Use model
+        </Button>
+      </DialogActions>
+    </Dialog>
+  );
+}
+
+/**
+ * PORCH-333: the member side panel — the per-member edit surface the
+ * roster row opens. The common agent fields render visible (the name
+ * edit, the eligible owner-managed profile assignment with Use household
+ * default, the member's Lux switch beside the composed-state +
+ * member-preference explanation); the Storage, Local network access,
+ * Context budget, and Workspace migration sections render collapsed.
+ * Footer: Cancel + Save changes. Every changed setting writes through the
+ * hub's existing operation — the per-operation loop runs the drafts
+ * sequentially, groups the results in the footer, names any failed
+ * operation with its reason, and leaves the failed value in its field for
+ * retry (the saved changes stay saved). Zero new write paths.
+ */
+export function MemberSidePanel({
+  member = null,
+  profiles = [],
+  ownAssignment = null,
+  householdDefaultName = null,
+  busy = false,
+  onClose,
+  onSave,
+  onRename,
+  onCreate,
+  onAssign,
+  onClearOverride,
+  onSetLux,
+  onSetQuota,
+  onSetLocalNetwork,
+  onSetContextBudget,
+  onSetContextAllotments,
+  onOpenWizard,
+  onOpenMigrationView,
+}) {
+  const [nameDraft, setNameDraft] = useState(undefined);
+  const [profileDraft, setProfileDraft] = useState(undefined);
+  const [luxDraft, setLuxDraft] = useState(undefined);
+  const [quotaDraft, setQuotaDraft] = useState(undefined);
+  const [quotaClear, setQuotaClear] = useState(false);
+  const [networkDraft, setNetworkDraft] = useState(undefined);
+  const [results, setResults] = useState([]);
+  const [saving, setSaving] = useState(false);
+  const [validation, setValidation] = useState("");
+  const [expanded, setExpanded] = useState({ storage: false, network: false, context: false, migration: false });
+  const toggle = (key) => setExpanded((current) => ({ ...current, [key]: !current[key] }));
+  const open = member != null;
+  if (!open) return null;
+
+  const currentQuota = member.workspaceQuota ?? null;
+  const currentGranted = member.localNetwork?.granted === true;
+  const currentLux = member.lux?.enabled ?? true;
+  const ownProfileId = ownAssignment?.profile?.profileId ?? null;
+
+  const nameValue = nameDraft !== undefined ? nameDraft : member.agentName ?? "";
+  const profileValue = profileDraft !== undefined ? profileDraft : (ownProfileId ?? HOUSEHOLD_SENTINEL);
+  const luxValue = luxDraft !== undefined ? luxDraft : currentLux;
+  const networkValue = networkDraft !== undefined ? networkDraft : currentGranted;
+
+  const close = () => {
+    onClose?.();
+    if (typeof document !== "undefined") {
+      const row = document.getElementById(`member-row-${member.memberId}`);
+      if (row) row.focus();
+    }
+  };
+
+  const save = async () => {
+    if (typeof onSave !== "function") return;
+    setValidation("");
+    const { ops, validation: quotaValidation } = collectPanelOperations({
+      member,
+      ownAssignment,
+      profiles,
+      drafts: { name: nameDraft, profileId: profileDraft, lux: luxDraft, quota: quotaDraft, quotaClear, network: networkDraft },
+      handlers: {
+        onRename,
+        onCreate,
+        onAssign,
+        onClearOverride,
+        onSetLux,
+        onSetQuota,
+        onSetLocalNetwork,
+      },
+      quotaBytesFromUnits,
+    });
+    if (quotaValidation) {
+      setValidation(quotaValidation);
+      return;
+    }
+    if (ops.length === 0) {
+      setResults([{ id: "none", label: "no changes", status: "saved" }]);
+      return;
+    }
+    setSaving(true);
+    try {
+      const landed = await onSave(ops);
+      const list = Array.isArray(landed) ? landed : [];
+      setResults(list);
+      // The saved changes stay saved: their drafts retire (the fields
+      // re-render from the re-read roster row); a failed op keeps its
+      // draft so the failed value stays available for retry.
+      for (const result of list) {
+        if (result?.status !== "saved") continue;
+        if (result.id === "name") setNameDraft(undefined);
+        if (result.id === "profile") setProfileDraft(undefined);
+        if (result.id === "lux") setLuxDraft(undefined);
+        if (result.id === "quota") { setQuotaDraft(undefined); setQuotaClear(false); }
+        if (result.id === "network") setNetworkDraft(undefined);
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const savedLabels = results.filter((row) => row.id !== "none" && row.status === "saved").map((row) => row.label);
+  const failed = results.filter((row) => row.status === "failed");
+  const section = (title, testId, content, opts = {}) => (
+    <Box sx={{ py: 1, borderBottom: "1px solid", borderColor: "var(--porch-border)" }} data-testid={`panel-section-${testId}`}>
+      <Button fullWidth variant="text" sx={{ textTransform: "none", px: 0, justifyContent: "space-between", color: "text.primary", fontWeight: 600 }}
+        aria-expanded={opts.expanded ?? false}
+        onClick={opts.onToggle}>
+        <Box component="span" sx={{ typography: "subtitle2" }}>{title}</Box>
+        <Box component="span" sx={{ typography: "body2", color: "text.secondary", fontWeight: 400 }}>{opts.summary}</Box>
+      </Button>
+      <Collapse in={opts.expanded ?? false} unmountOnExit>{content}</Collapse>
+    </Box>
+  );
+
+  return (
+    <Box sx={{ p: 2, bgcolor: "var(--porch-surface)", borderRadius: 3, border: "1px solid", borderColor: "var(--porch-border)" }} data-testid="member-side-panel">
+      <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1 }}>
+        <Typography variant="subtitle1" sx={{ fontWeight: 600, flex: 1 }}>{member.memberName}</Typography>
+        <Button size="small" data-testid="panel-close" onClick={close}>Cancel</Button>
+        <Button size="small" variant="contained" data-testid="panel-save" disabled={saving || busy} onClick={() => void save()}>
+          {saving ? "Saving…" : "Save changes"}
+        </Button>
+      </Stack>
+      {member.agentName && (
+        <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>Agent: {member.agentName}</Typography>
+      )}
+      {(saving || busy) && <LinearProgress sx={{ mb: 1 }} aria-label="Saving member changes" />}
+      {/* The common agent fields — visible on open. */}
+      <Stack spacing={1.25} sx={{ py: 1, borderBottom: "1px solid", borderColor: "var(--porch-border)" }} data-testid="panel-section-agent">
+        <TextField size="small" label="Agent name" value={nameValue}
+          placeholder={member.agentName ? member.agentName : "New agent name"}
+          onChange={(event) => setNameDraft(event.target.value)}
+          helperText={member.agentName ? "The member's chosen name for their agent." : "Name the agent here; creating it writes the hub's existing create path."} />
+        <Box>
+          <InputLabel id="panel-profile-label" size="small">Model profile</InputLabel>
+          <Select size="small" fullWidth labelId="panel-profile-label" data-testid="panel-profile-select"
+            value={profileValue}
+            onChange={(event) => setProfileDraft(event.target.value)}>
+            <MenuItem value={HOUSEHOLD_SENTINEL} disabled={householdDefaultName == null && !ownAssignment}>
+              {householdDefaultName
+                ? `Use household default — ${householdDefaultName}`
+                : "Use household default"}
+            </MenuItem>
+            {(profiles ?? []).map((profile) => (
+              <MenuItem key={profile._id} value={profile._id}>
+                {profile.name} · {profile.modelId}
+                {!profile.memberSelectable ? " (withheld from members)" : ""}
+              </MenuItem>
+            ))}
+          </Select>
+        </Box>
+        <Stack direction={{ xs: "column", md: "row" }} spacing={{ xs: 0.5, md: 2 }} alignItems={{ md: "center" }}>
+          <Typography variant="body2" sx={{ minWidth: { md: 200 }, flex: 1 }} data-testid="panel-lux-state">
+            Lux for this member: {currentLux ? "on" : "off"}. What {member.memberName} sees right now: {member.lux?.composed === true ? "Lux is on for them." : "Lux is off for them right now."} Their own switch: {member.lux?.self === true ? "on" : "off"}.
+          </Typography>
+          <FormControlLabel
+            control={<Switch data-testid="panel-lux-switch"
+              checked={luxValue}
+              onChange={(_event, checked) => setLuxDraft(checked)} />}
+            label={luxValue ? "Allow Lux" : "Lux off"} />
+        </Stack>
+      </Stack>
+      {/* The collapsed sections. */}
+      {section("Storage", "storage",
+        <Stack spacing={1} sx={{ pt: 1 }}>
+          <Typography variant="body2" color="text.secondary" data-testid="panel-storage-usage">
+            {member.workspaceUsage == null
+              ? "Workspace storage is not set up on this hub yet."
+              : quotaUsageLine({ usedBytes: member.workspaceUsage, quotaBytes: member.workspaceQuota })}
+          </Typography>
+          <Stack direction={{ xs: "column", md: "row" }} spacing={1} alignItems={{ md: "center" }}>
+            <TextField size="small" data-testid="panel-quota-input" label="Storage quota"
+              placeholder={currentQuota != null ? `Current: ${member.workspaceQuota} bytes` : "No quota"}
+              disabled={quotaClear}
+              value={quotaDraft ?? ""}
+              onChange={(event) => { setQuotaDraft(event.target.value); setValidation(""); }}
+              helperText="Set or clear in MB or GB (for example 500 MB or 2 GB)."
+              sx={{ minWidth: 220, flex: 1 }} />
+            <Button size="small" data-testid="panel-quota-clear" disabled={currentQuota == null}
+              onClick={() => { setQuotaClear(true); setQuotaDraft(undefined); setValidation(""); }}>
+              Clear quota
+            </Button>
+          </Stack>
+        </Stack>,
+        { summary: quotaUsageLine({ usedBytes: member.workspaceUsage, quotaBytes: member.workspaceQuota }), expanded: expanded.storage, onToggle: () => toggle("storage") })}
+      {section("Local network access", "network",
+        <Stack spacing={1} sx={{ pt: 1 }}>
+          <Typography variant="body2" color="text.secondary" data-testid="panel-network-state">
+            {currentGranted
+              ? `Allowed${member.localNetwork?.updatedByName ? ` — last changed by ${member.localNetwork.updatedByName}${member.localNetwork?.updatedAt ? ` on ${String(member.localNetwork.updatedAt).slice(0, 10)}` : ""}` : ""}`
+              : "Off — the default; local addresses refuse for this member's agent until you grant access."}
+          </Typography>
+          <Button size="small" variant="outlined" data-testid="panel-network-toggle" disabled={busy}
+            onClick={() => setNetworkDraft(!networkValue)}>
+            {networkValue ? "Revoke access" : "Grant local network access"}
+          </Button>
+        </Stack>,
+        { summary: currentGranted ? "Allowed" : "Off", expanded: expanded.network, onToggle: () => toggle("network") })}
+      {section("Context budget", "context",
+        <ContextControls row={member} busy={busy} onSetContextBudget={onSetContextBudget} onSetContextAllotments={onSetContextAllotments} />,
+        { summary: member.contextBudget != null ? `${member.contextBudget.toLocaleString("en")} tokens` : `${DEFAULT_CONTEXT_BUDGET.toLocaleString("en")} tokens (default)`, expanded: expanded.context, onToggle: () => toggle("context") })}
+      {section("Workspace migration", "migration",
+        <Stack spacing={1} sx={{ pt: 1 }}>
+          <Typography variant="body2" color="text.secondary" data-testid="panel-migration-state">
+            {migrationStateCopy(member.migrationState)}
+          </Typography>
+          <Stack direction={{ xs: "column", md: "row" }} spacing={1}>
+            {typeof onOpenWizard === "function" && (
+              <Button size="small" variant="outlined" data-testid="panel-migration-open" disabled={busy} onClick={() => onOpenWizard(member)}>
+                {member.migrationState?.state === "running" ? "View the running migration" : member.migrationState?.state === "failed" ? "Retry migration" : "Migrate workspace"}
+              </Button>
+            )}
+            {["migrated", "failed", "running"].includes(member.migrationState?.state) && typeof onOpenMigrationView === "function" && (
+              <Button size="small" data-testid="panel-migration-info" disabled={busy} onClick={() => onOpenMigrationView(member)}>
+                Migration info
+              </Button>
+            )}
+          </Stack>
+        </Stack>,
+        { summary: migrationStateCopy(member.migrationState), expanded: expanded.migration, onToggle: () => toggle("migration") })}
+      {validation && <Alert severity="warning" sx={{ mt: 1.5 }}>{validation}</Alert>}
+      {/* The per-operation results of record, grouped in the footer. */}
+      {failed.length > 0 && (
+        <Box data-testid="panel-save-failed" sx={{ mt: 1.5 }}>
+          <Alert severity="warning">
+            {failed.map((row) => (
+              <Typography key={row.id} variant="body2">{row.label} failed — {row.reason} The change is left in its field; save again to retry.</Typography>
+            ))}
+            {savedLabels.length > 0 && (
+              <Typography variant="body2">The other{savedLabels.length === 1 ? " change" : " changes"} saved{savedLabels.length === 1 ? "" : ` (${savedLabels.length})`} and stay saved.</Typography>
+            )}
+          </Alert>
+        </Box>
+      )}
+      {failed.length === 0 && savedLabels.length > 0 && (
+        <Typography variant="body2" color="text.secondary" data-testid="panel-save-saved" sx={{ mt: 1.5 }}>
+          Saved: {savedLabels.join(", ")}
+        </Typography>
+      )}
+    </Box>
+  );
+}
+
+export default HouseholdStrip;
