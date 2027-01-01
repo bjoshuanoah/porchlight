@@ -326,6 +326,44 @@ for (const relFile of [...TORCH_FREE_SETUP_PATH, TORCH_FREE_SETUP_READ_SEAM]) {
 }
 errors.push(...torchFreeErrors.map((e) => `standard-setup-path Torch-free pin (PORCH-303 ac-6): ${e}`));
 
+// PORCH-331: the Lux enablement family's single write-seam pin. The
+// `agent_lux` collection (the one owner-governance doc family — the
+// global doc plus one member-keyed doc per member) is assembled at exactly
+// ONE site, and the flip audit rows are recorded ONLY inside LuxService's
+// own setGlobal/setForMember writes — zero parallel write path, zero
+// sidecar store anywhere on the Torch path or elsewhere. A future edit
+// that opens a second Lux write path fails the build here.
+function collectLuxScopeFiles() {
+  const out = [];
+  const stack = [join(repoRoot, "modules", "agent", "src"), join(repoRoot, "apps", "server", "src")];
+  while (stack.length) {
+    const dir = stack.pop();
+    if (!existsSync(dir)) continue;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name.startsWith(".") || entry.name === "node_modules" || entry.name === "dist") continue;
+      const file = join(dir, entry.name);
+      if (entry.isDirectory()) stack.push(file);
+      else if (/\.(js|ts)$/.test(entry.name)) out.push(file);
+    }
+  }
+  return out;
+}
+const LUX_SERVICE_FILE = join(repoRoot, "modules", "agent", "src", "services", "lux.service.js");
+const luxErrors = [];
+for (const file of collectLuxScopeFiles()) {
+  if (file === LUX_SERVICE_FILE) continue;
+  const where = rel(file);
+  const text = readFileSync(file, "utf8");
+  // modules/agent/src/assemble.js IS the one assembly site (the ONE LuxService over the ONE store).
+  if (/collection\(\s*["']agent_lux["']/.test(text) && where !== "modules/agent/src/assemble.js") {
+    luxErrors.push(`${where}: assembles the agent_lux collection — the ONE Lux store is assembled once in modules/agent/src/assemble.js (single write seam, PORCH-331)`);
+  }
+  if (/lux-global-flip|lux-member-flip/.test(text)) {
+    luxErrors.push(`${where}: records or names the Lux flip audit types outside LuxService — every flip row is the LuxService's own audited write (single flip writer, PORCH-331)`);
+  }
+}
+errors.push(...luxErrors.map((e) => `lux single-write-seam pin (PORCH-331): ${e}`));
+
 if (errors.length) {
   console.error("\nREPOSITORY BOUNDARY VIOLATION:\n");
   for (const e of errors) console.error("  \u2717 " + e);

@@ -10,7 +10,10 @@
 // language and changes nothing; apply_admin_action executes only on an
 // approved, unconsumed approval row whose fingerprint matches — proposal,
 // approval, refusal, and refused execution all audit (the approval gate's
-// own law carries).
+// own law carries). PORCH-331: the Lux enablement family rides the same
+// gate — lux_state reads the roster projection's verdicts, and
+// set_lux_global / set_lux_member propose the owner's global and
+// per-member flips (execution rides apply_admin_action only).
 
 /**
  * @param {{
@@ -20,7 +23,8 @@
  *     the gate, and the getter resolves the owning service at call time.
  *   audit: import("../services/audit.service.js").AgentAuditService,
  *   verticals?: { hubStatus?() => Promise<object>, bootstrapStatus?() => Promise<object>,
- *     tunnelStatus?() => Promise<object>, llmEndpoints?() => Promise<object>, apply: (Function) | null },
+ *     tunnelStatus?() => Promise<object>, llmEndpoints?() => Promise<object>,
+ *     luxState?() => Promise<object>, apply: (Function) | null },
  *     The existing service verticals of record, injected by the hub. A
  *     read family without its seam never declares (gates decide existence
  *     — the owner gate's own composition law).
@@ -99,6 +103,90 @@ export function createTorchHubTools({ approvals, audit, verticals = {} }) {
 				return { modelConnections: status ?? null };
 			},
 		});
+	}
+
+	// The Lux enablement read (PORCH-331): the hub-global state and every
+	// member's composed enablement verdict — the merged governance roster
+	// projection the owner's AI-settings surface reads, names never DIDs.
+	// Read-only, riding the same read seam (no parallel read path).
+	const luxState = verticals?.luxState;
+	if (typeof luxState === "function") {
+		tools.push({
+			name: "lux_state",
+			description: "Read the Lux enablement state of record: the owner's hub-wide global toggle and every member's composed enablement verdict — the owner's per-member toggle, the member's own self toggle, and the composed open or closed verdict — with member names resolved. Read-only.",
+			parameters: { type: "object", properties: {}, additionalProperties: false },
+			run: async () => {
+				const state = await luxState();
+				return { lux: state ?? null };
+			},
+		});
+	}
+
+	// The Lux enablement toggles (PORCH-331): the owner's global toggle and
+	// the owner's per-member toggle. Both declare themselves mutating and
+	// apply NOTHING here — each proposes through the ONE approval gate (the
+	// propose/apply pair above); the approved flip executes through the
+	// LuxService owner-side write paths of record in apply_admin_action's
+	// vertical dispatch, attributed to the approving principal with Torch's
+	// attribution riding in the flip row's actor detail.
+	const luxToggle = (name, description, parameters, toDetail) => {
+		tools.push({
+			name,
+			description,
+			parameters,
+			run: async (args, authority) => {
+				const row = await approvals().propose({
+					actorDid: authority.actorDid ?? null,
+					action: name,
+					detail: toDetail(args),
+				});
+				await audit.record({
+					type: "torch-tool-call",
+					actorIdentityRef: null,
+					detail: { tool: name, agent: "Torch (hub admin)", approvalId: row._id },
+					outcome: "recorded",
+				});
+				return { approvalId: row._id, status: row.status, rendered: row.rendered, action: row.action };
+			},
+		});
+	};
+
+	// Gates decide existence: the family declares only where its Lux
+	// enablement seam of record is wired (the owner gate's own law).
+	if (typeof luxState === "function") {
+		luxToggle(
+			"set_lux_global",
+			"Turn Lux on or off for everyone on the hub — the owner's global toggle for the household's member agents. Mutating: nothing applies here — it proposes the flip in the conversation as an approval control row, and the flip only executes once the owner approves it (then apply_admin_action runs it through the hub's Lux enablement write path).",
+			{
+				type: "object",
+				properties: {
+					enabled: { type: "boolean", description: "The state of record to set: true enables Lux, false disables it for everyone." },
+				},
+				required: ["enabled"],
+				additionalProperties: false,
+			},
+			(args) => ({ enabled: args?.enabled === true }),
+		);
+
+		luxToggle(
+			"set_lux_member",
+			"Turn Lux on or off for ONE member — the owner's per-member toggle from the merged governance roster. Mutating: nothing applies here — it proposes the flip in the conversation as an approval control row, and the flip only executes once the owner approves it (then apply_admin_action runs it through the hub's Lux enablement write path). Exactly that member's surfaces open or close; every other member continues.",
+			{
+				type: "object",
+				properties: {
+					memberId: { type: "string", description: "The member key from lux_state's member rows." },
+					enabled: { type: "boolean", description: "The state of record to set: true enables Lux, false disables it for this member." },
+					memberName: { type: "string", description: "The member's resolved display name from lux_state, for the approval row's plain-language copy." },
+				},
+				required: ["memberId", "enabled"],
+				additionalProperties: false,
+			},
+			(args) => {
+				const detail = { memberId: typeof args?.memberId === "string" ? args.memberId : "", enabled: args?.enabled === true };
+				if (typeof args?.memberName === "string" && args.memberName.trim()) detail.memberName = args.memberName.trim();
+				return detail;
+			},
+		);
 	}
 
 	// The proposal step of the approval gate: the intended action renders
