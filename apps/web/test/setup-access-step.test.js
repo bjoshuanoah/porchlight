@@ -103,17 +103,35 @@ test("ac-1: the alternative and not-configured options state their real mechanic
   assert.doesNotMatch(none, /porchlight tunnel mint/, "no tunnel machinery language on the not-configured path");
 });
 
-// ac-2 re-entry from Setup & Diagnostics: the access re-entry renders from
-// the same surface that renders the rows (available any time — the pre-fix
-// dead `currentSetupStep(view)` gate never rendered the box, since the
-// rows-shaped progress view carries no `steps` map). The read seam feeds
-// the rows-shaped view (renderToString fires no effects), so the recorded
-// hand-off itself asserts at the wiring: `recorded={view?.access ?? null}`.
-test("ac-2: Setup & Diagnostics re-enters the step from the same progress read that renders the rows", () => {
+// ac-2 re-entry from Setup & Diagnostics (PORCH-343 ac-1): the decided
+// item collapses — the recorded readout renders and the option picker
+// renders only behind the explicit change affordance (the readout rides
+// the same progress read that renders the rows; the always-open form is
+// the pinned regression). The recorded hand-off itself keeps its wiring:
+// `recorded={view?.access ?? null}` from the one read the rows render.
+test("ac-2: Setup & Diagnostics renders the recorded decision collapsed — the picker mounts only behind the change affordance", () => {
   const actions = { setupAuth: () => null, setupOrigin: () => null };
-  const html = render(surfaces.SetupDiagnosticsScreen, { actions, navigate: () => {}, busy: false });
-  assert.match(html, /Remote access \(optional\)/, "the access re-entry step renders on the surface");
-  assert.doesNotMatch(html, /severity="error"/, "the re-entry renders as an earned state, never as failure");
+  const view = {
+    pathOfRecord: "wizard",
+    access: { decision: "alternative", detail: null, at: "2027-01-01T00:00:00.000Z", by: "wizard", reachability: "reachable" },
+    resumable: false,
+    updatedAt: "2027-01-01T00:00:00.000Z",
+    rows: [
+      { key: "hub-network", label: "Hub name & network", state: "complete", detail: null, checker: "wizard", updatedAt: null },
+      { key: "owner-account", label: "Owner account", state: "complete", detail: null, checker: "wizard", updatedAt: null },
+      { key: "mongo", label: "Mongo provisioning", state: "ready", detail: null, checker: "system", updatedAt: null },
+      { key: "redis", label: "Redis provisioning", state: "ready", detail: null, checker: "system", updatedAt: null },
+      { key: "remote-access", label: "Remote access", state: "declared-alternative", detail: "The owner keeps remote access through their own declared tool.", checker: "wizard", updatedAt: null },
+      { key: "connected-model", label: "Connected model", state: "connected", detail: "Tested", checker: "wizard", updatedAt: null },
+      { key: "member-agents", label: "Member agents availability", state: "member-choice", detail: "Members enable their own agent when they join.", checker: "system", updatedAt: null },
+    ],
+  };
+  const html = render(surfaces.SetupDiagnosticsScreen, { actions, navigate: () => {}, busy: false, seeds: { view: view } });
+  assert.match(html, /Recorded:/, "the recorded readout renders on the collapsed row");
+  assert.match(html, /My own remote access/, "the recorded decision's readout label renders");
+  assert.match(html, /data-testid="setup-access-change"/, "the explicit change affordance renders");
+  assert.doesNotMatch(html, /Remote access \(optional\)/, "the option picker never renders with the default render — the always-open form is the pinned regression");
+  assert.doesNotMatch(html, /Record the decision/, "no record affordance renders behind a closed change affordance");
   const screen = readFileSync(join(webRoot, "src", "setup-paths.jsx"), "utf8");
   assert.match(screen, /recorded=\{view\?\.access \?\? null\}/,
     "the diagnostics re-entry hands the recorded decision from the same read that renders the rows");

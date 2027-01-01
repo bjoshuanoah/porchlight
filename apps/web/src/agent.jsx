@@ -1714,8 +1714,9 @@ export function HubAdminAssignRow({ actions, seeds = null, model = null, testId 
   // ONLY with the picker open — the always-visible option dump is the
   // pinned regression. The compact row renders the current assignment (or
   // the hub's explicit unassigned copy verbatim); the toggle is the one
-  // open/close affordance. The "rows" presentation (Setup & Diagnostics)
-  // renders exactly as shipped.
+  // open/close affordance. PORCH-343 (TS 5 amendment of record): BOTH
+  // placements — the standing interface and Setup & Diagnostics — ride
+  // this compact form; the earlier "rows form stays" clause is superseded.
   const [pickerOpen, setPickerOpen] = useState(Boolean(pickerSeed));
   const [profiles, setProfiles] = useState(seeds?.profiles ?? null);
   const [typeState, setTypeState] = useState(seeds?.typeState ?? undefined); // undefined = still reading
@@ -1780,7 +1781,8 @@ export function HubAdminAssignRow({ actions, seeds = null, model = null, testId 
 
   // PORCH-342: the compact picker presentation — the standing interface's
   // settings view renders THIS form (compact row, option list only with
-  // the picker open); Setup & Diagnostics keeps the shipped "rows" form.
+  // the picker open); Setup & Diagnostics carries the same compact law
+  // per PORCH-343's TS 5 amendment.
   if (picker) {
     return (
       <Stack spacing={1} data-testid={testId}>

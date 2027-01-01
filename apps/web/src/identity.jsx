@@ -15,7 +15,7 @@ import { hubOrigin, joinLinkMismatch, parseDeviceGrant, parseJoinCode, readJoinQ
 import { selfGrantArrival } from './front-state.js';
 import { addressPanelModel, draftHost, addressConsequences, addressIntro, addressRerunNote, redirectTarget, arrivalBeatCopy, transferPartialLine } from './address-panel.js';
 import { joinNameErrors, resumedDetail } from './setup-state.js';
-import { currentSetupStep, assistantUnlocked, wantsAssistantPanel } from './setup-model.js';
+import { currentSetupStep, assistantUnlocked, wantsAssistantPanel, connectedModelState } from './setup-model.js';
 import { SetupAccessStep, SetupModelStep, SetupPathChooser, SetupProgressList, AssistantSetupPanel } from './setup-paths.jsx';
 import { copyLink, viewerRole, roleLabel } from './member-directory.js';
 import { updateCardModel } from './update.js';
@@ -599,7 +599,7 @@ export function Setup({ data, actions, navigate }) {
   return <SetupShell>
     {stage === "network" && <Box>
       <Feedback operation={operation} />
-      <SetupPathChooser path={path} onChoose={choosePath} />
+      <SetupPathChooser path={path} modelState={connectedModelState(progress)} onChoose={choosePath} />
       <NetworkNameStep name={networkName} onChange={setNetworkName} onNext={continueNetwork} busy={operation.busy} />
       {account?.exists && <Typography variant="body2" color="text.secondary" sx={{ mt: 2 }}>An account exists on this hub already. Continuing keeps it untouched.</Typography>}
       <SetupProgressList view={progress} dense />
@@ -620,7 +620,7 @@ export function Setup({ data, actions, navigate }) {
     </Box>}
     {stage === "model" && <Box>
       <Feedback operation={operation} />
-      <SetupPathChooser path={path} onChoose={choosePath} />
+      <SetupPathChooser path={path} modelState={connectedModelState(progress)} onChoose={choosePath} />
       <SetupModelStep
         path={path}
         actions={actions}
