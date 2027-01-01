@@ -936,6 +936,12 @@ export class JobEngineService {
 		const runRow = await this.runs.findOne({ _id: runId });
 		if (!runRow || runRow.outcome != null) return;
 		const toolsUsed = Array.isArray(turn?.toolsUsed) ? turn.toolsUsed : [];
+		// PORCH-334: the result-payload truth of record — did the fired turn
+		// land a reply? A non-outcome run with a reply (the reminder class:
+		// the message IS the work) is deliverable; a hollow settle with no
+		// reply is the dead payload the delivery layer must never stamp
+		// delivered.
+		const hasReply = Boolean(turn?.answer && typeof turn.answer.text === "string" && turn.answer.text.trim().length > 0);
 		await this.runs.updateOne(
 			{ _id: runId },
 			{
@@ -943,6 +949,7 @@ export class JobEngineService {
 					outcome: "non-outcome",
 					log: "The fired turn settled without reaching a completion verdict — the run's non-outcome is the honest record.",
 					toolsUsed,
+					...(hasReply ? { hasReply } : {}),
 					settledAt: this.now(),
 				},
 			},

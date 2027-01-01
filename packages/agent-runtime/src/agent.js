@@ -170,6 +170,31 @@ function wakeEnvelopeNote(trigger) {
 }
 
 /**
+ * PORCH-334: the trigger turn's wire anchor. The envelope note carries the
+ * work inside the system composition, but a wire conversation with no user
+ * row gives the provider no live turn to answer — the live-hub evidence
+ * (the hollow-run exhibit: zero tools, an empty final compose, non-outcome)
+ * recorded the model answering either nothing or the conversation's standing
+ * threads, never the envelope's work. The anchor is the one wire-only row
+ * that makes the work the LIVE turn: it rides the inference request's
+ * messages only — it never appends to the stream (the transcript stays
+ * clean, the invisibility law holds) — and it names the system context's
+ * work as this turn's work of record.
+ * @param {{ jobId?: string, wakeId?: string }} trigger
+ * @returns {string}
+ */
+function triggerWireAnchor(trigger) {
+	const isWake = trigger != null && typeof trigger.wakeId === "string" && Boolean(trigger.wakeId.trim());
+	const opener = isWake
+		? "your heartbeat wake is asking you to act now"
+		: `the scheduled firing of job ${trigger.jobId} is asking you to act now`;
+	return [
+		`Turn anchor (system context on the wire — ${opener}; this is not a member message and it renders nowhere in the transcript):`,
+		"Execute the work described in the system context above — this turn, not a summary of it and not a continuation of the conversation's older threads. Start the work now, use your tools as it calls for, and settle the turn only when the work has an outcome. When the work cannot be carried through, your reply says so honestly.",
+	].join("\n");
+}
+
+/**
  * PORCH-194 ac-6: the trigger envelope of record. A scheduled fire
  * arrives as structured, invisible-to-user turn context carrying its
  * provenance (the job id and the originating conversation id) — never a
@@ -579,6 +604,13 @@ export class AgentEntity {
 	 * scheduled work. `text` and `trigger` are mutually exclusive —
 	 * exactly one of them names the turn's work.
 	 *
+	 * PORCH-334: the work must be the turn's LIVE work on the wire — a
+	 * wire conversation with no user row left the provider no turn to
+	 * answer (the hollow-run exhibit). Every trigger round carries the
+	 * wire-only anchor (`triggerWireAnchor`) as the inference request's
+	 * final message; it never appends to the stream, so the invisibility
+	 * law holds unchanged.
+	 *
 	 * PORCH-206: the heartbeat wake rides the SAME trigger machinery in its
 	 * own class of record — a wake trigger carries `wakeId`, `kind:
 	 * "todo_review"`, and its review instruction instead of a jobId; the
@@ -688,6 +720,10 @@ export class AgentEntity {
 		// instruction renders nowhere in the transcript). A text turn
 		// appends the member's input as always.
 		const triggerNote = trigger != null ? triggerEnvelopeNote(trigger) : null;
+		// PORCH-334: the wire-only turn anchor rides the inference request's
+		// messages (never the stream) when the turn is a trigger — the live
+		// turn of record for the envelope's work (see triggerWireAnchor).
+		const wireAnchor = triggerNote != null ? { role: "user", content: triggerWireAnchor(trigger) } : null;
 		if (trigger == null) {
 			// PORCH-236: the appended user entry reports through the loop's
 			// observational seam (`onUserEntry`) — the hub surfaces it to the
@@ -755,6 +791,7 @@ export class AgentEntity {
 				const messages = [
 					{ role: "system", content: `${assembly.system}\n\n${CAP_LAW(maxToolTurns)}` },
 					...assembly.window,
+					...(wireAnchor != null ? [wireAnchor] : []),
 				];
 				let answer = "";
 				try {
@@ -795,7 +832,7 @@ export class AgentEntity {
 			// history; the one store keeps every word retrievable.
 			emit({ type: "thinking", round: turn + 1 });
 			const assembly = await this.engine.assemble({ session: sid, notes: triggerNote ? [...(notes ?? []), triggerNote] : notes });
-			const messages = [{ role: "system", content: assembly.system }, ...assembly.window];
+			const messages = [{ role: "system", content: assembly.system }, ...assembly.window, ...(wireAnchor != null ? [wireAnchor] : [])];
 			const response = await this.#runtime.inference.complete({
 				memberId: this.member.id,
 				sessionId: this.#runtime.sessionId,
