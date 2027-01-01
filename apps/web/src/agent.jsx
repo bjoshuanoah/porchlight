@@ -265,7 +265,7 @@ export function ProfilesAdmin({ profiles, endpoints = [], error, busy, deleteErr
  * scan. Every picker family consumer (define, edit re-entry, backup add)
  * composes this one component — no per-surface fork.
  */
-export function DiscoveryCandidateList({ discovery, pick, pickModel, onPick, endpoints = [], manualModel = "", onManualModel = null, search = "", onSearch = null, showBack = true }) {
+export function DiscoveryCandidateList({ discovery, pick, pickModel, onPick, endpoints = [], manualModel = "", onManualModel = null, search = "", onSearch = null, showBack = true, onBack = null }) {
   // The active step of record. A provider pick is the transition into the
   // model step; a cleared pick (re-scan, an endpoint save) returns to the
   // provider list. A mount that already carries a pick — through render
@@ -326,7 +326,7 @@ export function DiscoveryCandidateList({ discovery, pick, pickModel, onPick, end
           {showBack && (
             <Button size="small" variant="outlined" sx={{ alignSelf: "flex-start" }}
               data-testid="picker-back-to-providers"
-              onClick={() => setModelStep(false)}>
+              onClick={() => { if (onBack) onBack(); else setModelStep(false); }}>
               ← Back to the provider list
             </Button>
           )}
@@ -420,13 +420,43 @@ export function DiscoveryCandidateList({ discovery, pick, pickModel, onPick, end
     </>
   );
 }
+/**
+ * PORCH-338: the four-step wizard of record — 1: Set Provider, 2: Select
+ * Model, 3: Choose backups, 4: Name. Backup creation is a first-class step;
+ * the name, member access, and image support controls ride the Name step's
+ * stage. The render of record pins with the legible numbering: every step
+ * renders colon-plus-spacing between the number and its label with "·"
+ * between steps — the dense count-like read is the pinned regression and
+ * must never render anywhere.
+ */
+export const PROFILE_WIZARD_STEPS = [
+  { id: "provider", label: "Set Provider" },
+  { id: "model", label: "Select Model" },
+  { id: "backups", label: "Choose backups" },
+  { id: "name", label: "Name" },
+];
+
+export function ProfileWizardSteps({ step }) {
+  const raw = PROFILE_WIZARD_STEPS.findIndex((entry) => entry.id === step);
+  const at = raw >= 0 ? raw : 0;
+  return (
+    <Stack direction="row" spacing={0.5} alignItems="center" data-testid="profile-wizard-steps">
+      {PROFILE_WIZARD_STEPS.map((entry, index) => (
+        <Typography key={entry.id} variant="body2" data-wizard-step={entry.id}
+          sx={index === at ? { fontWeight: 600 } : { color: "text.secondary" }}>
+          {`${index < at ? "✓ " : ""}${index + 1}: ${entry.label}${index < PROFILE_WIZARD_STEPS.length - 1 ? " ·" : ""}`}
+        </Typography>
+      ))}
+    </Stack>
+  );
+}
+
 export function CreateProfileDialog({ open, busy, error, onClose, onSubmit, onUpdate = null, editingProfile = null, loadDiscovery, confirmDiscoveryEndpoint, endpoints = [] }) {
   const [step, setStep] = useState("provider");
   const [pick, setPick] = useState(null);
   const [pickModel, setPickModel] = useState("");
   const [manualModel, setManualModel] = useState("");
   const [form, setForm] = useState({ name: "", memberSelectable: true, visionInput: false, capabilitySource: "hand" });
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [modelSearch, setModelSearch] = useState("");
   const [fallbackRows, setFallbackRows] = useState([]);
   const [confirmError, setConfirmError] = useState("");
@@ -457,7 +487,6 @@ export function CreateProfileDialog({ open, busy, error, onClose, onSubmit, onUp
     setManualModel("");
     setModelSearch("");
     setForm({ name: "", memberSelectable: true, visionInput: false, capabilitySource: "hand" });
-    setSettingsOpen(false);
     setFallbackRows([]);
     setConfirmError("");
     setReopenNote("");
@@ -492,21 +521,19 @@ export function CreateProfileDialog({ open, busy, error, onClose, onSubmit, onUp
     })();
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // A provider pick resets the model context (the model list belongs to the
-  // provider); the create-flow defaults apply only to a fresh define — an
-  // edit re-entry's stored settings populate above and stay populated until
-  // the admin saves.
+  // A provider pick advances to the model step and resets only the model
+  // context (the model list belongs to the provider — the picked model,
+  // its search, and the manual entry). The in-progress edits elsewhere in
+  // the flow — name, availability, vision, backup entries — stay: the back
+  // affordance's preservation law (PORCH-338) has returning to Set Provider
+  // and re-picking a different provider never lose work.
   const chooseProvider = (candidate) => {
     setPick(candidate);
-    setModelStep(true);
     setStep("model");
+    setPickModel("");
     setModelSearch("");
     setManualModel("");
-    if (!editingProfile) {
-      setForm({ name: "", memberSelectable: true, visionInput: false, capabilitySource: "hand" });
-    }
   };
-  const setModelStep = (next) => setStep(next ? "model" : "provider");
 
   // PORCH-251: a model choice pre-fills the declarations from what the
   // probe learned over the provider's own protocol — the admin reviews and
@@ -536,6 +563,7 @@ export function CreateProfileDialog({ open, busy, error, onClose, onSubmit, onUp
   // never overwrites.
   const nameValue = form.name || (pickModel ? pickModel.split("/").pop() : "");
   const ready = Boolean(pick) && Boolean(pickModel.trim()) && Boolean(nameValue.trim());
+  const stepIndex = Math.max(0, PROFILE_WIZARD_STEPS.findIndex((entry) => entry.id === step));
 
   const submit = async (event) => {
     event.preventDefault();
@@ -595,14 +623,9 @@ export function CreateProfileDialog({ open, busy, error, onClose, onSubmit, onUp
         <IconButton size="small" aria-label="Close the profile flow" onClick={onClose}>✕</IconButton>
       </DialogTitle>
       <DialogContent>
-        <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1.5 }}>
-          <Typography variant="body2" sx={step === "provider" ? { fontWeight: 600 } : { color: "text.secondary" }}>
-            {step === "model" ? "✓ " : "1 "}Provider
-          </Typography>
-          <Typography variant="body2" sx={step === "model" ? { fontWeight: 600 } : { color: "text.secondary" }}>
-            2 Model
-          </Typography>
-        </Stack>
+        {/* PORCH-338: the legible render of record — colon-plus-spacing
+            numbering with "·" between steps; never the dense read. */}
+        <ProfileWizardSteps step={step} />
         {discovery === null && (
           <Typography variant="body2" sx={{ color: "text.secondary" }}>
             Scanning the deployment for inference services — local model servers, OpenAI-spec endpoints, and this hub's own runtime…
@@ -611,37 +634,45 @@ export function CreateProfileDialog({ open, busy, error, onClose, onSubmit, onUp
         {discovery !== null && !scanError && (
           <>
             {reopenNote && <Alert severity="warning" sx={{ mb: 1.5 }}>{reopenNote}</Alert>}
-            {!pick && step === "model" && (
-              // Model step without a candidate — only reachable through the
-              // edit re-entry's unmatched-provider path; the provider step
-              // renders instead (never a bare model list without its
-              // provider).
-              <Typography variant="body2" sx={{ color: "text.secondary" }}>Re-pick the provider below.</Typography>
+            {/* PORCH-338: the wizard drives the stages — step 1 re-renders
+                the provider list, step 2 the picked provider's model list
+                with the wizard-owned back affordance (returning to Set
+                Provider preserves every in-progress edit). The list is
+                remounted per step so its internal step state always matches
+                the wizard's step of record. */}
+            {step === "provider" && (
+              <DiscoveryCandidateList
+                key="wizard-provider-step"
+                discovery={discovery}
+                pick={null}
+                pickModel=""
+                onPick={(candidate) => { chooseProvider(candidate); }}
+                endpoints={endpoints}
+                search={modelSearch}
+                onSearch={setModelSearch}
+              />
             )}
-            <DiscoveryCandidateList
-              discovery={discovery}
-              pick={pick}
-              pickModel={pickModel}
-              onPick={(candidate, modelId) => {
-                if (!candidate) { setModelStep(false); setStep("provider"); return; }
-                if (step === "provider" && !modelId) { chooseProvider(candidate); return; }
-                chooseModel(candidate, modelId);
-              }}
-              endpoints={endpoints}
-              manualModel={manualModel}
-              onManualModel={setManualModel}
-              search={modelSearch}
-              onSearch={setModelSearch}
-              showBack={false}
-            />
-            {(step === "model" || pick) && (
+            {step === "model" && pick && (
               <>
-                {Boolean(pick) && Boolean(pickModel) && typeof learnedCapabilities(pick, pickModel) !== "undefined" && (
+                <DiscoveryCandidateList
+                  key="wizard-model-step"
+                  discovery={discovery}
+                  pick={pick}
+                  pickModel={pickModel}
+                  onPick={(candidate, modelId) => { chooseModel(candidate, modelId); }}
+                  endpoints={endpoints}
+                  manualModel={manualModel}
+                  onManualModel={setManualModel}
+                  search={modelSearch}
+                  onSearch={setModelSearch}
+                  onBack={() => setStep("provider")}
+                />
+                {Boolean(pickModel) && typeof learnedCapabilities(pick, pickModel) !== "undefined" && (
                   (learnedCapabilities(pick, pickModel) ?? []).length > 0 ? (
                     <Alert severity="info" sx={{ mt: 1.5 }}>
                       <Typography variant="body2">
                         Discovery learned from {pickModel}'s own protocol: {learnedCapabilities(pick, pickModel).join(", ")} —
-                        the matching declaration pre-filled in Profile settings; review it and keep or flip it down.
+                        the matching declaration pre-filled on the Name step; review it and keep or flip it down.
                       </Typography>
                     </Alert>
                   ) : (
@@ -652,52 +683,58 @@ export function CreateProfileDialog({ open, busy, error, onClose, onSubmit, onUp
                     </Alert>
                   )
                 )}
-                <Box sx={{ mt: 1.5 }}>
-                  <Button size="small" aria-expanded={settingsOpen} onClick={() => setSettingsOpen((value) => !value)}>
-                    {settingsOpen ? "Hide profile settings" : "Profile settings"}
-                  </Button>
-                  <Collapse in={settingsOpen} unmountOnExit>
-                    <Stack spacing={1.5} sx={{ mt: 1 }}>
-                      <TextField size="small" label="Profile name" value={nameValue}
-                        onChange={(event) => setForm((value) => ({ ...value, name: event.target.value }))} />
-                      <FormControlLabel
-                        control={<Switch checked={Boolean(form.visionInput)}
-                          onChange={(event) => setForm((value) => ({ ...value, visionInput: event.target.checked }))} />}
-                        label={<Typography variant="body2">Takes images (vision) — declare this when the model can receive image input{form.capabilitySource === "discovered" ? " · discovered from the provider's own protocol" : ""}.</Typography>}
-                      />
-                      <FallbackSetControl
-                        endpoints={endpoints}
-                        rows={fallbackRows}
-                        busy={busy}
-                        loadDiscovery={loadDiscovery}
-                        confirmDiscoveryEndpoint={confirmDiscoveryEndpoint}
-                        onAdd={addFallbackRow}
-                        onUpdate={updateFallbackRow}
-                        onRemove={removeFallbackRow}
-                        onMove={moveFallbackRowAt}
-                      />
-                    </Stack>
-                  </Collapse>
-                </Box>
               </>
+            )}
+            {/* Step 3: Choose backups — a first-class step of record, the
+                affordance reading "Create a backup" with no dashed framing
+                and no interface-narrating copy. */}
+            {step === "backups" && (
+              <FallbackSetControl
+                endpoints={endpoints}
+                rows={fallbackRows}
+                busy={busy}
+                loadDiscovery={loadDiscovery}
+                confirmDiscoveryEndpoint={confirmDiscoveryEndpoint}
+                addLabel="Create a backup"
+                onAdd={addFallbackRow}
+                onUpdate={updateFallbackRow}
+                onRemove={removeFallbackRow}
+                onMove={moveFallbackRowAt}
+              />
+            )}
+            {/* Step 4: the Name step's stage — the profile name, member
+                access, and image support render and edit here. */}
+            {step === "name" && (
+              <Stack spacing={1.5}>
+                <TextField size="small" label="Profile name" value={nameValue}
+                  onChange={(event) => setForm((value) => ({ ...value, name: event.target.value }))} />
+                <FormControlLabel
+                  control={<Switch checked={Boolean(form.visionInput)}
+                    onChange={(event) => setForm((value) => ({ ...value, visionInput: event.target.checked }))} />}
+                  label={<Typography variant="body2">Takes images (vision) — declare this when the model can receive image input{form.capabilitySource === "discovered" ? " · discovered from the provider's own protocol" : ""}.</Typography>}
+                />
+                <Select size="small" value={form.memberSelectable ? "members" : "owner"}
+                  inputProps={{ "aria-label": "Member availability", "data-testid": "editor-availability" }}
+                  sx={{ minWidth: 180 }}
+                  onChange={(event) => setForm((value) => ({ ...value, memberSelectable: event.target.value === "members" }))}>
+                  <MenuItem value="members">Available to members</MenuItem>
+                  <MenuItem value="owner">Owner only</MenuItem>
+                </Select>
+              </Stack>
             )}
           </>
         )}
       </DialogContent>
       <DialogActions>
-        {step === "model" && (
-          <>
-            <Select size="small" value={form.memberSelectable ? "members" : "owner"}
-              inputProps={{ "aria-label": "Member availability", "data-testid": "editor-availability" }}
-              sx={{ minWidth: 180, mr: "auto" }}
-              onChange={(event) => setForm((value) => ({ ...value, memberSelectable: event.target.value === "members" }))}>
-              <MenuItem value="members">Available to members</MenuItem>
-              <MenuItem value="owner">Owner only</MenuItem>
-            </Select>
-            <Button onClick={() => { setStep("provider"); setModelStep(false); }}>Back</Button>
-          </>
+        {step === "provider" ? (
+          <Button onClick={onClose}>Cancel</Button>
+        ) : (
+          <Button onClick={() => setStep(PROFILE_WIZARD_STEPS[Math.max(0, stepIndex - 1)].id)}>Back</Button>
         )}
-        {step === "provider" && <Button onClick={onClose}>Cancel</Button>}
+        {step === "model" && (
+          <Button disabled={busy || !pickModel.trim()} onClick={() => setStep("backups")}>Continue</Button>
+        )}
+        {step === "backups" && <Button onClick={() => setStep("name")}>Continue</Button>}
         <Button variant="contained" disabled={busy || !ready}
           sx={{ bgcolor: "var(--porch-amber)", color: "var(--porch-amber-ink)", "&:hover": { bgcolor: "var(--porch-amber-hover)" } }}
           onClick={submit}>
@@ -776,8 +813,12 @@ export function FallbackEntryChooser({ endpoints = [], busy = false, loadDiscove
   };
 
   return (
-    <Box sx={{ mt: 1, p: 1.5, border: "1px dashed", borderColor: "var(--porch-border)", borderRadius: 2 }} data-fallback-chooser>
-      <Typography variant="body2" sx={{ fontWeight: 600 }}>Choose the backup — the same interface as the primary model</Typography>
+    // PORCH-338: the first-class framing of record — a solid box in the
+    // same presentation family as the list it adds to, titled by the action
+    // itself; the dashed-box framing and the interface-narrating copy class
+    // retired verbatim.
+    <Box sx={{ mt: 1, p: 1.5, border: "1px solid", borderColor: "var(--porch-border)", borderRadius: 2 }} data-fallback-chooser>
+      <Typography variant="body2" sx={{ fontWeight: 600 }}>Create a backup</Typography>
       {discovery === null && (
         <Typography variant="body2" sx={{ color: "text.secondary" }}>
           Scanning the deployment for inference services — local model servers, OpenAI-spec endpoints, and this hub's own runtime…
@@ -788,7 +829,13 @@ export function FallbackEntryChooser({ endpoints = [], busy = false, loadDiscove
           <DiscoveryCandidateList discovery={discovery} pick={pick} pickModel={pickModel}
             endpoints={endpoints}
             onPick={(candidate, modelId) => {
-              if (stepProviderPick(candidate, modelId)) {
+              // The two-step chooser contract over DiscoveryCandidateList's
+              // own call shape: a pick without a model id is the provider-row
+              // pick and advances to that provider's models; a pick with one
+              // completes the model selection. (PORCH-338: the live-hub
+              // refusal of record — the retired undefined-helper reference
+              // threw before any pick could advance.)
+              if (!modelId) {
                 setPick({ ...candidate });
                 setPickModel("");
                 return;
@@ -822,7 +869,7 @@ export function FallbackEntryChooser({ endpoints = [], busy = false, loadDiscove
  * {providerClass, modelId, endpointRef} and the fallback-set write family
  * ride unchanged (PORCH-305). Every deeper law is the hub's, and its
  * refusal renders verbatim. */
-export function FallbackSetControl({ endpoints = [], rows, busy, disabled = false, loadDiscovery, confirmDiscoveryEndpoint, onAdd, onUpdate, onRemove, onMove }) {
+export function FallbackSetControl({ endpoints = [], rows, busy, disabled = false, loadDiscovery, confirmDiscoveryEndpoint, onAdd, onUpdate, onRemove, onMove, addLabel = "Add a backup" }) {
   const ordered = Array.isArray(rows) ? rows : [];
   const endpointRows = Array.isArray(endpoints) ? endpoints : [];
   // The chooser of record: null keeps it closed; { index } opens it on a
@@ -873,7 +920,7 @@ export function FallbackSetControl({ endpoints = [], rows, busy, disabled = fals
       <Button size="small" variant="outlined" disabled={chooserBusy} sx={{ mt: 1 }}
         aria-label="Add a backup model entry to the fallback set"
         onClick={() => setChooser({ index: null })}>
-        Add a backup
+        {addLabel}
       </Button>
       {chooser && (
         <FallbackEntryChooser
