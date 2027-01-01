@@ -31,7 +31,7 @@ async function pageSurface() {
   if (Built) return Built;
   await build({
     stdin: {
-      contents: 'export { HouseholdStrip, MemberRoster, YourAgentRow, ChangeModelDialog, MemberSidePanel } from "./src/agent-roster.jsx";',
+      contents: 'export { HouseholdStrip, MemberRoster, YourAgentRow, ChangeModelDialog, MemberSidePanel, MemberSidePanelBody } from "./src/agent-roster.jsx";',
       resolveDir: webRoot, loader: "jsx", sourcefile: "entry333.jsx",
     },
     bundle: true, format: "esm", jsx: "automatic", platform: "neutral",
@@ -181,8 +181,8 @@ test("ac-7 (feedback): changes, failures, and the earned states all receive the 
 const PANEL_ROW = rows[0];
 
 test("ac-5: the side panel renders the common agent fields visible and the four owned sections collapsed — the footer carries Cancel and Save changes", async () => {
-  const { MemberSidePanel } = await pageSurface();
-  const html = unescaped(renderToString(React.createElement(MemberSidePanel, {
+  const { MemberSidePanelBody } = await pageSurface();
+  const html = unescaped(renderToString(React.createElement(MemberSidePanelBody, {
     member: PANEL_ROW, profiles, ownAssignment: null, householdDefaultName: "Qwen 4",
     busy: false, onClose: () => {},
   })));
@@ -223,8 +223,8 @@ test("ac-5 (b): the quota entry converts MB or GB to bytes at the existing API b
 });
 
 test("ac-5 (c): the local-network state renders the latest change and its actor", async () => {
-  const { MemberSidePanel } = await pageSurface();
-  const html = unescaped(renderToString(React.createElement(MemberSidePanel, {
+  const { MemberSidePanelBody } = await pageSurface();
+  const html = unescaped(renderToString(React.createElement(MemberSidePanelBody, {
     member: PANEL_ROW, profiles, ownAssignment: null, householdDefaultName: null,
     busy: false, onClose: () => {},
   })));
@@ -314,7 +314,7 @@ test("ac-5 (a): Use household default clears the override — inheritance restor
 });
 
 test("PORCH-336 (agentless owner): the Workspace migration section renders the creation path as its front door — migration waits behind the created agent while the governance sections carry their real values", async () => {
-  const { MemberSidePanel } = await pageSurface();
+  const { MemberSidePanelBody } = await pageSurface();
   const agentlessOwner = {
     memberId: "m_me", memberName: "Brian Noah", agentId: null, agentName: null,
     effectiveProfile: { name: null, state: "unassigned" }, migrationState: null,
@@ -322,7 +322,7 @@ test("PORCH-336 (agentless owner): the Workspace migration section renders the c
     localNetwork: { granted: false, updatedAt: null, updatedByName: null },
     lux: { enabled: true, self: true, composed: true, updatedAt: null, updatedByName: null },
   };
-  const html = unescaped(renderToString(React.createElement(MemberSidePanel, {
+  const html = unescaped(renderToString(React.createElement(MemberSidePanelBody, {
     member: agentlessOwner, profiles: [], ownAssignment: null, householdDefaultName: null,
     busy: false, onClose: () => {},
   })));
@@ -337,6 +337,29 @@ test("PORCH-336 (agentless owner): the Workspace migration section renders the c
   // The Agent section carries the create path (the name field + the create write).
   assert.ok(html.includes('data-testid="panel-section-agent"'), "the Agent section renders visible");
   assert.match(rosterSource, /New agent name/, "the unpopulated name field carries the create path");
+});
+
+/* ---- ac-6: the change-model dialog ---------------------------------------- */
+
+/* ---- the member side panel chrome (the Jan 1, 2027 sidebar fix of record) --- */
+
+test("the member side panel IS a sidebar: the temporary right-anchored Drawer composes the body — full width on narrow screens, one close routine, focus restored to the member row", async () => {
+  await pageSurface();
+  // MUI Drawer (Modal-family) content does not render under the
+  // server-side renderer; the chrome contract pins at source beside the
+  // shipped drawer precedents (the PORCH-163 settings shell, the chat
+  // surfaces) — the same pattern the ac-6 dialog pins ride.
+  const panelSource = rosterSource.slice(rosterSource.indexOf("export function MemberSidePanel(props)"));
+  assert.match(panelSource, /<Drawer/, "the panel composes the app's standing temporary Drawer, never an appended Box");
+  assert.match(panelSource, /anchor="right"/, "the drawer overlays from the right beside the roster");
+  assert.match(panelSource, /width: \{ xs: "100%", sm: 440 \}/, "narrow screens carry the full-width drawer; regular screens carry the 440px sidebar");
+  assert.match(panelSource, /role: "dialog"/, "the drawer paper carries the dialog role");
+  assert.match(panelSource, /"aria-label": `Member settings — \$\{member\.memberName\}`/, "the drawer names its member (never an unlabelled overlay)");
+  assert.match(panelSource, /onClose=\{close\}/, "Escape and the scrim tap land on the one close routine");
+  assert.match(panelSource, /const row = document\.getElementById\(`member-row-\$\{member\.memberId\}`\);\n\s*if \(row\) row\.focus\(\);/, "the one close routine restores focus to the owner's member row");
+  assert.match(panelSource, /<MemberSidePanelBody member=\{member\} onClose=\{onClose\} \{\.\.\.rest\} \/>/, "the drawer composes the body — the Cancel button inside it rides the same onClose");
+  // No member selected: nothing rides the DOM (the body's own null law).
+  assert.match(rosterSource, /if \(member == null\) return null;/, "with no member selected the panel renders nothing");
 });
 
 /* ---- ac-6: the change-model dialog ---------------------------------------- */

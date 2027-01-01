@@ -9,6 +9,7 @@ import {
   DialogContent,
   DialogTitle,
   Divider,
+  Drawer,
   FormControlLabel,
   InputLabel,
   LinearProgress,
@@ -482,7 +483,9 @@ export function ChangeModelDialog({ open = false, profiles = [], busy = false, e
 
 /**
  * PORCH-333: the member side panel — the per-member edit surface the
- * roster row opens. The common agent fields render visible (the name
+ * roster row opens. The body of the panel (the scrollable column the
+ * settings shell's nav precedent splits from its drawer chrome): the
+ * common agent fields render visible (the name
  * edit, the eligible owner-managed profile assignment with Use household
  * default, the member's Lux switch beside the composed-state +
  * member-preference explanation); the Storage, Local network access,
@@ -493,7 +496,7 @@ export function ChangeModelDialog({ open = false, profiles = [], busy = false, e
  * operation with its reason, and leaves the failed value in its field for
  * retry (the saved changes stay saved). Zero new write paths.
  */
-export function MemberSidePanel({
+export function MemberSidePanelBody({
   member = null,
   profiles = [],
   ownAssignment = null,
@@ -536,14 +539,6 @@ export function MemberSidePanel({
   const profileValue = profileDraft !== undefined ? profileDraft : (ownProfileId ?? HOUSEHOLD_SENTINEL);
   const luxValue = luxDraft !== undefined ? luxDraft : currentLux;
   const networkValue = networkDraft !== undefined ? networkDraft : currentGranted;
-
-  const close = () => {
-    onClose?.();
-    if (typeof document !== "undefined") {
-      const row = document.getElementById(`member-row-${member.memberId}`);
-      if (row) row.focus();
-    }
-  };
 
   const save = async () => {
     if (typeof onSave !== "function") return;
@@ -607,11 +602,15 @@ export function MemberSidePanel({
     </Box>
   );
 
+  // The body's scrollable column of record: the drawer chrome carries the
+  // surface chrome (the paper's width, role, and close routine); the body
+  // is one full-height scrollable column — the long form never pushes the
+  // footer out of the drawer.
   return (
-    <Box sx={{ p: 2, bgcolor: "var(--porch-surface)", borderRadius: 3, border: "1px solid", borderColor: "var(--porch-border)" }} data-testid="member-side-panel">
+    <Box data-testid="member-side-panel" sx={{ p: 2, bgcolor: "var(--porch-surface)", height: "100%", overflowY: "auto", flex: 1, minHeight: 0 }}>
       <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1 }}>
         <Typography variant="subtitle1" sx={{ fontWeight: 600, flex: 1 }}>{member.memberName}</Typography>
-        <Button size="small" data-testid="panel-close" onClick={close}>Cancel</Button>
+        <Button size="small" data-testid="panel-close" onClick={() => onClose?.()}>Cancel</Button>
         <Button size="small" variant="contained" data-testid="panel-save" disabled={saving || busy} onClick={() => void save()}>
           {saving ? "Saving…" : "Save changes"}
         </Button>
@@ -742,6 +741,53 @@ export function MemberSidePanel({
         </Typography>
       )}
     </Box>
+  );
+}
+
+/**
+ * PORCH-333 (the Jan 1, 2027 sidebar fix of record): the panel IS a
+ * sidebar — the app's standing temporary-Drawer pattern (the PORCH-163
+ * settings shell; the chat surfaces). It overlays from the right instead
+ * of appending below the roster in page flow, so the member settings are
+ * visible regardless of roster length or screen width; narrow screens
+ * carry the full-width drawer (the brief's narrow-screen law). Escape and
+ * the scrim tap land on the ONE close routine the Cancel button rides —
+ * close, then restore focus to the owner's member row (the ac-8 law);
+ * while open the focus trap is Modal's default behavior, released to the
+ * page on close.
+ */
+export function MemberSidePanel(props) {
+  const { member, onClose, ...rest } = props;
+  if (member == null) return null;
+  const close = () => {
+    if (typeof document !== "undefined") {
+      const row = document.getElementById(`member-row-${member.memberId}`);
+      if (row) row.focus();
+    }
+    onClose?.();
+  };
+  return (
+    <Drawer
+      anchor="right"
+      open
+      onClose={close}
+      ModalProps={{ keepMounted: false }}
+      slotProps={{
+        paper: {
+          role: "dialog",
+          "aria-label": `Member settings — ${member.memberName}`,
+          sx: {
+            bgcolor: "var(--porch-surface)",
+            width: { xs: "100%", sm: 440 },
+            maxWidth: "100vw",
+            display: "flex",
+            flexDirection: "column",
+          },
+        },
+      }}
+    >
+      <MemberSidePanelBody member={member} onClose={onClose} {...rest} />
+    </Drawer>
   );
 }
 

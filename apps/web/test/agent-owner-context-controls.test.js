@@ -33,7 +33,7 @@ async function rosterSuite() {
   if (Built) return Built;
   await build({
     stdin: {
-      contents: `export { MemberSidePanel, ContextControls, CONTEXT_PARTS, DEFAULT_CONTEXT_BUDGET } from "./src/agent-roster.jsx";`,
+      contents: `export { MemberSidePanelBody, ContextControls, CONTEXT_PARTS, DEFAULT_CONTEXT_BUDGET } from "./src/agent-roster.jsx";`,
       resolveDir: webRoot, loader: "jsx", sourcefile: "entry.jsx",
     },
     bundle: true, format: "esm", jsx: "automatic", platform: "neutral",
@@ -55,7 +55,7 @@ const ROW = {
 };
 
 const renderPanel = async (row, handlers = {}) =>
-  unescaped(renderToString(React.createElement((await rosterSuite()).MemberSidePanel, {
+  unescaped(renderToString(React.createElement((await rosterSuite()).MemberSidePanelBody, {
     member: row,
     profiles: [],
     ownAssignment: null,

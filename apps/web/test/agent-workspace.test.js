@@ -58,7 +58,7 @@ async function workspaceSurface() {
         'export { ChatComposer } from "./src/agent-chat-composer.jsx";',
         'export { AgentChatSurface } from "./src/agent-chat-surface.jsx";',
         'export { WorkspaceBrowser } from "./src/agent-workspace-panel.jsx";',
-        'export { MemberRoster, MemberSidePanel } from "./src/agent-roster.jsx";',
+        'export { MemberRoster, MemberSidePanelBody } from "./src/agent-roster.jsx";',
         'export { MemberAgentEntry } from "./src/agent.jsx";',
       ].join("\n"),
       resolveDir: webRoot, loader: "jsx", sourcefile: "entry.jsx",
@@ -685,7 +685,7 @@ test("pane ac: the surface swaps the panel — the workspace browser under its r
 /* ---- the merged per-member governance (PORCH-274 → PORCH-333) ---------------- */
 
 test("pane ac (PORCH-274 / PORCH-333): the redesigned roster rows carry the governance summary fields for every member — usage against quota, Lux, local-network; the quota edit moves into the side panel's Storage section, set or clear in MB or GB", async () => {
-  const { MemberRoster, MemberSidePanel } = await workspaceSurface();
+  const { MemberRoster, MemberSidePanelBody } = await workspaceSurface();
   const roster = renderToString(React.createElement(MemberRoster, {
     rows: [
       { memberId: "m1", memberName: "Ada", agentId: "agx", agentName: "Nova", migrationState: { state: "not-migrated" }, effectiveProfile: { name: "Family model", state: "assigned" }, lux: { composed: true }, workspaceUsage: 2048, workspaceQuota: 10240, localNetwork: { granted: false } },
@@ -709,7 +709,7 @@ test("pane ac (PORCH-274 / PORCH-333): the redesigned roster rows carry the gove
   // collapsed: the collapsed row's summary carries the usage line; the
   // field and the clear affordance render when the owner expands it
   // (source-pinned — no interaction harness renders them).
-  const panel = renderToString(React.createElement(MemberSidePanel, {
+  const panel = renderToString(React.createElement(MemberSidePanelBody, {
     member: { memberId: "m1", memberName: "Ada", agentName: "Nova", agentId: "agx", migrationState: { state: "not-migrated" }, workspaceUsage: 2048, workspaceQuota: 10240, localNetwork: { granted: false }, lux: { enabled: true, composed: true, self: false } },
     profiles: [],
     ownAssignment: null,
@@ -734,8 +734,8 @@ test("pane ac (PORCH-274 / PORCH-333): the redesigned roster rows carry the gove
 /* ---- the roster migration state (PORCH-282 → PORCH-333) --------------------- */
 
 test("pane ac (PORCH-282 / PORCH-333): the migration state supersedes to the side panel's Workspace migration section — the one-line state of record plus a single \"Migration info\" affordance, the wizard as the open front door; the giant summary renders only behind it", async () => {
-  const { MemberRoster, MemberSidePanel } = await workspaceSurface();
-  const html = renderToString(React.createElement(MemberSidePanel, {
+  const { MemberRoster, MemberSidePanelBody } = await workspaceSurface();
+  const html = renderToString(React.createElement(MemberSidePanelBody, {
     member: { memberId: "m1", memberName: "Ada", agentId: "agx", agentName: "Nova", migrationState: { state: "migrated", sourceRuntime: "nanobot", counts: { sessions: 12, topics: 45, entries: 201, personaKeys: 2, profileKeys: 3, skills: 5 }, flags: [{ subject: "old session", reason: "carried only the old agent's machinery" }] }, workspaceUsage: 0, workspaceQuota: null, localNetwork: { granted: false }, lux: { enabled: true, composed: true, self: true } },
     profiles: [],
     ownAssignment: null,
@@ -1025,7 +1025,7 @@ test("wire ac (PORCH-248): the drop rides the member-acting move route over the 
 /* ---- the PORCH-252 local-network state on the redesigned surface ---------- */
 
 test("pane ac (PORCH-252 / PORCH-333): the local-network state rides the compact row's summary and the side panel's section — the grant/revoke write through the existing owner action, the resolved attribution, never a DID", async () => {
-  const { MemberRoster, MemberSidePanel } = await workspaceSurface();
+  const { MemberRoster, MemberSidePanelBody } = await workspaceSurface();
   const roster = renderToString(React.createElement(MemberRoster, {
     rows: [
       { memberId: "m1", memberName: "Ada", agentName: null, migrationState: { state: "not-migrated" }, workspaceUsage: 0, workspaceQuota: null, lux: { composed: true }, localNetwork: { granted: false, updatedAt: null, updatedByName: null } },
@@ -1038,7 +1038,7 @@ test("pane ac (PORCH-252 / PORCH-333): the local-network state rides the compact
   assert.match(roster, /data-testid="member-row-network"/, "each member's local-network summary renders on its row");
   assert.match(roster, /Local network: Off/, "the ungranted member renders the off summary — agentless members included");
   assert.match(roster, /Local network: Allowed/, "the granted member renders the allowed summary");
-  const ungranted = renderToString(React.createElement(MemberSidePanel, {
+  const ungranted = renderToString(React.createElement(MemberSidePanelBody, {
     member: { memberId: "m1", memberName: "Ada", agentName: null, migrationState: { state: "not-migrated" }, workspaceUsage: 0, workspaceQuota: null, lux: { enabled: true, composed: true, self: true }, localNetwork: { granted: false, updatedAt: null, updatedByName: null } },
     profiles: [],
     ownAssignment: null,
@@ -1049,7 +1049,7 @@ test("pane ac (PORCH-252 / PORCH-333): the local-network state rides the compact
   assert.match(ungranted, /data-testid="panel-section-network"/, "the collapsed local-network section renders with its summary");
   assert.match(rosterSource, /until you grant access/, "the default-off state names the owner as the fix path (expanded section content)");
   assert.match(rosterSource, /data-testid="panel-network-toggle"/, "the grant/revoke affordance renders in the section");
-  const granted = renderToString(React.createElement(MemberSidePanel, {
+  const granted = renderToString(React.createElement(MemberSidePanelBody, {
     member: { memberId: "m2", memberName: "Grace", agentName: null, migrationState: { state: "not-migrated" }, workspaceUsage: 0, workspaceQuota: null, lux: { enabled: true, composed: true, self: true }, localNetwork: { granted: true, updatedAt: "2026-12-17T12:00:00.000Z", updatedByName: "Brian H." } },
     profiles: [],
     ownAssignment: null,
