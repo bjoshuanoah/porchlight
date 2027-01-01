@@ -128,8 +128,12 @@ export const PANEL_TABS = [
   { key: "workspace", label: "Workspace", Icon: FolderOpenOutlined },
 ];
 
-/** The panel tab row: the four icon tabs, the active tab highlighted. */
-function PanelTabs({ active, onPanelSelect, vertical = false }) {
+/** The panel tab row: the four icon tabs, the active tab highlighted.
+ *  PORCH-342: an optional trailing `addon` node rides the icon row — the
+ *  Torch surface's settings wheel mounts through this slot (a Torch-side
+ *  control, never a member change): the member surface passes nothing and
+ *  the row is byte-identical to the ruled four-tab composition. */
+function PanelTabs({ active, onPanelSelect, vertical = false, addon = null }) {
   return (
     <Stack
       data-testid="panel-tabs"
@@ -151,6 +155,7 @@ function PanelTabs({ active, onPanelSelect, vertical = false }) {
           <Icon fontSize="small" />
         </IconButton>
       ))}
+      {addon}
     </Stack>
   );
 }
@@ -312,9 +317,17 @@ export function SurfaceHeader({ agent, topicRows, busy, contextProject = null, l
 // scrolls out of the surface's own box. The member surface's own law
 // (the real viewport dvh, the composer never scrolled out of view) rides
 // the default unchanged.
-export function AgentChatSurface({ agent, conversation, conversations, topics = [], streamState, degraded = null, paneError = "", profilesCount = null, sendBusy = false, pendingSteers = [], unreadIds = null, respondingIds = null, curateBusy = false, contextProject = null, projectByConversation = null, workspace = null, jobs = null, projects = null, panel = "projects", onPanelSelect = null, onDraftAction = null, onSelect, onStart, onRename, onDelete, onSend, onStop, onLoadEarlier, onManageTopic, onExit, topicFocus = null, onTopicFocus = null, onApprovalDecision = null, height = null }) {
+export function AgentChatSurface({ agent, conversation, conversations, topics = [], streamState, degraded = null, paneError = "", profilesCount = null, sendBusy = false, pendingSteers = [], unreadIds = null, respondingIds = null, curateBusy = false, contextProject = null, projectByConversation = null, workspace = null, jobs = null, projects = null, panel = "projects", onPanelSelect = null, onDraftAction = null, onSelect, onStart, onRename, onDelete, onSend, onStop, onLoadEarlier, onManageTopic, onExit, topicFocus = null, onTopicFocus = null, onApprovalDecision = null, height = null, sidebarAddon = null, windowSwap = null }) {
+  // PORCH-342: the Torch-side window swap of record. When `windowSwap` is
+  // active, the chat window area carries the caller's view and the
+  // conversation is HIDDEN (never both rendered); the conversation column
+  // is never unmounted — it stays docked with visibility hidden so panel
+  // and scroll state survive both transitions untouched. The member
+  // surface passes null and renders byte-identical (the swap DOM simply
+  // does not exist).
   const mobile = useMediaQuery("(max-width:768px)");
   const [replyTo, setReplyTo] = useState(null);
+  const swapping = Boolean(windowSwap?.active && windowSwap?.view);
   const [scrollToTopicId, setScrollToTopicId] = useState(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
 
@@ -456,13 +469,21 @@ export function AgentChatSurface({ agent, conversation, conversations, topics = 
             header row is unaffected by any swap. */}
         {!mobile && (
           <Box data-testid="left-panel-slot" sx={{ width: 280, flexShrink: 0, borderRight: "1px solid", borderColor: "divider", display: "flex", flexDirection: "column", bgcolor: "background.paper" }}>
-            <PanelTabs active={panel ?? "projects"} onPanelSelect={onPanelSelect} />
+            <PanelTabs active={panel ?? "projects"} onPanelSelect={onPanelSelect} addon={sidebarAddon} />
             <Box data-testid={`panel-content-${panel ?? "projects"}`} sx={{ flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column" }}>
               <PanelContent active={panel ?? "projects"} conversationsProps={conversationsProps} workspace={workspace} jobs={jobs} projects={projects} />
             </Box>
           </Box>
         )}
         <Box data-testid="conversation-column" sx={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0, overflowX: "hidden", bgcolor: "background.paper", position: "relative" }}>
+          {/* PORCH-342: the conversation column is never unmounted on the
+              swap — hidden (visibility, pointer-events cut) while the
+              Torch settings view occupies the window area, so panel and
+              scroll state survive both transitions intact. */}
+          <Box data-testid="chat-window-conversation" sx={{
+            flex: 1, minHeight: 0, display: "flex", flexDirection: "column", overflowY: "hidden",
+            ...(swapping ? { visibility: "hidden", pointerEvents: "none" } : {}),
+          }}>
           <SurfaceHeader agent={agent} topicRows={topicRows} busy={curateBusy} contextProject={contextProject}
             label={conversation?.label ?? null} onOpenPanel={openPanel}
             onPickTopic={pickTopic} onCurate={(row, demote) => onManageTopic?.(row, demote)} onExit={onExit} mobile={mobile} />
@@ -489,6 +510,18 @@ export function AgentChatSurface({ agent, conversation, conversations, topics = 
             onAttach={(file) => workspace?.onAttach?.(file)}
             onClearAttachment={() => workspace?.onClearAttachment?.()}
           />
+          </Box>
+          {/* PORCH-342: the settings view occupies the chat window area
+              over the hidden conversation (never both rendered); no swap
+              DOM exists for the member surface (windowSwap null). */}
+          {swapping && (
+            <Box data-testid="chat-window-swap" sx={{
+              position: "absolute", inset: 0, zIndex: 3, overflowY: "auto",
+              bgcolor: "background.paper", display: "flex", flexDirection: "column",
+            }}>
+              {windowSwap.view}
+            </Box>
+          )}
         </Box>
         {/* On mobile the same panel rides the drawer — the header
             hamburger's opener; one drawer, the tabs + the active content.
@@ -499,7 +532,7 @@ export function AgentChatSurface({ agent, conversation, conversations, topics = 
           <Drawer data-testid="left-panel-drawer" anchor="left" open={drawerOpen} onClose={closePanel}
             PaperProps={{ sx: { width: 300, maxWidth: "92vw" } }}>
             <Box sx={{ width: "100%", height: "100%", display: "flex", flexDirection: "column" }}>
-              <PanelTabs active={panel ?? "projects"} onPanelSelect={onPanelSelect} />
+              <PanelTabs active={panel ?? "projects"} onPanelSelect={onPanelSelect} addon={sidebarAddon} />
               <Box sx={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
                 <PanelContent active={panel ?? "projects"} conversationsProps={conversationsProps} workspace={workspace} jobs={jobs} projects={projects} />
               </Box>

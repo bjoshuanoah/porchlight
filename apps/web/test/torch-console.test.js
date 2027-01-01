@@ -34,7 +34,9 @@ let surfaces;
   await esbuild.build({
     stdin: {
       contents: `
-export { TorchConsoleScreen, TorchChatPane, loadInto } from "./src/torch-console.jsx";
+export { TorchConsoleScreen, TorchChatPane, TorchSettingsView, loadInto } from "./src/torch-console.jsx";
+export { AgentChatSurface } from "./src/agent-chat-surface.jsx";
+export { HubAdminAssignRow } from "./src/agent.jsx";
 export { MessageList } from "./src/agent-chat-list.jsx";
 export { AssistantSetupPanel, SetupDiagnosticsScreen } from "./src/setup-paths.jsx";
 export { landedConversationId, TORCH_ENTITY_KEY, useTorchConversation } from "./src/torch-chat.js";
@@ -83,39 +85,193 @@ const initial = {
   profiles: PROFILES,
 };
 
-test("ac-1: the standing surface renders THE member agent experience at torch:hub scope, with the admin rows beside it", () => {
+// PORCH-342 (Brian, Jan 1, 2027 — "the torch page has too much"): the
+// standing render opens on the CONVERSATION ONLY — zero admin-family rows
+// render beside it and the admin-family reads fire only when the settings
+// view opens. The always-rendered admin block of the pre-wheel round is
+// the pinned regression.
+const OPEN = { ...initial, settingsOpen: true };
+
+test("porch-342 ac-1: the standing render opens on the conversation only — zero admin-family rows, the member parity composition unchanged", () => {
   const html = render(surfaces.TorchConsoleScreen, { data: {}, actions, navigate: () => {}, initial });
-  assert.match(html, /agent-chat-surface/, "the member surface component of record renders");
   // The member chat chrome (the pair-1 header composition) and the stream
   // list + composer (the stream laws) render — the member surface's own
   // components, not a bespoke Torch render class.
+  assert.match(html, /agent-chat-surface/, "the member surface component of record renders");
   assert.match(html, /chat-conversation-header/, "the member chat chrome renders");
   assert.match(html, /chat-agent-name/, "the identity area (the agent's own name) renders");
   assert.match(html, /message-list-scroll/, "the member stream list renders");
   assert.match(html, /chat-composer/, "the member composer renders");
   assert.match(html, /Torch/, "the surface carries Torch's own name");
-  // The combined panel: the member-experience tab row (projects the
-  // default-active tab) at torch scope.
   assert.match(html, /panel-tabs/);
   for (const key of ["projects", "conversations", "jobs", "workspace"]) {
     assert.match(html, new RegExp(`panel-tab-${key}`), `the combined panel carries the ${key} tab`);
   }
   assert.match(html, /panel-content-projects/, "projects is the surface's default active panel");
-  // The admin rows render beside the experience.
-  assert.match(html, /torch-admin-rows/);
-  assert.match(html, /Entity state/, "the entity-state row renders");
-  assert.match(html, /hub-admin/, "the entity state carries Torch's own authority class");
-  assert.match(html, /torch-grant-list/, "the grant list renders beside the experience");
+  // The wheel rides the chat sidebar's icon row; the settings view does
+  // not exist under the default render.
+  assert.match(html, /torch-settings-wheel/, "the settings wheel rides the icon row");
+  assert.doesNotMatch(html, /chat-window-swap/, "no settings view mounts under the default render");
+  // The pinned regression — the always-rendered admin block — is gone:
+  // zero admin-family rows render anywhere on the standing render.
+  assert.doesNotMatch(html, /torch-admin-rows/);
+  assert.doesNotMatch(html, /torch-settings-view/, "the settings view mounts only through the wheel");
+  assert.doesNotMatch(html, /Entity state/, "the entity-state row renders only behind the wheel");
+  assert.doesNotMatch(html, /torch-assignment-row/, "no profile-assignment row renders under the default render");
+  assert.doesNotMatch(html, /torch-grant-list/, "the grant list renders only behind the wheel");
+  assert.doesNotMatch(html, /Model profile assignment/, "the assignment block renders only behind the wheel");
+  // Option rows and grant rows render nowhere.
+  assert.doesNotMatch(html, /Hub GLM|Backup GLM/, "no profile options render under the default render");
+  assert.doesNotMatch(html, /June/, "no grant rows render under the default render");
 });
 
-test("the model-profile assignment row renders the hub's explicit unassigned copy — never a silent default", () => {
-  const html = render(surfaces.TorchConsoleScreen, { data: {}, actions, navigate: () => {}, initial });
-  assert.match(html, /Unassigned/, "the explicit unassigned state renders (the admin surface's own name)");
-  assert.match(html, /No profile is assigned to this agent type\. The admin must assign one/, "the hub's own detail copy renders verbatim — never invented");
+test("porch-342 ac-1: no admin-family read fires under the default render — the reads fire only when the settings view opens", async () => {
+  const calls = { status: 0, grants: 0 };
+  const spyActions = {
+    ...actions,
+    loadTorchStatus: async () => { calls.status += 1; return actions.loadTorchStatus(); },
+    loadTorchGrants: async () => { calls.grants += 1; return actions.loadTorchGrants(); },
+  };
+  // The default render mounts no admin-family machinery: renderToString
+  // runs the component body synchronously — the admin loaders are not
+  // reachable, because the view components that call them do not exist.
+  render(surfaces.TorchConsoleScreen, { data: {}, actions: spyActions, navigate: () => {}, initial });
+  assert.equal(calls.status, 0, "the entity-state read did not fire");
+  assert.equal(calls.grants, 0, "the grant-list read did not fire");
+  // Source law: the mount effect carries only the chat/panel reads; the
+  // admin-family reads ride the settings-open effect and nowhere else.
+  const standing = readFileSync(join(webRoot, "src", "torch-console.jsx"), "utf8");
+  const mount = standing.slice(standing.indexOf("PORCH-342 (default state = conversation only)"), standing.indexOf("the admin-family reads fire ONLY with the settings view"));
+  assert.match(mount, /loadTorchTopics/, "the chat/panel topics read rides the mount");
+  assert.doesNotMatch(mount, /loadTorchStatus|loadTorchGrants/, "no admin-family read rides the mount effect");
+  // Every admin loader's mounted call rides the settings-open effect; the
+  // panel effect (bounded to its own body) carries none.
+  const settingsSlice = standing.slice(standing.indexOf("the admin-family reads fire ONLY"), standing.indexOf("useEffect(() => {\n    if (panel"));
+  assert.match(settingsSlice, /loadTorchStatus[\s\S]*loadTorchGrants/, "the admin-family reads fire only with the settings view open");
+  const panelStart = standing.indexOf("useEffect(() => {\n    if (panel");
+  const panelSlice = standing.slice(panelStart, standing.indexOf("}, [panel]);", panelStart) + 12);
+  assert.doesNotMatch(panelSlice, /loadTorchStatus|loadTorchGrants/, "no admin read rides the panel effect");
+  // The grants re-read after a grant flip is the flip's own follow-up read
+  // (write-then-read, never a standing-render read): it lives in flipGrant.
+  const flipSlice = standing.slice(standing.indexOf("async function flipGrant"), standing.indexOf("async function confirmDelete"));
+  assert.match(flipSlice, /loadTorchGrants/, "the flip's follow-up read rides the one grants read");
+  assert.equal((standing.match(/actions\?\.loadTorchStatus/g) ?? []).length, 1, "exactly one status read call site — the settings view's");
+  assert.equal((standing.match(/actions\?\.loadTorchGrants\b/g) ?? []).length, 2, "exactly two grants read call sites — the settings view's open and the flip's follow-up");
 });
+
+test("porch-342 ac-2: activating the wheel swaps the chat window area to the settings view — never both rendered, panel and scroll state preserved", () => {
+  // The DOM of record: one React tree carries BOTH render states (the
+  // conversation column is never unmounted — hidden with visibility — so
+  // panel and scroll state survive both transitions).
+  const surface = readFileSync(join(webRoot, "src", "agent-chat-surface.jsx"), "utf8");
+  // The chat window swap of record: the conversation column is hidden and
+  // the settings view overlays the window area; never both rendered.
+  assert.match(surface, /data-testid="chat-window-conversation"/, "the conversation column carries its marker");
+  assert.match(surface, /\.\.\.\(swapping \? \{ visibility: "hidden", pointerEvents: "none" \} : \{\}\)/,
+    "the conversation is hidden, never unmounted — panel and scroll state preserved across both transitions");
+  assert.match(surface, /swapping && \(/, "the swap view mounts only while the wheel is open");
+  // The wheel is the one toggle in the icon row; the back affordance is
+  // the one close inside the view — both flip the same state.
+  const standing = readFileSync(join(webRoot, "src", "torch-console.jsx"), "utf8");
+  assert.match(standing, /data-testid="torch-settings-wheel"/, "the wheel renders in the chat sidebar's icon row");
+  assert.match(standing, /setSettingsOpen\(\(open\) => !open\)/, "the wheel toggles the swap state");
+  assert.match(standing, /data-testid="torch-settings-back"/, "the view's back affordance renders");
+  assert.match(standing, /onBack=\{\(\) => setSettingsOpen\(false\)\}/, "the back affordance restores the conversation");
+  // The swap DOM: closed ⇒ no settings view; open ⇒ the settings view in
+  // the chat window area over the hidden conversation.
+  const closed = render(surfaces.TorchConsoleScreen, { data: {}, actions, navigate: () => {}, initial });
+  assert.doesNotMatch(closed, /chat-window-swap/, "the swap view exists only while the wheel is open");
+  assert.doesNotMatch(closed, /visibility:hidden;pointer-events:none/, "the conversation is visible when the wheel is closed");
+  const open = render(surfaces.TorchConsoleScreen, { data: {}, actions, navigate: () => {}, initial: OPEN });
+  assert.match(open, /chat-window-conversation/, "the conversation column stays mounted through the swap (scroll state preserved)");
+  assert.match(open, /chat-window-swap/, "the settings view occupies the chat window area");
+  assert.match(open, /torch-settings-view/, "the admin rows render in the swap view");
+  assert.match(open, /visibility:hidden;pointer-events:none/, "the conversation is hidden while the settings view renders — never both");
+});
+
+test("porch-342 ac-3: the compact assignment row renders the current assignment or the explicit unassigned copy; the option list mounts only with the picker open", () => {
+  // The settings view's default render carries ZERO option rows.
+  const open = render(surfaces.TorchConsoleScreen, { data: {}, actions, navigate: () => {}, initial: OPEN });
+  assert.match(open, /torch-assignment-row-compact/, "the compact assignment row renders in the settings view");
+  assert.match(open, /Unassigned/, "the explicit unassigned copy renders verbatim");
+  assert.match(open, /No profile is assigned to this agent type\. The admin must assign one/, "the hub's own detail copy renders verbatim");
+  assert.doesNotMatch(open, /torch-assignment-row-option-/, "the profile-store option list mounts only with the picker open — the always-visible profile dump is the pinned regression");
+  assert.doesNotMatch(open, /data-testid="torch-assignment-row-picker"/, "the picker is closed under the view's default render");
+  assert.match(open, /data-testid="torch-assignment-row-picker-toggle"/, "the picker toggle renders on the compact row");
+  // Picker open: the profile rows render as the only options.
+  const row = render(surfaces.HubAdminAssignRow, { actions, presentation: "picker", pickerSeed: true,
+    seeds: { typeState: initial.assignments, profiles: PROFILES } });
+  assert.match(row, /data-testid="torch-assignment-row-picker"/, "the picker opens");
+  assert.match(row, /option-pA[\s\S]*Hub GLM[\s\S]*option-pB[\s\S]*Backup GLM/s, "the profile rows render as the only options");
+  assert.match(row, /withheld from members/, "the withheld-of-record row still renders for the admin's own assignment");
+  assert.doesNotMatch(row, /Provider type|Service address|credential|API key/i, "zero provider, endpoint, or credential re-entry anywhere in the flow");
+  // A selection writes through the ONE profile-assignments vertical and
+  // closes the picker (the write settled).
+  const rowSource = readFileSync(join(webRoot, "src", "agent.jsx"), "utf8");
+  const assignBody = rowSource.slice(rowSource.indexOf('async function assign(selectedProfileId)'), rowSource.indexOf('const stateCopy = model'));
+  assert.match(assignBody, /await actions\.assignProfile\(\{ agentType: "hub-admin" \}, selectedProfileId\)/, "the selection writes the assignment through the one profile-assignments write");
+  assert.match(assignBody, /if \(picker\) setPickerOpen\(false\)/, "the settled selection closes the picker");
+  assert.ok(rowSource.includes('presentation === "picker"'), "the picker presentation is explicit");
+  // The rows presentation (Setup & Diagnostics) rides the shipped form.
+  const setup = render(surfaces.SetupDiagnosticsScreen, { actions, navigate: () => {}, busy: false, seeds: { profiles: PROFILES, typeState: { state: "unassigned", agentType: "hub-admin", detail: "No profile is assigned to this agent type. The admin must assign one — member agents of this type refuse to resolve a silent default." } } });
+  assert.match(setup, /setup-assignment-row-control/, "Setup & Diagnostics keeps its shipped rendering of the same control");
+  assert.match(setup, /Hub GLM/, "the same profile store rows are the options");
+});
+
+test("porch-342 ac-4: the settings view carries only the admin rows of record — the fence and privacy sweeps", () => {
+  const view = render(surfaces.TorchSettingsView, {
+    status: initial.status,
+    grants: initial.grants,
+    actions,
+    initial,
+    onBack: () => {},
+  });
+  // The admin rows of record, and nothing else.
+  assert.match(view, /Entity state/, "the entity-state row renders");
+  assert.match(view, /hub-admin/, "the entity state carries Torch's own authority class");
+  assert.match(view, /torch-assignment-row-compact/, "the compact assignment row renders");
+  assert.match(view, /torch-grant-list/, "the grant list renders");
+  assert.match(view, /June/, "the grant row renders the hub's resolved member name");
+  assert.doesNotMatch(view, /m_june/, "the grant row's member id never renders (names never DIDs)");
+  // The scope fences: no member-roster surface, no LLM Settings
+  // profile-store browser anywhere in the view's source.
+  const standing = readFileSync(join(webRoot, "src", "torch-console.jsx"), "utf8");
+  assert.doesNotMatch(standing, /AgentsPage|MemberRoster|member-roster|agentsPage/i, "no member-roster surface is reachable through the settings view");
+  assert.doesNotMatch(standing, /CreateProfileDialog|LlmSettings|llm_settings|ToolSettings/i, "no LLM Settings profile-store browser is reachable through the settings view");
+  // The privacy sweep on the view's DOM: zero DID, key, token, or URL
+  // strings; names resolve hub-side.
+  assert.doesNotMatch(view, /did:/, "no DID renders anywhere in the settings view");
+  assert.doesNotMatch(view, /Bearer|identity-token|sk-/, "no token or key material renders");
+  assert.doesNotMatch(view, /hub\.family/, "no hub URL string renders in the settings view");
+});
+
+test("porch-342 ac-5: the consumed member surface is untouched — the wheel rides only the torch surface", () => {
+  // The member surface of record without the torch props renders the
+  // ruled four-tab chrome with no wheel and no swap DOM.
+  const member = render(surfaces.AgentChatSurface, {
+    agent: { name: "Lux" }, conversation: { id: "s1", entries: [] }, conversations: [], topics: [],
+  });
+  assert.match(member, /panel-tabs/, "the member icon row renders");
+  for (const key of ["projects", "conversations", "jobs", "workspace"]) {
+    assert.match(member, new RegExp(`panel-tab-${key}`), `the member tab set is untouched (${key})`);
+  }
+  assert.doesNotMatch(member, /torch-settings-wheel/, "no settings wheel renders on the member surface");
+  assert.doesNotMatch(member, /chat-window-swap/, "no swap DOM exists on the member surface");
+  assert.doesNotMatch(member, /visibility:hidden;pointer-events:none/, "the member conversation visibility is untouched");
+  // The source pin: the ruled tab set of record is unchanged; both torch
+  // affordances ride null-defaulted props the member surface never passes.
+  const surface = readFileSync(join(webRoot, "src", "agent-chat-surface.jsx"), "utf8");
+  const tabs = surface.slice(surface.indexOf("export const PANEL_TABS"), surface.indexOf("];", surface.indexOf("export const PANEL_TABS")));
+  const ruled = [...tabs.matchAll(/key: "(projects|conversations|jobs|workspace)"/g)].map((m) => m[1]);
+  assert.deepEqual(ruled, ["projects", "conversations", "jobs", "workspace"], "PANEL_TABS is exactly the ruled four-tab set of record");
+  assert.match(surface, /sidebarAddon = null, windowSwap = null/, "both affordances ride null-defaulted props — the member surface's default is byte-identical");
+  assert.equal((member.match(/panel-tab-/g) ?? []).length, 4, "the member icon row carries exactly four tabs");
+});
+
 
 test("the chat-access grant list renders owner-managed flips with resolved names, never DIDs", () => {
-  const html = render(surfaces.TorchConsoleScreen, { data: {}, actions, navigate: () => {}, initial });
+  // The grant list now renders behind the settings wheel (PORCH-342).
+  const html = render(surfaces.TorchConsoleScreen, { data: {}, actions, navigate: () => {}, initial: OPEN });
   assert.match(html, /torch-grant-row/);
   assert.match(html, /June/, "the grant row renders the hub's resolved member name");
   assert.match(html, /Chat granted/, "the grant row renders the owner-managed flip state");
@@ -144,10 +300,13 @@ test("privacy: zero DIDs, keys, tokens, or URL strings render anywhere on the su
 });
 
 test("a hub whose Torch surface refuses the caller renders the hub's plain language — never a guessed state", () => {
+  // The status read now rides the settings view (PORCH-342); the refusal
+  // renders verbatim in that view.
   const html = render(surfaces.TorchConsoleScreen, {
     data: {}, actions, navigate: () => {},
-    initial: { status: { refused: "Torch is the hub owner's admin agent. Only the owner — and the admin delegates the owner grants — can chat with it." } },
+    initial: { status: { refused: "Torch is the hub owner's admin agent. Only the owner — and the admin delegates the owner grants — can chat with it." }, settingsOpen: true },
   });
+  assert.match(html, /torch-settings-refused/, "the refusal renders in the settings view");
   assert.match(html, /Only the owner/, "the audited plain-language denial renders verbatim");
 });
 
@@ -198,18 +357,24 @@ test("ac-1/ac-3: conversation deletion rides the SHARED confirm dialog component
 
 // ---------------------------------------------------------------------------
 // PORCH-318 — the assign affordance on the profile-assignment row
+// (superseded PORCH-342: the standing interface's rendering is the compact
+// picker presentation covered in the ac-3 tests above; Setup & Diagnostics
+// keeps the shipped "rows" rendering)
 // ---------------------------------------------------------------------------
 
 test("the assign affordance renders the profile store's rows as the only options — no provider, endpoint, or credential re-entry", () => {
-  const html = render(surfaces.TorchConsoleScreen, { data: {}, actions, navigate: () => {}, initial });
-  assert.match(html, /torch-assignment-row-control/, "the shared assign control renders on the row");
-  assert.match(html, /Hub GLM/, "the profile store's rows are the first-class options");
-  assert.match(html, /Backup GLM/, "both profile rows render");
-  assert.match(html, /\(withheld from members\)/, "a withheld-of-record row still renders for the admin's own assignment");
-  assert.match(html, /Assign/, "the assign affordance is on the row itself");
-  // Zero re-entry, measured: no provider-class select, no endpoint picker,
-  // no credential entry anywhere in the rendered flow.
-  assert.doesNotMatch(html, /Provider type|Service address|credential|API key/i);
+  // The standing interface's default render carries zero option rows —
+  // the option dump behind the closed picker is the pinned regression
+  // (covered exhaustively in the porch-342 ac-3 test).
+  const html = render(surfaces.TorchConsoleScreen, { data: {}, actions, navigate: () => {}, initial: OPEN });
+  assert.doesNotMatch(html, /torch-assignment-row-control/, "the rows-presentation control box does not render on the torch placement");
+  assert.doesNotMatch(html, /torch-assignment-row-option-/, "the profile-store option list mounts only with the picker open");
+  // Zero re-entry, measured on the shared control's source: no
+  // provider-class select, no endpoint picker, no credential entry
+  // anywhere in the rendered flow.
+  const row = readFileSync(join(webRoot, "src", "agent.jsx"), "utf8");
+  const control = row.slice(row.indexOf("export function HubAdminAssignRow"), row.indexOf("/** The whole Agent tab"));
+  assert.doesNotMatch(control, /Provider type|Service address|API key/i, "no re-entry field exists in the control");
 });
 
 test("Setup & Diagnostics renders the SAME shared assign control on its model-assignment row (two renderings, one write)", () => {

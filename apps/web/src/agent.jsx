@@ -1708,7 +1708,15 @@ export function TypeAssignmentState({ typeState, error }) {
  * hub's own assignment read (TypeAssignmentState); a degraded model view
  * renders the hub's named state (never-silent). Every refusal renders
  * verbatim — the client never re-enforces. */
-export function HubAdminAssignRow({ actions, seeds = null, model = null, testId = "torch-assignment-row" }) {
+export function HubAdminAssignRow({ actions, seeds = null, model = null, testId = "torch-assignment-row", presentation = "rows", pickerSeed = false }) {
+  const picker = presentation === "picker";
+  // PORCH-342 (picker presentation): the profile-store option list mounts
+  // ONLY with the picker open — the always-visible option dump is the
+  // pinned regression. The compact row renders the current assignment (or
+  // the hub's explicit unassigned copy verbatim); the toggle is the one
+  // open/close affordance. The "rows" presentation (Setup & Diagnostics)
+  // renders exactly as shipped.
+  const [pickerOpen, setPickerOpen] = useState(Boolean(pickerSeed));
   const [profiles, setProfiles] = useState(seeds?.profiles ?? null);
   const [typeState, setTypeState] = useState(seeds?.typeState ?? undefined); // undefined = still reading
   const [busy, setBusy] = useState(false);
@@ -1749,6 +1757,9 @@ export function HubAdminAssignRow({ actions, seeds = null, model = null, testId 
       const next = await actions.loadAssignments?.({ agentType: "hub-admin" });
       setTypeState(next ?? null);
       setNotice("Profile assigned.");
+      // PORCH-342: the picker's selection closes it — the option list
+      // mounts only with the picker open, and the write settled.
+      if (picker) setPickerOpen(false);
     } catch (cause) {
       setError(cause?.message || "The hub refused the assignment.");
     } finally {
@@ -1766,6 +1777,75 @@ export function HubAdminAssignRow({ actions, seeds = null, model = null, testId 
   // of record — no provider-class select, no endpoint picker, no credential
   // entry anywhere in the flow.
   const assignedLabel = typeState?.state === "assigned" ? "Reassign" : "Assign";
+
+  // PORCH-342: the compact picker presentation — the standing interface's
+  // settings view renders THIS form (compact row, option list only with
+  // the picker open); Setup & Diagnostics keeps the shipped "rows" form.
+  if (picker) {
+    return (
+      <Stack spacing={1} data-testid={testId}>
+        {stateCopy && (
+          <Alert severity={stateCopy.tone} data-testid={`${testId}-state`}>
+            <Typography variant="body2" sx={{ fontWeight: 600 }}>{stateCopy.line}</Typography>
+            {stateCopy.reason && <Typography variant="body2">{stateCopy.reason}</Typography>}
+          </Alert>
+        )}
+        {error && <Alert severity="error">{error}</Alert>}
+        <Stack direction="row" spacing={1} alignItems="center" sx={{ flexWrap: "wrap" }} data-testid={`${testId}-compact`}>
+          <Typography variant="subtitle2">Model profile assignment</Typography>
+          {typeState?.state === "assigned" && (
+            <Typography variant="body2" color="text.secondary" data-testid={`${testId}-current`}>
+              {typeState.profile ? `${typeState.profile.name} · ${typeState.profile.modelId}` : "The assigned profile no longer exists"}
+            </Typography>
+          )}
+          {typeState?.state === "unassigned" && (
+            <Box sx={{ flexBasis: "100%" }} data-testid={`${testId}-unassigned`}>
+              {/* The explicit unassigned copy, verbatim (TypeAssignmentState's
+                  own lines — never a silent default, never invented copy). */}
+              <Typography variant="body2" sx={{ fontWeight: 600 }}>Unassigned</Typography>
+              <Typography variant="body2" color="text.secondary">{typeState.detail}</Typography>
+            </Box>
+          )}
+          {typeState == null && <Typography variant="body2" color="text.secondary">Reading the agent type's assignment…</Typography>}
+          {!reading && (profiles ?? []).length > 0 && (
+            <Button size="small" variant="outlined"
+              data-testid={`${testId}-picker-toggle`}
+              aria-expanded={pickerOpen}
+              onClick={() => setPickerOpen((open) => !open)}>
+              {typeState?.state === "assigned" ? "Change profile" : "Assign profile"}
+            </Button>
+          )}
+        </Stack>
+        {!reading && (profiles ?? []).length === 0 && (
+          <Typography variant="body2" color="text.secondary">No model profiles yet — create one in Settings → AI → LLM Settings.</Typography>
+        )}
+        {/* The profile-store option list mounts ONLY with the picker open. */}
+        {pickerOpen && !reading && (
+          <Box data-testid={`${testId}-picker`}>
+            {(profiles ?? []).map((profile) => (
+              <Stack
+                key={profile._id}
+                direction={{ xs: "column", sm: "row" }} spacing={{ xs: 0.5, sm: 1.5 }}
+                sx={{ py: 0.75, borderBottom: "1px solid", borderColor: "var(--porch-border)" }}
+                alignItems={{ sm: "center" }}
+                data-testid={`${testId}-option-${profile._id}`}
+              >
+                <Typography variant="body2" sx={{ fontWeight: 600, minWidth: { sm: 160 } }}>{profile.name}</Typography>
+                <Typography variant="body2" sx={{ color: "text.secondary", flex: 1 }}>
+                  {profile.modelId} · {providerClassLabel(profile.providerClass)}
+                  {!profile.memberSelectable ? " (withheld from members)" : ""}
+                </Typography>
+                <Button size="small" variant="outlined" disabled={busy} data-testid={`${testId}-select-${profile._id}`} onClick={() => void assign(profile._id)}>
+                  {assignedLabel}
+                </Button>
+              </Stack>
+            ))}
+          </Box>
+        )}
+        {notice && <Alert severity="success" onClose={() => setNotice("")}>{notice}</Alert>}
+      </Stack>
+    );
+  }
 
   return (
     <Stack spacing={1} data-testid={testId}>
