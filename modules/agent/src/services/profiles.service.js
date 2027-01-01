@@ -276,6 +276,102 @@ export class ProfileService {
     return adminProjection(updated);
   }
 
+  /**
+   * The edit law of record (TS 2, Brian: "we need to be able to edit an LLM
+   * profile"): the profile's stored editable fields change through this ONE
+   * update verb inside the SAME define/edit write family — audited from→to
+   * per field, published live (applies from the next inference resolution,
+   * no restart), and no cascade anywhere (references resolve live by
+   * identity, so an edit never mutates assignments, narrowing sets, or
+   * other profiles). Validation mirrors define exactly (the define
+   * constraints re-checked for the fields the edit carries — presence rules
+   * only; nothing invents validation beyond the store's own law) and the
+   * ordered fallback set rides the same #validateFallbackEntries entries
+   * the define flow writes. Omitted fields stay unchanged; a carried
+   * hand-declared capability survives untouched (the Dec 17 law).
+   */
+  async updateProfile({ actorDid, isAdmin, profileId, name, providerClass, modelId, endpointRef, memberSelectable, visionInput, capabilitySource, fallbackEntries } = {}) {
+    await requireAdmin({ actorDid, isAdmin, audit: this.audit, action: "profile-update" });
+    const profile = await this.get(profileId);
+    if (!profile) return fail("E_PROFILE_NOT_FOUND", "That profile does not exist.");
+    const next = { ...profile };
+    const from = {};
+    const to = {};
+    const deny = async (reason) => {
+      await this.audit.record({
+        type: "profile-update",
+        actorIdentityRef: actorDid,
+        outcome: "denied",
+        detail: { profileId: profile._id, name: profile.name, reason },
+      });
+      return fail("E_VALIDATION", reason);
+    };
+    if (name !== undefined) {
+      const trimmed = typeof name === "string" ? name.trim() : "";
+      if (!trimmed) return deny("A profile needs a name.");
+      next.name = trimmed;
+    }
+    if (capabilitySource !== undefined) {
+      if (capabilitySource !== "discovered" && capabilitySource !== "hand") return deny("capabilitySource must be \"discovered\" or \"hand\".");
+      next.capabilitySource = capabilitySource;
+    }
+    if (providerClass !== undefined) {
+      if (!PROVIDER_CLASSES.includes(providerClass)) return deny(`The provider class must be one of ${PROVIDER_CLASSES.join(", ")} (the engine's compute classes).`);
+      next.providerClass = providerClass;
+    }
+    if (modelId !== undefined) {
+      if (typeof modelId !== "string" || !modelId.trim()) return deny("A profile names the model that answers.");
+      next.modelId = modelId.trim();
+    }
+    if (endpointRef !== undefined) {
+      if (endpointRef !== null && (typeof endpointRef !== "string" || endpointRef.includes("://"))) {
+        return deny("endpointRef is a reference into the server's secrets handling, never an address — profiles never carry an address.");
+      }
+      next.endpointRef = endpointRef;
+    }
+    if (next.providerClass === "native-mlx" && next.endpointRef !== null) {
+      return fail("E_VALIDATION", "Native classes use the platform's own runtime — no endpoint ref.");
+    }
+    if (memberSelectable !== undefined) {
+      if (typeof memberSelectable !== "boolean") return deny("memberSelectable must be true or false.");
+      next.memberSelectable = memberSelectable;
+    }
+    if (visionInput !== undefined) {
+      if (typeof visionInput !== "boolean") return deny("visionInput must be true or false.");
+      next.visionInput = visionInput;
+    }
+    if (fallbackEntries !== undefined) {
+      const validated = await this.#validateFallbackEntries(fallbackEntries);
+      if (validated.error) throw validated.error;
+      next.fallbackEntries = validated.entries;
+    }
+    // Only the carried fields ride the write; the audit names each change.
+    const set = {};
+    for (const field of Object.keys(next)) {
+      if (field === "_id" || field === "createdAt" || field === "createdBy" || field === "fallbackProfileRefs") continue;
+      if (field === "fallbackEntries") continue; // audited separately below
+      if (next[field] !== profile[field]) {
+        set[field] = next[field];
+        from[field] = profile[field];
+        to[field] = next[field];
+      }
+    }
+    if (next.fallbackEntries !== profile.fallbackEntries) {
+      set.fallbackEntries = next.fallbackEntries;
+      from.fallbackEntries = profile.fallbackEntries;
+      to.fallbackEntries = next.fallbackEntries;
+    }
+    if (Object.keys(set).length === 0) return adminProjection(profile);
+    await this.profiles.updateOne({ _id: profile._id }, { $set: set });
+    await this.audit.record({
+      type: "profile-updated",
+      actorIdentityRef: actorDid,
+      detail: { profileId: profile._id, name: next.name, from, to },
+    });
+    this.#publish({ type: "profile-changed", profileId: profile._id });
+    return adminProjection({ ...profile, ...set });
+  }
+
   async updateAvailability({ actorDid, isAdmin, profileId, memberSelectable } = {}) {
     await requireAdmin({ actorDid, isAdmin, audit: this.audit, action: "profile-availability" });
     if (typeof memberSelectable !== "boolean") {

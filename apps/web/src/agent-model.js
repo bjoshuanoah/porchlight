@@ -325,3 +325,85 @@ export function endpointSaveCopy(saved) {
   }
   return { tone: "success", line: "Saved — the hub reached the endpoint.", reason: null };
 }
+
+/* ---- PORCH-332: the composed Inference surface helpers ------------------- */
+
+/**
+ * The runtime badge label of a connection row (presentation only — the
+ * wizard's provider rows and the Providers tab rows carry it as their
+ * secondary word: MLX, Ollama, OpenAI-spec, or the connected provider's
+ * own runtime name). Never a URL, never a credential reference.
+ */
+export function runtimeLabel(providerClass, connectedProvider = "") {
+  if (providerClass === "native-mlx") return "MLX";
+  if (providerClass === "local-server") return "Ollama";
+  if (providerClass === "openai-spec") return "OpenAI-spec";
+  if (providerClass === "connected-oauth") {
+    const provider = String(connectedProvider ?? "").toLowerCase();
+    if (provider.includes("openai")) return "Codex";
+    if (provider.includes("anthropic")) return "Claude";
+    if (provider.includes("xai") || provider.includes("grok")) return "Grok";
+    return "OAuth account";
+  }
+  return "Unknown runtime";
+}
+
+/**
+ * The Local/Cloud grouping of a connection row — presentation only (zero
+ * new machinery, zero re-enforcement): a connected account or an endpoint
+ * carrying an API-key credential renders under Cloud ("Connected account"
+ * / "API key"), the hub's own runtime and the household-network servers
+ * render under Local. Never rendered as an address; the address never
+ * leaves the hub's own admin view.
+ */
+export function connectionGroup(endpoint) {
+  if (endpoint?.providerClass === "connected-oauth") return "Cloud";
+  if (endpoint?.credentialRef) return "Cloud";
+  if (endpoint?.providerClass === "openai-spec") return "Cloud";
+  return "Local";
+}
+
+/** The row sub-label beneath the connection name (family language only). */
+export function connectionSubLabel(endpoint) {
+  if (endpoint?.providerClass === "native-mlx") return "On this hub";
+  if (endpoint?.providerClass === "connected-oauth") return "Connected account";
+  if (endpoint?.credentialRef) return "API key";
+  return "On your network";
+}
+
+/**
+ * The connection display name of record for a profile row or a picker
+ * candidate: the endpoint record's name (the connection's own display
+ * name — "Mac Studio", "Ollama Cloud", "OpenAI (Codex)"), never a URL and
+ * never an internal credential reference; native classes render "This hub";
+ * a reference that no longer resolves renders the honest unknown.
+ */
+export function providerDisplayName(providerClass, endpointRef, endpoints = []) {
+  if (providerClass === "native-mlx") return "This hub";
+  const endpoint = (Array.isArray(endpoints) ? endpoints : []).find((row) => row?._id === endpointRef);
+  return endpoint?.name ?? null;
+}
+
+/**
+ * The client-side profile-list search: plain text over the profile name,
+ * the exact model id, and the provider connection display name. Pure
+ * filter over the already-read projection — no new read seam.
+ */
+export function profileMatches(profile, endpoints, text) {
+  const needle = String(text ?? "").trim().toLowerCase();
+  if (!needle) return true;
+  const provider = providerDisplayName(profile?.providerClass, profile?.endpointRef, endpoints) ?? "";
+  return [profile?.name, profile?.modelId, provider].some((field) =>
+    String(field ?? "").toLowerCase().includes(needle));
+}
+
+/**
+ * The connected provider's family-language display name (presentation
+ * only): the hub's stored provider key renders as the provider's own name.
+ * Unknown keys render verbatim — nothing invented.
+ */
+export function providerDisplayLabel(provider) {
+  if (!provider) return null;
+  const map = { openai: "OpenAI", anthropic: "Anthropic", xai: "xAI" };
+  return map[String(provider).toLowerCase()] ?? String(provider);
+}

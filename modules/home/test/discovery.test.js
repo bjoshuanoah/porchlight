@@ -252,7 +252,9 @@ test("ac-1: a member who is not the home's owner is refused the scan — the add
     ...owner.write({
       grantClass: "visit", granteeDid: other.did,
       scopes: [{ resourceType: "area", resourceRef: area._id, verbs: ["view"] }],
-      expiresAt: "2027-01-01T00:00:00Z",
+      // A far-future expiry: the fixture grant must always read unexpired —
+      // the pinned 2027-01-01 date crossed the clock boundary in CI.
+      expiresAt: "2037-01-01T00:00:00Z",
     }),
   });
   await assert.rejects(

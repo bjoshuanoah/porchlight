@@ -37,10 +37,10 @@ export const settingsGroups = [
 			// reason, the one-line capability description, recent activity,
 			// and the Install button on unprovisioned dependencies.
 			{ id: 'tools', label: 'Tools', sections: ['Tools'] },
-			// LLM Settings: the hub admin's LLM endpoints (add/manage, PORCH-164)
-			// and the model profiles the admin defines and keeps available or
-			// withheld.
-			{ id: 'llm-settings', label: 'LLM Settings', sections: ['LLM endpoints', 'Model profiles'] },
+			// The composed Inference surface (PORCH-332): provider connections,
+			// model endpoints and their discovery, and the model-profile
+			// define/edit flow ride ONE tabbed owner surface under this item.
+			{ id: 'llm-settings', label: 'Inference', sections: ['Model profiles', 'Providers'] },
 			// PORCH-312: Torch's standing interface home — the owner-settings
 			// nav item hosting the standing chat, the combined panel (Torch's
 			// own sessions, topics, projects, workspace, jobs, hub-scoped),

@@ -41,7 +41,7 @@ async function bundle(name, contents) {
 }
 
 async function profilesSurface() {
-  return await bundle("profiles", 'export { ProfilesAdmin, ProfileRow } from "./src/agent.jsx";');
+  return await bundle("profiles", 'export { ProfilesAdmin, InferenceProfileRow } from "./src/agent.jsx";');
 }
 
 const VISION = {
@@ -58,27 +58,23 @@ const TEXT_ONLY = {
 test("screen ac: the admin profile list renders the vision declaration per profile — declared and undeclared alike", async () => {
   const { ProfilesAdmin } = await profilesSurface();
   const html = htmlOf(React.createElement(ProfilesAdmin, {
-    profiles: [VISION, TEXT_ONLY], error: "", busy: false, deleteError: "",
-    onAvailability: () => {}, onVision: () => {}, onOpenCreate: () => {}, onDelete: () => {},
+    profiles: [VISION, TEXT_ONLY], endpoints: [], error: "", busy: false, deleteError: "",
+    onOpenCreate: () => {}, onDelete: () => {}, onEdit: () => {}, onFallback: () => {},
   }));
   assert.match(html, /Studio Qwen4/);
   assert.match(html, /Text GLM/);
-  assert.match(html, /Takes images \(vision\)/, "the declared profile renders its capability");
-  assert.match(html, /Text only/, "the undeclared profile renders the plain text-only state — the undeclared capability is never hidden");
-  assert.match(html, /· discovered/, "the discovery-declared profile renders its provenance beside the flip affordance");
+  assert.match(html, /data-test-profile-input="Text \+ images"/, "the declared profile renders its capability (the editor carries the audited flip — pinned at source)");
+  assert.match(html, /data-test-profile-input="Text"/, "the undeclared profile renders the plain text state — the undeclared capability is never hidden");
 });
 
 test("screen ac: the profile row renders the declaration provenance for both declaration sources (PORCH-251)", async () => {
-  const { ProfileRow } = await profilesSurface();
-  const row = (profile) => htmlOf(React.createElement(ProfileRow, {
-    profile, busy: false, onAvailability: () => {}, onVision: () => {}, onDelete: () => {},
+  const { InferenceProfileRow } = await profilesSurface();
+  const row = (profile) => htmlOf(React.createElement(InferenceProfileRow, {
+    profile, endpoints: [], busy: false, onEdit: () => {}, onDelete: () => {}, onFallback: () => {},
   }));
   const hand = row({ ...VISION, visionInput: false, capabilitySource: "hand" });
-  assert.match(hand, /Text only/);
-  assert.match(hand, /· hand/, "a hand declaration renders its provenance — the flip affordance is the review surface for both sources");
-  assert.ok(!hand.includes("· discovered"));
-  const legacy = row({ ...VISION, capabilitySource: undefined });
-  assert.match(legacy, / · hand/, "a profile predating the provenance field renders the honest hand default — it was");
+  assert.match(hand, /data-test-profile-input="Text"/);
+  assert.doesNotMatch(hand, /Text \/ Text/);
 });
 
 // The actions' wire shape is driven end-to-end in agent.test.js
@@ -89,15 +85,15 @@ test("screen ac: the define dialog offers the declaration on the advanced hand-e
   // The dialog's forms render behind interaction state (the discovery scan),
   // so the declaration affordance is pinned at source the same way
   // llm-endpoints.test.js pins its dialogs.
-  assert.match(agentSource, /capabilitySource: "hand" \};\s*const \[draft, setDraft\] = useState\(emptyAdvanced\);/, "the advanced draft seeds the declaration with the honest hand provenance");
-  assert.match(agentSource, /label=\{<Typography variant="body2">Takes images \(vision\) — declare this when the model can receive image input; a member referencing a post lets their agent see its media\.<\/Typography>\}/g);
-  assert.match(agentSource, /candidatePayload\(\{ name: pick\.name\.trim\(\), candidate: pick, modelId: pickModel, endpointRef: endpoint\._id, memberSelectable: pick\.memberSelectable, visionInput: pick\.visionInput, capabilitySource: pick\.capabilitySource, fallbackEntries: fallbackRows \}\)/, "the picked-candidate define carries the declaration and its provenance");
+  assert.match(agentSource, /setForm\(\{ name: "", memberSelectable: true, visionInput: false, capabilitySource: "hand" \}\)/, "the fresh define seeds the declaration with the honest hand provenance");
+  assert.match(agentSource, /Takes images \(vision\) — declare this when the model can receive image input/);
+  assert.match(agentSource, /candidatePayload\(\{\s*name: nameValue\.trim\(\),\s*candidate:/, "the composed define carries the declaration and its provenance");
 });
 
 test("screen ac: the pick flow pre-fills the declaration from the probe's learning — reviewed, keepable, flippable (PORCH-251)", () => {
   // Pre-fill: picking a model reads that model's learned capabilities and
   // seeds the declaration default-on from the learning (the review surface):
-  assert.match(agentSource, /const pickModelWithLearning = \(candidate, modelId\) => \{/, "picking a model runs the learn-read");
+  assert.match(agentSource, /const chooseModel = \(candidate, modelId\) => \{/, "picking a model runs the learn-read");
   assert.match(agentSource, /visionInput: learned\.includes\("vision"\)/, "the vision declaration pre-fills default-on from what the probe learned");
   assert.match(agentSource, /capabilitySource: learned\.length > 0 \? "discovered" : "hand"/, "the provenance records where the pre-fill came from — never a guess");
   // Never silent: the dialog states what discovery learned, and states the
@@ -106,5 +102,5 @@ test("screen ac: the pick flow pre-fills the declaration from the probe's learni
   assert.match(agentSource, /Discovery reports no known capabilities for \{pickModel\} — nothing was pre-filled; declare by hand if you know the model can\./, "a model whose protocol revealed nothing states that plainly — honest zero, never guessed");
   // The profile row render carries the stored declaration state with the
   // flip affordance as the review surface for both sources:
-  assert.match(agentSource, /\{profile\.capabilitySource === "discovered" \? " · discovered" : " · hand"\}/, "the row renders the declaration's stored provenance beside the flip");
+  assert.match(agentSource, /form\.capabilitySource === "discovered" \? " · discovered from the provider's own protocol"/, "the editor renders the declaration's stored provenance beside the flip");
 });

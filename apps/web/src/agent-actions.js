@@ -457,6 +457,23 @@ export function createAgentActions({ active } = {}) {
           : {}),
       }),
     }),
+    // TS 2's edit law: the profile's stored editable fields change through
+    // the edit verb inside the define/edit write family — audited from→to
+    // hub-side, published live, omitted fields unchanged, and the ordered
+    // backup set rides the same entries the define flow writes.
+    updateProfile: (profileId, draft) => request(connection(), `agent/profiles/${enc(profileId)}`, {
+      method: "PUT",
+      body: JSON.stringify({
+        name: draft?.name,
+        providerClass: draft?.providerClass,
+        modelId: draft?.modelId,
+        endpointRef: draft?.endpointRef ?? null,
+        memberSelectable: draft?.memberSelectable !== false,
+        visionInput: Boolean(draft?.visionInput),
+        capabilitySource: draft?.capabilitySource === "discovered" ? "discovered" : "hand",
+        fallbackEntries: fallbackEntriesPayload(draft?.fallbackEntries),
+      }),
+    }),
     setProfileAvailability: (profileId, memberSelectable) =>
       request(connection(), `agent/profiles/${enc(profileId)}/availability`, {
         method: "PUT", body: JSON.stringify({ memberSelectable: Boolean(memberSelectable) }),
