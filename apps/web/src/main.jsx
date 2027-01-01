@@ -1345,8 +1345,8 @@ function App() {
     return admitted;
   };
   const unsupported = () => { throw new Error("Your family server does not offer this action yet. No change was made."); };
-  // PORCH-042: the Profile appearance control writes the device-level mode
-  // choice client-side only; removing the override stores nothing.
+  // PORCH-042/337: the dropdown's appearance segment writes the device-level
+  // mode choice client-side only; removing the override stores nothing.
   const chooseMode = (next) => {
     writeStoredMode(stored, next);
     setModePref(readStoredMode(stored));
@@ -2310,10 +2310,11 @@ function App() {
     // state while this device is signed out — never into a half-open app.
     frontState: readSignedOut(stored, origin),
   };
-  // The Profile appearance control is bound to the stored *preference*
-  // (modePref), never the resolved mode: choosing System must stick as the
-  // selected choice even when the resolved mode is identical to the override
-  // it just cleared; the resolved mode drives the theme, not the control.
+  // The dropdown's appearance segment (UserSwitcher) is bound to the stored
+  // *preference* (modePref), never the resolved mode: choosing System must
+  // stick as the selected choice even when the resolved mode is identical to
+  // the override it just cleared; the resolved mode drives the theme, not the
+  // control.
   const props = { data, actions, navigate, mode: modePref };
   const sharedDevice = new Set(connections.map((item) => item.identity?.id).filter(Boolean)).size > 1;
   const setupRoute = route === "/setup";

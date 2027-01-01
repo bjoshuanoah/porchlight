@@ -914,8 +914,8 @@ function initialOf(name) {
 
 /** The member's Settings surface (PORCH-076: the Profile destination renders
  * as Settings now; the label and route sweep lives on this task). Identity,
- * account, devices, pairing, hidden items, notifications, appearance. */
-export function Settings({ data, actions, navigate, mode }) {
+ * account, devices, pairing, hidden items, notifications. */
+export function Settings({ data, actions, navigate }) {
   const operation = useOperation(actions);
   const [pairing, setPairing] = useState(null);
   const [pairOpen, setPairOpen] = useState(false);
@@ -1004,17 +1004,6 @@ export function Settings({ data, actions, navigate, mode }) {
         live session; the wiring rides the actions set. */}
     {typeof actions?.loadNotificationSettings === 'function' && typeof actions?.saveNotificationSettings === 'function'
       && <NotificationSettings data={data} actions={actions} />}
-    {/* PORCH-042 appearance setting: Light / Dark / System, System the
-        default. The choice is device-level (client-local per origin, carried
-        by no server write) — the wording says so plainly. */}
-    {typeof actions?.chooseMode === 'function' && typeof mode === 'string' && <Card sx={section}><CardContent><Typography variant="h6">Appearance</Typography>
-      <Typography color="text.secondary">Light, dark, or follow this device. The choice stays on this device for everyone using it.</Typography>
-      <ToggleButtonGroup exclusive size="small" aria-label="Display mode" value={mode} onChange={(event, next) => next && actions.chooseMode(next)} sx={{ mt: 2 }}>
-        <ToggleButton value="light" aria-label="Light mode">Light</ToggleButton>
-        <ToggleButton value="dark" aria-label="Dark mode">Dark</ToggleButton>
-        <ToggleButton value="system" aria-label="Follow this device's theme">System</ToggleButton>
-      </ToggleButtonGroup>
-    </CardContent></Card>}
     <Feedback operation={operation} />
     <Button onClick={() => navigate?.('/who-is-here')}>Choose another person</Button>
     <Dialog open={pairOpen} onClose={() => setPairOpen(false)} fullWidth maxWidth="xs">
@@ -1210,7 +1199,7 @@ export function IdentityPinEntry({ face, actions, onOpened, sx = {} }) {
  * carry no switcher anywhere. Family vocabulary only — the banned-vocabulary
  * copy audit applies to this file as the standing gate.
  */
-export function UserSwitcher({ data, actions, navigate }) {
+export function UserSwitcher({ data, actions, navigate, mode }) {
   // No open identity, no switcher: the sole guard the front-state surfaces
   // rely on (the shell additionally never mounts while a front state shows).
   if (!data?.identity?.id) return null;
@@ -1311,6 +1300,24 @@ export function UserSwitcher({ data, actions, navigate }) {
       </MenuItem>}
       {/* One member destination for personal settings. Governance remains a
           distinct owner/delegate destination and is never offered to members. */}
+      {/* PORCH-337: the display-mode appearance segment — the three-way
+          Light / Dark / System control (the shipped PORCH-042 copy) bound to
+          the stored *preference*, never the resolved theme (the PR #62
+          regression pin). Client-local per origin, no server write, one
+          paint-frame switch riding the existing wiring. It sits above the
+          ruled items for reach; the Profile Appearance card is retired and
+          the segment is the one mode surface of record. The switcher's own
+          guard carries the never-render law: with no open identity this
+          whole menu (segment included) renders nowhere. */}
+      <Divider />
+      {typeof mode === 'string' && typeof actions?.chooseMode === 'function' && <Box px={2} pt={1.5} pb={1}>
+        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>Light, dark, or follow this device. The choice stays on this device for everyone using it.</Typography>
+        <ToggleButtonGroup exclusive size="small" aria-label="Display mode" value={mode} onChange={(event, next) => next && actions.chooseMode(next)} sx={{ width: '100%' }}>
+          <ToggleButton value="light" aria-label="Light mode" sx={{ flex: 1 }}>Light</ToggleButton>
+          <ToggleButton value="dark" aria-label="Dark mode" sx={{ flex: 1 }}>Dark</ToggleButton>
+          <ToggleButton value="system" aria-label="Follow this device's theme" sx={{ flex: 1 }}>System</ToggleButton>
+        </ToggleButtonGroup>
+      </Box>}
       <Divider />
       <MenuItem onClick={() => { setMenuOpen(false); navigate?.('/settings/me'); }} aria-label="Settings">
         <ListItemText primary="Settings" />
