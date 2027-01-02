@@ -134,6 +134,77 @@ function canonical(value) {
   return value;
 }
 
+/**
+ * PORCH-344: every device binding this browser vault holds, across ALL
+ * origins. The stranded device (its stored hub address is dead) reads its
+ * intact bindings this way at the hub's new origin: the recovery entry is
+ * rendered from these rows, never from a fresh-join state. Vault keys are
+ * `${origin}:${did}:${deviceId}` — the DID always opens with the `did:`
+ * scheme marker, so the origin splits at the first `:did:` and the device
+ * id at the last colon.
+ */
+export async function listAllDeviceBindings() {
+  const db = await openVault();
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction("registrations", "readonly");
+      const store = tx.objectStore("registrations");
+      const keysRequest = store.getAllKeys();
+      keysRequest.onerror = () => reject(keysRequest.error);
+      tx.oncomplete = () => {
+        resolve(keysRequest.result
+          .map((key) => parseVaultKey(String(key)))
+          .filter(Boolean));
+      };
+    });
+  } finally { db.close(); }
+}
+
+/**
+ * PORCH-344: the browser-local re-key of ONE device binding from the dead
+ * origin to the hub's current one, in place — the same stored-address seam
+ * the hub-state record re-key uses (address fields only; the row content
+ * moves untouched). The key stays device-local the whole time; the old
+ * slot is cleared. Returns true when a row actually moved.
+ */
+export async function rehomeVaultRow(fromOrigin, toOrigin, did, deviceId) {
+  const fromKey = `${fromOrigin}:${did}:${deviceId}`;
+  const toKey = `${toOrigin}:${did}:${deviceId}`;
+  if (fromKey === toKey) return false;
+  const db = await openVault();
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction("registrations", "readwrite");
+      const store = tx.objectStore("registrations");
+      const get = store.get(fromKey);
+      let moved = false;
+      get.onsuccess = () => {
+        const row = asRecord(get.result);
+        if (!row) return;
+        // Address re-key only: the row content moves untouched.
+        store.put(row, toKey);
+        store.delete(fromKey);
+        moved = true;
+      };
+      tx.oncomplete = () => resolve(moved);
+      tx.onerror = () => reject(tx.error);
+    });
+  } finally { db.close(); }
+}
+
+/** `${origin}:${did}:${deviceId}` parse; null for a key this vault never minted. */
+function parseVaultKey(entry) {
+  const didMarker = entry.indexOf(":did:");
+  if (didMarker === -1) return null;
+  const origin = entry.slice(0, didMarker);
+  const rest = entry.slice(didMarker + 1);
+  const split = rest.lastIndexOf(":");
+  if (split <= 0) return null;
+  const did = rest.slice(0, split);
+  if (!origin || !did.startsWith("did:")) return null;
+  return { origin, did, deviceId: rest.slice(split + 1) };
+}
+
 export async function signDevicePayload(origin, did, deviceId, payload) {
   const privateKey = await getDeviceKey(origin, did, deviceId);
   if (!privateKey) throw new Error("This device is no longer connected. Ask for a fresh device link.");

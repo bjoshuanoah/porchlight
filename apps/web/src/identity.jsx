@@ -12,6 +12,9 @@ import { LanternBoot, LanternLoader } from './lantern.jsx';
 import CheckOutlined from '@mui/icons-material/CheckOutlined';
 import LogoutOutlined from '@mui/icons-material/LogoutOutlined';
 import { hubOrigin, joinLinkMismatch, parseDeviceGrant, parseJoinCode, readJoinQuery, splitJoinLink, verifyFailure } from './frontdoor.js';
+// PORCH-344: the console's recovery family — the re-home list beside the
+// named lost-key path, mounted on the origin-change surfaces.
+import { ReHomeListCard } from './device-recovery.jsx';
 import { selfGrantArrival } from './front-state.js';
 import { addressPanelModel, draftHost, addressConsequences, addressIntro, addressRerunNote, redirectTarget, arrivalBeatCopy, transferPartialLine } from './address-panel.js';
 import { joinNameErrors, resumedDetail } from './setup-state.js';
@@ -1367,6 +1370,9 @@ const ACTIVITY_LABELS = {
   invite_revoke: 'Invite revoked',
   media_root_change: 'Media storage moved',
   group_create: 'Group created',
+  re_home_link_mint: 'Re-home link made',
+  re_home_consume: 'Device re-homed',
+  re_home_refused: 'Re-home try refused',
 };
 const activityLabel = (action) => ACTIVITY_LABELS[action] || action || 'Activity';
 
@@ -1623,6 +1629,10 @@ export function OwnerConsole({ data, actions, navigate, initialTab = 'invitation
             {row.status === 'unused' && typeof actions?.revokeDeviceGrant === 'function' && <Button color="error" size="small" disabled={operation.busy} onClick={() => void operation.run('revokeDeviceGrant', [idOf(row)], 'Device link withdrawn.')}>Withdraw</Button>}
           </ListItem>)}</List>}
     </CardContent></Card>
+    {/* PORCH-344: the console's recovery family — the re-home list beside
+        the named lost-key path (the same device-link picker flow); stale
+        registrations stay revocable from the Member devices card above. */}
+    <ReHomeListCard data={data} members={members} actions={actions} onFreshBind={() => setLinkPickOpen(true)} />
     </div>
     <div role="tabpanel" id="owner-tabpanel-storage" aria-labelledby="owner-tab-storage" hidden={tab !== 'storage'}>
     <Card sx={section}><CardContent><Typography variant="h6" gutterBottom>Space and limits</Typography>
@@ -1722,6 +1732,10 @@ export function OwnerConsole({ data, actions, navigate, initialTab = 'invitation
       </Box>}
       <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>Nothing changes unless the new address checks out.</Typography>
     </CardContent></Card>
+    {/* PORCH-344: an origin change completing here offers the re-home list
+        beside it — one link per live registration, minted on demand. The
+        fresh-bind affordance reuses the SAME device-link picker flow. */}
+    <ReHomeListCard data={data} members={members} actions={actions} onFreshBind={() => setLinkPickOpen(true)} />
     </div>
     <div role="tabpanel" id="owner-tabpanel-activity" aria-labelledby="owner-tab-activity" hidden={tab !== 'activity'}>
     <RecentActivity audit={available(data, 'audit') ? data?.audit || [] : null} actions={actions} members={members} />

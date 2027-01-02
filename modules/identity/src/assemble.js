@@ -34,9 +34,12 @@ import { createIdentityRouter, createWellKnownRouter } from "./routes.js";
  *        console.log (the hub supervisor pipes it into logs/hub.log).
  *        `onDeviceLinkMinted` (PORCH-059) is the device-notifications
  *        observer the hub runtime wires to the social push pipeline.
- *        `hubState` (PORCH-307) is the hub runtime's late-bound provider
- *        for the /.well-known/porchlight-hub-state record — the address of
- *        record + issuer + instance identity + last owner-driven transfer.
+ `hubState` (PORCH-307) is the hub runtime's late-bound provider
+ for the /.well-known/porchlight-hub-state record — the address of
+ record + issuer + instance identity + last owner-driven transfer.
+ `onRehomeEvent` (PORCH-344) is the device-recovery audit observer:
+ every re-home mint, consumption, refusal, and re-key lands exactly
+ one event; the hub runtime wires it to the audit writer.
  */
 export function assembleIdentityModule(store, options = {}) {
   const hubUrlFn = options.hubUrl ?? (() => null);
@@ -48,12 +51,21 @@ export function assembleIdentityModule(store, options = {}) {
     deviceRegistrations: collection("device_registrations"),
     pairingCodes: collection("pairing_codes"),
     deviceLinks: collection("device_links"),
+    // PORCH-344 device recovery: the re-home family's own one-time rows —
+    // mint links target an existing registration; consume challenges carry
+    // the signature round (the challengeModel shape, separate collection).
+    rehomeLinks: collection("rehome_links"),
+    rehomeChallenges: collection("rehome_challenges"),
     sessions: collection("sessions"),
     hash: sha256,
     onDeviceLinkMinted: options.onDeviceLinkMinted ?? null,
     // PORCH-065: the hub runtime wires the self-reauth consume → address
     // re-point trigger here; absent (null) everywhere else.
     onDeviceLinkConsumed: options.onDeviceLinkConsumed ?? null,
+    // PORCH-344: every re-home mint, consumption, refusal, and re-key lands
+    // an audit event through this observer (resolved names, never rendered
+    // DIDs); fire-and-observe.
+    onRehomeEvent: options.onRehomeEvent ?? null,
   });
   const authService = new AuthService({
     challenges: collection("challenges"),

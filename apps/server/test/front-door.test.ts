@@ -486,3 +486,202 @@ test("required names (PORCH-024): the hub rejects a join request omitting first 
   assert.equal(account.lastName, "Marten");
   assert.equal(account.displayName, "Sophie Marten");
 });
+
+test("device recovery: the stranded keyed device re-homes over its own signature (PORCH-344)", async (t) => {
+  const hub = testHub(() => "https://hub.rehome.test");
+  t.after(hub.close);
+  const port = await hub.port;
+
+  // Owner bootstrap: first account, network, invite, admit → owner session.
+  const ownerDevice = keyPair();
+  const ownerJwk = ownerDevice.publicKey.export({ format: "jwk" }) as Json;
+  const owner = await call(port, "/api/identity/bootstrap/account", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ firstName: "Brian", lastName: "Noah", device: { deviceId: "dev_home", publicKeyJwk: ownerJwk } }),
+  });
+  assert.equal(owner.status, 201);
+  const ownerDid = (owner.body.account as Json).did as string;
+  const networkBoot = await call(port, "/api/social/bootstrap/network", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ name: "The Noah Family", ownerDid }),
+  });
+  assert.equal(networkBoot.status, 201);
+  const firstInvite = await call(port, "/api/social/bootstrap/invite", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ role: "member", maxUses: 1 }),
+  });
+  assert.equal(firstInvite.status, 201);
+  const ownerCode = ((firstInvite.body.invite as Json).token as string);
+  const ownerIdentityToken = await memberIdentitySession(port, { did: ownerDid, device: ownerDevice, deviceId: "dev_home", jwk: ownerJwk });
+  const ownerAdmit = await call(port, "/api/social/join/admit", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      code: ownerCode,
+      identityAccessToken: ownerIdentityToken,
+      deviceId: "dev_home",
+      devicePublicKeyJwk: ownerJwk,
+      signature: sign(null, Buffer.from(`porchlight-join:${ownerCode}`, "utf8"), ownerDevice.privateKey).toString("base64url"),
+    }),
+  });
+  assert.equal(ownerAdmit.status, 201);
+  const ownerAuth = {
+    "content-type": "application/json",
+    authorization: `Bearer ${(ownerAdmit.body as Json).accessToken as string}`,
+  };
+
+  // Sophie joins with her (later-stranded) tablet: identity birth + admit.
+  const sophieDevice = keyPair();
+  const sophieJwk = sophieDevice.publicKey.export({ format: "jwk" }) as Json;
+  const sophieInvite = await call(port, "/api/social/console/invites", {
+    method: "POST", headers: ownerAuth,
+    body: JSON.stringify({ role: "member", maxUses: 1 }),
+  });
+  assert.equal(sophieInvite.status, 201);
+  const sophieCode = (sophieInvite.body.invite as Json).token as string;
+  const birth = await call(port, "/api/bootstrap/join-member", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ code: sophieCode, firstName: "Sophie", lastName: "Marten", device: { deviceId: "dev_tablet", label: "Kitchen tablet", publicKeyJwk: sophieJwk } }),
+  });
+  assert.equal(birth.status, 201);
+  const sophieDid = (birth.body.account as Json).did as string;
+  const registrationId = ((birth.body.registration as Json)._id as string);
+  const sophieIdentityToken = await memberIdentitySession(port, { did: sophieDid, device: sophieDevice, deviceId: "dev_tablet", jwk: sophieJwk });
+  const sophieAdmit = await call(port, "/api/social/join/admit", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      code: sophieCode,
+      identityAccessToken: sophieIdentityToken,
+      deviceId: "dev_tablet",
+      devicePublicKeyJwk: sophieJwk,
+      signature: sign(null, Buffer.from(`porchlight-join:${sophieCode}`, "utf8"), sophieDevice.privateKey).toString("base64url"),
+    }),
+  });
+  assert.equal(sophieAdmit.status, 201);
+  const sophieAuth = { "content-type": "application/json", authorization: `Bearer ${(sophieAdmit.body as Json).accessToken as string}` };
+
+  // Owner-class mint: anonymous and member callers never reach it.
+  const anonMint = await call(port, "/api/social/console/re-home-links", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ registrationId }),
+  });
+  assert.equal(anonMint.status, 401);
+  const memberMint = await call(port, "/api/social/console/re-home-links", {
+    method: "POST", headers: sophieAuth,
+    body: JSON.stringify({ registrationId }),
+  });
+  assert.equal(memberMint.status, 403);
+  const unknownMint = await call(port, "/api/social/console/re-home-links", {
+    method: "POST", headers: ownerAuth,
+    body: JSON.stringify({ registrationId: "reg_absent" }),
+  });
+  assert.equal(unknownMint.status, 404);
+  assert.equal(unknownMint.body.code, "E_REHOME_REGISTRATION_UNKNOWN");
+
+  // The mint: one-time, short-TTL, and the linkUrl carries the hub's
+  // CURRENT origin — the stranded device learns its new home by opening it.
+  const rehomeMint = await call(port, "/api/social/console/re-home-links", {
+    method: "POST", headers: ownerAuth,
+    body: JSON.stringify({ registrationId }),
+  });
+  assert.equal(rehomeMint.status, 201);
+  assert.match(rehomeMint.body.linkUrl as string, /^https:\/\/hub\.rehome\.test\/re-home\/.+$/);
+  assert.ok(new Date(rehomeMint.body.expiresAt as string).getTime() > Date.now());
+  const linkToken = rehomeMint.body.token as string;
+
+  const registrationRow = async () => JSON.parse(JSON.stringify(
+    (await hub.db.collection("device_registrations").find({})).find((row: Json) => row._id === registrationId),
+  )) as Json;
+
+  // The challenge round: the stranded device proves it holds the link.
+  const challenge = await call(port, "/api/identity/re-home/challenge", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ token: linkToken, did: sophieDid, deviceId: "dev_tablet" }),
+  });
+  assert.equal(challenge.status, 200);
+  const nonce = challenge.body.nonce as string;
+  assert.ok(nonce.length >= 32);
+
+  // Wrong key: the signature over the challenge refuses, writes nothing.
+  const wrongDevice = keyPair();
+  const wrongConsume = await call(port, "/api/identity/re-home/consume", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      token: linkToken, did: sophieDid, deviceId: "dev_tablet", nonce,
+      signature: sign(null, Buffer.from(nonce, "utf8"), wrongDevice.privateKey).toString("base64url"),
+    }),
+  });
+  assert.equal(wrongConsume.status, 401);
+  assert.equal(wrongConsume.body.code, "E_SIGNATURE_INVALID");
+  assert.equal((await registrationRow()).addressOfRecord, undefined, "a refusal re-keys nothing");
+
+  // A fresh challenge round for the right key: the re-key lands in place.
+  const rightChallenge = await call(port, "/api/identity/re-home/challenge", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ token: linkToken, did: sophieDid, deviceId: "dev_tablet" }),
+  });
+  assert.equal(rightChallenge.status, 200);
+  const rehomeConsume = await call(port, "/api/identity/re-home/consume", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      token: linkToken, did: sophieDid, deviceId: "dev_tablet",
+      nonce: rightChallenge.body.nonce as string,
+      signature: sign(null, Buffer.from(rightChallenge.body.nonce as string, "utf8"), sophieDevice.privateKey).toString("base64url"),
+    }),
+  });
+  assert.equal(rehomeConsume.status, 200);
+  assert.equal(rehomeConsume.body.rehomed, true);
+
+  const rehomed = await registrationRow();
+  const rekeyed = rehomed.addressOfRecord as Json;
+  assert.equal(rehomed.status, "active");
+  assert.deepEqual(rehomed.publicKeyJwk, sophieJwk, "the registration key is unchanged");
+  assert.equal(rekeyed.serveOrigin, `http://127.0.0.1:${port}`);
+  assert.ok(typeof rekeyed.addressRekeyedAt === "string");
+  const tableRows = (await hub.db.collection("device_registrations").find({})).filter((row: Json) => row.did === sophieDid && row.deviceId === "dev_tablet");
+  assert.equal(tableRows.length, 1, "no new registration was minted");
+
+  // Her sessions survive: the membership surface is still reachable with
+  // the token she already held.
+  const timeline = await call(port, "/api/social/timeline", { headers: { authorization: `Bearer ${(sophieAdmit.body as Json).accessToken as string}` } });
+  assert.equal(timeline.status, 200);
+
+  // A consumed link never re-keys twice: challenge and consume both refuse.
+  const replayChallenge = await call(port, "/api/identity/re-home/challenge", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ token: linkToken, did: sophieDid, deviceId: "dev_tablet" }),
+  });
+  assert.equal(replayChallenge.status, 409);
+  assert.equal(replayChallenge.body.code, "E_REHOME_LINK_CONSUMED");
+  const replayConsume = await call(port, "/api/identity/re-home/consume", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      token: linkToken, did: sophieDid, deviceId: "dev_tablet", nonce,
+      signature: sign(null, Buffer.from(nonce, "utf8"), sophieDevice.privateKey).toString("base64url"),
+    }),
+  });
+  assert.equal(replayConsume.status, 409);
+  assert.equal(replayConsume.body.code, "E_REHOME_LINK_CONSUMED");
+  assert.equal(((await registrationRow()).addressOfRecord as Json).serveOrigin, `http://127.0.0.1:${port}`, "the first re-key stands");
+
+  // The audit trail of record: one mint, one refused (the wrong key), one
+  // consume, and the two replay refusals.
+  const audits = await hub.db.collection("audit_events").find({});
+  const rehomeAudit = audits.filter((row: Json) => String(row.action).startsWith("re_home"));
+  assert.deepEqual(
+    rehomeAudit.map((row: Json) => row.action).sort(),
+    ["re_home_consume", "re_home_link_mint", "re_home_refused", "re_home_refused", "re_home_refused"].sort(),
+  );
+});

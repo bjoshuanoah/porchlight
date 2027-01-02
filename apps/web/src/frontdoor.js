@@ -47,6 +47,42 @@ export function parseDeviceGrant(pathname) {
 }
 
 /**
+ * PORCH-344: a re-home link token embedded in the owner-class re-home path
+ * (/re-home/<token>), or inside a pasted full link — the stranded device
+ * learns the hub's current origin by opening the link, so a pasted link's
+ * URL part is the new home itself and only the token is needed here.
+ */
+export function parseRehomeGrant(pathname) {
+  if (typeof pathname !== "string" || !pathname.startsWith("/re-home/")) return "";
+  try {
+    return decodeURIComponent(pathname.slice("/re-home/".length));
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * The pasted-input form for a recovery entry: a full re-home link
+ * (http://…/re-home/<token> — the URL part names the hub's current origin
+ * and only the token carries into the flow) or a bare token. Returns the
+ * token, or "" for anything else.
+ */
+export function rehomeTokenFromInput(input) {
+  if (typeof input !== "string" || !input.trim()) return "";
+  const text = input.trim();
+  if (/^https?:\/\//i.test(text)) {
+    try {
+      const parsed = new URL(text);
+      return parseRehomeGrant(parsed.pathname);
+    } catch {
+      return "";
+    }
+  }
+  if (text.startsWith("/re-home/")) return parseRehomeGrant(text);
+  return text.includes("/") || /\s/.test(text) ? "" : text;
+}
+
+/**
  * A pasted join link carries the hub URL AND the embedded code; splitting it
  * fills both fields of the front door. The code may ride the path
  * (/join/<code>) or the query string (/join?invite=<code>, PORCH-023).

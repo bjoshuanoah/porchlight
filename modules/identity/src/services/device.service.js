@@ -1,9 +1,16 @@
 import { randomUUID, randomBytes } from "node:crypto";
+// PORCH-344: the re-home family verifies with the ONE shared member
+// signature path — the same device-key possession proof session-open uses.
+import { verifyDeviceSignatureRaw } from "./auth.service.js";
 
 /** Pairing codes: one-time, 10 minutes. */
 export const PAIRING_TTL_SECONDS = 600;
 /** Device links: one-time continuity token, 24 hours. */
 export const DEVICE_LINK_TTL_SECONDS = 24 * 60 * 60;
+/** PORCH-344 re-home links: one-time, short-TTL handed-link path. */
+export const REHOME_LINK_TTL_SECONDS = 15 * 60;
+/** Re-home consume challenges: one-time nonce round, two minutes. */
+export const REHOME_CHALLENGE_TTL_SECONDS = 120;
 
 function typedError(code, message) {
   const error = new Error(message);
@@ -41,8 +48,13 @@ export class DeviceService {
    *   address re-point: a self-reauth grant's consumption on the owner's device
    *   triggers the idempotent re-point. The same fire-and-observe class as the
    *   mint hook; consume behavior never depends on it.
+   * @param {(event: { kind: "mint" | "consumed" | "refused", linkId?: string, registrationId?: string, did?: string | null, deviceId?: string | null, mintedBy?: string | null, serveOrigin?: string | null, reason?: string | null }) => unknown} [deps.onRehomeEvent]
+   *   PORCH-344: the re-home family's audit observer — every mint, consumption,
+   *   refusal, and re-key lands exactly one event; the hub runtime wires it to
+   *   the audit writer (resolved names, never rendered DIDs). Fire-and-observe;
+   *   recovery behavior never depends on it.
    */
-  constructor({ deviceRegistrations, pairingCodes, deviceLinks, sessions, hash, onDeviceLinkMinted, onDeviceLinkConsumed }) {
+  constructor({ deviceRegistrations, pairingCodes, deviceLinks, sessions, hash, onDeviceLinkMinted, onDeviceLinkConsumed, rehomeLinks, rehomeChallenges, onRehomeEvent }) {
     this.deviceRegistrations = deviceRegistrations;
     this.pairingCodes = pairingCodes;
     this.deviceLinks = deviceLinks;
@@ -50,6 +62,24 @@ export class DeviceService {
     this.hash = hash;
     this.onDeviceLinkMinted = onDeviceLinkMinted ?? null;
     this.onDeviceLinkConsumed = onDeviceLinkConsumed ?? null;
+    this.rehomeLinks = rehomeLinks ?? null;
+    this.rehomeChallenges = rehomeChallenges ?? null;
+    this.onRehomeEvent = onRehomeEvent ?? null;
+    if (!this.rehomeLinks || !this.rehomeChallenges) {
+      // PORCH-344: the re-home family requires its own stores; assemble
+      // wires them every surface carries. Absent stores mean the family is
+      // not assembled here (an older release riding the same module): the
+      // family's routes refuse fail-closed, never silently no-op.
+      this.rehomeFamilyReady = false;
+    } else {
+      this.rehomeFamilyReady = true;
+    }
+  }
+
+  /** The re-home family refuses on a hub that never assembled its stores. */
+  #requireRehomeStores() {
+    if (this.rehomeFamilyReady) return;
+    throw typedError("E_REHOME_UNAVAILABLE", "this hub has not assembled the device-recovery family");
   }
 
   /** Owner/member view: active AND revoked rows stay visible. */
@@ -247,6 +277,177 @@ export class DeviceService {
   }
 
   /**
+   * PORCH-344 — the re-home link of record: one-time, short-TTL, audited at
+   * mint with owner attribution, targeting an EXISTING keyed device
+   * registration. A stranded device (dead stored hub address, intact key)
+   * re-homes through it; a genuinely lost key re-pairs through the device
+   * link path instead. The hub never mints a registration or a key here.
+   */
+  async mintRehomeLink({ registrationId, mintedBy = null, now = () => new Date() } = {}) {
+    this.#requireRehomeStores();
+    const registration = registrationId
+      ? await this.deviceRegistrations.findOne({ _id: registrationId })
+      : null;
+    if (!registration) throw typedError("E_REHOME_REGISTRATION_UNKNOWN", "no device registration to re-home");
+    if (registration.status !== "active") {
+      throw typedError("E_REHOME_REGISTRATION_INACTIVE", "only an active device registration can be re-homed");
+    }
+    const at = now();
+    const token = randomBytes(32).toString("base64url");
+    const row = {
+      _id: `rh_${randomUUID()}`,
+      registrationId: registration._id,
+      did: registration.did,
+      deviceId: registration.deviceId,
+      token: this.hash(token),
+      expiresAt: isoPlus(at, REHOME_LINK_TTL_SECONDS),
+      consumed: false,
+      mintedBy: mintedBy ?? null,
+      servedOrigin: null,
+      consumedAt: null,
+      createdAt: at.toISOString(),
+    };
+    await this.rehomeLinks.insertOne(row);
+    try {
+      await this.onRehomeEvent?.({
+        kind: "mint", linkId: row._id, registrationId: row.registrationId,
+        did: row.did, deviceId: row.deviceId, mintedBy: row.mintedBy, serveOrigin: null,
+      });
+    } catch {
+      // Never fail the mint over an observer.
+    }
+    return { linkId: row._id, registrationId: row.registrationId, token, expiresAt: row.expiresAt };
+  }
+
+  /**
+   * PORCH-344 — the consume seam's challenge round: the stranded device
+   * proves it holds the link AND the registered key before anything re-keys.
+   * The link itself is only read here (never consumed by a challenge).
+   */
+  async rehomeChallenge({ token, did, deviceId, now = () => new Date() } = {}) {
+    this.#requireRehomeStores();
+    const link = await this.#liveRehomeLink({ token, now });
+    if (did !== link.did || deviceId !== link.deviceId) {
+      // Fail-closed with the plain reason: this link binds one device only.
+      await this.#refuseRehome({ link, reason: "E_REHOME_LINK_NOT_FOR_THIS_DEVICE", did, deviceId, now });
+      throw typedError("E_REHOME_LINK_NOT_FOR_THIS_DEVICE", "this link is issued for a different device registration");
+    }
+    const registration = await this.deviceRegistrations.findOne({ _id: link.registrationId, status: "active" });
+    if (!registration) {
+      await this.#refuseRehome({ link, reason: "E_NO_REGISTRATION", did, deviceId, now });
+      throw typedError("E_NO_REGISTRATION", "that device registration is not active");
+    }
+    const at = now();
+    const nonce = randomBytes(32).toString("base64url");
+    const row = {
+      _id: `rch_${randomUUID()}`,
+      did,
+      deviceId,
+      nonce,
+      expiresAt: isoPlus(at, REHOME_CHALLENGE_TTL_SECONDS),
+      consumed: false,
+      createdAt: at.toISOString(),
+    };
+    await this.rehomeChallenges.insertOne(row);
+    return { nonce, expiresAt: row.expiresAt };
+  }
+
+  /**
+   * PORCH-344 — the fail-closed consume: the presenting device signs the
+   * hub's challenge with its own existing device key; the hub verifies the
+   * signature against the registration's stored public key BEFORE anything
+   * re-keys. Verification success re-keys the stored address in place —
+   * address fields only: the registration, key, and sessions are untouched,
+   * no new registration and no key is minted, and a consumed link never
+   * re-keys twice. Refusals (wrong key, wrong device, consumed, expired,
+   * revoked link, missing challenge) write nothing beyond the challenge
+   * row's anti-replay consumption and land an audit row.
+   */
+  async consumeRehomeLink({ token, did, deviceId, nonce, signature, serveOrigin = null, now = () => new Date() } = {}) {
+    this.#requireRehomeStores();
+    const link = await this.#liveRehomeLink({ token, now });
+    if (did !== link.did || deviceId !== link.deviceId) {
+      await this.#refuseRehome({ link, reason: "E_REHOME_LINK_NOT_FOR_THIS_DEVICE", did, deviceId, now });
+      throw typedError("E_REHOME_LINK_NOT_FOR_THIS_DEVICE", "this link is issued for a different device registration");
+    }
+    const registration = await this.deviceRegistrations.findOne({ _id: link.registrationId, status: "active" });
+    if (!registration) {
+      await this.#refuseRehome({ link, reason: "E_NO_REGISTRATION", did, deviceId, now });
+      throw typedError("E_NO_REGISTRATION", "that device registration is not active");
+    }
+    // The presented key must be the registration's own key over the
+    // challenge nonce: possession is the only proof this family accepts.
+    const challenge = await this.rehomeChallenges.findOne({ did, deviceId, nonce, consumed: false });
+    if (!challenge || new Date(challenge.expiresAt).getTime() <= now().getTime()) {
+      await this.#refuseRehome({ link, reason: "E_CHALLENGE_REQUIRED", did, deviceId, now });
+      throw typedError("E_CHALLENGE_REQUIRED", "no unconsumed, unexpired re-home challenge for this device");
+    }
+    await this.rehomeChallenges.updateOne({ _id: challenge._id }, { $set: { consumed: true } });
+    if (!challengeDidVerify(registration.publicKeyJwk, nonce, signature)) {
+      await this.#refuseRehome({ link, reason: "E_SIGNATURE_INVALID", did, deviceId, now });
+      throw typedError("E_SIGNATURE_INVALID", "the device signature over the challenge does not verify");
+    }
+    const at = now();
+    // The re-key rides the stored-address seam in place: address fields
+    // only, never a new registration row, never a key, never a superseded
+    // session — sessions survive untouched.
+    await this.rehomeLinks.updateOne(
+      { _id: link._id },
+      { $set: { consumed: true, consumedAt: at.toISOString(), servedOrigin: serveOrigin ?? null } },
+    );
+    await this.deviceRegistrations.updateOne(
+      { _id: registration._id },
+      { $set: { addressOfRecord: { serveOrigin: serveOrigin ?? null, addressRekeyedAt: at.toISOString() } } },
+    );
+    try {
+      await this.onRehomeEvent?.({
+        kind: "consumed", linkId: link._id, registrationId: registration._id, did, deviceId,
+        mintedBy: link.mintedBy ?? null, serveOrigin: serveOrigin ?? null,
+      });
+    } catch {
+      // Never fail the re-key over an observer.
+    }
+    return { rehomed: true, registrationId: registration._id, did, deviceId, servedOrigin: serveOrigin ?? null };
+  }
+
+  /** One LIVE re-home link row lookup: unknown / expired / revoked / consumed, fail-closed. */
+  async #liveRehomeLink({ token, now }) {
+    if (!token) {
+      await this.#refuseRehome({ link: null, reason: "E_REHOME_LINK_UNKNOWN", did: null, deviceId: null, now });
+      throw typedError("E_REHOME_LINK_UNKNOWN", "no re-home link presented");
+    }
+    const row = token ? await this.rehomeLinks.findOne({ token: this.hash(token) }) : null;
+    if (!row) {
+      await this.#refuseRehome({ link: null, reason: "E_REHOME_LINK_UNKNOWN", did: null, deviceId: null, now });
+      throw typedError("E_REHOME_LINK_UNKNOWN", "no such re-home link");
+    }
+    if (new Date(row.expiresAt).getTime() <= now().getTime()) {
+      await this.#refuseRehome({ link: row, reason: "E_REHOME_LINK_EXPIRED", did: row.did, deviceId: row.deviceId, now });
+      throw typedError("E_REHOME_LINK_EXPIRED", "re-home link expired");
+    }
+    if (row.consumed) {
+      // A consumed link never re-keys twice.
+      await this.#refuseRehome({ link: row, reason: "E_REHOME_LINK_CONSUMED", did: row.did, deviceId: row.deviceId, now });
+      throw typedError("E_REHOME_LINK_CONSUMED", "re-home link already consumed");
+    }
+    return row;
+  }
+
+  /** Audit observer for every refusal — landed, awaited, never fatal. */
+  async #refuseRehome({ link, reason, did = null, deviceId = null, now = () => new Date() }) {
+    try {
+      await this.onRehomeEvent?.({
+        kind: "refused", linkId: link?._id ?? null, registrationId: link?.registrationId ?? null,
+        did: did ?? link?.did ?? null, deviceId: deviceId ?? null,
+        mintedBy: link?.mintedBy ?? null, serveOrigin: null, reason,
+      });
+    } catch {
+      // Never fail the refusal over an observer.
+    }
+    return now();
+  }
+
+  /**
    * Re-bind discipline (ac-12/ac-13): one ACTIVE key registration per
    * (did, deviceId). When a fresh registration lands on a slot that already
    * holds an active one — the same physical device re-binding (forgotten-PIN
@@ -302,6 +503,12 @@ export class DeviceService {
     if (row.consumed) throw typedError(consumedCode, "one-time value already consumed");
     return row;
   }
+}
+
+/** PORCH-344: the challenge-round device signature check. */
+function challengeDidVerify(publicKeyJwk, nonce, signature) {
+  if (!publicKeyJwk || !nonce || !signature) return false;
+  return verifyDeviceSignatureRaw({ publicKeyJwk, message: nonce, signature });
 }
 
 /** Custody invariant: OKP Ed25519 public JWK only — no `d`, no other key types. */

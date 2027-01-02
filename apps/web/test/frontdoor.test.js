@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseJoinCode, parseDeviceGrant, readJoinQuery, splitJoinLink, hubOrigin, joinLinkMismatch, verifyFailure, FAILURE_STATES } from "../src/frontdoor.js";
+import { parseJoinCode, parseDeviceGrant, readJoinQuery, splitJoinLink, hubOrigin, joinLinkMismatch, verifyFailure, FAILURE_STATES, parseRehomeGrant, rehomeTokenFromInput } from "../src/frontdoor.js";
 
 test("join and device links parse their embedded one-time values", () => {
   assert.equal(parseJoinCode("/join/inv-code_123"), "inv-code_123");
@@ -66,4 +66,23 @@ test("verification failures name their state in plain language", () => {
   // 200-but-not-a-Porchlight-front-door answer.
   assert.equal(verifyFailure({ body: {} }), "wrongUrl");
   assert.ok(FAILURE_STATES.includes("invalid") && FAILURE_STATES.includes("wrongUrl"));
+});
+test("a re-home link token parses from its deep path or a pasted full link (PORCH-344)", () => {
+  assert.equal(parseRehomeGrant("/re-home/rh-abc123"), "rh-abc123");
+  assert.equal(parseRehomeGrant("/re-home/rh-a%2Fb"), "rh-a/b");
+  assert.equal(parseRehomeGrant("/re-home/"), "");
+  assert.equal(parseRehomeGrant("/timeline"), "");
+  assert.equal(parseRehomeGrant("/join/inv_1"), "");
+  // The pasted form carries the hub's CURRENT origin in its URL part; only
+  // the token is needed (the stranded device is already at the new home).
+  assert.equal(rehomeTokenFromInput("https://hub.new/re-home/rh-abc123"), "rh-abc123");
+  assert.equal(rehomeTokenFromInput("https://hub.new/re-home/"), "");
+  assert.equal(rehomeTokenFromInput("/re-home/rh-abc123"), "rh-abc123");
+  assert.equal(rehomeTokenFromInput("rh-abc123"), "rh-abc123");
+  // Anything ambiguous is no token at all, never a guess.
+  assert.equal(rehomeTokenFromInput("https://hub.new/device-link/dl_1"), "");
+  assert.equal(rehomeTokenFromInput("a/b"), "");
+  assert.equal(rehomeTokenFromInput("two tokens"), "");
+  assert.equal(rehomeTokenFromInput("  "), "");
+  assert.equal(rehomeTokenFromInput(12), "");
 });

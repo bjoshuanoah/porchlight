@@ -25,6 +25,9 @@ import { TorchChatPane } from './torch-console.jsx';
 // control the standing interface's profile-assignment row renders — two
 // renderings of one write (one profile store, one assignment family).
 import { HubAdminAssignRow } from './agent.jsx';
+// PORCH-344: the origin-change surface of record — a completed remote-access
+// (or tunnel) change offers the re-home list over live registrations.
+import { ReHomeListCard } from './device-recovery.jsx';
 
 // PORCH-322: the per-state mark map of record — the pure model resolves
 // every row state to its own mark family (ROW_MARK_FAMILIES); this map is
@@ -480,7 +483,7 @@ export function AssistantSetupPanel({ url, getAuth, approvalActions = null, onEv
  *  one read (only genuinely undecided or incomplete steps; a decided
  *  optional step is never Remaining), and every gate line derives from the
  *  live rows, never static copy. Carries no setup state of its own. */
-export function SetupDiagnosticsScreen({ actions, navigate, busy, seeds = null }) {
+export function SetupDiagnosticsScreen({ actions, navigate, busy, seeds = null, data = null }) {
   // `seeds.view` is the render-seam's initial read (renderToString fires no
   // effects); live reads and the standing channel re-seat it at runtime.
   const [view, setView] = useState(seeds?.view ?? null);
@@ -649,5 +652,9 @@ export function SetupDiagnosticsScreen({ actions, navigate, busy, seeds = null }
         <HubAdminAssignRow actions={actions} testId="setup-assignment-row" seeds={seeds} presentation="picker" />
       </Box>
     </Box>
+    {/* PORCH-344: the completing owner surface offers the re-home list —
+        one link per live registration, minted on demand; the honest zero
+        state renders for a hub with no registrations. */}
+    {data && <ReHomeListCard data={data} actions={actions} sx={{ maxWidth: 560 }} />}
   </Stack>;
 }
