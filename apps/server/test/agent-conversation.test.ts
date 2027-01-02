@@ -288,6 +288,7 @@ test("the stale-credential gate, captured (PORCH-349 ac-1): an expired access to
   // left the authenticated state. The gate evaluated a presentation, not
   // an identity; the mislabel class is the defect of record.
   const after = await hub.db.collection("sessions").findOne({ _id: sessionRow._id });
+  assert.ok(after, "the session row survived the gate window");
   assert.equal(after.status, "active", "the session was live at the gate: the device was authenticated when the send refused");
   assert.ok(new Date(String(after.refreshExpiresAt)).getTime() > Date.now(), "refresh rides live — re-credentialing by the device's own signature is the one honest recovery");
   const registrations = await hub.db.collection("device_registrations").find({ did: owner.did, status: "active" });
