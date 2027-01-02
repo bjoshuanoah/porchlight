@@ -329,8 +329,12 @@ test("PORCH-290 ac-4: the relocation is render-layer only — no store seam, no 
   // The composer imports no store, no conversation-state module, no
   // transport: the chrome flip composes nothing into the store — the
   // conversation records render byte-identical through rendering.
+  // PORCH-349: the composer additionally imports ONE pure decision module
+  // (send-recovery.js — the draft-restore decision of record); it imports
+  // no store, no conversation-state module, no transport, so the render-
+  // layer posture stands.
   assert.doesNotMatch(composerSource, /from "\.\/(agent-conversation|store|api|live|realtime)/, "the composer family imports no store or transport module");
-  assert.equal((composerSource.match(/^import /gm) ?? []).length, 10, "the composer's import set is unchanged beside the conditional render (render-layer only)");
+  assert.equal((composerSource.match(/^import /gm) ?? []).length, 11, "the composer's import set carries no store or transport module (render-layer only; PORCH-349 adds one pure decision module)");
   // The gauge data path rides unchanged: the same cached last-turn summary
   // feeds the chrome at either site (the composer renders the same
   // gaugeChrome element from contextSummary in both states — proven by

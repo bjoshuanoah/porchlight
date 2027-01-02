@@ -364,6 +364,35 @@ for (const file of collectLuxScopeFiles()) {
 }
 errors.push(...luxErrors.map((e) => `lux single-write-seam pin (PORCH-331): ${e}`));
 
+// PORCH-349: the sign-in gate copy of record retired verbatim. Porchlight
+// carries no sign-in mechanism anywhere (founding identity ruling: entry is
+// server URL + invite code; the device is authenticated or it is not — no
+// mid-session "please sign in" state exists to render). The copy's own
+// render site was the member chat's send-refusal pane error; the string is
+// now absent from the member chat client and the wire's conversation seams,
+// and a future edit that re-introduces it fails the build here.
+const RETIRED_SIGNIN_GATE_SCOPE = ["apps/web/src", "apps/server/src"];
+const RETIRED_SIGNIN_GATE_COPY = "Sign in to send your agent a message.";
+const signinGateErrors = [];
+for (const dir of RETIRED_SIGNIN_GATE_SCOPE) {
+  const stack = [join(repoRoot, ...dir.split("/"))];
+  while (stack.length) {
+    const current = stack.pop();
+    if (!existsSync(current)) continue;
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      if (entry.name.startsWith(".") || entry.name === "node_modules" || entry.name === "dist") continue;
+      const file = join(current, entry.name);
+      if (entry.isDirectory()) stack.push(file);
+      else if (/\.(js|jsx|ts|tsx)$/.test(entry.name)) {
+        if (readFileSync(file, "utf8").includes(RETIRED_SIGNIN_GATE_COPY)) {
+          signinGateErrors.push(`${rel(file)}: carries the retired sign-in gate copy — Porchlight has no sign-in mechanism; the member chat names real states only (PORCH-349 ac-3)`);
+        }
+      }
+    }
+  }
+}
+errors.push(...signinGateErrors.map((e) => `retired sign-in gate copy pin (PORCH-349 ac-3): ${e}`));
+
 if (errors.length) {
   console.error("\nREPOSITORY BOUNDARY VIOLATION:\n");
   for (const e of errors) console.error("  \u2717 " + e);

@@ -17,7 +17,7 @@
 // the shipped inline composition (gauge immediately before the attach
 // icon in the input row). Render-layer only — the flip is live with the
 // draft, both forms ride the one shared render site.
-import React, { useState } from "react";
+import React, { useState, useRef } from "react";
 import { Alert, Box, Button, IconButton, Stack, TextField, Typography } from "@mui/material";
 import Close from "@mui/icons-material/Close";
 import ReplyOutlined from "@mui/icons-material/ReplyOutlined";
@@ -29,6 +29,9 @@ import DescriptionOutlined from "@mui/icons-material/DescriptionOutlined";
 // PORCH-280 (pair 15): the context gauge — the 24px donut and the
 // breakdown modal, rendered immediately before the attachments icon.
 import ContextGauge from "./agent-context-gauge.jsx";
+// PORCH-349: the draft-restore decision of record (a refused send re-arms
+// the exact composed text).
+import { restoredDraftAfterAck } from "./send-recovery.js";
 
 /** The quoted-reply chip: the snippet the member is answering, clearable
  * before it ever leaves the composer. */
@@ -80,13 +83,31 @@ export function ChatComposer({ agent, contextSummary = null, responding = false,
     if (onDraftChange) onDraftChange(value);
     else setDraft(value);
   };
+  // The live draft read for the restore decision (one ref per render covers
+  // both the internal and the controlled draft).
+  const draftNowRef = useRef(draft);
+  draftNowRef.current = draft;
 
-  const submit = (event) => {
+  // PORCH-349 (ac-2): the composer's draft survives a refused send. The
+  // submit clears optimistically (the echo law still renders the words at
+  // send), and when the send's promise resolves refused, the exact text is
+  // re-armed in the composer — never dropped, never retyped. A draft the
+  // member composed while the send was settling is never clobbered.
+  const submit = async (event) => {
     if (event) event.preventDefault();
     const text = draft.trim();
     if (!text) return;
-    onSend?.(text);
+    const outcome = onSend?.(text);
     setDraft("");
+    if (outcome && typeof outcome.then === "function") {
+      try {
+        const restored = restoredDraftAfterAck(await outcome, draftNowRef.current, text);
+        if (restored !== null) setDraftValue(restored);
+      } catch {
+        // The send promise never rejects; a transport failure surfaces
+        // through the pane's own never-silent states.
+      }
+    }
   };
 
   const onKeyDown = (event) => {
