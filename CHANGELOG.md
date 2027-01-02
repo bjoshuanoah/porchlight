@@ -5,6 +5,14 @@ under its `## v` heading is the line of record the release workflow copies
 into that release's notes (the npm-publish workflow fails loudly if the
 heading is missing).
 
+## v1.1.1 — 2027-01-02
+
+**The patch cut: sends land cleanly.** No new surfaces ride this release — it carries one repair your family can feel.
+
+- **Fixes:** sends reach your agent again on the first try — no spurious sign-in prompt stands mid-chat, the message you composed is never lost mid-send, and the old "Sign in to send your agent a message." prompt renders nowhere.
+
+**The update path is unchanged, as always:** `npm install -g porchlight` applies the new release live, runs the data migration, and restarts into the good bytes behind the version gate.
+
 ## Unreleased
 
 - **[fix]: The sign-in gate never interposes a member-agent send, the composed message survives, and the sign-in copy retires product-side (PORCH-349).** The report of record (Brian, family shake-out on Lux: "I get 'Sign in to send your agent a message.'... The worst part is I always lose my message") plus the same-day correction ("There is no sign in." / "The device is either authenticated or not"): the capture of record names the seam — a send presented the stored identity access token past its ~10-minute TTL, the hub answered its correct 401-class auth refusal, and the client rendered it as a mid-chat sign-in gate while dropping the member's words (re-send and restart "working" were the client re-credentialing around the defect, never auth changes). The member chat's send now rides one credential seam: the stored set re-credentials by the device's own signature BEFORE presenting when stale, and a refused ack runs ONE custody recovery (the REST 401 seam's adopt-then-re-credential) with one retry — a live session's send enters the conversation with no gate, no re-send, no restart. A refused send that survives recovery is the one honest state, named in family language: the gateway's send refusal no longer reads "Sign in to send your agent a message." (no sign-in exists on Porchlight), the composer re-arms the exact refused text (never retyped, never typed over mid-settle), and the retired string's absence is pinned in the boundary check.
