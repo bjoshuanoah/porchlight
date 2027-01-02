@@ -68,6 +68,11 @@ test("the V1 route table admits no federation surface (perimeter fence audit)", 
     "POST /oidc/token",
     "POST /pair",
     "POST /pairing-code",
+    // PORCH-344: the re-home consume seam — a stranded keyed device proves
+    // possession of its own registered key; still no federation surface
+    // (this audit pins the table).
+    "POST /re-home/challenge",
+    "POST /re-home/consume",
     "POST /session",
     "POST /session/challenge",
     "POST /session/refresh",

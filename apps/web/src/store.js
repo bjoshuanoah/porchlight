@@ -60,3 +60,30 @@ export function connectionsStorageKey(origin) {
 export function renewSlotKey(origin) {
   return `${prefix}${origin}:renew-slot`;
 }
+
+/**
+ * PORCH-344: the stored-state re-key for ONE re-homed device binding.
+ * The connection row (its identity, tokens, and membership credentials)
+ * moves from the dead origin's rows to the hub's current origin with its
+ * `url` re-pointed in place — the same stored-address seam the hub-state
+ * record re-key uses; the identity session it carries was never
+ * invalidated, so no re-login rides the move. The named caches (timeline,
+ * hidden) copy across so the reopened surface is not emptied by the move.
+ * Returns { from, to } (the rows written); null when the member has no
+ * connection row at the dead origin (nothing to move — nothing lost).
+ */
+export function rehomeConnectionState(storage, fromOrigin, toOrigin, did) {
+  const rows = readConnections(storage, fromOrigin);
+  const index = rows.findIndex((item) => item.identity?.id === did);
+  if (index === -1) return null;
+  const row = { ...rows[index], url: toOrigin };
+  const leaving = rows.filter((_item, at) => at !== index);
+  const arriving = readConnections(storage, toOrigin).filter((item) => item.identity?.id !== did);
+  saveConnections(storage, fromOrigin, leaving);
+  saveConnections(storage, toOrigin, [...arriving, row]);
+  for (const field of ["timeline", "hidden"]) {
+    const value = readLocal(storage, `${fromOrigin}:${did}`, field, null);
+    if (value !== null) writeLocal(storage, `${toOrigin}:${did}`, field, value);
+  }
+  return { from: leaving, to: [...arriving, row] };
+}

@@ -119,6 +119,67 @@ export class DeviceController {
     }
   };
 
+  /**
+   * POST /re-home/challenge {token, did, deviceId} — the stranded-device
+   * consume seam's challenge round (public: the presenting device holds no
+   * session on the hub's current origin yet; the link token plus the device
+   * identifiers select the round, and the signature in the consume step
+   * proves possession). Transport only: the rules live in DeviceService.
+   */
+  rehomeChallenge = async (req, res) => {
+    const { token, did, deviceId } = req.body ?? {};
+    if (!token || !did || !deviceId) {
+      return res.status(400).json({ error: "token, did, deviceId required", code: "E_FIELDS_REQUIRED" });
+    }
+    try {
+      const result = await this.deviceService.rehomeChallenge({ token, did, deviceId });
+      return res.status(200).json(result);
+    } catch (error) {
+      const statusByCode = {
+        E_REHOME_LINK_UNKNOWN: 404,
+        E_REHOME_LINK_EXPIRED: 410,
+        E_REHOME_LINK_CONSUMED: 409,
+        E_REHOME_LINK_REVOKED: 403,
+        E_REHOME_LINK_NOT_FOR_THIS_DEVICE: 403,
+        E_NO_REGISTRATION: 404,
+      };
+      return this.registrationError(error, res, statusByCode);
+    }
+  };
+
+  /**
+   * POST /re-home/consume {token, did, deviceId, nonce, signature} — the
+   * fail-closed consume round (public, same basis as the challenge). On
+   * verification the hub re-keys the stored address in place (address
+   * fields only) and answers with the serving origin the device re-keys its
+   * own browser-local state against; nothing else mutates.
+   */
+  rehomeConsume = async (req, res) => {
+    const { token, did, deviceId, nonce, signature } = req.body ?? {};
+    if (!token || !did || !deviceId || !nonce || !signature) {
+      return res.status(400).json({ error: "token, did, deviceId, nonce, signature required", code: "E_FIELDS_REQUIRED" });
+    }
+    try {
+      const result = await this.deviceService.consumeRehomeLink({
+        token, did, deviceId, nonce, signature,
+        serveOrigin: this.serveOriginOf(req),
+      });
+      return res.status(200).json(result);
+    } catch (error) {
+      const statusByCode = {
+        E_REHOME_LINK_UNKNOWN: 404,
+        E_REHOME_LINK_EXPIRED: 410,
+        E_REHOME_LINK_CONSUMED: 409,
+        E_REHOME_LINK_REVOKED: 403,
+        E_REHOME_LINK_NOT_FOR_THIS_DEVICE: 403,
+        E_NO_REGISTRATION: 404,
+        E_CHALLENGE_REQUIRED: 409,
+        E_SIGNATURE_INVALID: 401,
+      };
+      return this.registrationError(error, res, statusByCode);
+    }
+  };
+
   /** POST /devices/revoke {registrationId} — retire a key registration (visible, revocable). */
   revokeRegistration = async (req, res) => {
     const identity = await this.requireSession(req, res);

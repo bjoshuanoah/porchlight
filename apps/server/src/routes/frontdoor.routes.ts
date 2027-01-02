@@ -65,6 +65,13 @@ const IDENTITY_STATUS: Record<string, number> = {
   E_REGISTRATION_UNKNOWN: 404,
 };
 
+/** PORCH-344: the re-home mint's refusal statuses (owner surface). */
+const REHOME_STATUS: Record<string, number> = {
+  E_REHOME_REGISTRATION_UNKNOWN: 404,
+  E_REHOME_REGISTRATION_INACTIVE: 409,
+  E_REHOME_LINK_NOT_FOR_THIS_DEVICE: 403,
+};
+
 export interface FrontDoorAccountService {
   createMemberAccount(options: { firstName?: string; lastName?: string; device: { deviceId: string; label?: string | null; publicKeyJwk: Record<string, unknown> } | null }): Promise<{
     account: { _id: string; did: string; firstName: string | null; lastName: string | null; displayName: string };
@@ -81,6 +88,17 @@ export interface FrontDoorDeviceService {
   getGrant(options: { grantId: string }): Promise<{ _id: string; did: string } | null>;
   listAllRegistrations(): Promise<Array<Record<string, unknown>>>;
   revokeRegistration(options: { registrationId: string }): Promise<{ revoked: string; supersededSessions: number }>;
+  /**
+   * PORCH-344: the owner-class re-home mint of record — a one-time,
+   * short-TTL link targeting an EXISTING keyed device registration (the
+   * family audits the mint through the identity module's observer).
+   */
+  mintRehomeLink?(options: { registrationId: string; mintedBy: string | null; now?: () => Date }): Promise<{
+    linkId: string;
+    registrationId: string;
+    token: string;
+    expiresAt: string;
+  }>;
 }
 
 interface FrontDoorDeps {
@@ -369,6 +387,48 @@ export function createFrontDoorRouter({ invites, networks, membership, audit, ac
       } catch (error) {
         const typed = error as { code?: string; message?: string };
         const status = IDENTITY_STATUS[typed.code ?? ""] ?? 500;
+        return res.status(status).json({ error: typed.message, code: typed.code ?? "E_INTERNAL" });
+      }
+    })();
+  });
+
+  /**
+   * PORCH-344 (owner surface): POST /social/console/re-home-links
+   * {registrationId} — the re-home list's mint-on-demand action. The
+   * owner-class route family: one re-home link per registration, minted on
+   * demand, one-time, short-TTL, targeting an EXISTING keyed registration.
+   * The mint's audit row rides the identity module's observer with the
+   * owner attribution resolved here (names render hub-side, never DIDs).
+   * The returned linkUrl carries the hub's CURRENT origin (the stranded
+   * device learns its new home by opening the link); nothing is ever
+   * served from the dead origin.
+   */
+  router.post("/social/console/re-home-links", (req, res) => {
+    void (async () => {
+      const actor = await requireOwner(req, res);
+      if (!actor) return;
+      const registrationId = typeof req.body?.registrationId === "string" ? req.body.registrationId : null;
+      if (!registrationId) {
+        return res.status(400).json({ error: "registrationId required", code: "E_FIELDS_REQUIRED" });
+      }
+      if (typeof deviceService.mintRehomeLink !== "function") {
+        return res.status(501).json({
+          error: "This hub's release does not carry the re-home family yet.",
+          code: "E_REHOME_UNAVAILABLE",
+        });
+      }
+      try {
+        const actorDid = typeof actor.membership?.did === "string" ? actor.membership.did : null;
+        const link = await deviceService.mintRehomeLink({
+          registrationId,
+          mintedBy: actorDid,
+        });
+        const base = ((await networkOf())?.hubUrl as string | null | undefined) ?? hubUrl() ?? "";
+        const linkUrl = base ? `${base.replace(/\/+$/, "")}/re-home/${link.token}` : `/re-home/${link.token}`;
+        return res.status(201).json({ ...link, linkUrl });
+      } catch (error) {
+        const typed = error as { code?: string; message?: string };
+        const status = REHOME_STATUS[typed.code ?? ""] ?? 500;
         return res.status(status).json({ error: typed.message, code: typed.code ?? "E_INTERNAL" });
       }
     })();

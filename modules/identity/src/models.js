@@ -164,6 +164,54 @@ export const deviceLinkModel = {
 };
 
 /**
+ * PORCH-344: address fields stamped on a re-keyed (re-homed) registration.
+ * The row is unchanged beyond these fields — same registration, same key,
+ * same sessions, nothing superseded and nothing minted.
+ */
+deviceRegistrationModel.properties.addressOfRecord = {
+  properties: {
+    /** The current serving origin (the hub's address of record when last re-keyed). */
+    serveOrigin: { type: ["string", "null"] },
+    /** Address fields are the ONLY mutation a re-home applies. */
+    addressRekeyedAt: { type: ["string", "null"] },
+  },
+};
+
+/**
+ * rehome_links — PORCH-344, the device-recovery family of record (Brian,
+ * January 2027). The owner- (or a working-device-) minted, one-time,
+ * short-TTL link that targets an EXISTING device registration: a
+ * keyed-but-stranded device (its stored hub address is dead, its registered
+ * key intact) re-homes — it signs the hub's challenge with its own existing
+ * device key and the stored hub address re-keys in place. Nothing is minted:
+ * the registration, the key, the sessions, and the history survive. A
+ * genuinely lost key re-pairs instead (the device_links fresh-bind path);
+ * a recovery family that cannot tell the two states apart is the defect
+ * class of record.
+ */
+export const rehomeLinkModel = {
+  type: "object",
+  required: ["_id", "registrationId", "did", "deviceId", "token", "expiresAt", "consumed"],
+  properties: {
+    _id: { type: "string" },
+    /** The targeted existing registration (never a fresh-bind target). */
+    registrationId: { type: "string" },
+    did: { type: "string" },
+    deviceId: { type: "string" },
+    /** Stored as SHA-256 hash; the plaintext rides the mint response once. */
+    token: { type: "string" },
+    /** Short TTL of record for the handed-link path. */
+    expiresAt: { type: "string" },
+    consumed: { type: "boolean" },
+    /** Audit fields of record (owner attribution at mint; consume stamps). */
+    mintedBy: { type: ["string", "null"] },
+    servedOrigin: { type: ["string", "null"] },
+    consumedAt: { type: ["string", "null"] },
+    createdAt: { type: "string" },
+  },
+};
+
+/**
  * issuer_keys — the hub-adjacent operator keystore. Two key planes, never
  * conflated: the "member-auth" plane signs member-verification ID tokens
  * (published via JWKS, kid-based rotation); the "did-doc" plane signs
@@ -272,6 +320,7 @@ const identityModels = {
   sessionModel,
   pairingCodeModel,
   deviceLinkModel,
+  rehomeLinkModel,
   issuerKeyModel,
   authCodeModel,
   familyModel,

@@ -579,6 +579,33 @@ export function createServerRouter(options: ServerOptions): { api: Router; wellK
       // service needs both modules.
       onDeviceLinkConsumed: (event: { did: string; purpose: string | null; serveOrigin?: string | null }) =>
         reauthService?.handleSelfGrantConsumed({ did: event.did, purpose: event.purpose, serveOrigin: event.serveOrigin ?? null }) ?? null,
+      // PORCH-344 device recovery: every re-home mint, consumption,
+      // refusal, and re-key lands exactly one audit row; the roster surfaces
+      // resolve the names hub-side, never a rendered DID. Late-bound — the
+      // social module (which owns the audit plane) assembles after identity.
+      onRehomeEvent: async (event: { kind: "mint" | "consumed" | "refused"; linkId?: string | null; registrationId?: string | null; did?: string | null; deviceId?: string | null; mintedBy?: string | null; serveOrigin?: string | null; reason?: string | null }) => {
+        const social = socialModule;
+        if (!social) return null;
+        // The re-home family is hub-plane work, but the owner-visible
+        // activity trail is the network's of record: the row lands there
+        // with the member DID (the surface resolves the name).
+        const network = (await social.networkService.get()) as { _id?: string } | null;
+        if (!network?._id) return null;
+        const action = event.kind === "mint" ? "re_home_link_mint" : event.kind === "consumed" ? "re_home_consume" : "re_home_refused";
+        return social.auditService.record({
+          networkId: network._id,
+          did: event.did ?? null,
+          action,
+          detail: {
+            linkId: event.linkId ?? null,
+            registrationId: event.registrationId ?? null,
+            deviceId: event.deviceId ?? null,
+            mintedBy: event.mintedBy ?? null,
+            serveOrigin: event.serveOrigin ?? null,
+            reason: event.reason ?? null,
+          },
+        } as never);
+      },
       // PORCH-307: the /.well-known/porchlight-hub-state provider, late-bound
       // to the re-auth orchestrator (which owns the config of record — the
       // address, the instance identity, and the last transfer record).

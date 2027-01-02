@@ -14,12 +14,16 @@ import { readStoredMode, writeStoredMode, resolveMode } from "./mode.js";
 // PORCH-055: the signed-out marker and boot routing for the device front state.
 import { bootRoute, readSignedOut, markSignedOut, clearSignedOut, routePathOf } from "./front-state.js";
 import { fullName } from "./setup-state.js";
+// PORCH-344: the deep-path re-home grant parse and the stranded-device
+// recovery entry (never the join surface).
+import { parseRehomeGrant } from "./frontdoor.js";
+import { ReHomeScreen } from "./device-recovery.jsx";
 import { request, loadFeeds, setUnauthorizedHandler, connectionForPostOrigin, markUnreachable } from "./api.js";
-import { cachedTimeline, hiddenPosts, hidePost, connectionsStorageKey, readConnections, readLocal, saveConnections, saveTimeline, unhidePost, writeLocal } from "./store.js";
+import { cachedTimeline, hiddenPosts, hidePost, connectionsStorageKey, readConnections, readLocal, saveConnections, saveTimeline, unhidePost, writeLocal, rehomeConnectionState } from "./store.js";
 import { createCustody } from "./session-sync.js";
 import { reCredentialPlanes, mergeSessionAdoptions } from "./session-credentials.js";
 import { fetchHubState, rekeyConnectionFromHubState } from "./hub-state.js";
-import { createDeviceRegistration, openDeviceSession, getDeviceKey, getDeviceJwk, signDeviceMessage, signDevicePayload } from "./device.js";
+import { createDeviceRegistration, openDeviceSession, getDeviceKey, getDeviceJwk, signDeviceMessage, signDevicePayload, listAllDeviceBindings, rehomeVaultRow } from "./device.js";
 import { sha256Hex } from "./device-crypto.js";
 import { resolveStoredNames } from "./name-heal.js";
 import { publishPost, publishReply, publishReaction, unpublishReaction, publishCommentReaction, unpublishCommentReaction, publishVote, unpublishVote, uploadOriginals, exportOriginals, bulkPostOriginals, mentionCandidates as fetchMentionCandidates, loadEmojiUsage as fetchEmojiUsage, resolvePreview, setGroupAvatar, setGroupColor, removeGroupPost, editPost as sendPostEdit, deletePost as sendPostDelete, editComment as sendCommentEdit, deleteComment as sendCommentDelete } from "./member-actions.js";
@@ -1687,6 +1691,50 @@ function App() {
       await reload();
       return result;
     },
+    // PORCH-344 device recovery: the owner-class re-home mint — one
+    // one-time, short-TTL link per existing registration, audited at the
+    // hub. The returned linkUrl carries THIS hub's current address; the
+    // stranded device learns its new home by opening it.
+    mintRehomeLink: async (registrationId) => request(active, "social/console/re-home-links", {
+      method: "POST", body: JSON.stringify({ registrationId }),
+    }),
+    // Every keyed binding this device's vault holds — each row names the
+    // origin it was saved under, which is exactly the dead address in the
+    // stranded shape.
+    reHomeBindings: async () => (await listAllDeviceBindings()).filter((row) => row.origin !== origin),
+    // The stranded device's consume round: prove possession of the
+    // binding's own key over the hub's challenge, then re-key the
+    // browser-local rows in place — the vault registration row and the
+    // stored connection state both move with their contents untouched, the
+    // same stored-address seam the hub-state record re-key uses. The moved
+    // connection reopens exactly as a bound device does (the timeline with
+    // its membership feed, or the chooser when signed out); a binding that
+    // never held a connection row re-keys silently.
+    rehomeDevice: async ({ origin: fromOrigin, did, deviceId, token }) => {
+      const hub = { url: origin };
+      const challenge = await request(hub, "identity/re-home/challenge", {
+        method: "POST", body: JSON.stringify({ token, did, deviceId }),
+      });
+      const signature = await signDevicePayload(fromOrigin, did, deviceId, challenge.nonce);
+      await request(hub, "identity/re-home/consume", {
+        method: "POST", body: JSON.stringify({ token, did, deviceId, nonce: challenge.nonce, signature }),
+      });
+      await rehomeVaultRow(fromOrigin, origin, did, deviceId);
+      const moved = rehomeConnectionState(stored, fromOrigin, origin, did);
+      const revised = readConnections(stored, origin);
+      setConnections(revised);
+      const row = moved?.to?.find((item) => item.identity?.id === did) ?? null;
+      if (row?.identityToken) {
+        setIdentity(row.identity);
+        postsRef.current = cachedTimeline(stored, `${origin}:${did}`);
+        setPosts(postsRef.current);
+        setHidden(hiddenPosts(stored, `${origin}:${did}`));
+        navigate("/timeline");
+      } else {
+        navigate("/who-is-here");
+      }
+      return { rehomed: true, did, deviceId };
+    },
     // Owner bootstrap drives the hub's public setup ledger; every step is
     // re-readable, so a closed browser resumes exactly where setup paused.
     setupState: () => request({ url: origin }, "bootstrap/state"),
@@ -2319,8 +2367,11 @@ function App() {
   const sharedDevice = new Set(connections.map((item) => item.identity?.id).filter(Boolean)).size > 1;
   const setupRoute = route === "/setup";
   const deviceLinkRoute = route === "/device-link" || route.startsWith("/device-link/");
+  // PORCH-344: the stranded device's own door — the owner-minted re-home
+  // link opens here, never into the join surface.
+  const rehomeRoute = route === "/re-home" || route.startsWith("/re-home/");
   const chooseIdentity = (sharedDevice || connections.some(hasLocalPin)) && !identity;
-  const frontDoor = setupRoute || route === "/join" || route.startsWith("/join/") || route === "/pair" || deviceLinkRoute || route === "/who-is-here" || chooseIdentity || !connections.length;
+  const frontDoor = setupRoute || route === "/join" || route.startsWith("/join/") || route === "/pair" || deviceLinkRoute || rehomeRoute || route === "/who-is-here" || chooseIdentity || !connections.length;
   useEffect(() => {
     // PORCH-060 tap-through: the service worker's notificationclick focuses
     // the existing client and hands it the payload's post reference; the
@@ -2410,9 +2461,10 @@ function App() {
     return () => { stale = true; };
   }, [frontDoor, route, setupRoute, deviceLinkRoute, navigate]);
   let page;
-  if (chooseIdentity && !["/join", "/pair", "/device-link", "/setup"].includes(route) && !route.startsWith("/join/") && !deviceLinkRoute) page = <WhoIsHere {...props} />;
+  if (chooseIdentity && !["/join", "/pair", "/device-link", "/setup"].includes(route) && !route.startsWith("/join/") && !deviceLinkRoute && !rehomeRoute) page = <WhoIsHere {...props} />;
   else
   if (setupRoute) page = <Setup {...props} />;
+  else if (rehomeRoute) page = <ReHomeScreen token={parseRehomeGrant(route)} actions={props.actions} navigate={navigate} />;
   else if (route === "/join" || route.startsWith("/join/")) page = <Join {...props} />;
   else if (route === "/pair") page = <Pair {...props} />;
   else if (deviceLinkRoute) page = <DeviceLink {...props} />;

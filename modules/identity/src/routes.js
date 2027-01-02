@@ -83,6 +83,14 @@ export function createIdentityRouter(controllers) {
   router.post("/device-link/consume", (req, res) => void controllers.device.consumeDeviceLink(req, res));
   router.post("/devices/revoke", (req, res) => void controllers.device.revokeRegistration(req, res));
 
+  // PORCH-344 device recovery: the re-home consume seam — a keyed device
+  // whose stored hub address died re-homes onto the hub's current origin by
+  // proving possession of its own registered device key over the hub's
+  // challenge. Public by design (the stranded device holds no session yet);
+  // the link token and the signature are the proof pair.
+  router.post("/re-home/challenge", (req, res) => void controllers.device.rehomeChallenge(req, res));
+  router.post("/re-home/consume", (req, res) => void controllers.device.rehomeConsume(req, res));
+
   // Families (PORCH-138): the family organizer of record — identity-plane
   // family structure the access model's family grants consume. Session-bound
   // like every other identity write: a member acts through their own did.
