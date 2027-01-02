@@ -338,7 +338,13 @@ export function attachRealtimeGateway(httpServer: HttpServer, deps: RealtimeGate
         if (deps.log) deps.log(`agent conversation send refused (identity: ${String((error as { code?: string }).code ?? "E_NOT_PERMITTED")})`);
       }
       if (!view?.did) {
-        ack?.({ ok: false, code: "E_MUST_SIGN_IN", message: "Sign in to send your agent a message." });
+        // PORCH-349: the sign-in gate copy of record retires verbatim —
+        // Porchlight carries no sign-in mechanism anywhere (founding identity:
+        // server URL + invite code; the device is authenticated or it is not).
+        // The refusal that reaches a member chat now names the real state and
+        // its one recovery in family language; the retired string's absence is
+        // pinned in scripts/boundary-check.mjs.
+        ack?.({ ok: false, code: "E_MUST_SIGN_IN", message: "This device isn't connected to your family's hub right now — reconnect it to reach your agent." });
         return;
       }
       try {

@@ -22,6 +22,9 @@ import { request, loadFeeds, setUnauthorizedHandler, connectionForPostOrigin, ma
 import { cachedTimeline, hiddenPosts, hidePost, connectionsStorageKey, readConnections, readLocal, saveConnections, saveTimeline, unhidePost, writeLocal, rehomeConnectionState } from "./store.js";
 import { createCustody } from "./session-sync.js";
 import { reCredentialPlanes, mergeSessionAdoptions } from "./session-credentials.js";
+// PORCH-349: the member send's credential seam (mint-before-send when stale,
+// one custody recovery and one retry on a refused ack — never the gate).
+import { sendWithCredentialSeam } from "./send-recovery.js";
 import { fetchHubState, rekeyConnectionFromHubState } from "./hub-state.js";
 import { createDeviceRegistration, openDeviceSession, getDeviceKey, getDeviceJwk, signDeviceMessage, signDevicePayload, listAllDeviceBindings, rehomeVaultRow } from "./device.js";
 import { sha256Hex } from "./device-crypto.js";
@@ -2259,7 +2262,23 @@ function App() {
     // a send while a turn runs acks the steer fact) and the stop, riding
     // the ONE app-scope stream. The REST message-send route carries no
     // member sends: this is the send transport of record.
-    conversationSend: (message = {}) => conversationStreamRef.current?.sendConversation(message) ?? Promise.resolve(null),
+    // PORCH-349: the send rides the credential seam of record — a stale
+    // (or refused) identity credential never interposes the gate on a live
+    // session: mint before the send when the set is stale; on a refused
+    // ack, one custody recovery and one retry; what survives is the hub's
+    // honest refusal for a genuinely unconnected device.
+    conversationSend: (message = {}) => sendWithCredentialSeam({
+      message,
+      send: (msg) => conversationStreamRef.current?.sendConversation(msg) ?? Promise.resolve(null),
+      renew: (args = {}) => custody.renew(args),
+      recover: (args) => custody.recover(args),
+      readConnection: () => {
+        const live = readConnections(stored, origin);
+        const streamOrigin = active?.url ? new URL(active.url).origin : origin;
+        return live.find((item) => item.identity?.id === identity?.id
+          && new URL(item.url).origin === streamOrigin && item.identityToken) ?? null;
+      },
+    }),
     conversationStop: (message = {}) => conversationStreamRef.current?.stopTurn(message) ?? Promise.resolve(null),
     // The member-chosen name is the nav label of record (the pane's write
     // path reports it; the standing read below covers the app boot).

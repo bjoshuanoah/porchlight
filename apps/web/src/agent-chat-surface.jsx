@@ -504,7 +504,9 @@ export function AgentChatSurface({ agent, conversation, conversations, topics = 
             attachment={workspace?.attachment ?? null}
             intakeBusy={Boolean(workspace?.intakeBusy)}
             intakeError={workspace?.intakeError ?? ""}
-            onSend={(text) => { onSend?.(text, Boolean(replyTo), { snippet: replyTo, attachment: workspace?.attachment ?? null }); setReplyTo(null); }}
+            // PORCH-349: the pane's send promise passes through — the
+            // composer re-arms the exact draft when the send refuses.
+            onSend={(text) => { const outcome = onSend?.(text, Boolean(replyTo), { snippet: replyTo, attachment: workspace?.attachment ?? null }); setReplyTo(null); return outcome; }}
             onStop={onStop}
             onClearReply={() => setReplyTo(null)}
             onAttach={(file) => workspace?.onAttach?.(file)}

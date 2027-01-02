@@ -243,6 +243,72 @@ function openConversationChannel(hub: { port: Promise<number> }, token: string, 
   })();
 }
 
+test("the stale-credential gate, captured (PORCH-349 ac-1): an expired access token refuses the send while the device is authenticated — the seam is a 401-class response, never a client flag, and the sign-in copy answers nothing", async (t) => {
+  const hub = conversationHub({ memberKvBackend: memoryKvBackend() });
+  t.after(hub.close);
+  const device = homePair("porch349-dev-1");
+  const owner = await identitySession(hub, device);
+  const channel = await openConversationChannel(hub, owner.token, t);
+  // The member-agent vertical of record (the round-trip's own setup): the
+  // named agent, its profile, and the assignment — so the re-send below
+  // proves the GATE alone, with the turn machinery ready behind it.
+  await api(hub, "/agent/me/agent", { method: "POST", token: owner.token, body: { name: "Jarvis" } });
+  const profile = await api(hub, "/agent/profiles", {
+    method: "POST",
+    token: owner.token,
+    body: { name: "Family GLM", providerClass: "local-server", modelId: "glm-5.3", endpointRef: SECRET_REF },
+  });
+  assert.equal(profile.status, 200);
+  const profileId = ((profile.body.profile ?? profile.body) as Json)._id as string;
+  const assignment = await api(hub, "/agent/assignments", {
+    method: "POST",
+    token: owner.token,
+    body: { target: { agentType: "household-member" }, profileId },
+  });
+  assert.equal(assignment.status, 200);
+
+  // The controlled reproduction's auth-state manipulation of record: age
+  // ONLY the access token past its TTL. The session row, its refresh token,
+  // and the device registration stay untouched — whatever the gate then
+  // evaluates, the capture decides it from these rows.
+  const sessionRow = await hub.db.collection("sessions").findOne({ did: owner.did, deviceId: device.deviceId, status: "active" });
+  assert.ok(sessionRow, "the authenticated device holds exactly one live session");
+  assert.ok(new Date(String(sessionRow.refreshExpiresAt)).getTime() > Date.now(), "the refresh token was live when the gate fired");
+  await hub.db.collection("sessions").updateOne(
+    { _id: sessionRow._id },
+    { $set: { accessExpiresAt: new Date(Date.now() - 1000).toISOString() } },
+  );
+
+  const gated = await sendTurn(channel, owner.token, "a message I never want to lose");
+  assert.equal(gated.ok, false);
+  assert.equal(gated.code, "E_MUST_SIGN_IN", "the refusal is the 401-class auth code — the send seam, not a client-side flag flip");
+
+  // The capture of record, hub-side, around the window: no session
+  // invalidation, no revocation, no registration event — the device never
+  // left the authenticated state. The gate evaluated a presentation, not
+  // an identity; the mislabel class is the defect of record.
+  const after = await hub.db.collection("sessions").findOne({ _id: sessionRow._id });
+  assert.equal(after.status, "active", "the session was live at the gate: the device was authenticated when the send refused");
+  assert.ok(new Date(String(after.refreshExpiresAt)).getTime() > Date.now(), "refresh rides live — re-credentialing by the device's own signature is the one honest recovery");
+  const registrations = await hub.db.collection("device_registrations").find({ did: owner.did, status: "active" });
+  assert.equal(registrations.length, 1, "no revocation preceded the gate");
+
+  if (typeof gated.message === "string") {
+    assert.ok(!gated.message.includes("Sign in"), "the sign-in gate copy retires on the wire: no sign-in exists on Porchlight (PORCH-349 ac-3)");
+  }
+
+  // The re-send recovery path explained: with the access token presentable
+  // again (exactly what the client credential seam mints before sending),
+  // the SAME send enters the conversation — no gate, no restart. The two
+  // observed recoveries were presentation state, never auth state.
+  await hub.db.collection("sessions").updateOne(
+    { _id: sessionRow._id },
+    { $set: { accessExpiresAt: new Date(Date.now() + 600_000).toISOString() } },
+  );
+  const landed = await sendTurn(channel, owner.token, "a message I never want to lose");
+  assert.notEqual(landed.ok, false, "the identical send lands once the credential is presentable — no gate, no re-send ceremony, no restart");
+});
+
 test("the conversation rides the identity perimeter: 401 without a session, and the socket send refuses signed-out", async (t) => {
   const hub = conversationHub({ memberKvBackend: memoryKvBackend() });
   t.after(hub.close);

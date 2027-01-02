@@ -2805,6 +2805,10 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
         setDegraded(isProviderDegraded(ack) ? { code: ack.code, message: ack.message } : null);
         setPaneError(isProviderDegraded(ack) ? "" : (ack.message || "The hub refused to open the turn."));
         setConversation((state) => dropEcho(state, text));
+        // PORCH-349: the refusal outcome rides back to the composer — the
+        // member's draft survives at the gate (never dropped, never retyped).
+        void reloadConversations().catch(() => {});
+        return { ok: false };
       } else {
         // The send of record consumed the attachment (steer lane's note
         // included — the turn's parse composes from the workspace hub-side).
@@ -2817,6 +2821,7 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
         if (attachment && !workspaceStreamLiveRef.current) void reloadWorkspaceTree().catch(() => {}); // the envelope carries the arrival when the stream is live
       }
       void reloadConversations().catch(() => {});
+      return { ok: true };
     } catch (failure) {
       setDegraded(failure?.code ? failure : { code: failure?.code, message: messageOf(failure) });
       setConversation((state) => dropEcho(state, text));
@@ -2824,6 +2829,9 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
         void reloadEntries(selectedId).catch(() => {});
         void reloadConversations().catch(() => {});
       }
+      // PORCH-349: a thrown send never landed — the refusal outcome rides
+      // back and the composer keeps the member's words.
+      return { ok: false };
     } finally {
       setSendBusyFor((set) => new Set([...set].filter((id) => id !== sentSession || sentSession === null)));
     }
@@ -3169,7 +3177,9 @@ export function MemberAgentEntry({ actions, navigate, initial = null, workspaceA
       onStart={() => void startConversation()}
       onRename={(conversationId, label) => renameSelected(conversationId, label)}
       onDelete={(conversationId) => openDeleteIntent(conversationId)}
-      onSend={(text, quote, payload) => void sendConversation(text, quote, payload)}
+      // PORCH-349: the send promise rides back through the surface so the
+      // composer can re-arm the exact draft when the send refuses.
+      onSend={(text, quote, payload) => sendConversation(text, quote, payload)}
       onStop={stopConversation}
       onLoadEarlier={() => void loadEarlier()}
       onManageTopic={(row) => void manageTopic(row)}

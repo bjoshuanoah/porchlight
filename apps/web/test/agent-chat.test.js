@@ -424,10 +424,15 @@ test("wiring ac: the nav names the member's own agent once loaded, 'Agent' befor
   // PORCH-181: the send travels the socket plane — the REST message-send
   // route carries no member sends, no settled turn rides an HTTP body,
   // and the sent message renders immediately (the echo of record).
+  // PORCH-349: the send rides the ONE app-scope stream through the send
+  // credential seam (mint-before-send when stale; one custody recovery and
+  // one retry on a refused ack — never the sign-in gate).
   assert.doesNotMatch(actionsSource, /agent\/me\/conversation\/messages/,
     "the retired REST send route rides no web call");
-  assert.match(mainSource, /conversationSend: \(message = \{\}\) => conversationStreamRef/,
-    "the pane's send rides the one app-scope stream");
+  assert.match(mainSource, /conversationSend: \(message = \{\}\) => sendWithCredentialSeam\(\{/,
+    "the pane's send rides the credential seam over the one app-scope stream");
+  assert.match(mainSource, /send: \(msg\) => conversationStreamRef\.current\?\.sendConversation\(msg\)/,
+    "the seam's send presents the ONE app-scope socket stream — never a second transport");
   assert.match(agentSource, /actions\.conversationSend\?\.\(\{ text, session: selectedId/,
     "the send opens (or steers) through the socket plane");
   assert.match(agentSource, /echoMessage\(/,
